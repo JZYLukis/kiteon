@@ -1,0 +1,100 @@
+# ==============================================================================
+# Kiteon .gitignore (Day-1 Full-Stack Hygiene Seal)
+# ==============================================================================
+
+# 1. Privacy, local guard patterns, secrets & signing keys
+.privacy-local-patterns.txt
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+key.properties
+local.properties
+google-services.json
+GoogleService-Info.plist
+agconnect-services.json
+.publish-plan.json
+.publish-permit.json
+
+# 2. External references, spikes, probes & raw debug captures
+refs/
+scratch/
+probes/
+tmp/
+temp/
+*.log
+*.raw
+*.pcap
+*.pcapng
+*logcat*.txt
+
+# 3. AI tools, editors & OS metadata
+.zcode/
+.gemini/
+.claude/
+.cursor/
+.codex/
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 4. Flutter / Dart (apps/mobile, apps/desktop)
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+**/build/
+*.iml
+apps/mobile/android/.gradle/
+apps/mobile/android/local.properties
+apps/mobile/android/key.properties
+apps/mobile/android/app/*.jks
+apps/mobile/ios/Pods/
+apps/mobile/ios/.symlinks/
+apps/mobile/ios/Flutter/ephemeral/
+apps/mobile/macos/Pods/
+apps/mobile/macos/Flutter/ephemeral/
+apps/mobile/windows/flutter/ephemeral/
+apps/mobile/linux/flutter/ephemeral/
+
+# 5. Node.js / TypeScript (packages/protocol, adapter-sdk, adapters, daemon, relay, desktop)
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.wrangler/
+.turbo/
+*.tsbuildinfo
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log*
+
+# 6. Python (tools/)
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# 7. Test, coverage & release artifacts
+coverage/
+**/coverage/
+test-results/
+artifacts/
+*.apk
+*.aab
+*.ipa
+*.msix
+*.dmg
+*.AppImage

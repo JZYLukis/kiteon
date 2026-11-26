@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+
+if command -v python >/dev/null 2>&1; then
+  PY=python
+elif command -v python3 >/dev/null 2>&1; then
+  PY=python3
+else
+  echo "[pre-push] ERROR: python not found; cannot run privacy-guard." >&2
+  exit 1
+fi
+
+ZERO="0000000000000000000000000000000000000000"
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/tags/v*)
+      if [ "${KITEON_CONFIRM_RELEASE:-0}" != "1" ]; then
+        echo "[pre-push] BLOCKED: Pushing release tag ($remote_ref) requires explicit human confirmation (set KITEON_CONFIRM_RELEASE=1)." >&2
+        exit 1
+      fi
+      ;;
+  esac
+
+  if [ "$local_sha" = "$ZERO" ]; then
+    continue
+  fi
+
+  if [ "$remote_sha" = "$ZERO" ]; then
+    "$PY" tools/privacy-guard.py --full
+  else
+    "$PY" tools/privacy-guard.py --range "$remote_sha"
+  fi
+done
+
+exit 0

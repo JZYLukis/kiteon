@@ -1,0 +1,114 @@
+# AGENTS.md — Kiteon Project Guide
+
+> Single bootstrap entrypoint for AI sessions and contributors.
+> Keep this file current, concise, and strictly compliant with public-facing neutral phrasing.
+
+---
+
+## 1. Project Snapshot & Live Status
+
+- **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry cross-device AI coding agent controller built on the open **ACP (Agent Client Protocol)** standard.
+- **Current Stage**: **Phase 0 Complete (Gate 0–3 Done)** → Ready to enter **Phase 1 (Core Protocol + Minimal Daemon + E2EE LAN Mobile MVP)**.
+- **Key Reference Docs**:
+  - [docs/INCEPTION.md](docs/INCEPTION.md) — Founding blueprint and design rationale
+  - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — Phased roadmap, milestones, and exit criteria
+  - [docs/gate0-protocol-verification.md](docs/gate0-protocol-verification.md) — Verified protocol behavior for `agy acp` and `zcode app-server`
+  - [docs/adr/0001-architecture-and-modular-boundaries.md](docs/adr/0001-architecture-and-modular-boundaries.md) — Gate 1 architecture & modular "building blocks" decision
+  - [docs/testing-principles.md](docs/testing-principles.md) — Test layering, red-green regression, and visual baseline rules
+
+---
+
+## 2. Monorepo Layout & Modular Building Blocks
+
+Only clear cross-project boundaries are extracted into standalone modules:
+
+```text
+kiteon/
+├── apps/
+│   ├── mobile/                     # Flutter native client (Phase 1–2 priority; includes packages/kiteon_client)
+│   └── desktop/                    # Desktop workbench (deferred to Phase 3 per ADR 0001)
+├── packages/
+│   ├── protocol/                   # Shared wire schema & E2EE envelope contract (TS + Dart parity)
+│   ├── adapter-sdk/                # Reusable stdio ACP server SDK (JSON-RPC, Windows path normalization, lifecycle)
+│   ├── adapters/
+│   │   └── zcode-acp/              # Standalone stdio ACP server bridging local `zcode app-server`
+│   ├── daemon/                     # Lightweight local host daemon (ACP orchestration, seq log, E2EE, handoff)
+│   └── relay/                      # ~200-line stateless E2EE blind relay (Cloudflare Workers + Docker)
+├── docs/
+│   ├── INCEPTION.md
+│   ├── PROJECT_PLAN.md
+│   ├── gate0-protocol-verification.md
+│   ├── testing-principles.md
+│   ├── adr/                        # Numbered Architecture Decision Records
+│   └── retro/                      # Phase-end retrospectives
+└── tools/
+    ├── privacy-guard.py            # Generic pre-commit / range / full privacy guard (+ local gitignored patterns)
+    ├── test_privacy_guard.py       # Unit tests for privacy-guard.py
+    └── hooks/                      # Versioned git hooks (pre-commit, pre-push)
+```
+
+---
+
+## 3. Founding Rules (Non-Negotiable)
+
+### Rule 1 — Compliance & Security
+- Never reverse-engineer private vendor protocols, probe undocumented local services, inject into host processes, or spoof client identities.
+- Zero default telemetry and zero silent outbound calls to non-user-declared servers. Store secrets/keys only in local secure storage and exclude sensitive state from OS cloud backups.
+- Enforce application-layer End-to-End Encryption (E2EE) on all cross-network transports. Keep release builds strictly isolated from debug/test seams.
+
+### Rule 2 — Open-Source Licensing & Evidence-First Protocol Work
+- Only introduce permissive compatible dependencies (**MIT / Apache-2.0 / BSD / ISC**). Never mix **GPL / AGPL** code.
+- Design ideas from external open-source projects may be studied, but never copy code in violation of licenses; honor `LICENSE`/`NOTICE` obligations strictly whenever reusing or forking permissive work.
+- All protocol conclusions must come from official ACP specs, open-source references, or verified local captures — never guess.
+
+### Rule 3 — Privacy Guard & Public-Facing Neutrality
+- `tools/privacy-guard.py` is active from Commit #1 via `git config core.hooksPath tools/hooks`.
+- **Never hardcode personal strings into tracked files** (including inside `privacy-guard.py`). Put machine-specific strings only in gitignored `.privacy-local-patterns.txt` or `~/.kiteon-privacy-local.txt`.
+- Maintain strict **public-facing neutrality** across all code, comments, docs, ADRs, issues, and changelogs: zero real usernames, hostnames, local absolute paths, device serials, specific personal hardware models, or maintainer usage habits. Use neutral terms (e.g., "narrow/single-pane vs. wide/dual-pane layout", "varies by device/ROM").
+
+### Rule 4 — Phased Execution, ADRs & UI Semantics First
+- Execute strictly in phase order per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md). Write `docs/retro/phase-N-retro.md` upon closing each phase.
+- Record non-trivial architecture trade-offs in `docs/adr/NNNN-*.md`. Always confirm irreversible actions, security boundary changes, or core aesthetic shifts with the user first.
+- Before coding UI changes affecting navigation hierarchy, default expansion, state ownership, or cross-engine switching mental models, align 2–3 concrete user scenarios first.
+
+### Rule 5 — Visual & Dual-Form-Factor Baseline
+- **Aesthetic**: Light-first, crisp monochrome structure, restrained physical surfaces, single brand accent color, meaningful state motion. Dark mode follows system by default; light mode is the design and visual regression baseline.
+- **Responsive layout**: `600dp` breakpoint separates narrow single-pane (portrait primary) from wide dual-pane (compact task list on left + active conversation on right).
+
+### Rule 6 — Testing, Red-Green Regressions & Batch Delivery
+- Follow [docs/testing-principles.md](docs/testing-principles.md): automated tests & deterministic state/log assertions come before manual checks.
+- Every bug fix requires a red-before / green-after behavioral regression test plus a horizontal scan of sibling call sites.
+- Batch planning, fixes, verification, and commits cleanly instead of fragmented churn.
+
+### Rule 7 — Versioning & Release Confirmation Discipline
+- Use SemVer (embedding short `HEAD` SHA in build artifacts) with strictly monotonic date-based build numbers (`YYYYMMDDNN`). Routine commits do not bump versions.
+- Any version bump, release tag, public repository flip, or public push/release requires explicit human sign-off.
+
+### Rule 8 — Communication & Self-Contained Documentation
+- Communicate with the user in plain, jargon-light language; briefly explain necessary technical terms on first use.
+- Write all docs so a brand-new session with zero prior context can immediately resume work.
+
+---
+
+## 4. Git & Localization Conventions
+
+- **Commit messages**: English-first **Conventional Commits** — `<type>(<scope>): <summary>` (e.g., `feat(daemon): add seq-ordered event journal`, `fix(adapter-zcode): normalize windows paths`, `docs(adr): record modular boundaries`).
+  - Allowed scopes: `repo`, `protocol`, `adapter-sdk`, `adapter-zcode`, `daemon`, `relay`, `mobile`, `desktop`, `docs`, `tools`.
+- **Project languages**: Bilingual (**English + Simplified Chinese**). User-facing docs (`README.md` / `README.zh-CN.md`) and app UI support both English and Chinese.
+- **Git identity**: Always use a privacy-preserving GitHub `noreply` email in local repo config (`pre-commit` blocks personal email domains).
+- **Branch hygiene**: Keep `main` always buildable and test-green. Run spikes/probes in gitignored `scratch/` or unmerged `spike/*` branches; commit only clean outcomes.
+
+---
+
+## 5. Quick Verification Commands
+
+```bash
+# Configure versioned hooks after cloning
+git config core.hooksPath tools/hooks
+
+# Run privacy guard unit tests
+python -m unittest tools/test_privacy_guard.py
+
+# Run privacy guard full repository check
+python tools/privacy-guard.py --full
+```

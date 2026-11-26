@@ -1,0 +1,80 @@
+import importlib.util
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+GUARD_PATH = Path(__file__).resolve().parent / "privacy-guard.py"
+spec = importlib.util.spec_from_file_location("privacy_guard", GUARD_PATH)
+guard = importlib.util.module_from_spec(spec)
+assert spec and spec.loader
+spec.loader.exec_module(guard)
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True)
+
+
+class PrivacyGuardTests(unittest.TestCase):
+    def test_generic_patterns_catch_secrets_and_personal_data(self):
+        cases = [
+            "ghp_" + "A" * 24,
+            "sk-" + "x" * 24,
+            "-----BEGIN " + "RSA " + "PRIVATE KEY-----",
+            "alice" + "@" + "163.com",
+            "C:\\Users\\" + "realperson\\project",
+            "/home/" + "realperson/dev",
+            "DESKTOP-" + "AB12CD3",
+            "138" + "12345678",
+        ]
+        for sample in cases:
+            with self.subTest(sample=sample):
+                self.assertIsNotNone(guard.check_line("test:1", sample, [], []))
+
+    def test_placeholders_and_noreply_do_not_false_positive(self):
+        clean_samples = [
+            "12345+dev@users.noreply.github.com",
+            "docs@example.com",
+            "C:\\Users\\<user>\\project",
+            "/home/user/project",
+            "/Users/username/project",
+            "<drive>:\\workspace",
+        ]
+        for sample in clean_samples:
+            with self.subTest(sample=sample):
+                self.assertIsNone(guard.check_line("test:1", sample, [], []))
+
+    def test_external_local_patterns_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "local.txt"
+            p.write_text("# comment\nEXACT:SecretWorkspace\nREGEX:MYHOST-[0-9]{4}\n", encoding="utf-8")
+            exact, regex = guard.load_local_patterns([p])
+            self.assertIsNotNone(guard.check_line("a:1", "path/secretworkspace/file", exact, regex))
+            self.assertIsNotNone(guard.check_line("a:2", "host=MYHOST-9012", exact, regex))
+            self.assertIsNone(guard.check_line("a:3", "normal kiteon line", exact, regex))
+
+    def test_git_identity_and_staged_scan_in_temp_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.name", "tester")
+            _git(repo, "config", "user.email", "person" + "@" + "gmail.com")
+            self.assertTrue(guard.check_git_identity(repo))
+
+            _git(repo, "config", "user.email", "12345+tester@users.noreply.github.com")
+            self.assertEqual(guard.check_git_identity(repo), [])
+
+            bad_file = repo / "leak.txt"
+            bad_file.write_text("token=" + "ghp_" + "Z" * 24 + "\n", encoding="utf-8")
+            _git(repo, "add", "leak.txt")
+            fails, _ = guard.scan_staged(repo, [], [])
+            self.assertEqual(len(fails), 1)
+
+            bad_file.write_text("clean content\n", encoding="utf-8")
+            _git(repo, "add", "leak.txt")
+            fails, _ = guard.scan_staged(repo, [], [])
+            self.assertEqual(fails, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

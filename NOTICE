@@ -1,0 +1,11 @@
+Kiteon
+Copyright 2026 Kiteon Contributors
+
+This product includes software developed by the Kiteon open-source project.
+
+Third-Party Boundaries:
+Kiteon is a neutral, open-source Agent Client Protocol (ACP) client and local
+orchestration toolkit. It does not bundle proprietary third-party agent
+binaries, does not host or proxy user OAuth credentials, and does not bypass
+any vendor access controls or quota policies. All third-party product names
+and trademarks remain the property of their respective owners.

@@ -1,0 +1,16 @@
+# Local machine-specific privacy patterns for tools/privacy-guard.py
+#
+# Copy this file to `.privacy-local-patterns.txt` (gitignored) or
+# `~/.kiteon-privacy-local.txt` and add sensitive strings that must NEVER
+# enter git history (e.g. your hostname, device serials, private workspace
+# names, or legacy account handles).
+#
+# Format:
+#   EXACT:<case-insensitive literal substring>
+#   REGEX:<python regular expression>
+# Lines starting with `#` or blank lines are ignored.
+#
+# Example:
+# EXACT:MY-WORKSTATION-NAME
+# EXACT:MY-DEVICE-SERIAL
+# REGEX:D:\\private-notes\\
