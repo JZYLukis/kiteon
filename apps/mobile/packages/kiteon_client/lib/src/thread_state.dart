@@ -1,0 +1,300 @@
+import 'package:meta/meta.dart';
+
+import 'protocol_types.dart';
+
+enum TimelineEntryKind {
+  segmentDivider,
+  userMessage,
+  assistantTurn,
+  toolCall,
+  error,
+}
+
+@immutable
+class TimelineEntry {
+  const TimelineEntry({
+    required this.id,
+    required this.seq,
+    required this.kind,
+    this.text = '',
+    this.thought = '',
+    this.title,
+    this.status,
+    this.locations = const [],
+    this.diffs = const [],
+    this.engineId,
+    this.recovered = false,
+    this.stopReason,
+  });
+
+  final String id;
+  final int seq;
+  final TimelineEntryKind kind;
+  final String text;
+  final String thought;
+  final String? title;
+  final String? status;
+  final List<String> locations;
+  final List<DiffContent> diffs;
+  final String? engineId;
+  final bool recovered;
+  final String? stopReason;
+
+  TimelineEntry copyWith({
+    String? text,
+    String? thought,
+    String? title,
+    String? status,
+    List<String>? locations,
+    List<DiffContent>? diffs,
+    bool? recovered,
+    String? stopReason,
+  }) {
+    return TimelineEntry(
+      id: id,
+      seq: seq,
+      kind: kind,
+      text: text ?? this.text,
+      thought: thought ?? this.thought,
+      title: title ?? this.title,
+      status: status ?? this.status,
+      locations: locations ?? this.locations,
+      diffs: diffs ?? this.diffs,
+      engineId: engineId,
+      recovered: recovered ?? this.recovered,
+      stopReason: stopReason ?? this.stopReason,
+    );
+  }
+}
+
+/// Pure-Dart monotonic `seq` reducer that builds a deduplicated timeline,
+/// tracks active pending permissions, and preserves `lastSeq` across reconnects.
+class ThreadTimelineState {
+  ThreadTimelineState({required this.threadId});
+
+  final String threadId;
+  int _lastSeq = 0;
+  String _status = 'idle';
+  String _title = '';
+  SessionConfigSnapshot _config = const SessionConfigSnapshot();
+  final List<TimelineEntry> _entries = [];
+  final Map<String, PendingPermission> _pendingPermissions = {};
+  final Map<String, int> _toolIndexById = {};
+  int? _activeAssistantIndex;
+
+  int get lastSeq => _lastSeq;
+  String get status => _status;
+  String get title => _title;
+  SessionConfigSnapshot get config => _config;
+  List<TimelineEntry> get entries => List.unmodifiable(_entries);
+  List<PendingPermission> get pendingPermissions => List.unmodifiable(_pendingPermissions.values);
+
+  void applySyncBatch(SyncBatch batch) {
+    if (batch.threadId != threadId) return;
+    _status = batch.thread.status;
+    _title = batch.thread.title;
+    _config = batch.config;
+
+    // Authoritative pending permissions snapshot from daemon
+    _pendingPermissions
+      ..clear()
+      ..addEntries(batch.pendingPermissions.map((p) => MapEntry(p.requestId, p)));
+
+    for (final event in batch.events) {
+      applyEvent(event);
+    }
+    if (batch.latestSeq > _lastSeq) {
+      _lastSeq = batch.latestSeq;
+    }
+  }
+
+  /// Applies a single event strictly once (`event.seq > lastSeq`).
+  /// Malformed payloads are ignored safely without corrupting `_lastSeq` or crashing stream listeners.
+  /// Returns `true` if applied, `false` if duplicate/stale, for another thread, or malformed.
+  bool applyEvent(EventRecord event) {
+    if (event.threadId != threadId) return false;
+    if (event.seq <= _lastSeq) return false;
+
+    final p = event.payload;
+    switch (event.kind) {
+      case 'segment_started':
+        _lastSeq = event.seq;
+        _activeAssistantIndex = null;
+        _entries.add(TimelineEntry(
+          id: 'seg_${event.seq}',
+          seq: event.seq,
+          kind: TimelineEntryKind.segmentDivider,
+          engineId: p['engineId'] is String ? p['engineId']! as String : null,
+          recovered: p['recovered'] == true,
+        ));
+        return true;
+
+      case 'user_message':
+        _lastSeq = event.seq;
+        _activeAssistantIndex = null;
+        _status = 'running';
+        _entries.add(TimelineEntry(
+          id: 'usr_${event.seq}',
+          seq: event.seq,
+          kind: TimelineEntryKind.userMessage,
+          text: p['text'] is String ? p['text']! as String : '',
+        ));
+        return true;
+
+      case 'thought_chunk':
+        _lastSeq = event.seq;
+        final chunk = p['text'] is String ? p['text']! as String : '';
+        if (chunk.isNotEmpty) {
+          final idx = _ensureAssistantEntry(event.seq);
+          final cur = _entries[idx];
+          _entries[idx] = cur.copyWith(thought: cur.thought + chunk);
+        }
+        return true;
+
+      case 'message_chunk':
+        _lastSeq = event.seq;
+        final chunk = p['text'] is String ? p['text']! as String : '';
+        if (chunk.isNotEmpty) {
+          final idx = _ensureAssistantEntry(event.seq);
+          final cur = _entries[idx];
+          _entries[idx] = cur.copyWith(text: cur.text + chunk);
+        }
+        return true;
+
+      case 'tool_call':
+      case 'tool_call_update':
+        final rawToolId = p['toolCallId'];
+        final toolId = (rawToolId is String && rawToolId.isNotEmpty) ? rawToolId : 'tc_${event.seq}';
+        final rawTitle = p['title'];
+        final rawName = p['name'];
+        final String? parsedTitle = (rawTitle is String && rawTitle.isNotEmpty)
+            ? rawTitle
+            : ((rawName is String && rawName.isNotEmpty) ? rawName : null);
+        final status = p['status'] is String && (p['status']! as String).isNotEmpty ? p['status']! as String : null;
+        final locations = p['locations'] is List
+            ? (p['locations']! as List).whereType<String>().toList(growable: false)
+            : const <String>[];
+        final diffs = _parseDiffsSafely(p['diffs']);
+
+        _lastSeq = event.seq;
+        final existingIdx = _toolIndexById[toolId];
+        if (existingIdx != null) {
+          final prev = _entries[existingIdx];
+          _entries[existingIdx] = prev.copyWith(
+            title: parsedTitle ?? prev.title,
+            status: status ?? prev.status,
+            locations: locations.isNotEmpty ? locations : prev.locations,
+            diffs: diffs.isNotEmpty ? diffs : prev.diffs,
+          );
+        } else {
+          _toolIndexById[toolId] = _entries.length;
+          _entries.add(TimelineEntry(
+            id: toolId,
+            seq: event.seq,
+            kind: TimelineEntryKind.toolCall,
+            title: parsedTitle,
+            status: status ?? 'in_progress',
+            locations: locations,
+            diffs: diffs,
+          ));
+        }
+        return true;
+
+      case 'permission_request':
+        final PendingPermission perm;
+        try {
+          perm = PendingPermission.fromJson(p);
+        } on FormatException {
+          return false;
+        }
+        if (perm.requestId.isEmpty) return false;
+        _lastSeq = event.seq;
+        _pendingPermissions[perm.requestId] = perm;
+        _status = 'waiting_permission';
+        return true;
+
+      case 'permission_resolved':
+        _lastSeq = event.seq;
+        final reqId = p['requestId'];
+        if (reqId is String) {
+          _pendingPermissions.remove(reqId);
+        }
+        if (_pendingPermissions.isEmpty && _status == 'waiting_permission') {
+          _status = 'running';
+        }
+        return true;
+
+      case 'session_info':
+        _lastSeq = event.seq;
+        if (p['title'] is String && (p['title']! as String).isNotEmpty) {
+          _title = p['title']! as String;
+        }
+        return true;
+
+      case 'config_update':
+        final SessionConfigSnapshot snap;
+        try {
+          snap = SessionConfigSnapshot.fromJson(p);
+        } on FormatException {
+          return false;
+        }
+        _lastSeq = event.seq;
+        _config = snap;
+        return true;
+
+      case 'turn_completed':
+        _lastSeq = event.seq;
+        final stopReason = p['stopReason'] is String ? p['stopReason']! as String : 'end_turn';
+        if (_activeAssistantIndex != null) {
+          final cur = _entries[_activeAssistantIndex!];
+          _entries[_activeAssistantIndex!] = cur.copyWith(stopReason: stopReason);
+        }
+        _activeAssistantIndex = null;
+        _pendingPermissions.clear();
+        _status = 'idle';
+        return true;
+
+      case 'error':
+        _lastSeq = event.seq;
+        _activeAssistantIndex = null;
+        _pendingPermissions.clear();
+        _status = 'error';
+        _entries.add(TimelineEntry(
+          id: 'err_${event.seq}',
+          seq: event.seq,
+          kind: TimelineEntryKind.error,
+          text: p['message'] is String ? p['message']! as String : '',
+        ));
+        return true;
+
+      default:
+        _lastSeq = event.seq;
+        return true;
+    }
+  }
+
+  List<DiffContent> _parseDiffsSafely(Object? raw) {
+    if (raw is! List) return const [];
+    final out = <DiffContent>[];
+    for (final item in raw) {
+      if (item is! Map<Object?, Object?>) continue;
+      try {
+        out.add(DiffContent.fromJson(item.map((k, v) => MapEntry(k.toString(), v))));
+      } on FormatException {
+        // Ignore individual malformed diff entries rather than crashing timeline reduction
+      }
+    }
+    return List.unmodifiable(out);
+  }
+
+  int _ensureAssistantEntry(int seq) {
+    if (_activeAssistantIndex != null) return _activeAssistantIndex!;
+    _activeAssistantIndex = _entries.length;
+    _entries.add(TimelineEntry(
+      id: 'asst_$seq',
+      seq: seq,
+      kind: TimelineEntryKind.assistantTurn,
+    ));
+    return _activeAssistantIndex!;
+  }
+}

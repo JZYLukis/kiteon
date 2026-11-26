@@ -8,13 +8,15 @@
 ## 1. Project Snapshot & Live Status
 
 - **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry cross-device AI coding agent controller built on the open **ACP (Agent Client Protocol)** standard.
-- **Current Stage**: **Phase 1 Batch 1 Complete** (`ADR 0002` + `@kiteon/protocol` + `@kiteon/daemon` + Flash adversarial review & hardening green) → Next: **Phase 1 Batch 2 (`apps/mobile/packages/kiteon_client` + minimal E2EE LAN Flutter shell)**.
+- **Current Stage**: **Phase 1 Complete** (`ADR 0002` + `@kiteon/protocol` + `@kiteon/daemon` + `apps/mobile/packages/kiteon_client` + minimal E2EE LAN Flutter shell, both batches passed independent Flash adversarial review & hardening; [docs/retro/phase-1-retro.md](docs/retro/phase-1-retro.md)) → Next: **Phase 2 (`apps/mobile` native polish & selective UI reuse — align 2–3 concrete user scenarios before coding UI changes per Rule 4)**.
 - **Key Reference Docs**:
   - [docs/INCEPTION.md](docs/INCEPTION.md) — Founding blueprint and design rationale
   - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — Phased roadmap, milestones, and exit criteria
   - [docs/gate0-protocol-verification.md](docs/gate0-protocol-verification.md) — Verified protocol behavior for `agy acp` and `zcode app-server`
   - [docs/adr/0001-architecture-and-modular-boundaries.md](docs/adr/0001-architecture-and-modular-boundaries.md) — Gate 1 architecture & modular "building blocks" decision
+  - [docs/adr/0002-protocol-and-e2ee-design.md](docs/adr/0002-protocol-and-e2ee-design.md) — Wire schema & `kiteon-e2ee-v1` authenticated encryption contract
   - [docs/testing-principles.md](docs/testing-principles.md) — Test layering, red-green regression, and visual baseline rules
+  - [docs/retro/phase-1-retro.md](docs/retro/phase-1-retro.md) — Phase 1 delivery summary, adversarial review lessons, and Phase 2 handoff
 
 ---
 

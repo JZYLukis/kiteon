@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Network Security Config:
+     - Trusts only system certificate authorities (no user-installed MITM CAs).
+     - Permits cleartext ws:// sockets because Android domain-config cannot express
+       arbitrary user-owned RFC1918 LAN IP addresses; every Kiteon WebSocket session
+       enforces application-layer E2EE (kiteon-e2ee-v1, ADR 0002) with pinned Ed25519
+       host identity verification before any payload is exchanged. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
