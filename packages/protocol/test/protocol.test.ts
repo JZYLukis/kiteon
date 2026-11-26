@@ -1,0 +1,307 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import {
+  buildPairingUri,
+  computeHandshakeTranscript,
+  computePairingProof,
+  computePairingTokenId,
+  computeSharedSecret,
+  decryptRecord,
+  deriveTransportKeys,
+  ed25519KeyPairFromSeed,
+  EncryptedChannel,
+  encryptRecord,
+  fromBase64,
+  fromBase64Url,
+  generateEphemeralKeyPair,
+  generateIdentityKeyPair,
+  isPathInsideWorkspace,
+  normalizeAgentPath,
+  parseClientHello,
+  parseClientMessage,
+  parsePairingUri,
+  PROTOCOL_VERSION,
+  randomBytes,
+  signHandshake,
+  toBase64Url,
+  toHostOsPath,
+  verifyHandshake,
+  verifyPairingProof,
+  x25519KeyPairFromPrivate,
+} from "../src/index.js";
+
+test("E2EE full handshake, pairing proof, bidirectional encryption, replay & tamper defense", () => {
+  const daemonId = generateIdentityKeyPair();
+  const clientId = generateIdentityKeyPair();
+  const daemonEph = generateEphemeralKeyPair();
+  const clientEph = generateEphemeralKeyPair();
+  const daemonNonce = randomBytes(32);
+  const clientNonce = randomBytes(32);
+  const pairingToken = randomBytes(32);
+
+  const transcript = computeHandshakeTranscript({
+    clientIdentityPub: clientId.publicKey,
+    daemonIdentityPub: daemonId.publicKey,
+    clientEphPub: clientEph.publicKey,
+    daemonEphPub: daemonEph.publicKey,
+    clientNonce,
+    daemonNonce,
+    clientId: "phone-1",
+    clientLabel: "My Phone",
+  });
+
+  // Changing clientId or clientLabel changes transcript (prevents MITM metadata tampering)
+  const alteredClientIdTranscript = computeHandshakeTranscript({
+    clientIdentityPub: clientId.publicKey,
+    daemonIdentityPub: daemonId.publicKey,
+    clientEphPub: clientEph.publicKey,
+    daemonEphPub: daemonEph.publicKey,
+    clientNonce,
+    daemonNonce,
+    clientId: "phone-evil",
+    clientLabel: "My Phone",
+  });
+  assert.notDeepEqual(transcript, alteredClientIdTranscript);
+
+  // Pairing proof binds token possession to exact transcript
+  const tokenId = computePairingTokenId(pairingToken);
+  assert.equal(tokenId.length, 32);
+  assert.notDeepEqual(tokenId, pairingToken);
+  const proof = computePairingProof(pairingToken, transcript);
+  assert.equal(verifyPairingProof(pairingToken, transcript, proof), true);
+  assert.equal(verifyPairingProof(pairingToken, alteredClientIdTranscript, proof), false);
+  assert.equal(verifyPairingProof(randomBytes(32), transcript, proof), false);
+
+  const serverSig = signHandshake("server", transcript, daemonId.privateKey);
+  const clientSig = signHandshake("client", transcript, clientId.privateKey);
+
+  assert.equal(verifyHandshake("server", transcript, serverSig, daemonId.publicKey), true);
+  assert.equal(verifyHandshake("client", transcript, clientSig, clientId.publicKey), true);
+  assert.equal(verifyHandshake("client", transcript, serverSig, daemonId.publicKey), false);
+  assert.equal(verifyHandshake("server", transcript, clientSig, clientId.publicKey), false);
+
+  const ssClient = computeSharedSecret(clientEph.privateKey, daemonEph.publicKey);
+  const ssDaemon = computeSharedSecret(daemonEph.privateKey, clientEph.publicKey);
+  assert.deepEqual(ssClient, ssDaemon);
+
+  const keysClient = deriveTransportKeys(ssClient, transcript);
+  const keysDaemon = deriveTransportKeys(ssDaemon, transcript);
+  assert.deepEqual(keysClient, keysDaemon);
+
+  const clientChan = new EncryptedChannel("client", keysClient);
+  const daemonChan = new EncryptedChannel("daemon", keysDaemon);
+
+  const f1 = clientChan.encryptJson({ type: "ping", ts: 100 });
+  const f2 = clientChan.encryptJson({ type: "ping", ts: 200 });
+  assert.equal(f1.n, 1);
+  assert.equal(f2.n, 2);
+
+  // Failed encryptJson (non-serializable BigInt) must NOT advance sendCounter
+  assert.throws(() => clientChan.encryptJson({ bad: 1n }));
+  const f3 = clientChan.encryptJson({ type: "ping", ts: 300 });
+  assert.equal(f3.n, 3);
+
+  // Out-of-order rejected
+  assert.throws(() => daemonChan.decryptJson(f2), /counter mismatch/);
+
+  // In-order accepted
+  assert.deepEqual(daemonChan.decryptJson(f1), { type: "ping", ts: 100 });
+  // Replay rejected
+  assert.throws(() => daemonChan.decryptJson(f1), /counter mismatch/);
+  assert.deepEqual(daemonChan.decryptJson(f2), { type: "ping", ts: 200 });
+  assert.deepEqual(daemonChan.decryptJson(f3), { type: "ping", ts: 300 });
+
+  // Reverse direction (daemon -> client)
+  const d1 = daemonChan.encryptJson({ type: "pong", ts: 100, serverTs: 101 });
+  assert.deepEqual(clientChan.decryptJson(d1), { type: "pong", ts: 100, serverTs: 101 });
+
+  // Ciphertext tamper rejected
+  const d2 = daemonChan.encryptJson({ hello: "world" });
+  const rawCt = Buffer.from(d2.ct, "base64");
+  rawCt[0] = rawCt[0]! ^ 0xff;
+  assert.throws(() => clientChan.decryptJson({ ...d2, ct: rawCt.toString("base64") }));
+});
+
+test("Canonical base64/base64url and raw pairingToken rejection", () => {
+  const bytes = randomBytes(32);
+  const canonical = toBase64Url(bytes);
+  assert.deepEqual(fromBase64Url(canonical, 32), bytes);
+
+  // Flip an unused trailing bit in the final base64url char -> must reject non-canonical encoding
+  const lastChar = canonical[canonical.length - 1]!;
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const idx = alphabet.indexOf(lastChar);
+  const mutated = canonical.slice(0, -1) + alphabet[idx ^ 1]!;
+  assert.throws(() => fromBase64Url(mutated, 32), /Non-canonical/);
+
+  // Unpadded base64 must be rejected (Dart parity)
+  assert.throws(() => fromBase64("YWJjZA"), /Invalid base64/);
+
+  // Raw pairingToken in client_hello must be rejected
+  assert.throws(
+    () =>
+      parseClientHello({
+        type: "client_hello",
+        v: 1,
+        clientId: "c1",
+        clientIdentityPub: canonical,
+        clientEphPub: canonical,
+        clientNonce: canonical,
+        pairingToken: canonical,
+      }),
+    /pairingTokenId/,
+  );
+});
+
+test("X25519 rejects low-order public keys", () => {
+  const eph = generateEphemeralKeyPair();
+  const zeros = new Uint8Array(32);
+  const one = new Uint8Array(32);
+  one[0] = 1;
+  assert.throws(() => computeSharedSecret(eph.privateKey, zeros), /low-order/i);
+  assert.throws(() => computeSharedSecret(eph.privateKey, one), /low-order/i);
+});
+
+test("Deterministic cross-language E2EE golden test vector", () => {
+  const vectorPath = path.resolve(import.meta.dirname, "../../test-vectors/e2ee-v1.json");
+  const vector = JSON.parse(fs.readFileSync(vectorPath, "utf8")) as {
+    v: number;
+    clientId: string;
+    clientLabel: string;
+    clientIdentitySeedHex: string;
+    daemonIdentitySeedHex: string;
+    clientEphPrivHex: string;
+    daemonEphPrivHex: string;
+    clientNonceHex: string;
+    daemonNonceHex: string;
+    pairingTokenHex: string;
+    plaintext: string;
+    counter: number;
+    expected: {
+      clientIdentityPubHex: string;
+      daemonIdentityPubHex: string;
+      clientEphPubHex: string;
+      daemonEphPubHex: string;
+      transcriptHashHex: string;
+      pairingTokenIdHex: string;
+      pairingProofHex: string;
+      serverSigHex: string;
+      clientSigHex: string;
+      sharedSecretHex: string;
+      c2dKeyHex: string;
+      d2cKeyHex: string;
+      c2dNoncePrefixHex: string;
+      d2cNoncePrefixHex: string;
+      c2dCiphertextBase64: string;
+    };
+  };
+
+  const cId = ed25519KeyPairFromSeed(Buffer.from(vector.clientIdentitySeedHex, "hex"));
+  const dId = ed25519KeyPairFromSeed(Buffer.from(vector.daemonIdentitySeedHex, "hex"));
+  const cEph = x25519KeyPairFromPrivate(Buffer.from(vector.clientEphPrivHex, "hex"));
+  const dEph = x25519KeyPairFromPrivate(Buffer.from(vector.daemonEphPrivHex, "hex"));
+  const cNonce = Buffer.from(vector.clientNonceHex, "hex");
+  const dNonce = Buffer.from(vector.daemonNonceHex, "hex");
+  const pairTok = Buffer.from(vector.pairingTokenHex, "hex");
+
+  assert.equal(Buffer.from(cId.publicKey).toString("hex"), vector.expected.clientIdentityPubHex);
+  assert.equal(Buffer.from(dId.publicKey).toString("hex"), vector.expected.daemonIdentityPubHex);
+  assert.equal(Buffer.from(cEph.publicKey).toString("hex"), vector.expected.clientEphPubHex);
+  assert.equal(Buffer.from(dEph.publicKey).toString("hex"), vector.expected.daemonEphPubHex);
+
+  const transcript = computeHandshakeTranscript({
+    clientIdentityPub: cId.publicKey,
+    daemonIdentityPub: dId.publicKey,
+    clientEphPub: cEph.publicKey,
+    daemonEphPub: dEph.publicKey,
+    clientNonce: cNonce,
+    daemonNonce: dNonce,
+    clientId: vector.clientId,
+    clientLabel: vector.clientLabel,
+  });
+  assert.equal(Buffer.from(transcript).toString("hex"), vector.expected.transcriptHashHex);
+  assert.equal(Buffer.from(computePairingTokenId(pairTok)).toString("hex"), vector.expected.pairingTokenIdHex);
+  assert.equal(Buffer.from(computePairingProof(pairTok, transcript)).toString("hex"), vector.expected.pairingProofHex);
+
+  const sSig = signHandshake("server", transcript, dId.privateKey);
+  const cSig = signHandshake("client", transcript, cId.privateKey);
+  assert.equal(Buffer.from(sSig).toString("hex"), vector.expected.serverSigHex);
+  assert.equal(Buffer.from(cSig).toString("hex"), vector.expected.clientSigHex);
+
+  const ss = computeSharedSecret(cEph.privateKey, dEph.publicKey);
+  assert.equal(Buffer.from(ss).toString("hex"), vector.expected.sharedSecretHex);
+
+  const keys = deriveTransportKeys(ss, transcript);
+  assert.equal(Buffer.from(keys.c2dKey).toString("hex"), vector.expected.c2dKeyHex);
+  assert.equal(Buffer.from(keys.d2cKey).toString("hex"), vector.expected.d2cKeyHex);
+  assert.equal(Buffer.from(keys.c2dNoncePrefix).toString("hex"), vector.expected.c2dNoncePrefixHex);
+  assert.equal(Buffer.from(keys.d2cNoncePrefix).toString("hex"), vector.expected.d2cNoncePrefixHex);
+
+  const enc = encryptRecord(keys.c2dKey, keys.c2dNoncePrefix, "c2d", vector.counter, vector.plaintext);
+  assert.equal(enc.ct, vector.expected.c2dCiphertextBase64);
+  assert.equal(decryptRecord(keys.c2dKey, keys.c2dNoncePrefix, "c2d", vector.counter, enc), vector.plaintext);
+});
+
+test("Pairing URI build and parse validation", () => {
+  const dpk = toBase64Url(randomBytes(32));
+  const tok = toBase64Url(randomBytes(32));
+  const uri = buildPairingUri({
+    v: PROTOCOL_VERSION,
+    url: "ws://192.168.1.50:8765/ws",
+    daemonIdentityPub: dpk,
+    pairingToken: tok,
+    daemonName: "Workstation",
+  });
+  const parsed = parsePairingUri(uri);
+  assert.equal(parsed.url, "ws://192.168.1.50:8765/ws");
+  assert.equal(parsed.daemonIdentityPub, dpk);
+  assert.equal(parsed.pairingToken, tok);
+  assert.equal(parsed.daemonName, "Workstation");
+  assert.equal(fromBase64Url(parsed.daemonIdentityPub).length, 32);
+
+  assert.throws(() => parsePairingUri("https://example.com/pair"));
+  assert.throws(() => parsePairingUri(`kiteon://pair?v=1&url=http://1.2.3.4&dpk=${dpk}&tok=${tok}`));
+  assert.throws(() => parsePairingUri(`kiteon://pair?v=1&url=ws://1.2.3.4&dpk=short&tok=${tok}`));
+});
+
+test("Windows path normalizer handles Gate 0 quirks, UNC, file://host, bare drives, and literal %XX filenames", () => {
+  assert.equal(normalizeAgentPath("C:\\workspace\\proj\\file.txt"), "C:/workspace/proj/file.txt");
+  assert.equal(normalizeAgentPath("/C:/workspace/proj/file.txt"), "C:/workspace/proj/file.txt");
+  assert.equal(normalizeAgentPath("//C:/workspace/proj/file.txt"), "C:/workspace/proj/file.txt");
+  assert.equal(normalizeAgentPath("\\C:\\workspace\\proj\\file.txt"), "C:/workspace/proj/file.txt");
+  assert.equal(normalizeAgentPath("\\\\?\\C:\\workspace\\proj\\file.txt"), "C:/workspace/proj/file.txt");
+  assert.equal(normalizeAgentPath("/g%3A/workspace/proj/"), "G:/workspace/proj");
+  assert.equal(normalizeAgentPath("file:///d:/repo/src/a.ts"), "D:/repo/src/a.ts");
+  assert.equal(normalizeAgentPath("file://localhost/d:/repo/src/a.ts"), "D:/repo/src/a.ts");
+  assert.equal(normalizeAgentPath("file://fileserver/share/a.ts"), "//fileserver/share/a.ts");
+  assert.equal(normalizeAgentPath("\\\\fileserver\\share\\dir\\a.ts"), "//fileserver/share/dir/a.ts");
+  assert.equal(normalizeAgentPath("\\\\?\\UNC\\fileserver\\share\\a.ts"), "//fileserver/share/a.ts");
+  assert.equal(normalizeAgentPath("C:"), "C:/");
+  assert.equal(normalizeAgentPath("/c:"), "C:/");
+  assert.equal(normalizeAgentPath("/opt/projects/app/"), "/opt/projects/app");
+  // Literal %20 in regular filesystem paths must NOT be mutated
+  assert.equal(normalizeAgentPath("C:\\workspace\\100%20real.txt"), "C:/workspace/100%20real.txt");
+
+  assert.equal(isPathInsideWorkspace("G:\\workspace\\proj", "/g%3A/workspace/proj/src/a.ts"), true);
+  assert.equal(isPathInsideWorkspace("C:", "C:/foo/bar.txt"), true);
+  assert.equal(isPathInsideWorkspace("C:/workspace", "C:workspace/a.txt"), false); // drive-relative rejected
+  assert.equal(isPathInsideWorkspace("/share", "file://attacker/share/a.ts"), false); // remote host rejected
+  assert.equal(isPathInsideWorkspace("G:\\workspace\\proj", "G:\\workspace\\proj-other\\a.ts"), false);
+  assert.equal(isPathInsideWorkspace("G:\\workspace\\proj", "G:\\workspace\\proj\\..\\secret.txt"), false);
+  assert.equal(toHostOsPath("/g%3A/workspace/proj", "win32"), "G:\\workspace\\proj");
+  assert.equal(toHostOsPath("\\\\fileserver\\share\\a.ts", "win32"), "\\\\fileserver\\share\\a.ts");
+  assert.equal(toHostOsPath("/opt/repo/a.ts", "linux"), "/opt/repo/a.ts");
+});
+
+test("ClientMessage strict runtime validation", () => {
+  assert.deepEqual(
+    parseClientMessage({ type: "subscribe_thread", reqId: "r1", threadId: "t1", afterSeq: 0 }),
+    { type: "subscribe_thread", reqId: "r1", threadId: "t1", afterSeq: 0 },
+  );
+  assert.throws(() => parseClientMessage({ type: "subscribe_thread", reqId: "r1", threadId: "t1", afterSeq: -1 }));
+  assert.throws(() =>
+    parseClientMessage({ type: "reply_permission", reqId: "r2", threadId: "t1", requestId: "p1", outcome: "selected" }),
+  );
+});

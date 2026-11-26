@@ -1,0 +1,232 @@
+export const PROTOCOL_VERSION = 1 as const;
+
+export type Direction = "c2d" | "d2c";
+
+// ---------------------------------------------------------------------------
+// Unencrypted Handshake & Encrypted Envelope Wire Frames
+// ---------------------------------------------------------------------------
+
+export interface ClientHelloFrame {
+  type: "client_hello";
+  v: typeof PROTOCOL_VERSION;
+  clientId: string;
+  clientIdentityPub: string; // canonical base64url(32B Ed25519 pubkey)
+  clientEphPub: string; // canonical base64url(32B X25519 pubkey)
+  clientNonce: string; // canonical base64url(32B random)
+  clientLabel?: string;
+  pairingTokenId?: string; // canonical base64url(SHA-256("kiteon-pair-id" || pairingToken)); raw token never sent!
+}
+
+export interface ServerHelloFrame {
+  type: "server_hello";
+  v: typeof PROTOCOL_VERSION;
+  daemonIdentityPub: string; // canonical base64url(32B Ed25519 pubkey)
+  daemonEphPub: string; // canonical base64url(32B X25519 pubkey)
+  daemonNonce: string; // canonical base64url(32B random)
+  serverSig: string; // canonical base64url(64B Ed25519 sig over "kiteon-server-auth" || H)
+}
+
+export interface ClientAuthFrame {
+  type: "client_auth";
+  v: typeof PROTOCOL_VERSION;
+  clientSig: string; // canonical base64url(64B Ed25519 sig over "kiteon-client-auth" || H)
+  pairingProof?: string; // canonical base64url(32B HMAC-SHA256(pairingToken, "kiteon-pair-auth" || H))
+}
+
+export interface ServerReadyFrame {
+  type: "server_ready";
+  v: typeof PROTOCOL_VERSION;
+  daemonId: string;
+  daemonName: string;
+  paired: boolean;
+}
+
+export interface HandshakeErrorFrame {
+  type: "handshake_error";
+  v: typeof PROTOCOL_VERSION;
+  code:
+    | "INVALID_FRAME"
+    | "UNSUPPORTED_VERSION"
+    | "UNAUTHORIZED"
+    | "INVALID_PAIRING_TOKEN"
+    | "INVALID_SIGNATURE"
+    | "HANDSHAKE_TIMEOUT";
+  message: string;
+}
+
+export interface EncryptedEnvelopeFrame {
+  type: "enc";
+  v: typeof PROTOCOL_VERSION;
+  n: number; // strictly monotonic frame counter starting at 1
+  ct: string; // base64(ciphertext || 16B GCM authTag)
+}
+
+export type HandshakeFrame =
+  | ClientHelloFrame
+  | ServerHelloFrame
+  | ClientAuthFrame
+  | ServerReadyFrame
+  | HandshakeErrorFrame;
+
+// ---------------------------------------------------------------------------
+// Domain Model: Thread (1) : EngineSegments (N) & Monotonic Event Log
+// ---------------------------------------------------------------------------
+
+export interface EngineSegment {
+  segmentId: string;
+  engineId: string;
+  engineSessionId: string;
+  cwd: string;
+  startedAt: number;
+  endedAt?: number;
+  modelId?: string;
+  modeId?: string;
+}
+
+export interface ThreadSummary {
+  threadId: string;
+  title: string;
+  cwd: string;
+  activeSegmentId: string;
+  activeEngineId: string;
+  status: "idle" | "running" | "waiting_permission" | "error";
+  latestSeq: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DiffContent {
+  path: string;
+  oldText?: string;
+  newText: string;
+}
+
+export interface PermissionOption {
+  optionId: string;
+  name: string;
+  kind: string; // allow_once | allow_always | reject_once | reject_always | other
+}
+
+export interface PendingPermission {
+  requestId: string;
+  threadId: string;
+  segmentId: string;
+  toolCallId?: string;
+  title: string;
+  kind?: string;
+  locations?: string[];
+  diffs?: DiffContent[];
+  rawInput?: Record<string, unknown>;
+  options: PermissionOption[];
+  createdAt: number;
+}
+
+export interface ConfigOptionValue {
+  value: string;
+  name: string;
+  description?: string;
+}
+
+export interface ConfigOption {
+  id: string;
+  name: string;
+  category?: string;
+  currentValue: string;
+  options: ConfigOptionValue[];
+}
+
+export interface SlashCommandInfo {
+  name: string;
+  description?: string;
+}
+
+export interface SessionConfigSnapshot {
+  currentModelId?: string;
+  currentModeId?: string;
+  configOptions: ConfigOption[];
+  availableCommands: SlashCommandInfo[];
+  contextUsed?: number;
+  contextSize?: number;
+}
+
+export type ThreadEventKind =
+  | "segment_started"
+  | "user_message"
+  | "thought_chunk"
+  | "message_chunk"
+  | "tool_call"
+  | "tool_call_update"
+  | "permission_request"
+  | "permission_resolved"
+  | "usage_update"
+  | "commands_update"
+  | "config_update"
+  | "session_info"
+  | "turn_completed"
+  | "error";
+
+export interface EventRecord {
+  seq: number;
+  ts: number;
+  threadId: string;
+  segmentId: string;
+  kind: ThreadEventKind;
+  payload: Record<string, unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// Encrypted Application Messages (Client <-> Daemon)
+// ---------------------------------------------------------------------------
+
+export type ClientMessage =
+  | { type: "ping"; reqId?: string; ts: number }
+  | { type: "list_threads"; reqId: string }
+  | { type: "create_thread"; reqId: string; cwd: string; engineId?: string; title?: string }
+  | { type: "subscribe_thread"; reqId: string; threadId: string; afterSeq: number }
+  | { type: "unsubscribe_thread"; reqId: string; threadId: string }
+  | { type: "send_prompt"; reqId: string; threadId: string; text: string; clientMessageId?: string }
+  | { type: "cancel_turn"; reqId: string; threadId: string }
+  | {
+      type: "reply_permission";
+      reqId: string;
+      threadId: string;
+      requestId: string;
+      outcome: "selected" | "cancelled";
+      optionId?: string;
+    }
+  | { type: "set_mode"; reqId: string; threadId: string; modeId: string }
+  | { type: "set_config_option"; reqId: string; threadId: string; configId: string; value: string };
+
+export type DaemonMessage =
+  | { type: "pong"; reqId?: string; ts: number; serverTs: number }
+  | {
+      type: "response";
+      reqId: string;
+      ok: boolean;
+      result?: Record<string, unknown>;
+      error?: { code: string; message: string };
+    }
+  | {
+      type: "sync_batch";
+      threadId: string;
+      thread: ThreadSummary;
+      segments: EngineSegment[];
+      events: EventRecord[];
+      latestSeq: number;
+      pendingPermissions: PendingPermission[];
+      config: SessionConfigSnapshot;
+    }
+  | { type: "event"; event: EventRecord }
+  | { type: "thread_updated"; thread: ThreadSummary };
+
+// ---------------------------------------------------------------------------
+// Pairing URI Payload
+// ---------------------------------------------------------------------------
+
+export interface PairingUriData {
+  v: typeof PROTOCOL_VERSION;
+  url: string;
+  daemonIdentityPub: string; // base64url(32B Ed25519 pubkey)
+  pairingToken: string; // base64url(32B token)
+  daemonName?: string;
+}

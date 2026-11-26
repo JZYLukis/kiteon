@@ -8,7 +8,7 @@
 ## 1. Project Snapshot & Live Status
 
 - **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry cross-device AI coding agent controller built on the open **ACP (Agent Client Protocol)** standard.
-- **Current Stage**: **Phase 0 Complete (Gate 0–3 Done)** → Ready to enter **Phase 1 (Core Protocol + Minimal Daemon + E2EE LAN Mobile MVP)**.
+- **Current Stage**: **Phase 1 Batch 1 Complete** (`ADR 0002` + `@kiteon/protocol` + `@kiteon/daemon` + Flash adversarial review & hardening green) → Next: **Phase 1 Batch 2 (`apps/mobile/packages/kiteon_client` + minimal E2EE LAN Flutter shell)**.
 - **Key Reference Docs**:
   - [docs/INCEPTION.md](docs/INCEPTION.md) — Founding blueprint and design rationale
   - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — Phased roadmap, milestones, and exit criteria
@@ -75,10 +75,10 @@ kiteon/
 - **Aesthetic**: Light-first, crisp monochrome structure, restrained physical surfaces, single brand accent color, meaningful state motion. Dark mode follows system by default; light mode is the design and visual regression baseline.
 - **Responsive layout**: `600dp` breakpoint separates narrow single-pane (portrait primary) from wide dual-pane (compact task list on left + active conversation on right).
 
-### Rule 6 — Testing, Red-Green Regressions & Batch Delivery
+### Rule 6 — Testing, Red-Green Regressions, Adversarial Review & Batch Delivery
 - Follow [docs/testing-principles.md](docs/testing-principles.md): automated tests & deterministic state/log assertions come before manual checks.
 - Every bug fix requires a red-before / green-after behavioral regression test plus a horizontal scan of sibling call sites.
-- Batch planning, fixes, verification, and commits cleanly instead of fragmented churn.
+- **Sequential Batch & Adversarial Review Gate**: Deliver multi-batch phases strictly sequentially. After completing a batch (all tests green), run an independent **adversarial review via a `flash` subagent**; the main model must independently verify every reported issue, fix all confirmed defects (with regression tests), and re-verify before advancing to the next batch.
 
 ### Rule 7 — Versioning & Release Confirmation Discipline
 - Use SemVer (embedding short `HEAD` SHA in build artifacts) with strictly monotonic date-based build numbers (`YYYYMMDDNN`). Routine commits do not bump versions.

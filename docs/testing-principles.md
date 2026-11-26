@@ -39,3 +39,11 @@ This document defines how every package and app in Kiteon is tested and verified
 - `tools/privacy-guard.py` runs automatically on every `pre-commit` (staged delta + git identity check) and `pre-push` (`--range` verification).
 - Every release candidate must pass a full dependency license check confirming zero GPL/AGPL transitive dependencies.
 - Batch planning, verification, and commits cleanly per task slice rather than leaving fragmented `wip` commits on `main`.
+
+---
+
+## 5. Sequential Batch Adversarial Review Gate
+
+- Within a phase, batches execute sequentially (Batch N must close cleanly before Batch N+1 begins).
+- Once Batch N's implementation and automated tests pass, invoke a read-only `flash` subagent to conduct an adversarial review covering security/cryptography boundaries, concurrency & state-machine races, protocol drift, cross-platform (Windows) edge cases, and license/privacy hygiene.
+- The main model independently verifies each reported finding, rejects false positives with concrete reasoning, fixes every verified issue with behavioral regression tests + horizontal call-site scans, and re-runs the full batch test suite before committing and moving to Batch N+1.

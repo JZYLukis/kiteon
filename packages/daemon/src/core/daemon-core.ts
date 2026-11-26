@@ -1,0 +1,905 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  buildPairingUri,
+  computePairingTokenId,
+  ConfigOption,
+  DaemonMessage,
+  DiffContent,
+  EngineSegment,
+  EventRecord,
+  normalizeAgentPath,
+  PendingPermission,
+  PermissionOption,
+  PROTOCOL_VERSION,
+  randomBytes,
+  SessionConfigSnapshot,
+  SlashCommandInfo,
+  ThreadEventKind,
+  ThreadSummary,
+  timingSafeEqualBytes,
+  toBase64Url,
+  toHostOsPath,
+  verifyPairingProof,
+} from "@kiteon/protocol";
+import { AcpClient, AcpEngineConfig, AcpPermissionOutcome, JsonRpcNotification } from "../acp/acp-client.js";
+import { EventJournal, IdentityAndTrustStore } from "../store/event-journal.js";
+
+export interface ClientSubscriber {
+  clientId: string;
+  send(msg: DaemonMessage): void;
+}
+
+interface PendingPermissionEntry {
+  info: PendingPermission;
+  resolve: (outcome: AcpPermissionOutcome) => void;
+}
+
+interface ThreadRuntime {
+  threadId: string;
+  segmentId: string;
+  engineId: string;
+  engineSessionId: string;
+  client: AcpClient;
+  inFlightTurn: boolean;
+  pendingPermissions: Map<string, PendingPermissionEntry>;
+  config: SessionConfigSnapshot;
+}
+
+export interface IssuedPairingToken {
+  token: string;
+  tokenId: string;
+  expiresAt: number;
+  buildUri(wsUrl: string): string;
+}
+
+export interface DaemonCoreOptions {
+  dataDir: string;
+  daemonName?: string;
+  engines?: AcpEngineConfig[];
+  defaultEngineId?: string;
+}
+
+export const DEFAULT_AGY_ENGINE: AcpEngineConfig = {
+  id: "agy",
+  command: "agy",
+  args: ["acp", "--stdio", "--disable-telemetry"],
+};
+
+export class DaemonCore {
+  readonly identityStore: IdentityAndTrustStore;
+  readonly journal: EventJournal;
+  private readonly engines = new Map<string, AcpEngineConfig>();
+  private readonly defaultEngineId: string;
+  private readonly runtimes = new Map<string, ThreadRuntime>();
+  private readonly ensuringRuntimes = new Map<string, Promise<ThreadRuntime>>();
+  private readonly subscribers = new Map<string, Set<ClientSubscriber>>();
+  private readonly allSubscribers = new Set<ClientSubscriber>();
+  // Keyed by canonical base64url(pairingTokenId); stores raw 32B secret token for HMAC verification
+  private readonly pairingTokens = new Map<string, { rawToken: Uint8Array; expiresAt: number }>();
+
+  constructor(options: DaemonCoreOptions) {
+    this.identityStore = new IdentityAndTrustStore(options.dataDir, options.daemonName ?? "Kiteon Host");
+    this.journal = new EventJournal(options.dataDir);
+    const engineList = options.engines && options.engines.length > 0 ? options.engines : [DEFAULT_AGY_ENGINE];
+    for (const eng of engineList) {
+      this.engines.set(eng.id, eng);
+    }
+    this.defaultEngineId = options.defaultEngineId ?? engineList[0]!.id;
+  }
+
+  registerConnection(sub: ClientSubscriber): void {
+    this.allSubscribers.add(sub);
+  }
+
+  unregisterConnection(sub: ClientSubscriber): void {
+    this.allSubscribers.delete(sub);
+    for (const [threadId, set] of this.subscribers.entries()) {
+      set.delete(sub);
+      if (set.size === 0) {
+        this.subscribers.delete(threadId);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Pairing Tokens (Never Sent Raw Over Wire — Verified via HMAC Proof)
+  // -------------------------------------------------------------------------
+
+  issuePairingToken(ttlMs = 5 * 60_000): IssuedPairingToken {
+    this.pruneExpiredTokens();
+    const rawToken = randomBytes(32);
+    const token = toBase64Url(rawToken);
+    const tokenId = toBase64Url(computePairingTokenId(rawToken));
+    const expiresAt = Date.now() + ttlMs;
+    this.pairingTokens.set(tokenId, { rawToken, expiresAt });
+
+    return {
+      token,
+      tokenId,
+      expiresAt,
+      buildUri: (wsUrl: string) =>
+        buildPairingUri({
+          v: PROTOCOL_VERSION,
+          url: wsUrl,
+          daemonIdentityPub: this.identityStore.identityPublicKeyBase64Url,
+          pairingToken: token,
+          daemonName: this.identityStore.daemonName,
+        }),
+    };
+  }
+
+  hasValidPairingTokenId(candidateTokenId: string): boolean {
+    return this.findMatchingTokenIdKey(candidateTokenId) !== null;
+  }
+
+  verifyAndConsumePairingProof(
+    candidateTokenId: string,
+    transcriptHash: Uint8Array,
+    proofBytes: Uint8Array,
+  ): boolean {
+    const matchedKey = this.findMatchingTokenIdKey(candidateTokenId);
+    if (!matchedKey) return false;
+    const entry = this.pairingTokens.get(matchedKey);
+    if (!entry) return false;
+    if (!verifyPairingProof(entry.rawToken, transcriptHash, proofBytes)) {
+      return false;
+    }
+    // Consume atomically only after valid HMAC proof bound to handshake transcript
+    this.pairingTokens.delete(matchedKey);
+    return true;
+  }
+
+  private findMatchingTokenIdKey(candidateTokenId: string): string | null {
+    this.pruneExpiredTokens();
+    const candBuf = Buffer.from(candidateTokenId, "utf8");
+    let matched: string | null = null;
+    for (const key of this.pairingTokens.keys()) {
+      const keyBuf = Buffer.from(key, "utf8");
+      if (keyBuf.length === candBuf.length && timingSafeEqualBytes(keyBuf, candBuf)) {
+        matched = key;
+      }
+    }
+    return matched;
+  }
+
+  private pruneExpiredTokens(): void {
+    const now = Date.now();
+    for (const [key, entry] of this.pairingTokens.entries()) {
+      if (entry.expiresAt <= now) {
+        this.pairingTokens.delete(key);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Threads, Auto-Recovery Runtime, Subscriptions & Monotonic Seq Broadcast
+  // -------------------------------------------------------------------------
+
+  listThreads(): ThreadSummary[] {
+    return this.journal.listThreads();
+  }
+
+  async createThread(cwdInput: string, engineId?: string, title?: string): Promise<ThreadSummary> {
+    const chosenEngineId = engineId ?? this.defaultEngineId;
+    const engineConfig = this.engines.get(chosenEngineId);
+    if (!engineConfig) {
+      throw new Error(`Unknown ACP engine: ${chosenEngineId}`);
+    }
+
+    const hostCwd = path.resolve(toHostOsPath(cwdInput));
+    if (!fs.existsSync(hostCwd) || !fs.statSync(hostCwd).isDirectory()) {
+      throw new Error(`Workspace directory does not exist: ${cwdInput}`);
+    }
+    const canonicalCwd = normalizeAgentPath(hostCwd);
+
+    const threadId = `thr_${crypto.randomBytes(8).toString("hex")}`;
+    const segmentId = `seg_${crypto.randomBytes(6).toString("hex")}`;
+
+    const acp = new AcpClient(engineConfig, hostCwd);
+    const earlyNotifications: JsonRpcNotification[] = [];
+    const onEarlyNotif = (notif: JsonRpcNotification) => {
+      earlyNotifications.push(notif);
+    };
+    acp.on("notification", onEarlyNotif);
+
+    let newRes: Record<string, unknown>;
+    try {
+      await acp.initialize();
+      newRes = await acp.newSession(hostCwd);
+    } catch (err) {
+      acp.off("notification", onEarlyNotif);
+      await acp.close();
+      throw err;
+    }
+
+    const engineSessionId = typeof newRes.sessionId === "string" ? newRes.sessionId : "";
+    if (!engineSessionId) {
+      acp.off("notification", onEarlyNotif);
+      await acp.close();
+      throw new Error("ACP session/new did not return a sessionId");
+    }
+
+    const now = Date.now();
+    const initialConfig = extractInitialConfig(newRes);
+    const segment: EngineSegment = {
+      segmentId,
+      engineId: chosenEngineId,
+      engineSessionId,
+      cwd: canonicalCwd,
+      startedAt: now,
+      ...(initialConfig.currentModelId ? { modelId: initialConfig.currentModelId } : {}),
+      ...(initialConfig.currentModeId ? { modeId: initialConfig.currentModeId } : {}),
+    };
+
+    const summary: ThreadSummary = {
+      threadId,
+      title: title?.trim() || pathLeaf(canonicalCwd),
+      cwd: canonicalCwd,
+      activeSegmentId: segmentId,
+      activeEngineId: chosenEngineId,
+      status: "idle",
+      latestSeq: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.journal.createThread(summary, segment, initialConfig);
+
+    const runtime: ThreadRuntime = {
+      threadId,
+      segmentId,
+      engineId: chosenEngineId,
+      engineSessionId,
+      client: acp,
+      inFlightTurn: false,
+      pendingPermissions: new Map(),
+      config: initialConfig,
+    };
+    this.runtimes.set(threadId, runtime);
+    acp.off("notification", onEarlyNotif);
+    this.attachAcpHandlers(runtime);
+
+    this.appendAndBroadcast(threadId, segmentId, "segment_started", {
+      engineId: chosenEngineId,
+      engineSessionId,
+      cwd: canonicalCwd,
+      ...(initialConfig.currentModelId ? { modelId: initialConfig.currentModelId } : {}),
+      ...(initialConfig.currentModeId ? { modeId: initialConfig.currentModeId } : {}),
+    });
+
+    if (initialConfig.configOptions.length > 0 || initialConfig.currentModelId || initialConfig.currentModeId) {
+      this.appendAndBroadcast(threadId, segmentId, "config_update", {
+        ...initialConfig,
+      });
+    }
+
+    // Replay any early notifications emitted during session/new (e.g. available_commands_update)
+    for (const notif of earlyNotifications) {
+      this.dispatchNotification(runtime, notif);
+    }
+
+    const updated = this.journal.getThread(threadId)!;
+    this.broadcastThreadUpdated(updated);
+    return updated;
+  }
+
+  /**
+   * Ensures a persisted thread has a live ACP runtime, transparently recovering
+   * after daemon restart or child subprocess crash (attempting `session/load`
+   * first when supported, otherwise starting a fresh `EngineSegment`).
+   */
+  async ensureRuntime(threadId: string): Promise<ThreadRuntime> {
+    const existing = this.runtimes.get(threadId);
+    if (existing && existing.client.isAlive) {
+      return existing;
+    }
+
+    const inFlight = this.ensuringRuntimes.get(threadId);
+    if (inFlight) return inFlight;
+
+    const promise = this.rehydrateRuntime(threadId).finally(() => {
+      this.ensuringRuntimes.delete(threadId);
+    });
+    this.ensuringRuntimes.set(threadId, promise);
+    return promise;
+  }
+
+  private async rehydrateRuntime(threadId: string): Promise<ThreadRuntime> {
+    const thread = this.journal.getThread(threadId);
+    if (!thread) {
+      throw new Error(`Thread not found: ${threadId}`);
+    }
+    const engineConfig = this.engines.get(thread.activeEngineId);
+    if (!engineConfig) {
+      throw new Error(`Configured ACP engine not available: ${thread.activeEngineId}`);
+    }
+    const hostCwd = path.resolve(toHostOsPath(thread.cwd));
+    if (!fs.existsSync(hostCwd) || !fs.statSync(hostCwd).isDirectory()) {
+      throw new Error(`Workspace directory no longer exists: ${thread.cwd}`);
+    }
+
+    const segments = this.journal.getSegments(threadId);
+    const lastSeg = segments[segments.length - 1];
+    const savedConfig = this.journal.getConfig(threadId);
+
+    const acp = new AcpClient(engineConfig, hostCwd);
+    const earlyNotifications: JsonRpcNotification[] = [];
+    const onEarlyNotif = (notif: JsonRpcNotification) => {
+      earlyNotifications.push(notif);
+    };
+    acp.on("notification", onEarlyNotif);
+
+    let segmentId = lastSeg?.segmentId ?? `seg_${crypto.randomBytes(6).toString("hex")}`;
+    let engineSessionId = lastSeg?.engineSessionId ?? "";
+    let openedNewSegment = false;
+    let runtimeConfig: SessionConfigSnapshot = savedConfig;
+
+    try {
+      const initRes = await acp.initialize();
+      const caps = (initRes.agentCapabilities ?? {}) as Record<string, unknown>;
+      const supportsLoad = caps.loadSession === true || caps.load_session === true;
+
+      let loaded = false;
+      if (supportsLoad && engineSessionId) {
+        try {
+          // Drop history replay notifications from session/load because Kiteon's EventJournal is the source of truth
+          earlyNotifications.length = 0;
+          await acp.loadSession(engineSessionId, hostCwd);
+          loaded = true;
+          earlyNotifications.length = 0;
+        } catch {
+          loaded = false;
+        }
+      }
+
+      if (!loaded) {
+        earlyNotifications.length = 0;
+        const newRes = await acp.newSession(hostCwd);
+        engineSessionId = typeof newRes.sessionId === "string" ? newRes.sessionId : "";
+        if (!engineSessionId) {
+          throw new Error("ACP session/new during recovery did not return a sessionId");
+        }
+        segmentId = `seg_${crypto.randomBytes(6).toString("hex")}`;
+        runtimeConfig = extractInitialConfig(newRes);
+        openedNewSegment = true;
+      }
+    } catch (err) {
+      acp.off("notification", onEarlyNotif);
+      await acp.close();
+      throw err;
+    }
+
+    if (openedNewSegment) {
+      const seg: EngineSegment = {
+        segmentId,
+        engineId: thread.activeEngineId,
+        engineSessionId,
+        cwd: thread.cwd,
+        startedAt: Date.now(),
+        ...(runtimeConfig.currentModelId ? { modelId: runtimeConfig.currentModelId } : {}),
+        ...(runtimeConfig.currentModeId ? { modeId: runtimeConfig.currentModeId } : {}),
+      };
+      this.journal.addSegment(threadId, seg);
+      this.journal.updateConfig(threadId, runtimeConfig);
+    }
+
+    const runtime: ThreadRuntime = {
+      threadId,
+      segmentId,
+      engineId: thread.activeEngineId,
+      engineSessionId,
+      client: acp,
+      inFlightTurn: false,
+      pendingPermissions: new Map(),
+      config: runtimeConfig,
+    };
+    this.runtimes.set(threadId, runtime);
+    acp.off("notification", onEarlyNotif);
+    this.attachAcpHandlers(runtime);
+
+    if (openedNewSegment) {
+      this.appendAndBroadcast(threadId, segmentId, "segment_started", {
+        engineId: thread.activeEngineId,
+        engineSessionId,
+        cwd: thread.cwd,
+        recovered: true,
+      });
+      if (runtimeConfig.configOptions.length > 0) {
+        this.appendAndBroadcast(threadId, segmentId, "config_update", { ...runtimeConfig });
+      }
+      for (const notif of earlyNotifications) {
+        this.dispatchNotification(runtime, notif);
+      }
+      const updated = this.journal.getThread(threadId)!;
+      this.broadcastThreadUpdated(updated);
+    }
+
+    return runtime;
+  }
+
+  subscribeThread(threadId: string, afterSeq: number, sub: ClientSubscriber): DaemonMessage {
+    const thread = this.journal.getThread(threadId);
+    if (!thread) {
+      throw new Error(`Thread not found: ${threadId}`);
+    }
+    let set = this.subscribers.get(threadId);
+    if (!set) {
+      set = new Set();
+      this.subscribers.set(threadId, set);
+    }
+    set.add(sub);
+
+    const events = this.journal.readEventsAfter(threadId, afterSeq);
+    const runtime = this.runtimes.get(threadId);
+    const pendingPermissions = runtime
+      ? Array.from(runtime.pendingPermissions.values()).map((p) => p.info)
+      : [];
+    const config: SessionConfigSnapshot = runtime ? structuredClone(runtime.config) : this.journal.getConfig(threadId);
+
+    return {
+      type: "sync_batch",
+      threadId,
+      thread,
+      segments: this.journal.getSegments(threadId),
+      events,
+      latestSeq: thread.latestSeq,
+      pendingPermissions,
+      config,
+    };
+  }
+
+  unsubscribeThread(threadId: string, sub: ClientSubscriber): void {
+    const set = this.subscribers.get(threadId);
+    if (!set) return;
+    set.delete(sub);
+    if (set.size === 0) {
+      this.subscribers.delete(threadId);
+    }
+  }
+
+  async sendPrompt(threadId: string, text: string, clientMessageId?: string): Promise<{ accepted: true }> {
+    const runtime = await this.ensureRuntime(threadId);
+    if (runtime.inFlightTurn) {
+      const err = new Error("A turn is already in progress on this thread") as Error & { code?: string };
+      err.code = "TURN_IN_PROGRESS";
+      throw err;
+    }
+
+    runtime.inFlightTurn = true;
+    const runningThread = this.journal.updateThread(threadId, { status: "running" });
+    this.broadcastThreadUpdated(runningThread);
+
+    this.appendAndBroadcast(threadId, runtime.segmentId, "user_message", {
+      text,
+      ...(clientMessageId ? { clientMessageId } : {}),
+    });
+
+    void runtime.client
+      .prompt(runtime.engineSessionId, text)
+      .then((res) => {
+        runtime.inFlightTurn = false;
+        this.cancelAllPendingPermissions(runtime);
+        this.appendAndBroadcast(threadId, runtime.segmentId, "turn_completed", {
+          stopReason: typeof res.stopReason === "string" ? res.stopReason : "end_turn",
+          ...(res.usage && typeof res.usage === "object" ? { usage: res.usage } : {}),
+        });
+        const idleThread = this.journal.updateThread(threadId, { status: "idle" });
+        this.broadcastThreadUpdated(idleThread);
+      })
+      .catch((err: unknown) => {
+        runtime.inFlightTurn = false;
+        this.cancelAllPendingPermissions(runtime);
+        // Send cancel if prompt timed out while ACP subprocess is still running
+        runtime.client.cancel(runtime.engineSessionId);
+        const msg = err instanceof Error ? err.message : String(err);
+        this.appendAndBroadcast(threadId, runtime.segmentId, "error", {
+          code: "PROMPT_FAILED",
+          message: msg,
+        });
+        const errThread = this.journal.updateThread(threadId, { status: "error" });
+        this.broadcastThreadUpdated(errThread);
+      });
+
+    return { accepted: true };
+  }
+
+  cancelTurn(threadId: string): { cancelled: boolean } {
+    const runtime = this.runtimes.get(threadId);
+    if (!runtime || !runtime.inFlightTurn) {
+      return { cancelled: false };
+    }
+    const hadPending = runtime.pendingPermissions.size > 0;
+    this.cancelAllPendingPermissions(runtime);
+    if (hadPending) {
+      const updated = this.journal.updateThread(threadId, { status: "running" });
+      this.broadcastThreadUpdated(updated);
+    }
+    const sent = runtime.client.cancel(runtime.engineSessionId);
+    return { cancelled: sent || hadPending };
+  }
+
+  replyPermission(
+    threadId: string,
+    requestId: string,
+    outcome: "selected" | "cancelled",
+    optionId: string | undefined,
+    resolvedByClientId: string,
+  ): { resolved: true } {
+    const runtime = this.runtimes.get(threadId);
+    if (!runtime) {
+      const err = new Error(`Thread runtime not found: ${threadId}`) as Error & { code?: string };
+      err.code = "NOT_FOUND";
+      throw err;
+    }
+
+    const pending = runtime.pendingPermissions.get(requestId);
+    if (!pending) {
+      const err = new Error(`Permission request already resolved or unknown: ${requestId}`) as Error & {
+        code?: string;
+      };
+      err.code = "ALREADY_RESOLVED";
+      throw err;
+    }
+
+    if (outcome === "selected") {
+      const validOption = pending.info.options.some((o) => o.optionId === optionId);
+      if (!validOption) {
+        const err = new Error(`Invalid optionId: ${String(optionId)}`) as Error & { code?: string };
+        err.code = "INVALID_OPTION";
+        throw err;
+      }
+    }
+
+    runtime.pendingPermissions.delete(requestId);
+    pending.resolve({ outcome, ...(optionId ? { optionId } : {}) });
+
+    this.appendAndBroadcast(threadId, runtime.segmentId, "permission_resolved", {
+      requestId,
+      outcome,
+      ...(optionId ? { optionId } : {}),
+      resolvedByClientId,
+    });
+
+    if (runtime.pendingPermissions.size === 0 && runtime.inFlightTurn) {
+      const updated = this.journal.updateThread(threadId, { status: "running" });
+      this.broadcastThreadUpdated(updated);
+    }
+
+    return { resolved: true };
+  }
+
+  async setMode(threadId: string, modeId: string): Promise<SessionConfigSnapshot> {
+    const runtime = await this.ensureRuntime(threadId);
+    await runtime.client.setMode(runtime.engineSessionId, modeId);
+    runtime.config.currentModeId = modeId;
+    for (const opt of runtime.config.configOptions) {
+      if (opt.id === "mode" || opt.category === "mode") {
+        opt.currentValue = modeId;
+      }
+    }
+    this.journal.updateActiveSegment(threadId, runtime.segmentId, { modeId });
+    this.journal.updateConfig(threadId, runtime.config);
+    this.appendAndBroadcast(threadId, runtime.segmentId, "config_update", { ...runtime.config });
+    return structuredClone(runtime.config);
+  }
+
+  async setConfigOption(threadId: string, configId: string, value: string): Promise<SessionConfigSnapshot> {
+    const runtime = await this.ensureRuntime(threadId);
+    const res = await runtime.client.setConfigOption(runtime.engineSessionId, configId, value);
+    if (Array.isArray(res.configOptions)) {
+      runtime.config.configOptions = parseConfigOptions(res.configOptions);
+    } else {
+      for (const opt of runtime.config.configOptions) {
+        if (opt.id === configId) opt.currentValue = value;
+      }
+    }
+    if (configId === "model") {
+      runtime.config.currentModelId = value;
+      this.journal.updateActiveSegment(threadId, runtime.segmentId, { modelId: value });
+    } else if (configId === "mode") {
+      runtime.config.currentModeId = value;
+      this.journal.updateActiveSegment(threadId, runtime.segmentId, { modeId: value });
+    }
+    this.journal.updateConfig(threadId, runtime.config);
+    this.appendAndBroadcast(threadId, runtime.segmentId, "config_update", { ...runtime.config });
+    return structuredClone(runtime.config);
+  }
+
+  async shutdown(): Promise<void> {
+    const closes: Promise<void>[] = [];
+    for (const runtime of this.runtimes.values()) {
+      this.cancelAllPendingPermissions(runtime);
+      closes.push(runtime.client.close());
+    }
+    await Promise.allSettled(closes);
+    this.runtimes.clear();
+    this.journal.flush();
+  }
+
+  // -------------------------------------------------------------------------
+  // ACP Notification & Permission Translation
+  // -------------------------------------------------------------------------
+
+  private attachAcpHandlers(runtime: ThreadRuntime): void {
+    runtime.client.setPermissionHandler((params) => {
+      return new Promise<AcpPermissionOutcome>((resolve) => {
+        const requestId = `perm_${crypto.randomBytes(6).toString("hex")}`;
+        const toolCall = (params.toolCall && typeof params.toolCall === "object"
+          ? params.toolCall
+          : {}) as Record<string, unknown>;
+        const rawOptions = Array.isArray(params.options) ? params.options : [];
+        const options: PermissionOption[] = rawOptions
+          .filter((o): o is Record<string, unknown> => typeof o === "object" && o !== null)
+          .map((o) => ({
+            optionId: String(o.optionId ?? ""),
+            name: String(o.name ?? o.optionId ?? ""),
+            kind: String(o.kind ?? "other"),
+          }))
+          .filter((o) => o.optionId.length > 0);
+
+        const locations = extractNormalizedLocations(toolCall.locations);
+        const diffs = extractNormalizedDiffs(toolCall.content);
+
+        const info: PendingPermission = {
+          requestId,
+          threadId: runtime.threadId,
+          segmentId: runtime.segmentId,
+          ...(typeof toolCall.toolCallId === "string" ? { toolCallId: toolCall.toolCallId } : {}),
+          title: typeof toolCall.title === "string" ? toolCall.title : String(toolCall.name ?? "Permission required"),
+          ...(typeof toolCall.kind === "string" ? { kind: toolCall.kind } : {}),
+          ...(locations.length > 0 ? { locations } : {}),
+          ...(diffs.length > 0 ? { diffs } : {}),
+          ...(toolCall.rawInput && typeof toolCall.rawInput === "object"
+            ? { rawInput: toolCall.rawInput as Record<string, unknown> }
+            : {}),
+          options,
+          createdAt: Date.now(),
+        };
+
+        runtime.pendingPermissions.set(requestId, { info, resolve });
+        const waitingThread = this.journal.updateThread(runtime.threadId, { status: "waiting_permission" });
+        this.broadcastThreadUpdated(waitingThread);
+        this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "permission_request", {
+          ...info,
+        });
+      });
+    });
+
+    runtime.client.on("notification", (notif: JsonRpcNotification) => {
+      this.dispatchNotification(runtime, notif);
+    });
+
+    runtime.client.on("exit", () => {
+      this.cancelAllPendingPermissions(runtime);
+      if (this.runtimes.get(runtime.threadId) === runtime) {
+        this.runtimes.delete(runtime.threadId);
+      }
+    });
+  }
+
+  private dispatchNotification(runtime: ThreadRuntime, notif: JsonRpcNotification): void {
+    if (notif.method !== "session/update") return;
+    const update = notif.params?.update;
+    if (!update || typeof update !== "object") return;
+    this.handleAcpSessionUpdate(runtime, update as Record<string, unknown>);
+  }
+
+  private handleAcpSessionUpdate(runtime: ThreadRuntime, update: Record<string, unknown>): void {
+    const su = update.sessionUpdate;
+    if (typeof su !== "string") return;
+
+    switch (su) {
+      case "agent_thought_chunk": {
+        const text = extractChunkText(update.content);
+        if (text) {
+          this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "thought_chunk", { text });
+        }
+        break;
+      }
+      case "agent_message_chunk": {
+        const text = extractChunkText(update.content);
+        if (text) {
+          this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "message_chunk", { text });
+        }
+        break;
+      }
+      case "tool_call":
+      case "tool_call_update": {
+        const locations = extractNormalizedLocations(update.locations);
+        const diffs = extractNormalizedDiffs(update.content);
+        const rawTitle = typeof update.title === "string" ? update.title : undefined;
+        const payload: Record<string, unknown> = {
+          toolCallId: String(update.toolCallId ?? ""),
+          ...(typeof update.name === "string" ? { name: update.name } : {}),
+          ...(rawTitle ? { title: normalizeTitlePaths(rawTitle) } : {}),
+          ...(typeof update.kind === "string" ? { kind: update.kind } : {}),
+          ...(typeof update.status === "string" ? { status: update.status } : {}),
+          ...(locations.length > 0 ? { locations } : {}),
+          ...(diffs.length > 0 ? { diffs } : {}),
+          ...(update.rawInput && typeof update.rawInput === "object" ? { rawInput: update.rawInput } : {}),
+          ...(update.rawOutput !== undefined ? { rawOutput: update.rawOutput } : {}),
+        };
+        this.appendAndBroadcast(
+          runtime.threadId,
+          runtime.segmentId,
+          su === "tool_call" ? "tool_call" : "tool_call_update",
+          payload,
+        );
+        break;
+      }
+      case "usage_update": {
+        const used = typeof update.used === "number" ? update.used : undefined;
+        const size = typeof update.size === "number" ? update.size : undefined;
+        runtime.config.contextUsed = used;
+        runtime.config.contextSize = size;
+        this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "usage_update", {
+          ...(used !== undefined ? { used } : {}),
+          ...(size !== undefined ? { size } : {}),
+        });
+        break;
+      }
+      case "available_commands_update": {
+        const rawCmds = Array.isArray(update.availableCommands) ? update.availableCommands : [];
+        const commands: SlashCommandInfo[] = rawCmds
+          .filter((c): c is Record<string, unknown> => typeof c === "object" && c !== null && typeof c.name === "string")
+          .map((c) => ({
+            name: String(c.name),
+            ...(typeof c.description === "string" ? { description: c.description } : {}),
+          }));
+        runtime.config.availableCommands = commands;
+        this.journal.updateConfig(runtime.threadId, runtime.config);
+        this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "commands_update", { commands });
+        break;
+      }
+      case "session_info_update": {
+        if (typeof update.title === "string" && update.title.trim().length > 0) {
+          const title = update.title.trim();
+          const updated = this.journal.updateThread(runtime.threadId, { title });
+          this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "session_info", { title });
+          this.broadcastThreadUpdated(updated);
+        }
+        break;
+      }
+      case "current_mode_update": {
+        if (typeof update.currentModeId === "string") {
+          runtime.config.currentModeId = update.currentModeId;
+          this.journal.updateConfig(runtime.threadId, runtime.config);
+          this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "config_update", { ...runtime.config });
+        }
+        break;
+      }
+      case "config_option_update": {
+        if (Array.isArray(update.configOptions)) {
+          runtime.config.configOptions = parseConfigOptions(update.configOptions);
+          this.journal.updateConfig(runtime.threadId, runtime.config);
+          this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "config_update", { ...runtime.config });
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  private cancelAllPendingPermissions(runtime: ThreadRuntime): void {
+    for (const [requestId, entry] of runtime.pendingPermissions.entries()) {
+      runtime.pendingPermissions.delete(requestId);
+      entry.resolve({ outcome: "cancelled" });
+      this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "permission_resolved", {
+        requestId,
+        outcome: "cancelled",
+      });
+    }
+  }
+
+  private appendAndBroadcast(
+    threadId: string,
+    segmentId: string,
+    kind: ThreadEventKind,
+    payload: Record<string, unknown>,
+  ): EventRecord {
+    const event = this.journal.appendEvent(threadId, segmentId, kind, payload);
+    const subs = this.subscribers.get(threadId);
+    if (subs) {
+      const msg: DaemonMessage = { type: "event", event };
+      for (const sub of subs) {
+        sub.send(msg);
+      }
+    }
+    return event;
+  }
+
+  private broadcastThreadUpdated(thread: ThreadSummary): void {
+    const msg: DaemonMessage = { type: "thread_updated", thread };
+    for (const sub of this.allSubscribers) {
+      sub.send(msg);
+    }
+  }
+}
+
+function extractChunkText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (content && typeof content === "object" && typeof (content as Record<string, unknown>).text === "string") {
+    return (content as Record<string, unknown>).text as string;
+  }
+  return "";
+}
+
+function extractNormalizedLocations(rawLocations: unknown): string[] {
+  if (!Array.isArray(rawLocations)) return [];
+  const out: string[] = [];
+  for (const item of rawLocations) {
+    if (item && typeof item === "object" && typeof (item as Record<string, unknown>).path === "string") {
+      out.push(normalizeAgentPath((item as Record<string, unknown>).path as string));
+    }
+  }
+  return out;
+}
+
+function extractNormalizedDiffs(rawContent: unknown): DiffContent[] {
+  if (!Array.isArray(rawContent)) return [];
+  const diffs: DiffContent[] = [];
+  for (const item of rawContent) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (obj.type === "diff" && typeof obj.path === "string" && typeof obj.newText === "string") {
+      diffs.push({
+        path: normalizeAgentPath(obj.path),
+        ...(typeof obj.oldText === "string" ? { oldText: obj.oldText } : {}),
+        newText: obj.newText,
+      });
+    }
+  }
+  return diffs;
+}
+
+function normalizeTitlePaths(title: string): string {
+  return title.replace(/\/([A-Za-z]):\//g, (_, drive: string) => `${drive.toUpperCase()}:/`);
+}
+
+function parseConfigOptions(raw: unknown[]): ConfigOption[] {
+  const out: ConfigOption[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.id !== "string" || typeof obj.name !== "string") continue;
+    const opts = Array.isArray(obj.options)
+      ? obj.options
+          .filter((o): o is Record<string, unknown> => typeof o === "object" && o !== null && typeof o.value === "string")
+          .map((o) => ({
+            value: String(o.value),
+            name: String(o.name ?? o.value),
+            ...(typeof o.description === "string" ? { description: o.description } : {}),
+          }))
+      : [];
+    out.push({
+      id: obj.id,
+      name: obj.name,
+      ...(typeof obj.category === "string" ? { category: obj.category } : {}),
+      currentValue: typeof obj.currentValue === "string" ? obj.currentValue : "",
+      options: opts,
+    });
+  }
+  return out;
+}
+
+function extractInitialConfig(newSessionRes: Record<string, unknown>): SessionConfigSnapshot {
+  const modelsObj = newSessionRes.models as Record<string, unknown> | undefined;
+  const modesObj = newSessionRes.modes as Record<string, unknown> | undefined;
+  const configOptions = Array.isArray(newSessionRes.configOptions)
+    ? parseConfigOptions(newSessionRes.configOptions)
+    : [];
+  return {
+    ...(typeof modelsObj?.currentModelId === "string" ? { currentModelId: modelsObj.currentModelId } : {}),
+    ...(typeof modesObj?.currentModeId === "string" ? { currentModeId: modesObj.currentModeId } : {}),
+    configOptions,
+    availableCommands: [],
+  };
+}
+
+function pathLeaf(canonicalPath: string): string {
+  const parts = canonicalPath.split("/").filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1]! : "Workspace";
+}

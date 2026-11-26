@@ -1,0 +1,496 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { WebSocket } from "ws";
+import {
+  computeHandshakeTranscript,
+  DaemonMessage,
+  EventRecord,
+  fromBase64Url,
+  generateEphemeralKeyPair,
+  generateIdentityKeyPair,
+  KEY_BYTES,
+  NONCE_BYTES,
+  parsePairingUri,
+  parseServerHello,
+  PROTOCOL_VERSION,
+  randomBytes,
+  signHandshake,
+  toBase64Url,
+} from "@kiteon/protocol";
+import { AcpClient, DaemonCore, KiteonNodeClient, KiteonWsServer } from "../src/index.js";
+
+const FAKE_AGENT_PATH = path.resolve(import.meta.dirname, "../../test/fake-acp-agent.mjs");
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function waitForMessage(
+  client: KiteonNodeClient,
+  predicate: (msg: DaemonMessage) => boolean,
+  timeoutMs = 5000,
+): Promise<DaemonMessage> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      client.off("message", onMsg);
+      reject(new Error(`Timed out waiting for daemon message (${timeoutMs}ms)`));
+    }, timeoutMs);
+    const onMsg = (msg: DaemonMessage) => {
+      if (predicate(msg)) {
+        clearTimeout(timer);
+        client.off("message", onMsg);
+        resolve(msg);
+      }
+    };
+    client.on("message", onMsg);
+  });
+}
+
+async function setupTestDaemon(opts: { maxHandshakesPerMinutePerIp?: number } = {}) {
+  const dataDir = makeTempDir("kiteon-data-");
+  const wsDir = makeTempDir("kiteon-ws-");
+  const core = new DaemonCore({
+    dataDir,
+    daemonName: "Test Host",
+    engines: [
+      {
+        id: "fake",
+        command: process.execPath,
+        args: [FAKE_AGENT_PATH],
+      },
+    ],
+    defaultEngineId: "fake",
+  });
+  const server = new KiteonWsServer(core, {
+    host: "127.0.0.1",
+    port: 0,
+    handshakeTimeoutMs: 2000,
+    ...(opts.maxHandshakesPerMinutePerIp !== undefined
+      ? { maxHandshakesPerMinutePerIp: opts.maxHandshakesPerMinutePerIp }
+      : {}),
+  });
+  const addr = await server.start();
+  const wsUrl = `ws://127.0.0.1:${addr.port}${addr.wsPath}`;
+  return { dataDir, wsDir, core, server, wsUrl };
+}
+
+test("E2EE pairing, reconnect, and security defenses (token-id theft, clientId spoofing, MITM, replay, token reuse, expiry)", async () => {
+  const { dataDir, wsDir, core, server, wsUrl } = await setupTestDaemon();
+  try {
+    const issued = core.issuePairingToken(60_000);
+    const uri = issued.buildUri(wsUrl);
+    const parsed = parsePairingUri(uri);
+
+    // P0-1 regression: Attacker who only observes pairingTokenId on LAN cannot pair with forged proof
+    await new Promise<void>((resolve, reject) => {
+      const attackerId = generateIdentityKeyPair();
+      const attackerEph = generateEphemeralKeyPair();
+      const attackerNonce = randomBytes(NONCE_BYTES);
+      const ws = new WebSocket(wsUrl);
+      ws.once("error", reject);
+      ws.once("open", () => {
+        ws.send(
+          JSON.stringify({
+            type: "client_hello",
+            v: PROTOCOL_VERSION,
+            clientId: "attacker",
+            clientIdentityPub: toBase64Url(attackerId.publicKey),
+            clientEphPub: toBase64Url(attackerEph.publicKey),
+            clientNonce: toBase64Url(attackerNonce),
+            pairingTokenId: issued.tokenId, // only public lookup ID observed on wire
+          }),
+        );
+      });
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
+        if (msg.type === "server_hello") {
+          const sHello = parseServerHello(msg);
+          const transcript = computeHandshakeTranscript({
+            clientIdentityPub: attackerId.publicKey,
+            daemonIdentityPub: fromBase64Url(sHello.daemonIdentityPub, KEY_BYTES),
+            clientEphPub: attackerEph.publicKey,
+            daemonEphPub: fromBase64Url(sHello.daemonEphPub, KEY_BYTES),
+            clientNonce: attackerNonce,
+            daemonNonce: fromBase64Url(sHello.daemonNonce, NONCE_BYTES),
+            clientId: "attacker",
+            clientLabel: "",
+          });
+          const sig = signHandshake("client", transcript, attackerId.privateKey);
+          ws.send(
+            JSON.stringify({
+              type: "client_auth",
+              v: PROTOCOL_VERSION,
+              clientSig: toBase64Url(sig),
+              pairingProof: toBase64Url(randomBytes(32)), // attacker does not know raw pairingToken!
+            }),
+          );
+        } else if (msg.type === "handshake_error") {
+          assert.equal(msg.code, "INVALID_PAIRING_TOKEN");
+          ws.close();
+          resolve();
+        }
+      });
+    });
+
+    // Legitimate client can still pair with the unconsumed token!
+    const clientId1 = generateIdentityKeyPair();
+    const c1 = new KiteonNodeClient({
+      url: parsed.url,
+      clientId: "phone-1",
+      clientLabel: "Phone One",
+      clientIdentity: clientId1,
+      pinnedDaemonIdentityPub: parsed.daemonIdentityPub,
+      pairingToken: parsed.pairingToken,
+    });
+    const ready1 = await c1.connect();
+    assert.equal(ready1.paired, true);
+    assert.equal(ready1.daemonName, "Test Host");
+    await c1.close();
+
+    // P0-2 regression: Paired client attempting to spoof another clientId on reconnect must be rejected
+    const c1Spoof = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "desktop-spoofed",
+      clientIdentity: clientId1,
+      pinnedDaemonIdentityPub: parsed.daemonIdentityPub,
+    });
+    await assert.rejects(() => c1Spoof.connect(), /UNAUTHORIZED/);
+
+    // Reconnect WITHOUT pairingToken succeeds with matching clientId
+    const c1Reconnect = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "phone-1",
+      clientIdentity: clientId1,
+      pinnedDaemonIdentityPub: parsed.daemonIdentityPub,
+    });
+    const ready2 = await c1Reconnect.connect();
+    assert.equal(ready2.paired, true);
+
+    // Replay attack: re-sending an already-consumed encrypted frame must drop connection
+    const dupFrame = c1Reconnect.encryptMessage({ type: "ping", ts: 1 });
+    const pongPromise = waitForMessage(c1Reconnect, (m) => m.type === "pong");
+    c1Reconnect.sendRawFrame(dupFrame);
+    await pongPromise;
+
+    const closePromise = new Promise<{ code: number }>((resolve) => {
+      c1Reconnect.once("close", (info: { code: number }) => resolve(info));
+    });
+    c1Reconnect.sendRawFrame(dupFrame);
+    const closeInfo = await closePromise;
+    assert.equal(closeInfo.code, 1008);
+
+    // Reusing single-use pairing token by a second client must fail
+    const clientId2 = generateIdentityKeyPair();
+    const c2Reuse = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "phone-2",
+      clientIdentity: clientId2,
+      pinnedDaemonIdentityPub: parsed.daemonIdentityPub,
+      pairingToken: parsed.pairingToken,
+    });
+    await assert.rejects(() => c2Reuse.connect(), /INVALID_PAIRING_TOKEN/);
+
+    // Unpaired client without pairing token must fail
+    const c2NoTok = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "phone-2",
+      clientIdentity: clientId2,
+      pinnedDaemonIdentityPub: parsed.daemonIdentityPub,
+    });
+    await assert.rejects(() => c2NoTok.connect(), /UNAUTHORIZED/);
+
+    // Expired pairing token must fail
+    const expired = core.issuePairingToken(1);
+    await new Promise((r) => setTimeout(r, 15));
+    const c2Exp = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "phone-2",
+      clientIdentity: clientId2,
+      pinnedDaemonIdentityPub: parsed.daemonIdentityPub,
+      pairingToken: expired.token,
+    });
+    await assert.rejects(() => c2Exp.connect(), /INVALID_PAIRING_TOKEN/);
+
+    // MITM simulation: wrong pinned daemon public key must be rejected by client
+    const wrongDaemon = generateIdentityKeyPair();
+    const freshTok = core.issuePairingToken(60_000);
+    const cMitm = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "phone-3",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: toBase64Url(wrongDaemon.publicKey),
+      pairingToken: freshTok.token,
+    });
+    await assert.rejects(() => cMitm.connect(), /mismatch/i);
+
+    // Plaintext app command sent before handshake must be rejected
+    await new Promise<void>((resolve) => {
+      const rawWs = new WebSocket(wsUrl);
+      rawWs.once("open", () => {
+        rawWs.send(JSON.stringify({ type: "list_threads", reqId: "bad" }));
+      });
+      rawWs.once("close", (code) => {
+        assert.equal(code, 1008);
+        resolve();
+      });
+    });
+  } finally {
+    await server.close();
+    await core.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("Multi-client E2EE streaming, early notifications, Windows path normalization, permission arbitration, cancel, and daemon restart recovery", async () => {
+  const { dataDir, wsDir, core, server, wsUrl } = await setupTestDaemon();
+  const dpk = core.identityStore.identityPublicKeyBase64Url;
+  try {
+    const id1 = generateIdentityKeyPair();
+    const id2 = generateIdentityKeyPair();
+    const tok1 = core.issuePairingToken(60_000).token;
+    const tok2 = core.issuePairingToken(60_000).token;
+
+    const c1 = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "phone-1",
+      clientIdentity: id1,
+      pinnedDaemonIdentityPub: dpk,
+      pairingToken: tok1,
+    });
+    const c2 = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "desktop-1",
+      clientIdentity: id2,
+      pinnedDaemonIdentityPub: dpk,
+      pairingToken: tok2,
+    });
+    await c1.connect();
+    await c2.connect();
+
+    const createRes = await c1.request({ type: "create_thread", cwd: wsDir });
+    assert.equal(createRes.ok, true);
+    const threadId = (createRes.result!.thread as { threadId: string }).threadId;
+
+    const sync1P = waitForMessage(c1, (m) => m.type === "sync_batch" && m.threadId === threadId);
+    const sync2P = waitForMessage(c2, (m) => m.type === "sync_batch" && m.threadId === threadId);
+    await c1.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+    await c2.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+    const sync1 = (await sync1P) as Extract<DaemonMessage, { type: "sync_batch" }>;
+    await sync2P;
+    assert.ok(sync1.events.some((e) => e.kind === "segment_started"));
+    // P1-7 regression: early available_commands_update emitted during session/new must NOT be dropped
+    assert.ok(sync1.config.availableCommands.some((c) => c.name === "plan"));
+
+    const c1Events: EventRecord[] = [];
+    c1.on("message", (m: DaemonMessage) => {
+      if (m.type === "event") c1Events.push(m.event);
+    });
+
+    const permEventP = waitForMessage(c1, (m) => m.type === "event" && m.event.kind === "permission_request");
+    const doneP = waitForMessage(c1, (m) => m.type === "event" && m.event.kind === "turn_completed");
+    const promptRes = await c1.request({ type: "send_prompt", threadId, text: "[PERMISSION] edit file" });
+    assert.equal(promptRes.ok, true);
+
+    const permEventMsg = (await permEventP) as Extract<DaemonMessage, { type: "event" }>;
+    const permPayload = permEventMsg.event.payload as {
+      requestId: string;
+      locations: string[];
+      diffs: { path: string }[];
+    };
+    assert.deepEqual(permPayload.locations, ["C:/workspace/demo.txt"]);
+    assert.equal(permPayload.diffs[0]!.path, "C:/workspace/demo.txt");
+
+    const c2ResolvedP = waitForMessage(c2, (m) => m.type === "event" && m.event.kind === "permission_resolved");
+    const reply1 = await c1.request({
+      type: "reply_permission",
+      threadId,
+      requestId: permPayload.requestId,
+      outcome: "selected",
+      optionId: "allow",
+    });
+    assert.equal(reply1.ok, true);
+
+    const reply2 = await c2.request({
+      type: "reply_permission",
+      threadId,
+      requestId: permPayload.requestId,
+      outcome: "selected",
+      optionId: "deny",
+    });
+    assert.equal(reply2.ok, false);
+    assert.equal(reply2.error?.code, "ALREADY_RESOLVED");
+
+    const c2Resolved = (await c2ResolvedP) as Extract<DaemonMessage, { type: "event" }>;
+    assert.equal(c2Resolved.event.payload.optionId, "allow");
+    assert.equal(c2Resolved.event.payload.resolvedByClientId, "phone-1");
+
+    await doneP;
+    const msgChunk = c1Events.find((e) => e.kind === "message_chunk");
+    assert.equal(msgChunk?.payload.text, "Permission outcome=selected:allow");
+
+    // Disconnect c1, run offline turn on c2, reconnect c1 for lossless afterSeq replay
+    const lastSeqBeforeDisconnect = c1Events[c1Events.length - 1]!.seq;
+    await c1.close();
+
+    const c2Done2P = waitForMessage(c2, (m) => m.type === "event" && m.event.kind === "turn_completed");
+    await c2.request({ type: "send_prompt", threadId, text: "Offline turn test" });
+    await c2Done2P;
+
+    const c1Back = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "phone-1",
+      clientIdentity: id1,
+      pinnedDaemonIdentityPub: dpk,
+    });
+    await c1Back.connect();
+    const deltaP = waitForMessage(c1Back, (m) => m.type === "sync_batch" && m.threadId === threadId);
+    await c1Back.request({ type: "subscribe_thread", threadId, afterSeq: lastSeqBeforeDisconnect });
+    const delta = (await deltaP) as Extract<DaemonMessage, { type: "sync_batch" }>;
+    assert.equal(delta.events[0]!.seq, lastSeqBeforeDisconnect + 1);
+    for (let i = 1; i < delta.events.length; i += 1) {
+      assert.equal(delta.events[i]!.seq, delta.events[i - 1]!.seq + 1);
+    }
+    assert.ok(delta.events.some((e) => e.kind === "message_chunk" && e.payload.text === "Echo: Offline turn test"));
+
+    // Mid-flight cancel
+    const slowChunkP = waitForMessage(
+      c1Back,
+      (m) => m.type === "event" && m.event.kind === "message_chunk" && m.event.payload.text === "Part 1...",
+    );
+    const cancelledDoneP = waitForMessage(c1Back, (m) => m.type === "event" && m.event.kind === "turn_completed");
+    await c1Back.request({ type: "send_prompt", threadId, text: "[SLOW] long task" });
+    await slowChunkP;
+    const cancelRes = await c1Back.request({ type: "cancel_turn", threadId });
+    assert.equal(cancelRes.ok, true);
+    const cancelledDone = (await cancelledDoneP) as Extract<DaemonMessage, { type: "event" }>;
+    assert.equal(cancelledDone.event.payload.stopReason, "cancelled");
+
+    // Back-to-back commands serialized per connection
+    const [modeRes, cfgRes] = await Promise.all([
+      c1Back.request({ type: "set_mode", threadId, modeId: "plan" }),
+      c1Back.request({ type: "set_config_option", threadId, configId: "model", value: "fake-model-fast" }),
+    ]);
+    assert.equal(modeRes.ok, true);
+    assert.equal(cfgRes.ok, true);
+
+    const seqBeforeRestart = core.journal.getThread(threadId)!.latestSeq;
+    await c1Back.close();
+    await c2.close();
+    await server.close();
+    await core.shutdown();
+
+    // P1-5 regression: Restart daemon on same dataDir and continue chatting seamlessly on persisted thread!
+    const core2 = new DaemonCore({
+      dataDir,
+      daemonName: "Test Host",
+      engines: [{ id: "fake", command: process.execPath, args: [FAKE_AGENT_PATH] }],
+      defaultEngineId: "fake",
+    });
+    const server2 = new KiteonWsServer(core2, { host: "127.0.0.1", port: 0 });
+    const addr2 = await server2.start();
+    const wsUrl2 = `ws://127.0.0.1:${addr2.port}${addr2.wsPath}`;
+    try {
+      const c1AfterRestart = new KiteonNodeClient({
+        url: wsUrl2,
+        clientId: "phone-1",
+        clientIdentity: id1,
+        pinnedDaemonIdentityPub: dpk,
+      });
+      await c1AfterRestart.connect();
+      const syncRestartP = waitForMessage(c1AfterRestart, (m) => m.type === "sync_batch" && m.threadId === threadId);
+      await c1AfterRestart.request({ type: "subscribe_thread", threadId, afterSeq: seqBeforeRestart });
+      const syncRestart = (await syncRestartP) as Extract<DaemonMessage, { type: "sync_batch" }>;
+      // Persisted config survives restart before runtime even spawns
+      assert.equal(syncRestart.config.currentModelId, "fake-model-fast");
+      assert.equal(syncRestart.config.currentModeId, "plan");
+
+      const postRestartDoneP = waitForMessage(
+        c1AfterRestart,
+        (m) => m.type === "event" && m.event.kind === "turn_completed",
+      );
+      const postRestartMsgP = waitForMessage(
+        c1AfterRestart,
+        (m) => m.type === "event" && m.event.kind === "message_chunk" && m.event.payload.text === "Echo: After restart",
+      );
+      const sendAfterRestart = await c1AfterRestart.request({
+        type: "send_prompt",
+        threadId,
+        text: "After restart",
+      });
+      assert.equal(sendAfterRestart.ok, true);
+      const postMsg = (await postRestartMsgP) as Extract<DaemonMessage, { type: "event" }>;
+      assert.ok(postMsg.event.seq > seqBeforeRestart);
+      await postRestartDoneP;
+      await c1AfterRestart.close();
+    } finally {
+      await server2.close();
+      await core2.shutdown();
+    }
+  } finally {
+    await server.close().catch(() => {});
+    await core.shutdown().catch(() => {});
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("Crash safety regressions: shutdown during pending permission (P0-3), missing binary ENOENT (P0-4), handshake rate limit (P1-8)", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (err: unknown) => unhandled.push(err);
+  process.on("unhandledRejection", onUnhandled);
+
+  const { dataDir, wsDir, core, server, wsUrl } = await setupTestDaemon({ maxHandshakesPerMinutePerIp: 3 });
+  try {
+    // P0-4: Spawning missing binary rejects cleanly with zero uncaught EPIPE and fast close()
+    const badClient = new AcpClient({ id: "missing", command: "kiteon-nonexistent-binary-xyz", args: [] }, wsDir);
+    await assert.rejects(() => badClient.initialize());
+    const t0 = Date.now();
+    await badClient.close();
+    assert.ok(Date.now() - t0 < 1000, "close() after ENOENT must not hang");
+
+    // P0-3: Trigger pending permission, then shut down core immediately -> zero unhandledRejection
+    const dpk = core.identityStore.identityPublicKeyBase64Url;
+    const tok = core.issuePairingToken(60_000).token;
+    const client = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "phone-crash-test",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: dpk,
+      pairingToken: tok,
+    });
+    await client.connect();
+    const createRes = await client.request({ type: "create_thread", cwd: wsDir });
+    const threadId = (createRes.result!.thread as { threadId: string }).threadId;
+    await client.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+
+    const permP = waitForMessage(client, (m) => m.type === "event" && m.event.kind === "permission_request");
+    await client.request({ type: "send_prompt", threadId, text: "[PERMISSION] block until shutdown" });
+    await permP;
+
+    // P1-8: Exceed per-IP handshake rate limit (1 used above + 2 more = 3 allowed, 4th blocked)
+    for (let i = 0; i < 3; i += 1) {
+      const probe = new KiteonNodeClient({
+        url: wsUrl,
+        clientId: `flood-${i}`,
+        clientIdentity: generateIdentityKeyPair(),
+        pinnedDaemonIdentityPub: dpk,
+      });
+      await assert.rejects(() => probe.connect());
+    }
+
+    await client.close();
+    await core.shutdown();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(unhandled.length, 0, `Expected 0 unhandled rejections, got: ${String(unhandled[0])}`);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    await server.close().catch(() => {});
+    await core.shutdown().catch(() => {});
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});

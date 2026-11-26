@@ -1,0 +1,390 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  EngineSegment,
+  EventRecord,
+  fromBase64Url,
+  generateIdentityKeyPair,
+  KEY_BYTES,
+  RawKeyPair,
+  SessionConfigSnapshot,
+  ThreadEventKind,
+  ThreadSummary,
+  toBase64Url,
+} from "@kiteon/protocol";
+
+const THREAD_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+const STREAMING_NO_INDEX_FLUSH_KINDS = new Set<ThreadEventKind>([
+  "thought_chunk",
+  "message_chunk",
+  "usage_update",
+]);
+
+function assertValidThreadId(threadId: string): void {
+  if (!THREAD_ID_RE.test(threadId)) {
+    throw new Error(`Invalid threadId: ${threadId}`);
+  }
+}
+
+function writeJsonAtomic(filePath: string, data: unknown, mode = 0o600): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  const payload = `${JSON.stringify(data, null, 2)}\n`;
+  let renamed = false;
+  try {
+    fs.writeFileSync(tmpPath, payload, { encoding: "utf8", mode });
+    // Retry rename briefly on Windows EPERM/EBUSY/EACCES transient locks (e.g. antivirus/indexer)
+    const maxAttempts = 6;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        fs.renameSync(tmpPath, filePath);
+        renamed = true;
+        return;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (attempt < maxAttempts && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+          const waitUntil = Date.now() + attempt * 15;
+          while (Date.now() < waitUntil) {
+            // brief synchronous backoff for atomic rename
+          }
+          continue;
+        }
+        throw err;
+      }
+    }
+  } finally {
+    if (!renamed) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Thread Metadata & Strictly Monotonic Seq Event Journal
+// ---------------------------------------------------------------------------
+
+interface StoredThreadRecord {
+  summary: ThreadSummary;
+  segments: EngineSegment[];
+  config?: SessionConfigSnapshot;
+}
+
+interface ThreadsIndexFile {
+  version: 1;
+  threads: Record<string, StoredThreadRecord>;
+}
+
+export class EventJournal {
+  private readonly dataDir: string;
+  private readonly indexPath: string;
+  private readonly threadsDir: string;
+  private readonly records = new Map<string, StoredThreadRecord>();
+
+  constructor(dataDir: string) {
+    this.dataDir = dataDir;
+    this.indexPath = path.join(dataDir, "threads.json");
+    this.threadsDir = path.join(dataDir, "threads");
+    fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.threadsDir, { recursive: true, mode: 0o700 });
+    this.loadFromDisk();
+  }
+
+  private eventsFilePath(threadId: string): string {
+    assertValidThreadId(threadId);
+    return path.join(this.threadsDir, `${threadId}.events.jsonl`);
+  }
+
+  private loadFromDisk(): void {
+    if (!fs.existsSync(this.indexPath)) return;
+    const raw = fs.readFileSync(this.indexPath, "utf8");
+    const parsed = JSON.parse(raw) as ThreadsIndexFile;
+    if (!parsed || typeof parsed.threads !== "object") return;
+
+    for (const [threadId, rec] of Object.entries(parsed.threads)) {
+      if (!THREAD_ID_RE.test(threadId)) continue;
+      // Reconcile latestSeq & updatedAt with actual JSONL file
+      const tailMeta = this.readTailMetadata(threadId);
+      if (tailMeta.maxSeq > rec.summary.latestSeq) {
+        rec.summary.latestSeq = tailMeta.maxSeq;
+      }
+      if (tailMeta.lastTs > rec.summary.updatedAt) {
+        rec.summary.updatedAt = tailMeta.lastTs;
+      }
+      if (rec.summary.status === "running" || rec.summary.status === "waiting_permission") {
+        rec.summary.status = "idle";
+      }
+      this.records.set(threadId, rec);
+    }
+  }
+
+  private readTailMetadata(threadId: string): { maxSeq: number; lastTs: number } {
+    const filePath = this.eventsFilePath(threadId);
+    if (!fs.existsSync(filePath)) return { maxSeq: 0, lastTs: 0 };
+    const content = fs.readFileSync(filePath, "utf8");
+    let maxSeq = 0;
+    let lastTs = 0;
+    for (const rawLine of content.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      try {
+        const parsed = JSON.parse(line) as Partial<EventRecord>;
+        if (typeof parsed.seq === "number" && parsed.seq > maxSeq) {
+          maxSeq = parsed.seq;
+          if (typeof parsed.ts === "number") lastTs = parsed.ts;
+        }
+      } catch {
+        // Ignore truncated trailing line after power loss
+      }
+    }
+    return { maxSeq, lastTs };
+  }
+
+  flush(): void {
+    const out: ThreadsIndexFile = {
+      version: 1,
+      threads: Object.fromEntries(this.records.entries()),
+    };
+    writeJsonAtomic(this.indexPath, out, 0o600);
+  }
+
+  createThread(
+    summary: ThreadSummary,
+    initialSegment: EngineSegment,
+    initialConfig?: SessionConfigSnapshot,
+  ): void {
+    assertValidThreadId(summary.threadId);
+    this.records.set(summary.threadId, {
+      summary: { ...summary },
+      segments: [{ ...initialSegment }],
+      ...(initialConfig ? { config: structuredClone(initialConfig) } : {}),
+    });
+    this.flush();
+  }
+
+  getThread(threadId: string): ThreadSummary | undefined {
+    const rec = this.records.get(threadId);
+    return rec ? { ...rec.summary } : undefined;
+  }
+
+  getSegments(threadId: string): EngineSegment[] {
+    const rec = this.records.get(threadId);
+    return rec ? rec.segments.map((s) => ({ ...s })) : [];
+  }
+
+  getConfig(threadId: string): SessionConfigSnapshot {
+    const rec = this.records.get(threadId);
+    if (!rec?.config) {
+      return { configOptions: [], availableCommands: [] };
+    }
+    return structuredClone(rec.config);
+  }
+
+  updateConfig(threadId: string, config: SessionConfigSnapshot): void {
+    const rec = this.records.get(threadId);
+    if (!rec) return;
+    rec.config = structuredClone(config);
+    this.flush();
+  }
+
+  addSegment(threadId: string, segment: EngineSegment): ThreadSummary {
+    const rec = this.records.get(threadId);
+    if (!rec) throw new Error(`Thread not found: ${threadId}`);
+    const now = Date.now();
+    const prev = rec.segments[rec.segments.length - 1];
+    if (prev && !prev.endedAt) {
+      prev.endedAt = now;
+    }
+    rec.segments.push({ ...segment });
+    rec.summary.activeSegmentId = segment.segmentId;
+    rec.summary.activeEngineId = segment.engineId;
+    rec.summary.updatedAt = now;
+    this.flush();
+    return { ...rec.summary };
+  }
+
+  listThreads(): ThreadSummary[] {
+    return Array.from(this.records.values())
+      .map((r) => ({ ...r.summary }))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  updateThread(threadId: string, patch: Partial<Omit<ThreadSummary, "threadId" | "latestSeq">>): ThreadSummary {
+    const rec = this.records.get(threadId);
+    if (!rec) throw new Error(`Thread not found: ${threadId}`);
+    rec.summary = {
+      ...rec.summary,
+      ...patch,
+      updatedAt: Date.now(),
+    };
+    this.flush();
+    return { ...rec.summary };
+  }
+
+  updateActiveSegment(threadId: string, segmentId: string, patch: Partial<EngineSegment>): void {
+    const rec = this.records.get(threadId);
+    if (!rec) return;
+    const seg = rec.segments.find((s) => s.segmentId === segmentId);
+    if (!seg) return;
+    Object.assign(seg, patch);
+    this.flush();
+  }
+
+  appendEvent(
+    threadId: string,
+    segmentId: string,
+    kind: ThreadEventKind,
+    payload: Record<string, unknown>,
+  ): EventRecord {
+    const rec = this.records.get(threadId);
+    if (!rec) throw new Error(`Thread not found: ${threadId}`);
+
+    const nextSeq = rec.summary.latestSeq + 1;
+    const event: EventRecord = {
+      seq: nextSeq,
+      ts: Date.now(),
+      threadId,
+      segmentId,
+      kind,
+      payload,
+    };
+
+    const filePath = this.eventsFilePath(threadId);
+    fs.appendFileSync(filePath, `${JSON.stringify(event)}\n`, { encoding: "utf8", mode: 0o600 });
+
+    rec.summary.latestSeq = nextSeq;
+    rec.summary.updatedAt = event.ts;
+    // Skip expensive full threads.json rewrites on high-frequency streaming deltas;
+    // loadFromDisk() reconciles latestSeq from the append-only JSONL log on restart.
+    if (!STREAMING_NO_INDEX_FLUSH_KINDS.has(kind)) {
+      this.flush();
+    }
+
+    return event;
+  }
+
+  readEventsAfter(threadId: string, afterSeq: number): EventRecord[] {
+    const filePath = this.eventsFilePath(threadId);
+    if (!fs.existsSync(filePath)) return [];
+    const content = fs.readFileSync(filePath, "utf8");
+    const result: EventRecord[] = [];
+    for (const rawLine of content.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      try {
+        const parsed = JSON.parse(line) as EventRecord;
+        if (typeof parsed.seq === "number" && parsed.seq > afterSeq) {
+          result.push(parsed);
+        }
+      } catch {
+        // Ignore truncated trailing line after power loss
+      }
+    }
+    return result;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Daemon Identity & Paired Clients Trust Store
+// ---------------------------------------------------------------------------
+
+export interface PairedClientRecord {
+  clientId: string;
+  clientIdentityPub: string; // canonical base64url(32B Ed25519 pubkey)
+  label: string;
+  pairedAt: number;
+}
+
+interface IdentityStoreFile {
+  version: 1;
+  daemonId: string;
+  daemonName: string;
+  identityPublicKey: string; // canonical base64url(32B)
+  identityPrivateKey: string; // canonical base64url(32B)
+  pairedClients: Record<string, PairedClientRecord>; // keyed by canonical clientIdentityPub
+}
+
+export class IdentityAndTrustStore {
+  private readonly filePath: string;
+  private state: IdentityStoreFile;
+
+  constructor(dataDir: string, defaultDaemonName = "Kiteon Host") {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    this.filePath = path.join(dataDir, "identity.json");
+    if (fs.existsSync(this.filePath)) {
+      this.state = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as IdentityStoreFile;
+    } else {
+      const kp = generateIdentityKeyPair();
+      this.state = {
+        version: 1,
+        daemonId: `daemon_${crypto.randomBytes(8).toString("hex")}`,
+        daemonName: defaultDaemonName,
+        identityPublicKey: toBase64Url(kp.publicKey),
+        identityPrivateKey: toBase64Url(kp.privateKey),
+        pairedClients: {},
+      };
+      this.flush();
+    }
+  }
+
+  private flush(): void {
+    writeJsonAtomic(this.filePath, this.state, 0o600);
+  }
+
+  get daemonId(): string {
+    return this.state.daemonId;
+  }
+
+  get daemonName(): string {
+    return this.state.daemonName;
+  }
+
+  get identityPublicKeyBase64Url(): string {
+    return this.state.identityPublicKey;
+  }
+
+  get identityKeyPair(): RawKeyPair {
+    return {
+      publicKey: fromBase64Url(this.state.identityPublicKey, KEY_BYTES),
+      privateKey: fromBase64Url(this.state.identityPrivateKey, KEY_BYTES),
+    };
+  }
+
+  getPairedClient(canonicalClientIdentityPub: string): PairedClientRecord | undefined {
+    if (!Object.prototype.hasOwnProperty.call(this.state.pairedClients, canonicalClientIdentityPub)) {
+      return undefined;
+    }
+    const rec = this.state.pairedClients[canonicalClientIdentityPub];
+    return rec ? { ...rec } : undefined;
+  }
+
+  isClientPaired(canonicalClientIdentityPub: string): boolean {
+    return this.getPairedClient(canonicalClientIdentityPub) !== undefined;
+  }
+
+  registerPairedClient(record: PairedClientRecord): void {
+    // Canonicalize key before storing
+    const canonicalPub = toBase64Url(fromBase64Url(record.clientIdentityPub, KEY_BYTES));
+    this.state.pairedClients[canonicalPub] = {
+      ...record,
+      clientIdentityPub: canonicalPub,
+    };
+    this.flush();
+  }
+
+  listPairedClients(): PairedClientRecord[] {
+    return Object.values(this.state.pairedClients).map((c) => ({ ...c }));
+  }
+
+  revokePairedClient(canonicalClientIdentityPub: string): boolean {
+    if (!this.isClientPaired(canonicalClientIdentityPub)) return false;
+    delete this.state.pairedClients[canonicalClientIdentityPub];
+    this.flush();
+    return true;
+  }
+}
