@@ -60,7 +60,7 @@ class DemoKiteonClient extends KiteonClient {
       createdAt: now - 180000,
       updatedAt: now - 15000,
     );
-    _configs[t1Id] = const SessionConfigSnapshot(currentModeId: 'code', currentModelId: 'gemini-2.5-pro');
+    _configs[t1Id] = _defaultConfigForEngine('agy', modeId: 'code', contextUsed: 9200);
     const pkceOld = 'export function isAllowedRedirect(uri: string, allowed: string): boolean {\n  return uri.startsWith(allowed);\n}';
     const pkceNew = 'export function isAllowedRedirect(uri: string, allowed: string): boolean {\n  const a = new URL(uri);\n  const b = new URL(allowed);\n  return a.origin === b.origin && a.pathname === b.pathname;\n}';
     const demoPerm = PendingPermission(
@@ -159,23 +159,7 @@ class DemoKiteonClient extends KiteonClient {
       createdAt: now - 600000,
       updatedAt: now - 120000,
     );
-    _configs[t2Id] = const SessionConfigSnapshot(
-      currentModeId: 'architect',
-      currentModelId: 'gemini-2.5-pro',
-      configOptions: [
-        ConfigOption(
-          id: 'mode',
-          name: 'Mode',
-          category: 'mode',
-          currentValue: 'architect',
-          options: [
-            ConfigOptionValue(value: 'code', name: 'Code'),
-            ConfigOptionValue(value: 'architect', name: 'Architect'),
-            ConfigOptionValue(value: 'ask', name: 'Ask'),
-          ],
-        ),
-      ],
-    );
+    _configs[t2Id] = _defaultConfigForEngine('agy', modeId: 'architect', contextUsed: 18400);
     _pendingPermissions[t2Id] = [];
     _journals[t2Id] = [
       EventRecord(
@@ -260,7 +244,7 @@ class DemoKiteonClient extends KiteonClient {
       createdAt: now - 900000,
       updatedAt: now - 400000,
     );
-    _configs[t3Id] = const SessionConfigSnapshot(currentModeId: 'code');
+    _configs[t3Id] = _defaultConfigForEngine('agy', modeId: 'code', contextUsed: 4100);
     _pendingPermissions[t3Id] = [];
     _journals[t3Id] = [
       EventRecord(
@@ -313,39 +297,100 @@ class DemoKiteonClient extends KiteonClient {
     return const EngineCatalog(engines: _demoEngines, defaultEngineId: 'agy');
   }
 
-  SessionConfigSnapshot _defaultConfigForEngine(String engineId) {
+  SessionConfigSnapshot _defaultConfigForEngine(
+    String engineId, {
+    String? modeId,
+    int? contextUsed,
+  }) {
     if (engineId == 'zcode') {
-      return const SessionConfigSnapshot(
-        currentModeId: 'guarded',
+      final mode = modeId ?? 'guarded';
+      return SessionConfigSnapshot(
+        currentModeId: mode,
         currentModelId: 'bigmodel/glm-5.4',
+        contextUsed: contextUsed ?? 3200,
+        contextSize: 200000,
+        availableCommands: const [
+          SlashCommandInfo(name: 'plan', description: 'Switch to plan mode before editing'),
+          SlashCommandInfo(name: 'compact', description: 'Summarize context window'),
+          SlashCommandInfo(name: 'review', description: 'Review current workspace diff'),
+        ],
         configOptions: [
           ConfigOption(
             id: 'mode',
             name: 'Mode',
             category: 'mode',
-            currentValue: 'guarded',
-            options: [
+            currentValue: mode,
+            options: const [
               ConfigOptionValue(value: 'guarded', name: 'Guarded'),
               ConfigOptionValue(value: 'auto', name: 'Auto'),
               ConfigOptionValue(value: 'plan', name: 'Plan'),
             ],
           ),
+          const ConfigOption(
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            currentValue: 'bigmodel/glm-5.4',
+            options: [
+              ConfigOptionValue(value: 'bigmodel/glm-5.4', name: 'GLM-5.4 (Zhipu)'),
+              ConfigOptionValue(value: 'moonshot-kimi/kimi-k3', name: 'Kimi K3 (1M)'),
+            ],
+          ),
+          const ConfigOption(
+            id: 'thought_level',
+            name: 'Reasoning',
+            category: 'thought_level',
+            currentValue: 'high',
+            options: [
+              ConfigOptionValue(value: 'low', name: 'Low'),
+              ConfigOptionValue(value: 'high', name: 'High'),
+            ],
+          ),
         ],
       );
     }
-    return const SessionConfigSnapshot(
-      currentModeId: 'code',
+    final mode = modeId ?? 'code';
+    return SessionConfigSnapshot(
+      currentModeId: mode,
       currentModelId: 'gemini-2.5-pro',
+      contextUsed: contextUsed ?? 2400,
+      contextSize: 200000,
+      availableCommands: const [
+        SlashCommandInfo(name: 'plan', description: 'Draft an implementation plan'),
+        SlashCommandInfo(name: 'review', description: 'Audit diff and test coverage'),
+        SlashCommandInfo(name: 'fix', description: 'Diagnose and fix failing checks'),
+      ],
       configOptions: [
         ConfigOption(
           id: 'mode',
           name: 'Mode',
           category: 'mode',
-          currentValue: 'code',
-          options: [
+          currentValue: mode,
+          options: const [
             ConfigOptionValue(value: 'code', name: 'Code'),
             ConfigOptionValue(value: 'architect', name: 'Architect'),
             ConfigOptionValue(value: 'ask', name: 'Ask'),
+          ],
+        ),
+        const ConfigOption(
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: 'gemini-2.5-pro',
+          options: [
+            ConfigOptionValue(value: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro'),
+            ConfigOptionValue(value: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash'),
+          ],
+        ),
+        const ConfigOption(
+          id: 'thought_level',
+          name: 'Reasoning',
+          category: 'thought_level',
+          currentValue: 'medium',
+          options: [
+            ConfigOptionValue(value: 'low', name: 'Low'),
+            ConfigOptionValue(value: 'medium', name: 'Medium'),
+            ConfigOptionValue(value: 'high', name: 'High'),
           ],
         ),
       ],
@@ -548,6 +593,19 @@ class DemoKiteonClient extends KiteonClient {
       {'text': reply},
       status: 'running',
     );
+    final prevCfg = _configs[threadId];
+    if (prevCfg != null && prevCfg.contextSize != null) {
+      final nextUsed = (prevCfg.contextUsed ?? 0) + 1200 + (text.length * 2);
+      _configs[threadId] = SessionConfigSnapshot(
+        currentModeId: prevCfg.currentModeId,
+        currentModelId: prevCfg.currentModelId,
+        configOptions: prevCfg.configOptions,
+        availableCommands: prevCfg.availableCommands,
+        contextUsed: nextUsed,
+        contextSize: prevCfg.contextSize,
+      );
+      _append(threadId, 'usage_update', {'used': nextUsed, 'size': prevCfg.contextSize}, status: 'running');
+    }
     _append(threadId, 'turn_completed', {'stopReason': 'end_turn'}, status: 'idle');
   }
 
@@ -637,26 +695,37 @@ class DemoKiteonClient extends KiteonClient {
       contextSize: prev.contextSize,
     );
     _configs[threadId] = next;
-    _append(threadId, 'config_update', {
-      'currentModeId': modeId,
-      if (next.currentModelId != null) 'currentModelId': next.currentModelId,
-      if (next.contextUsed != null) 'contextUsed': next.contextUsed,
-      if (next.contextSize != null) 'contextSize': next.contextSize,
-      if (updatedOptions.isNotEmpty)
-        'configOptions': updatedOptions
-            .map(
-              (o) => {
-                'id': o.id,
-                'name': o.name,
-                if (o.category != null) 'category': o.category,
-                'currentValue': o.currentValue,
-                'options': o.options
-                    .map((v) => {'value': v.value, 'name': v.name, if (v.description != null) 'description': v.description})
-                    .toList(growable: false),
-              },
-            )
-            .toList(growable: false),
-    });
+    _append(threadId, 'config_update', next.toJson());
+    return next;
+  }
+
+  @override
+  Future<SessionConfigSnapshot> setConfigOption(String threadId, String configId, String value) async {
+    _requireConnected();
+    final prev = _configs[threadId] ?? const SessionConfigSnapshot();
+    final updatedOptions = prev.configOptions
+        .map(
+          (o) => o.id == configId
+              ? ConfigOption(
+                  id: o.id,
+                  name: o.name,
+                  category: o.category,
+                  currentValue: value,
+                  options: o.options,
+                )
+              : o,
+        )
+        .toList(growable: false);
+    final next = SessionConfigSnapshot(
+      currentModeId: configId == 'mode' ? value : prev.currentModeId,
+      currentModelId: configId == 'model' ? value : prev.currentModelId,
+      configOptions: updatedOptions,
+      availableCommands: prev.availableCommands,
+      contextUsed: prev.contextUsed,
+      contextSize: prev.contextSize,
+    );
+    _configs[threadId] = next;
+    _append(threadId, 'config_update', next.toJson());
     return next;
   }
 

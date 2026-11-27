@@ -19,6 +19,8 @@ import 'inline_diff_preview.dart';
 import 'markdown_view.dart';
 import 'motion.dart';
 import 'queue_strip.dart';
+import 'session_controls_sheet.dart';
+import 'slash_command_menu.dart';
 import 'task_home_model.dart';
 
 @immutable
@@ -417,46 +419,20 @@ class _ConversationPaneState extends State<ConversationPane> {
     );
   }
 
-  void _openModePicker(SessionConfigSnapshot config) {
+  void _openSessionControls(ThreadSummary thread) {
     if (!widget.controller.isConnected) return;
-    final s = widget.strings;
-    final c = context.colors;
-
-    final modeOption = config.configOptions.where((o) => o.category == 'mode' || o.id == 'mode').firstOrNull;
-    final choices = modeOption != null && modeOption.options.isNotEmpty
-        ? modeOption.options.map((o) => (id: o.value, label: o.name)).toList(growable: false)
-        : const [
-            (id: 'code', label: 'code'),
-            (id: 'architect', label: 'architect'),
-            (id: 'ask', label: 'ask'),
-          ];
-
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetCtx) => SafeArea(
-        top: false,
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          children: [
-            Text(s.switchModeTitle, style: const TextStyle(fontSize: AppType.uiLg, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            for (final choice in choices)
-              ListTile(
-                key: Key('mode_choice_${choice.id}'),
-                dense: true,
-                title: Text(choice.label, style: const TextStyle(fontWeight: FontWeight.w600)),
-                trailing: config.currentModeId == choice.id
-                    ? Icon(Icons.check, size: 18, color: c.brandAccentBright)
-                    : null,
-                onTap: () {
-                  Navigator.of(sheetCtx).pop();
-                  widget.controller.setMode(choice.id);
-                },
-              ),
-          ],
-        ),
+    unawaited(
+      showSessionControlsSheet(
+        context: context,
+        controller: widget.controller,
+        thread: thread,
+        strings: widget.strings,
+        onOpenEngineHandoff: () {
+          if (!mounted) return;
+          final live = widget.controller.activeThread;
+          if (live == null || live.threadId != thread.threadId) return;
+          unawaited(_openEngineHandoffSheet(live));
+        },
       ),
     );
   }
@@ -775,156 +751,195 @@ class _ConversationPaneState extends State<ConversationPane> {
     final activeEntryIdx = matchIndices.isEmpty ? -1 : matchIndices[clampedPos];
     final matchIndexSet = memoSearch.indexSet;
     final modeId = timeline?.config.currentModeId?.trim();
+    final ctxUsed = timeline?.config.contextUsed;
+    final ctxSize = timeline?.config.contextSize;
+    final hasContextMeter = ctxUsed != null && ctxSize != null && ctxSize > 0;
+    final hasSessionControls = timeline != null &&
+        thread != null &&
+        ((modeId != null && modeId.isNotEmpty) ||
+            timeline.config.configOptions.isNotEmpty ||
+            hasContextMeter);
+    final controlsPillLabel = (modeId != null && modeId.isNotEmpty)
+        ? modeId
+        : (timeline?.config.currentModelId?.split('/').last ?? s.sessionControlsTitle);
+    final isNarrowHeader = MediaQuery.sizeOf(context).width < 440;
 
     final headerTitle = (timeline?.title.trim().isNotEmpty == true)
         ? timeline!.title.trim()
         : (thread != null ? threadDisplayTitle(thread, fallback: s.otherWorkspace) : '');
 
-    return Column(
+    return LayoutBuilder(
+      builder: (context, paneConstraints) {
+        final paneHeight = paneConstraints.maxHeight.isFinite
+            ? paneConstraints.maxHeight
+            : MediaQuery.sizeOf(context).height;
+        final headerReserve = (widget.showBackButton || thread != null ? 56.0 : 0.0) +
+            (_searchOpen ? 50.0 : 0.0);
+        final hasPerms = timeline != null && timeline.pendingPermissions.isNotEmpty;
+        final bodyBudget = math.max(80.0, paneHeight - headerReserve);
+        final maxPermHeight = hasPerms
+            ? math.min(260.0, math.max(80.0, bodyBudget * 0.42))
+            : 0.0;
+        final composerBudget = math.max(52.0, bodyBudget - maxPermHeight - 24.0);
+        final maxComposerHeight = math.min(280.0, math.max(52.0, composerBudget * (hasPerms ? 0.60 : 0.72)));
+        final maxSlashHeight = math.min(180.0, math.max(60.0, maxComposerHeight - 96.0));
+        return Column(
       children: [
         if (widget.showBackButton || thread != null)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          DecoratedBox(
             decoration: BoxDecoration(
               color: c.header,
-              border: Border(bottom: BorderSide(color: c.border)),
+              border: hasContextMeter ? null : Border(bottom: BorderSide(color: c.border)),
             ),
-            child: Row(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                if (widget.showBackButton)
-                  IconButton(
-                    key: const Key('back_to_threads_btn'),
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.arrow_back, size: 18),
-                    tooltip: s.backToThreads,
-                    onPressed: () => ctrl.selectThread(null),
-                  ),
-                Expanded(
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: isNarrowHeader ? 6 : 10, vertical: 6),
                   child: Row(
                     children: [
-                      Flexible(
-                        child: Text(
-                          headerTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiBase),
+                      if (widget.showBackButton)
+                        IconButton(
+                          key: const Key('back_to_threads_btn'),
+                          visualDensity: VisualDensity.compact,
+                          constraints: BoxConstraints(
+                            minWidth: isNarrowHeader ? 30 : 34,
+                            minHeight: 32,
+                          ),
+                          padding: EdgeInsets.zero,
+                          icon: const Icon(Icons.arrow_back, size: 18),
+                          tooltip: s.backToThreads,
+                          onPressed: () => ctrl.selectThread(null),
                         ),
-                      ),
-                      if (timeline != null && timeline.isCachedPreview) ...[
-                        const SizedBox(width: 6),
-                        Flexible(
-                          flex: 0,
-                          child: Container(
-                            key: const Key('cached_preview_badge'),
-                            constraints: const BoxConstraints(maxWidth: 96),
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: c.surface,
-                              borderRadius: BorderRadius.circular(AppRadius.pill),
-                              border: Border.all(color: c.border),
-                            ),
-                            child: Text(
-                              s.cachedPreviewBadge,
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              headerTitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiBase),
+                            ),
+                            if (timeline != null && timeline.isCachedPreview)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1),
+                                child: Text(
+                                  s.cachedPreviewBadge,
+                                  key: const Key('cached_preview_badge'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        key: const Key('toggle_search_btn'),
+                        visualDensity: VisualDensity.compact,
+                        constraints: BoxConstraints(
+                          minWidth: isNarrowHeader ? 28 : 32,
+                          minHeight: 32,
+                        ),
+                        padding: EdgeInsets.zero,
+                        tooltip: s.searchInThread,
+                        icon: Icon(
+                          Icons.search,
+                          size: 18,
+                          color: _searchOpen ? c.brandAccentBright : c.foregroundSubtle,
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            _searchOpen = !_searchOpen;
+                            if (!_searchOpen) {
+                              _searchQuery = '';
+                              _searchController.clear();
+                              _activeMatchPos = 0;
+                            }
+                          });
+                        },
+                      ),
+                      if (allDiffs.isNotEmpty)
+                        IconButton(
+                          key: const Key('open_thread_diffs_btn'),
+                          visualDensity: VisualDensity.compact,
+                          constraints: BoxConstraints(
+                            minWidth: isNarrowHeader ? 28 : 32,
+                            minHeight: 32,
+                          ),
+                          padding: EdgeInsets.zero,
+                          tooltip: s.fullDiffTitle,
+                          icon: Icon(Icons.difference_outlined, size: 18, color: c.foregroundSubtle),
+                          onPressed: () => _openFullDiff(allDiffs),
+                        ),
+                      if (thread != null)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4),
+                          child: _EngineHeaderPill(
+                            engineId: thread.activeEngineId,
+                            canSwitch: ctrl.availableEngines.length >= 2,
+                            connected: ctrl.isConnected,
+                            busy: isRunning,
+                            switching: ctrl.isSwitchingEngine,
+                            maxLabelWidth: isNarrowHeader ? 54 : 74,
+                            tooltip: ctrl.availableEngines.length >= 2 ? s.switchEngineTitle : s.engineLabel,
+                            onTap: () {
+                              if (!ctrl.isConnected || ctrl.isSwitchingEngine || ctrl.availableEngines.length < 2) {
+                                return;
+                              }
+                              if (isRunning) {
+                                _showNotice(s.engineBusyHint);
+                                return;
+                              }
+                              unawaited(_openEngineHandoffSheet(thread));
+                            },
+                          ),
+                        ),
+                      if (hasSessionControls)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4),
+                          child: Tooltip(
+                            message: s.sessionControlsTitle,
+                            child: InkWell(
+                              key: const Key('mode_picker_btn'),
+                              borderRadius: BorderRadius.circular(AppRadius.pill),
+                              onTap: ctrl.isConnected ? () => _openSessionControls(thread) : null,
+                              child: Opacity(
+                                opacity: ctrl.isConnected ? 1.0 : 0.55,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: c.surface,
+                                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                                    border: Border.all(color: c.border),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      ConstrainedBox(
+                                        constraints: BoxConstraints(maxWidth: isNarrowHeader ? 62 : 84),
+                                        child: Text(
+                                          controlsPillLabel,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 2),
+                                      Icon(Icons.tune, size: 12, color: c.foregroundSubtlest),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ],
                     ],
                   ),
                 ),
-                IconButton(
-                  key: const Key('toggle_search_btn'),
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                  padding: EdgeInsets.zero,
-                  tooltip: s.searchInThread,
-                  icon: Icon(
-                    Icons.search,
-                    size: 18,
-                    color: _searchOpen ? c.brandAccentBright : c.foregroundSubtle,
-                  ),
-                  onPressed: () {
-                    setState(() {
-                      _searchOpen = !_searchOpen;
-                      if (!_searchOpen) {
-                        _searchQuery = '';
-                        _searchController.clear();
-                        _activeMatchPos = 0;
-                      }
-                    });
-                  },
-                ),
-                if (allDiffs.isNotEmpty)
-                  IconButton(
-                    key: const Key('open_thread_diffs_btn'),
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                    padding: EdgeInsets.zero,
-                    tooltip: s.fullDiffTitle,
-                    icon: Icon(Icons.difference_outlined, size: 18, color: c.foregroundSubtle),
-                    onPressed: () => _openFullDiff(allDiffs),
-                  ),
-                if (thread != null)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 4),
-                    child: _EngineHeaderPill(
-                      engineId: thread.activeEngineId,
-                      canSwitch: ctrl.availableEngines.length >= 2,
-                      connected: ctrl.isConnected,
-                      busy: isRunning,
-                      switching: ctrl.isSwitchingEngine,
-                      tooltip: ctrl.availableEngines.length >= 2 ? s.switchEngineTitle : s.engineLabel,
-                      onTap: () {
-                        if (!ctrl.isConnected || ctrl.isSwitchingEngine || ctrl.availableEngines.length < 2) {
-                          return;
-                        }
-                        if (isRunning) {
-                          _showNotice(s.engineBusyHint);
-                          return;
-                        }
-                        unawaited(_openEngineHandoffSheet(thread));
-                      },
-                    ),
-                  ),
-                if (timeline != null && modeId != null && modeId.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 4),
-                    child: InkWell(
-                      key: const Key('mode_picker_btn'),
-                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                      onTap: ctrl.isConnected ? () => _openModePicker(timeline.config) : null,
-                      child: Opacity(
-                        opacity: ctrl.isConnected ? 1.0 : 0.55,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: c.surface,
-                            borderRadius: BorderRadius.circular(AppRadius.pill),
-                            border: Border.all(color: c.border),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 76),
-                                child: Text(
-                                  modeId,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
-                                ),
-                              ),
-                              const SizedBox(width: 2),
-                              Icon(Icons.unfold_more, size: 12, color: c.foregroundSubtlest),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                if (hasContextMeter) ContextUsageHairline(used: ctxUsed, size: ctxSize),
               ],
             ),
           ),
@@ -1062,7 +1077,7 @@ class _ConversationPaneState extends State<ConversationPane> {
           SlideIn(
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxHeight: math.min(260.0, MediaQuery.sizeOf(context).height * 0.36),
+                maxHeight: maxPermHeight,
               ),
               child: SingleChildScrollView(
                 child: Column(
@@ -1122,86 +1137,112 @@ class _ConversationPaneState extends State<ConversationPane> {
           ),
           child: SafeArea(
             top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (_pendingAttachments.isNotEmpty) ...[
-                  SizedBox(
-                    height: 68,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: _pendingAttachments.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (context, i) {
-                        final att = _pendingAttachments[i];
-                        return Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            InkWell(
-                              key: Key('pending_attachment_$i'),
-                              borderRadius: BorderRadius.circular(AppRadius.sm),
-                              onTap: () => _annotateAttachment(i),
-                              child: Container(
-                                width: 64,
-                                height: 64,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                                  border: Border.all(color: c.border),
-                                  color: c.surface,
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: Stack(
-                                  fit: StackFit.expand,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxComposerHeight),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                        if (_pendingAttachments.isNotEmpty) ...[
+                          SizedBox(
+                            height: 68,
+                            child: ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              itemCount: _pendingAttachments.length,
+                              separatorBuilder: (_, __) => const SizedBox(width: 8),
+                              itemBuilder: (context, i) {
+                                final att = _pendingAttachments[i];
+                                return Stack(
+                                  clipBehavior: Clip.none,
                                   children: [
-                                    Image.memory(att.bytes, fit: BoxFit.cover, gaplessPlayback: true),
-                                    Positioned(
-                                      left: 3,
-                                      bottom: 3,
+                                    InkWell(
+                                      key: Key('pending_attachment_$i'),
+                                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                                      onTap: () => _annotateAttachment(i),
                                       child: Container(
-                                        padding: const EdgeInsets.all(2),
+                                        width: 64,
+                                        height: 64,
                                         decoration: BoxDecoration(
-                                          color: Colors.black.withValues(alpha: 0.65),
-                                          borderRadius: BorderRadius.circular(4),
+                                          borderRadius: BorderRadius.circular(AppRadius.sm),
+                                          border: Border.all(color: c.border),
+                                          color: c.surface,
                                         ),
-                                        child: const Icon(Icons.edit, size: 11, color: Colors.white),
+                                        clipBehavior: Clip.antiAlias,
+                                        child: Stack(
+                                          fit: StackFit.expand,
+                                          children: [
+                                            Image.memory(att.bytes, fit: BoxFit.cover, gaplessPlayback: true),
+                                            Positioned(
+                                              left: 3,
+                                              bottom: 3,
+                                              child: Container(
+                                                padding: const EdgeInsets.all(2),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.black.withValues(alpha: 0.65),
+                                                  borderRadius: BorderRadius.circular(4),
+                                                ),
+                                                child: const Icon(Icons.edit, size: 11, color: Colors.white),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                    Positioned(
+                                      top: -4,
+                                      right: -4,
+                                      child: InkWell(
+                                        key: Key('remove_attachment_$i'),
+                                        onTap: () => setState(() => _pendingAttachments.removeAt(i)),
+                                        child: Container(
+                                          width: 20,
+                                          height: 20,
+                                          decoration: BoxDecoration(
+                                            color: c.brand,
+                                            shape: BoxShape.circle,
+                                            border: Border.all(color: c.card, width: 1.5),
+                                          ),
+                                          child: Icon(Icons.close, size: 12, color: c.onBrand),
+                                        ),
                                       ),
                                     ),
                                   ],
-                                ),
-                              ),
+                                );
+                              },
                             ),
-                            Positioned(
-                              top: -4,
-                              right: -4,
-                              child: InkWell(
-                                key: Key('remove_attachment_$i'),
-                                onTap: () => setState(() => _pendingAttachments.removeAt(i)),
-                                child: Container(
-                                  width: 20,
-                                  height: 20,
-                                  decoration: BoxDecoration(
-                                    color: c.brand,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: c.card, width: 1.5),
-                                  ),
-                                  child: Icon(Icons.close, size: 12, color: c.onBrand),
-                                ),
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                ],
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                        if (timeline != null && timeline.config.availableCommands.isNotEmpty)
+                          ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: widget.promptController,
+                            builder: (context, val, _) {
+                              final matches = filterSlashCommands(
+                                val.text,
+                                timeline.config.availableCommands,
+                              );
+                              return SlashCommandMenu(
+                                matches: matches,
+                                strings: s,
+                                maxHeight: maxSlashHeight,
+                                onSelect: (cmd) {
+                                  final inserted = '/${cmd.name.trim()} ';
+                                  widget.promptController.value = TextEditingValue(
+                                    text: inserted,
+                                    selection: TextSelection.collapsed(offset: inserted.length),
+                                  );
+                                },
+                              );
+                            },
+                          ),
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     IconButton(
                       key: const Key('attach_image_btn'),
                       visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                      constraints: const BoxConstraints(minWidth: 34, minHeight: 38),
                       padding: EdgeInsets.zero,
                       tooltip: s.attachImageTooltip,
                       icon: Icon(Icons.add_photo_alternate_outlined, size: 20, color: c.foregroundSubtle),
@@ -1212,16 +1253,12 @@ class _ConversationPaneState extends State<ConversationPane> {
                       child: TextField(
                         key: const Key('prompt_input_field'),
                         controller: widget.promptController,
+                        keyboardType: TextInputType.multiline,
+                        textInputAction: TextInputAction.newline,
+                        minLines: 1,
+                        maxLines: 5,
                         style: const TextStyle(fontSize: AppType.mobileInputSafe),
                         decoration: InputDecoration(hintText: s.promptHint),
-                        onSubmitted: (val) {
-                          final shouldQueue = ctrl.sendQueueStore != null && (!ctrl.isConnected || isRunning);
-                          if (shouldQueue) {
-                            _queueCurrentPrompt(val);
-                          } else if (!isRunning) {
-                            _submitPrompt(val);
-                          }
-                        },
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1277,9 +1314,13 @@ class _ConversationPaneState extends State<ConversationPane> {
                 ),
               ],
             ),
+              ),
+            ),
           ),
         ),
       ],
+        );
+      },
     );
   }
 
@@ -1805,6 +1846,7 @@ class _EngineHeaderPill extends StatelessWidget {
     required this.switching,
     required this.tooltip,
     required this.onTap,
+    this.maxLabelWidth = 74,
   });
 
   final String engineId;
@@ -1814,6 +1856,7 @@ class _EngineHeaderPill extends StatelessWidget {
   final bool switching;
   final String tooltip;
   final VoidCallback onTap;
+  final double maxLabelWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -1845,7 +1888,7 @@ class _EngineHeaderPill extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 74),
+                    constraints: BoxConstraints(maxWidth: maxLabelWidth),
                     child: Text(
                       engineId,
                       maxLines: 1,

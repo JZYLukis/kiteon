@@ -67,6 +67,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
         strings: widget.strings,
         engines: widget.controller.availableEngines,
         defaultEngineId: widget.controller.defaultEngineId,
+        recentWorkspaces: widget.controller.recentWorkspaces,
       ),
     );
     if (!mounted) return;
@@ -771,11 +772,13 @@ class _CreateThreadDialog extends StatefulWidget {
     required this.strings,
     this.engines = const [],
     this.defaultEngineId,
+    this.recentWorkspaces = const [],
   });
 
   final KiteonStrings strings;
   final List<EngineDescriptor> engines;
   final String? defaultEngineId;
+  final List<String> recentWorkspaces;
 
   @override
   State<_CreateThreadDialog> createState() => _CreateThreadDialogState();
@@ -829,6 +832,52 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
               autofocus: true,
               onSubmitted: (_) => _submit(),
             ),
+            if (widget.recentWorkspaces.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(
+                s.recentWorkspacesLabel,
+                style: TextStyle(
+                  fontSize: AppType.uiXs,
+                  fontWeight: FontWeight.w600,
+                  color: c.foregroundSubtle,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (var i = 0; i < widget.recentWorkspaces.length; i++)
+                    Tooltip(
+                      message: widget.recentWorkspaces[i],
+                      child: ActionChip(
+                        key: Key('recent_ws_chip_$i'),
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(Icons.folder_outlined, size: 14, color: c.foregroundSubtle),
+                        label: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 160),
+                          child: Text(
+                            workspaceLabelForCwd(
+                              widget.recentWorkspaces[i],
+                              fallback: widget.recentWorkspaces[i],
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: AppType.uiXs),
+                          ),
+                        ),
+                        onPressed: () {
+                          final ws = widget.recentWorkspaces[i];
+                          _cwdController.value = TextEditingValue(
+                            text: ws,
+                            selection: TextSelection.collapsed(offset: ws.length),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ],
             if (widget.engines.length >= 2) ...[
               const SizedBox(height: 14),
               Text(

@@ -5,6 +5,7 @@ import 'package:kiteon_client/kiteon_client.dart';
 
 import '../demo/demo_client.dart';
 import '../notify/notification_service.dart';
+import '../ui/task_home_model.dart';
 import 'draft_store.dart';
 import 'host_store.dart';
 import 'local_cache.dart';
@@ -84,6 +85,24 @@ class SessionController extends ChangeNotifier {
   List<EngineDescriptor> get availableEngines => _availableEngines;
   String? get defaultEngineId => _defaultEngineId;
   String? get selectedThreadId => _selectedThreadId;
+
+  /// Deduplicated, most-recently-used non-empty workspace paths across loaded
+  /// threads (capped at 8) for 1-tap selection in the New Thread dialog.
+  /// Shares exact cross-platform normalization with [normalizeWorkspaceKey].
+  List<String> get recentWorkspaces {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final t in _threads) {
+      final path = t.cwd.trim();
+      if (path.isEmpty) continue;
+      final dedupKey = normalizeWorkspaceKey(path);
+      if (dedupKey.isNotEmpty && seen.add(dedupKey)) {
+        out.add(path);
+        if (out.length >= 8) break;
+      }
+    }
+    return List.unmodifiable(out);
+  }
 
   ThreadTimelineState? get activeTimeline =>
       _selectedThreadId != null ? _timelines[_selectedThreadId!] : null;
@@ -873,6 +892,24 @@ class SessionController extends ChangeNotifier {
     }
     try {
       await client.setMode(threadId, modeId);
+    } catch (err) {
+      if (_disposed || !identical(_client, client)) return;
+      _lastError = err.toString();
+      _safeNotify();
+    }
+  }
+
+  Future<void> setConfigOption(String configId, String value) async {
+    final client = _client;
+    final threadId = _selectedThreadId;
+    if (_disposed || threadId == null) return;
+    if (client == null || !client.isConnected) {
+      _lastError = 'Not connected to host';
+      _safeNotify();
+      return;
+    }
+    try {
+      await client.setConfigOption(threadId, configId, value);
     } catch (err) {
       if (_disposed || !identical(_client, client)) return;
       _lastError = err.toString();

@@ -379,7 +379,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     final seqBefore = demoCtrl.activeTimeline!.lastSeq;
     final entriesBefore = demoCtrl.activeTimeline!.entries.length;
-    expect(seqBefore, equals(5));
+    expect(seqBefore, equals(6));
     expect(await demoCtrl.reconnectAndSync(), isTrue);
     expect(demoCtrl.threads.any((t) => t.threadId == createdId), isTrue);
     expect(demoCtrl.activeTimeline!.lastSeq, equals(seqBefore));

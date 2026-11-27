@@ -132,6 +132,16 @@ class KiteonStrings {
   String handoffDividerLabel(String from, String to) => isZh ? '已交接 $from → $to' : 'Switched $from → $to';
   String get handoffContextBadge => isZh ? '含上下文摘要' : 'Context carried';
 
+  // Mobile Polish Batch A: Session controls, multiline composer, slash commands & recent workspaces
+  String get sessionControlsTitle => isZh ? '会话配置' : 'Session Controls';
+  String get modeLabel => isZh ? '运行模式' : 'Mode';
+  String get modelLabel => isZh ? '模型' : 'Model';
+  String get reasoningLevelLabel => isZh ? '思考强度' : 'Reasoning Level';
+  String get contextUsageLabel => isZh ? '上下文占用' : 'Context Window';
+  String get recentWorkspacesLabel => isZh ? '近期工作区' : 'Recent Workspaces';
+  String get slashCommandsLabel => isZh ? '斜杠命令' : 'Slash Commands';
+  String get switchEngineRowHint => isZh ? '点击切换当前会话的 ACP 引擎' : 'Tap to hand off this thread to another ACP engine';
+
   // Phase 2 Batch 3: Cache, Drafts, Queue, Attachments, Annotation, Settings & PIN Lock
   String get cachedPreviewBadge => isZh ? '离线预览' : 'Cached preview';
   String get queuePrompt => isZh ? '加入队列' : 'Queue';
