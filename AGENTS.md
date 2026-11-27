@@ -16,6 +16,7 @@
   - [docs/adr/0001-architecture-and-modular-boundaries.md](docs/adr/0001-architecture-and-modular-boundaries.md) — Gate 1 architecture & modular "building blocks" decision
   - [docs/adr/0002-protocol-and-e2ee-design.md](docs/adr/0002-protocol-and-e2ee-design.md) — Wire schema & `kiteon-e2ee-v1` authenticated encryption contract
   - [docs/adr/0003-zero-knowledge-blind-relay-and-transport-racing.md](docs/adr/0003-zero-knowledge-blind-relay-and-transport-racing.md) — Zero-knowledge blind relay & LAN/Relay racing contract
+  - [docs/adr/0004-conversation-turn-flow-and-progressive-disclosure.md](docs/adr/0004-conversation-turn-flow-and-progressive-disclosure.md) — Turn-grouped document-flow conversation UI & progressive disclosure
   - [docs/testing-principles.md](docs/testing-principles.md) — Test layering, red-green regression, and visual baseline rules
   - [docs/retro/phase-1-retro.md](docs/retro/phase-1-retro.md) — Phase 1 delivery summary, adversarial review lessons, and Phase 2 handoff
   - [docs/retro/phase-2-retro.md](docs/retro/phase-2-retro.md) — Phase 2 mobile UX/reliability delivery summary, Batch 1–3 review lessons, and Phase 3 handoff

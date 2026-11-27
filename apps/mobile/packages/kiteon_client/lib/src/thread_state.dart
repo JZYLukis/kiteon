@@ -20,6 +20,7 @@ class TimelineEntry {
     this.thought = '',
     this.title,
     this.status,
+    this.toolKind,
     this.locations = const [],
     this.diffs = const [],
     this.attachments = const [],
@@ -30,6 +31,9 @@ class TimelineEntry {
     this.handoffPreview,
     this.recovered = false,
     this.stopReason,
+    this.ts,
+    this.thoughtEndedAt,
+    this.completedAt,
   });
 
   final String id;
@@ -39,6 +43,7 @@ class TimelineEntry {
   final String thought;
   final String? title;
   final String? status;
+  final String? toolKind;
   final List<String> locations;
   final List<DiffContent> diffs;
   final List<PromptAttachmentSummary> attachments;
@@ -49,17 +54,24 @@ class TimelineEntry {
   final String? handoffPreview;
   final bool recovered;
   final String? stopReason;
+  final int? ts;
+  final int? thoughtEndedAt;
+  final int? completedAt;
 
   TimelineEntry copyWith({
     String? text,
     String? thought,
     String? title,
     String? status,
+    String? toolKind,
     List<String>? locations,
     List<DiffContent>? diffs,
     List<PromptAttachmentSummary>? attachments,
     bool? recovered,
     String? stopReason,
+    int? ts,
+    int? thoughtEndedAt,
+    int? completedAt,
   }) {
     return TimelineEntry(
       id: id,
@@ -69,6 +81,7 @@ class TimelineEntry {
       thought: thought ?? this.thought,
       title: title ?? this.title,
       status: status ?? this.status,
+      toolKind: toolKind ?? this.toolKind,
       locations: locations ?? this.locations,
       diffs: diffs ?? this.diffs,
       attachments: attachments ?? this.attachments,
@@ -79,6 +92,9 @@ class TimelineEntry {
       handoffPreview: handoffPreview,
       recovered: recovered ?? this.recovered,
       stopReason: stopReason ?? this.stopReason,
+      ts: ts ?? this.ts,
+      thoughtEndedAt: thoughtEndedAt ?? this.thoughtEndedAt,
+      completedAt: completedAt ?? this.completedAt,
     );
   }
 
@@ -90,6 +106,7 @@ class TimelineEntry {
         if (thought.isNotEmpty) 'thought': thought,
         if (title != null) 'title': title,
         if (status != null) 'status': status,
+        if (toolKind != null) 'toolKind': toolKind,
         if (locations.isNotEmpty) 'locations': locations,
         if (diffs.isNotEmpty) 'diffs': diffs.map((d) => d.toJson()).toList(growable: false),
         if (attachments.isNotEmpty)
@@ -101,6 +118,9 @@ class TimelineEntry {
         if (handoffPreview != null) 'handoffPreview': handoffPreview,
         if (recovered) 'recovered': true,
         if (stopReason != null) 'stopReason': stopReason,
+        if (ts != null) 'ts': ts,
+        if (thoughtEndedAt != null) 'thoughtEndedAt': thoughtEndedAt,
+        if (completedAt != null) 'completedAt': completedAt,
       };
 
   static TimelineEntry? tryFromJson(Map<String, Object?> json) {
@@ -127,6 +147,7 @@ class TimelineEntry {
       thought: json['thought'] is String ? json['thought']! as String : '',
       title: json['title'] is String ? json['title']! as String : null,
       status: json['status'] is String ? json['status']! as String : null,
+      toolKind: json['toolKind'] is String ? json['toolKind']! as String : null,
       locations: rawLocations is List
           ? rawLocations.whereType<String>().toList(growable: false)
           : const [],
@@ -156,6 +177,9 @@ class TimelineEntry {
       handoffPreview: json['handoffPreview'] is String ? json['handoffPreview']! as String : null,
       recovered: json['recovered'] == true,
       stopReason: json['stopReason'] is String ? json['stopReason']! as String : null,
+      ts: json['ts'] is int ? json['ts']! as int : null,
+      thoughtEndedAt: json['thoughtEndedAt'] is int ? json['thoughtEndedAt']! as int : null,
+      completedAt: json['completedAt'] is int ? json['completedAt']! as int : null,
     );
   }
 }
@@ -286,6 +310,7 @@ class ThreadTimelineState {
           handoffContextIncluded: p['handoffContextIncluded'] == true,
           handoffPreview: p['handoffPreview'] is String ? p['handoffPreview']! as String : null,
           recovered: recovered,
+          ts: event.ts,
         ));
         return true;
 
@@ -306,6 +331,7 @@ class ThreadTimelineState {
           kind: TimelineEntryKind.userMessage,
           text: p['text'] is String ? p['text']! as String : '',
           attachments: attachments,
+          ts: event.ts,
         ));
         return true;
 
@@ -313,7 +339,7 @@ class ThreadTimelineState {
         _lastSeq = event.seq;
         final chunk = p['text'] is String ? p['text']! as String : '';
         if (chunk.isNotEmpty) {
-          final idx = _ensureAssistantEntry(event.seq);
+          final idx = _ensureAssistantEntry(event.seq, ts: event.ts);
           final cur = _entries[idx];
           _entries[idx] = cur.copyWith(thought: cur.thought + chunk);
         }
@@ -323,9 +349,12 @@ class ThreadTimelineState {
         _lastSeq = event.seq;
         final chunk = p['text'] is String ? p['text']! as String : '';
         if (chunk.isNotEmpty) {
-          final idx = _ensureAssistantEntry(event.seq);
+          final idx = _ensureAssistantEntry(event.seq, ts: event.ts);
           final cur = _entries[idx];
-          _entries[idx] = cur.copyWith(text: cur.text + chunk);
+          _entries[idx] = cur.copyWith(
+            text: cur.text + chunk,
+            thoughtEndedAt: (cur.thought.isNotEmpty && cur.thoughtEndedAt == null) ? event.ts : null,
+          );
         }
         return true;
 
@@ -339,10 +368,14 @@ class ThreadTimelineState {
             ? rawTitle
             : ((rawName is String && rawName.isNotEmpty) ? rawName : null);
         final status = p['status'] is String && (p['status']! as String).isNotEmpty ? p['status']! as String : null;
+        final toolKind = p['kind'] is String && (p['kind']! as String).isNotEmpty ? p['kind']! as String : null;
         final locations = p['locations'] is List
             ? (p['locations']! as List).whereType<String>().toList(growable: false)
             : const <String>[];
         final diffs = _parseDiffsSafely(p['diffs']);
+        final isTerminalTool = status != null &&
+            const {'completed', 'done', 'failed', 'error', 'cancelled', 'denied', 'rejected'}
+                .contains(status.toLowerCase());
 
         _lastSeq = event.seq;
         final scopedToolKey = '${event.segmentId}::$toolId';
@@ -352,10 +385,21 @@ class ThreadTimelineState {
           _entries[existingIdx] = prev.copyWith(
             title: parsedTitle ?? prev.title,
             status: status ?? prev.status,
+            toolKind: toolKind ?? prev.toolKind,
             locations: locations.isNotEmpty ? locations : prev.locations,
             diffs: diffs.isNotEmpty ? diffs : prev.diffs,
+            completedAt: (isTerminalTool && prev.completedAt == null) ? event.ts : null,
           );
         } else {
+          // Stamp thoughtEndedAt on the preceding open assistant block before
+          // resetting `_activeAssistantIndex` for chronological interleaving.
+          final activeIdx = _activeAssistantIndex;
+          if (activeIdx != null && activeIdx < _entries.length) {
+            final prevAsst = _entries[activeIdx];
+            if (prevAsst.thought.isNotEmpty && prevAsst.thoughtEndedAt == null) {
+              _entries[activeIdx] = prevAsst.copyWith(thoughtEndedAt: event.ts);
+            }
+          }
           // A new tool call breaks the preceding assistant block so subsequent
           // assistant text/thought renders chronologically AFTER the tool calls.
           _activeAssistantIndex = null;
@@ -366,8 +410,11 @@ class ThreadTimelineState {
             kind: TimelineEntryKind.toolCall,
             title: parsedTitle,
             status: status ?? 'in_progress',
+            toolKind: toolKind,
             locations: locations,
             diffs: diffs,
+            ts: event.ts,
+            completedAt: isTerminalTool ? event.ts : null,
           ));
         }
         return true;
@@ -472,7 +519,11 @@ class ThreadTimelineState {
             break;
           }
           if (entry.kind == TimelineEntryKind.assistantTurn && entry.stopReason == null) {
-            _entries[i] = entry.copyWith(stopReason: stopReason);
+            _entries[i] = entry.copyWith(
+              stopReason: stopReason,
+              completedAt: event.ts,
+              thoughtEndedAt: (entry.thought.isNotEmpty && entry.thoughtEndedAt == null) ? event.ts : null,
+            );
           }
         }
         _activeAssistantIndex = null;
@@ -482,6 +533,21 @@ class ThreadTimelineState {
 
       case 'error':
         _lastSeq = event.seq;
+        // Finalize any open assistant blocks in the interrupted turn so measured
+        // reasoning/turn durations remain available even after a mid-turn error.
+        for (var i = _entries.length - 1; i >= 0; i--) {
+          final entry = _entries[i];
+          if (entry.kind == TimelineEntryKind.userMessage || entry.kind == TimelineEntryKind.segmentDivider) {
+            break;
+          }
+          if (entry.kind == TimelineEntryKind.assistantTurn && entry.stopReason == null) {
+            _entries[i] = entry.copyWith(
+              stopReason: 'error',
+              completedAt: event.ts,
+              thoughtEndedAt: (entry.thought.isNotEmpty && entry.thoughtEndedAt == null) ? event.ts : null,
+            );
+          }
+        }
         _activeAssistantIndex = null;
         _pendingPermissions.clear();
         _status = 'error';
@@ -490,6 +556,8 @@ class ThreadTimelineState {
           seq: event.seq,
           kind: TimelineEntryKind.error,
           text: p['message'] is String ? p['message']! as String : '',
+          ts: event.ts,
+          completedAt: event.ts,
         ));
         return true;
 
@@ -513,13 +581,14 @@ class ThreadTimelineState {
     return List.unmodifiable(out);
   }
 
-  int _ensureAssistantEntry(int seq) {
+  int _ensureAssistantEntry(int seq, {int? ts}) {
     if (_activeAssistantIndex != null) return _activeAssistantIndex!;
     _activeAssistantIndex = _entries.length;
     _entries.add(TimelineEntry(
       id: 'asst_$seq',
       seq: seq,
       kind: TimelineEntryKind.assistantTurn,
+      ts: ts,
     ));
     return _activeAssistantIndex!;
   }

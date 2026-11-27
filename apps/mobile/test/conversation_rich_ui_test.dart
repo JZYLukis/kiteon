@@ -263,7 +263,14 @@ void main() {
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
     await tester.pumpAndSettle();
 
-    // A2: Completed reasoning defaults collapsed; tapping toggle expands body
+    // ADR 0004: Completed turn collapses intermediate steps behind a quiet turn bar
+    // while keeping the final reply and file-edit inline diff visible outside the fold.
+    expect(find.byKey(const Key('reasoning_toggle_asst_3')), findsNothing);
+    expect(find.byKey(const Key('reasoning_body_asst_3')), findsNothing);
+    expect(find.byKey(const Key('turn_bar_toggle_turn_u_usr_2')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('turn_bar_toggle_turn_u_usr_2')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('reasoning_toggle_asst_3')), findsOneWidget);
     expect(find.byKey(const Key('reasoning_body_asst_3')), findsNothing);
     await tester.tap(find.byKey(const Key('reasoning_toggle_asst_3')));
     await tester.pumpAndSettle();
@@ -349,18 +356,28 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('conv_search_field')), 'WCAG');
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('reasoning_toggle_asst_3')));
-    await tester.pumpAndSettle();
+    // P1-2: In-session search auto-reveals collapsed turn & matched reasoning body!
     expect(find.byKey(const Key('conv_search_field')), findsOneWidget);
     expect(find.byKey(const Key('reasoning_body_asst_3')), findsOneWidget);
 
-    // Switch directly in dual-pane to another thread and back -> search closes & reasoning resets collapsed
+    // Manually expand turn & reasoning after closing search, then switch thread -> resets collapsed
+    await tester.tap(find.byKey(const Key('conv_search_close_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('reasoning_body_asst_3')), findsNothing);
+    await tester.tap(find.byKey(const Key('turn_bar_toggle_turn_u_usr_2')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('reasoning_toggle_asst_3')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('reasoning_body_asst_3')), findsOneWidget);
+
+    // Switch directly in dual-pane to another thread and back -> search closes & turn/reasoning reset collapsed
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_auth')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('conv_search_field')), findsNothing);
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('reasoning_body_asst_3')), findsNothing);
+    expect(find.byKey(const Key('reasoning_toggle_asst_3')), findsNothing);
 
     // P1-6 & P2-9 regression: 360dp narrow viewport at 1.4x text scale with search open & long mode
     await controller.setMode('very_long_custom_architect_mode_identifier');

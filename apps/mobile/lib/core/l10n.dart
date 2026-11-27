@@ -228,6 +228,16 @@ class KiteonStrings {
   String codeLineCount(int total) => isZh ? '$total 行' : '$total lines';
   String get agentWorkingHint => isZh ? '正在思考与处理…' : 'Working…';
 
+  // ADR 0004: Turn-grouped document-flow timeline labels
+  String get turnWorkingLabel => isZh ? '工作中' : 'Working';
+  String turnWorkingDuration(String elapsed) => isZh ? '工作中 · $elapsed' : 'Working · $elapsed';
+  String get turnWorkedLabel => isZh ? '已处理' : 'Worked';
+  String turnWorkedDuration(String elapsed) => isZh ? '已工作 $elapsed' : 'Worked $elapsed';
+  String get thinkingActiveLabel => isZh ? '正在思考' : 'Thinking';
+  String thinkingDuration(String elapsed) => isZh ? '思考 · 持续了 $elapsed' : 'Thought for $elapsed';
+  String toolGroupExplored(int count) => isZh ? '查阅 · $count 项' : 'Explored · $count items';
+  String toolGroupTerminal(int count) => isZh ? '终端 · $count 个命令' : 'Terminal · $count commands';
+
   // Phase 4 Batch 3: Zero-Knowledge Blind Relay & LAN/Relay Transport Racing
   String get transportLan => isZh ? '局域网' : 'LAN';
   String get transportRelay => isZh ? '中继' : 'Relay';
@@ -309,11 +319,12 @@ class KiteonStrings {
       isZh ? 'Apache-2.0 开源 · 本地优先 · 零遥测 · 应用层 E2EE' : 'Apache-2.0 Open Source · Local-first · Zero Telemetry · E2EE';
   String get openSourceLicenses => isZh ? '第三方开源许可声明' : 'Open-Source Licenses & Notices';
 
-  String localizeToolStatus(String status) => switch (status) {
+  String localizeToolStatus(String status) => switch (status.trim().toLowerCase()) {
         'pending' => isZh ? '等待中' : 'Pending',
         'in_progress' || 'running' => isZh ? '进行中' : 'Running',
         'completed' || 'done' => isZh ? '已完成' : 'Completed',
         'failed' || 'error' => isZh ? '失败' : 'Failed',
+        'denied' || 'rejected' => isZh ? '已拒绝' : 'Denied',
         'cancelled' => isZh ? '已取消' : 'Cancelled',
         _ => status,
       };

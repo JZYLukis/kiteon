@@ -13,10 +13,11 @@ import '../core/theme.dart';
 import '../state/send_queue_store.dart';
 import '../state/session_controller.dart';
 import 'conversation_search.dart';
+import 'conversation_turn_model.dart';
+import 'conversation_turn_widgets.dart';
 import 'diff_viewer_page.dart';
 import 'image_annotator_page.dart';
 import 'inline_diff_preview.dart';
-import 'markdown_view.dart';
 import 'motion.dart';
 import 'queue_strip.dart';
 import 'session_controls_sheet.dart';
@@ -121,14 +122,13 @@ String _formatBytesLabel(int bytes) {
 }
 
 /// Rich conversation pane featuring:
-/// - Markdown + syntax-highlighted code blocks with copy & language labels
-/// - A2 restrained collapse: 2-line shimmering streaming reasoning -> 1-line
-///   collapsed summary when done; 1-line compact tool rows; 24-line collapsible
-///   inline diffs + one-tap full-screen DiffViewer; slide-in permission banner
-///   with inline diff preview
-/// - ReDoS-safe in-session search with match navigation
+/// - Turn-grouped document-flow timeline (ADR 0004): collapsible turn headers,
+///   borderless Markdown replies, single-line reasoning with left guide bar,
+///   quiet tool rows with consecutive read/terminal grouping, 24-line inline
+///   diffs + one-tap full-screen DiffViewer, and slide-in permission banner
+/// - ReDoS-safe in-session search with auto-reveal and match navigation
 /// - Anchored anti-jump auto-scroll with "Jump to latest" pill
-/// - Interactive ACP mode switcher
+/// - Interactive ACP mode & engine/model switchers
 /// - Per-thread draft persistence, offline/busy send queue, image attachments &
 ///   on-device screenshot annotation
 class ConversationPane extends StatefulWidget {
@@ -184,9 +184,13 @@ class _ConversationPaneState extends State<ConversationPane> {
   bool _restoringDraft = false;
   final List<_PendingAttachment> _pendingAttachments = [];
   final Set<String> _replyingRequestIds = {};
-  final Set<String> _expandedReasoningIds = {};
-  final Set<String> _expandedToolIds = {};
-  final Set<String> _collapsedDiffToolIds = {};
+  final Map<String, bool> _turnOpenMap = {};
+  final Map<String, bool> _turnLiveCollapsedMap = {};
+  final Set<String> _turnManualLiveCollapsedKeys = {};
+  final Map<String, bool> _toolOpenMap = {};
+  final Map<String, bool> _toolGroupOpenMap = {};
+  final Map<String, bool> _reasoningOpenMap = {};
+  Timer? _searchRefineTimer;
 
   bool _searchOpen = false;
   bool _useRegex = false;
@@ -241,6 +245,7 @@ class _ConversationPaneState extends State<ConversationPane> {
 
   @override
   void dispose() {
+    _searchRefineTimer?.cancel();
     widget.promptController.removeListener(_onPromptChanged);
     widget.controller.removeListener(_onControllerChanged);
     _scrollController.removeListener(_onScroll);
@@ -293,9 +298,13 @@ class _ConversationPaneState extends State<ConversationPane> {
     _searchQuery = '';
     _searchController.clear();
     _activeMatchPos = 0;
-    _expandedReasoningIds.clear();
-    _expandedToolIds.clear();
-    _collapsedDiffToolIds.clear();
+    _searchRefineTimer?.cancel();
+    _turnOpenMap.clear();
+    _turnLiveCollapsedMap.clear();
+    _turnManualLiveCollapsedKeys.clear();
+    _toolOpenMap.clear();
+    _toolGroupOpenMap.clear();
+    _reasoningOpenMap.clear();
     _pendingAttachments.clear();
     _entryKeys.clear();
     _diffTotalsCache.clear();
@@ -358,7 +367,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     final sig = Object.hashAll(
       entry.diffs.map((d) => Object.hash(d.path, d.oldText, d.newText)),
     );
-    final cacheKey = '${entry.kind.name}:${entry.id}';
+    final cacheKey = '${entry.kind.name}:${timelineEntryStateKey(entry)}';
     final hit = _diffTotalsCache[cacheKey];
     if (hit != null && hit.sig == sig) {
       return (add: hit.add, del: hit.del);
@@ -478,53 +487,81 @@ class _ConversationPaneState extends State<ConversationPane> {
     );
   }
 
-  void _scrollToEntryIndex(List<TimelineEntry> entries, int entryIdx) {
+  void _scrollToEntryIndex(
+    List<TimelineEntry> entries,
+    List<ConversationDisplayItem> displayItems,
+    int entryIdx,
+    int expectedMatchPos,
+  ) {
     if (entryIdx < 0 || entryIdx >= entries.length) return;
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    _searchRefineTimer?.cancel();
     final keyId = _entryKeyId(entries[entryIdx], entryIdx);
-    final key = _entryKeys[keyId];
-    final targetCtx = key?.currentContext;
-    if (targetCtx != null) {
-      Scrollable.ensureVisible(
-        targetCtx,
-        duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 220),
-        alignment: 0.25,
-      );
-      return;
-    }
-    if (_scrollController.hasClients && entries.length > 1) {
-      final frac = entryIdx / (entries.length - 1);
-      final target = (_scrollController.position.maxScrollExtent * frac).clamp(
-        0.0,
-        _scrollController.position.maxScrollExtent,
-      );
-      void refineVisible() {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
-          final refinedCtx = _entryKeys[keyId]?.currentContext;
-          if (refinedCtx != null) {
-            Scrollable.ensureVisible(
-              refinedCtx,
-              duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 140),
-              alignment: 0.25,
-            );
-          }
-        });
+    // Defer until after the current setState frame has mounted any newly
+    // auto-revealed collapsed turn / tool group / reasoning body.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos) return;
+      final reduceMotion = MediaQuery.disableAnimationsOf(context);
+
+      void ensureNow({required bool allowPostExpandRefine}) {
+        final ctx = _entryKeys[keyId]?.currentContext;
+        if (ctx != null) {
+          Scrollable.ensureVisible(
+            ctx,
+            duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 220),
+            alignment: 0.25,
+          );
+        }
+        if (allowPostExpandRefine && !reduceMotion) {
+          _searchRefineTimer?.cancel();
+          _searchRefineTimer = Timer(const Duration(milliseconds: 320), () {
+            if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos) return;
+            final settledCtx = _entryKeys[keyId]?.currentContext;
+            if (settledCtx != null) {
+              Scrollable.ensureVisible(
+                settledCtx,
+                duration: const Duration(milliseconds: 140),
+                alignment: 0.25,
+              );
+            }
+          });
+        }
       }
 
-      if (reduceMotion) {
-        _scrollController.jumpTo(target);
-        refineVisible();
-      } else {
-        _scrollController
-            .animateTo(
-              target,
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOut,
-            )
-            .whenComplete(refineVisible);
+      if (_entryKeys[keyId]?.currentContext != null) {
+        ensureNow(allowPostExpandRefine: true);
+        return;
       }
-    }
+
+      if (_scrollController.hasClients && displayItems.length > 1) {
+        final displayIdx = displayItemIndexForEntry(displayItems, entryIdx);
+        final frac = displayIdx >= 0
+            ? (displayIdx / (displayItems.length - 1))
+            : (entries.length > 1 ? entryIdx / (entries.length - 1) : 0.0);
+        final target = (_scrollController.position.maxScrollExtent * frac).clamp(
+          0.0,
+          _scrollController.position.maxScrollExtent,
+        );
+        void refineVisible() {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos) return;
+            ensureNow(allowPostExpandRefine: true);
+          });
+        }
+
+        if (reduceMotion) {
+          _scrollController.jumpTo(target);
+          refineVisible();
+        } else {
+          _scrollController
+              .animateTo(
+                target,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOut,
+              )
+              .whenComplete(refineVisible);
+        }
+      }
+    });
   }
 
   void _showNotice(String msg) {
@@ -882,26 +919,38 @@ class _ConversationPaneState extends State<ConversationPane> {
         timeline.lastSeq >= thread.latestSeq &&
         entries.every((e) => e.kind == TimelineEntryKind.segmentDivider);
     final hasPerms = timeline != null && timeline.pendingPermissions.isNotEmpty;
-    var hasStreamingAssistant = false;
-    for (var i = entries.length - 1; i >= 0; i--) {
-      final e = entries[i];
-      if (e.kind == TimelineEntryKind.userMessage || e.kind == TimelineEntryKind.segmentDivider) {
-        break;
-      }
-      if (e.kind == TimelineEntryKind.assistantTurn &&
-          e.stopReason == null &&
-          (e.text.trim().isNotEmpty || e.thought.trim().isNotEmpty)) {
-        hasStreamingAssistant = true;
-        break;
-      }
-    }
+    final isWaitingPerm = hasPerms || effectiveStatus == 'waiting_permission';
+    final displayItems = buildConversationDisplayItems(
+      entries,
+      threadIsRunning: isRunning,
+      waitingPermission: isWaitingPerm,
+    );
+    final hasActiveTurnWork =
+        displayItems.isNotEmpty && displayItems.last is TurnWorkDisplayItem && (displayItems.last as TurnWorkDisplayItem).isRunning;
     final showWorkingRow = ctrl.isConnected &&
         timeline != null &&
         !timeline.isCachedPreview &&
-        isRunning &&
+        effectiveStatus == 'running' &&
         !hasPerms &&
-        !hasStreamingAssistant;
-    final listItemCount = entries.length + (showStarterCard ? 1 : 0) + (showWorkingRow ? 1 : 0);
+        !hasActiveTurnWork;
+    final activeMatchInThought = activeEntryIdx >= 0 &&
+        activeEntryIdx < entries.length &&
+        entries[activeEntryIdx].thought.trim().isNotEmpty &&
+        _searchQuery.trim().isNotEmpty &&
+        searchTimelineEntries(
+          [
+            TimelineEntry(
+              id: entries[activeEntryIdx].id,
+              seq: entries[activeEntryIdx].seq,
+              kind: entries[activeEntryIdx].kind,
+              thought: entries[activeEntryIdx].thought,
+            ),
+          ],
+          _searchQuery,
+          useRegex: _useRegex,
+        ).totalMatches >
+            0;
+    final listItemCount = displayItems.length + (showStarterCard ? 1 : 0) + (showWorkingRow ? 1 : 0);
 
     return LayoutBuilder(
       builder: (context, paneConstraints) {
@@ -1146,20 +1195,23 @@ class _ConversationPaneState extends State<ConversationPane> {
               if (matchIndices.isEmpty) return;
               final nextPos = (clampedPos - 1 + matchIndices.length) % matchIndices.length;
               setState(() => _activeMatchPos = nextPos);
-              _scrollToEntryIndex(entries, matchIndices[nextPos]);
+              _scrollToEntryIndex(entries, displayItems, matchIndices[nextPos], nextPos);
             },
             onNext: () {
               if (matchIndices.isEmpty) return;
               final nextPos = (clampedPos + 1) % matchIndices.length;
               setState(() => _activeMatchPos = nextPos);
-              _scrollToEntryIndex(entries, matchIndices[nextPos]);
+              _scrollToEntryIndex(entries, displayItems, matchIndices[nextPos], nextPos);
             },
-            onClose: () => setState(() {
-              _searchOpen = false;
-              _searchQuery = '';
-              _searchController.clear();
-              _activeMatchPos = 0;
-            }),
+            onClose: () {
+              _searchRefineTimer?.cancel();
+              setState(() {
+                _searchOpen = false;
+                _searchQuery = '';
+                _searchController.clear();
+                _activeMatchPos = 0;
+              });
+            },
           ),
         Expanded(
           child: Stack(
@@ -1190,10 +1242,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                 },
                 child: ListView.builder(
                   controller: _scrollController,
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   itemCount: listItemCount,
                   itemBuilder: (context, idx) {
-                    if (showStarterCard && idx == entries.length) {
+                    if (showStarterCard && idx == displayItems.length) {
                       return _EmptyThreadStarter(
                         thread: thread,
                         commands: timeline.config.availableCommands,
@@ -1204,25 +1256,18 @@ class _ConversationPaneState extends State<ConversationPane> {
                         },
                       );
                     }
-                    if (showWorkingRow && idx == entries.length + (showStarterCard ? 1 : 0)) {
+                    if (showWorkingRow && idx == displayItems.length + (showStarterCard ? 1 : 0)) {
                       return _WorkingIndicatorRow(strings: s);
                     }
-                    final entry = entries[idx];
-                    final isLast = idx == entries.length - 1;
-                    final entryKey = _entryKeys.putIfAbsent(_entryKeyId(entry, idx), () => GlobalKey());
-                    final isMatched = matchIndexSet.contains(idx);
-                    final isActiveMatch = idx == activeEntryIdx;
-                    return KeyedSubtree(
-                      key: entryKey,
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: _buildEntry(
-                          entry: entry,
-                          isLatestActive: isLast && isRunning && entry.stopReason == null,
-                          isMatched: isMatched,
-                          isActiveMatch: isActiveMatch,
-                          allDiffs: allDiffs,
-                        ),
+                    final displayItem = displayItems[idx];
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: _buildDisplayItem(
+                        displayItem: displayItem,
+                        matchIndexSet: matchIndexSet,
+                        activeEntryIdx: activeEntryIdx,
+                        activeMatchInThought: activeMatchInThought,
+                        allDiffs: allDiffs,
                       ),
                     );
                   },
@@ -1596,486 +1641,93 @@ class _ConversationPaneState extends State<ConversationPane> {
     );
   }
 
-  Widget _buildEntry({
-    required TimelineEntry entry,
-    required bool isLatestActive,
-    required bool isMatched,
-    required bool isActiveMatch,
+  GlobalKey _resolveEntryKey(TimelineEntry entry, int index) =>
+      _entryKeys.putIfAbsent(_entryKeyId(entry, index), () => GlobalKey());
+
+  Widget _buildDisplayItem({
+    required ConversationDisplayItem displayItem,
+    required Set<int> matchIndexSet,
+    required int activeEntryIdx,
+    required bool activeMatchInThought,
     required List<DiffContent> allDiffs,
   }) {
-    final c = context.colors;
     final s = widget.strings;
-    final highlightBorder = isActiveMatch
-        ? BorderSide(color: c.brandAccent, width: 1.8)
-        : (isMatched ? BorderSide(color: c.brandAccent.withValues(alpha: AppAlpha.strong)) : null);
+    switch (displayItem) {
+      case SegmentDividerDisplayItem(:final item):
+        return KeyedSubtree(
+          key: _resolveEntryKey(item.entry, item.index),
+          child: InlineSegmentDivider(entry: item.entry, strings: s),
+        );
 
-    switch (entry.kind) {
-      case TimelineEntryKind.segmentDivider:
-        if (entry.isHandoff) {
-          final fromEng = entry.previousEngineId ?? 'acp';
-          final toEng = entry.engineId ?? 'acp';
-          return Center(
-            child: Container(
-              key: Key('handoff_divider_${entry.seq}'),
-              constraints: const BoxConstraints(maxWidth: 420),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: c.surface,
-                borderRadius: BorderRadius.circular(AppRadius.sm),
-                border: Border.all(color: c.brandAccent.withValues(alpha: AppAlpha.strong)),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 5,
-                    runSpacing: 2,
-                    children: [
-                      Icon(Icons.swap_horiz, size: 14, color: c.brandAccentBright),
-                      Text(
-                        s.handoffDividerLabel(fromEng, toEng),
-                        style: TextStyle(
-                          fontSize: AppType.uiXs,
-                          fontWeight: FontWeight.w600,
-                          color: c.foreground,
-                        ),
-                      ),
-                      if (entry.handoffContextIncluded)
-                        Text(
-                          '· ${s.handoffContextBadge}',
-                          style: TextStyle(
-                            fontSize: AppType.uiXs,
-                            color: c.brandAccentBright,
-                          ),
-                        ),
-                    ],
-                  ),
-                  if (entry.handoffPreview != null && entry.handoffPreview!.trim().isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      entry.handoffPreview!.trim(),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          );
-        }
-        final label = entry.title ?? (entry.recovered ? s.sessionRecovered : s.sessionStarted);
-        return Center(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-            decoration: BoxDecoration(
-              color: c.surface,
-              borderRadius: BorderRadius.circular(AppRadius.pill),
-            ),
-            child: Text(
-              '$label · ${entry.engineId ?? 'acp'}',
-              style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
-            ),
+      case UserMessageDisplayItem(:final item):
+        return KeyedSubtree(
+          key: _resolveEntryKey(item.entry, item.index),
+          child: LightAnchorUserBubble(
+            entry: item.entry,
+            isMatched: matchIndexSet.contains(item.index),
+            isActiveMatch: item.index == activeEntryIdx,
+            formatBytes: _formatBytesLabel,
+            onLongPress: item.entry.text.trim().isNotEmpty
+                ? () => _showUserMessageActions(item.entry.text)
+                : null,
           ),
         );
 
-      case TimelineEntryKind.userMessage:
-        return Align(
-          alignment: Alignment.centerRight,
-          child: GestureDetector(
-            key: Key('user_bubble_${entry.id}'),
-            onLongPress: entry.text.trim().isNotEmpty ? () => _showUserMessageActions(entry.text) : null,
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 460),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              decoration: BoxDecoration(
-                color: c.brand,
-                border: highlightBorder != null ? Border.fromBorderSide(highlightBorder) : null,
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(AppRadius.bubble),
-                  topRight: Radius.circular(AppRadius.bubbleTail),
-                  bottomLeft: Radius.circular(AppRadius.bubble),
-                  bottomRight: Radius.circular(AppRadius.bubble),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (entry.attachments.isNotEmpty)
-                    Padding(
-                      padding: EdgeInsets.only(bottom: entry.text.isNotEmpty ? 6 : 0),
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: entry.attachments
-                            .map(
-                              (a) => Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                                decoration: BoxDecoration(
-                                  color: c.onBrand.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.image_outlined, size: 13, color: c.onBrand),
-                                    const SizedBox(width: 4),
-                                    ConstrainedBox(
-                                      constraints: const BoxConstraints(maxWidth: 160),
-                                      child: Text(
-                                        '${a.fileName ?? a.mimeType} (${_formatBytesLabel(a.sizeBytes)})',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(color: c.onBrand, fontSize: AppType.uiXs),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            )
-                            .toList(growable: false),
-                      ),
-                    ),
-                  if (entry.text.isNotEmpty)
-                    Text(entry.text, style: TextStyle(color: c.onBrand, fontSize: AppType.uiBase, height: 1.5)),
-                ],
-              ),
-            ),
-          ),
-        );
-
-      case TimelineEntryKind.assistantTurn:
-        final streamingReasoning = isLatestActive && entry.thought.isNotEmpty && entry.text.isEmpty;
-        final streamingText = isLatestActive && entry.text.isNotEmpty;
-        final reasoningExpanded = _expandedReasoningIds.contains(entry.id);
-
-        return Card(
-          shape: highlightBorder != null
-              ? RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  side: highlightBorder,
-                )
-              : null,
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (entry.thought.isNotEmpty)
-                  _ReasoningBlock(
-                    entryId: entry.id,
-                    thought: entry.thought,
-                    streaming: streamingReasoning,
-                    expanded: reasoningExpanded,
-                    strings: s,
-                    onToggle: () {
-                      setState(() {
-                        if (reasoningExpanded) {
-                          _expandedReasoningIds.remove(entry.id);
-                        } else {
-                          _expandedReasoningIds.add(entry.id);
-                        }
-                      });
-                    },
-                  ),
-                if (entry.thought.isNotEmpty && entry.text.isNotEmpty) const SizedBox(height: 8),
-                if (entry.text.isNotEmpty)
-                  KiteonMarkdownView(
-                    data: entry.text,
-                    strings: s,
-                    streaming: streamingText,
-                    codeHighlightEnabled: widget.codeHighlightEnabled,
-                  ),
-                if (!isLatestActive && entry.text.trim().isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: InkWell(
-                        key: Key('copy_reply_${entry.id}'),
-                        borderRadius: BorderRadius.circular(AppRadius.sm),
-                        onTap: () {
-                          unawaited(HapticFeedback.selectionClick());
-                          Clipboard.setData(ClipboardData(text: entry.text)).catchError((Object _) {});
-                          _showNotice(s.replyCopied);
-                        },
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(minHeight: 36),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.copy_outlined, size: 13, color: c.foregroundSubtlest),
-                                const SizedBox(width: 4),
-                                Text(
-                                  s.copyReplyTooltip,
-                                  style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        );
-
-      case TimelineEntryKind.toolCall:
-        final hasDiffs = entry.diffs.isNotEmpty;
-        // A2: Regular tool calls default compact 1-line collapsed; tool calls
-        // with file edits show a collapsible 24-line inline diff by default.
-        final expanded = hasDiffs
-            ? !_collapsedDiffToolIds.contains(entry.id)
-            : _expandedToolIds.contains(entry.id);
-        final diffTotals = hasDiffs ? _cachedDiffTotals(entry) : null;
-
-        return Card(
-          shape: highlightBorder != null
-              ? RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  side: highlightBorder,
-                )
-              : null,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                InkWell(
-                  key: Key('tool_row_${entry.id}'),
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  onTap: () {
-                    setState(() {
-                      if (hasDiffs) {
-                        if (_collapsedDiffToolIds.contains(entry.id)) {
-                          _collapsedDiffToolIds.remove(entry.id);
-                        } else {
-                          _collapsedDiffToolIds.add(entry.id);
-                        }
-                      } else {
-                        if (_expandedToolIds.contains(entry.id)) {
-                          _expandedToolIds.remove(entry.id);
-                        } else {
-                          _expandedToolIds.add(entry.id);
-                        }
-                      }
-                    });
-                  },
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 36),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Row(
-                        children: [
-                          Icon(
-                            expanded ? Icons.expand_more : Icons.chevron_right,
-                            size: 16,
-                            color: c.foregroundSubtlest,
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(
-                            hasDiffs ? Icons.edit_note_outlined : Icons.build_outlined,
-                            size: 15,
-                            color: c.foregroundSubtle,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              entry.title ?? s.toolFallback,
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiCaption),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          if (diffTotals != null) ...[
-                            const SizedBox(width: 6),
-                            Text(
-                              '+${diffTotals.add}/-${diffTotals.del}',
-                              style: TextStyle(
-                                fontSize: AppType.uiXs,
-                                fontFamily: 'monospace',
-                                color: c.diffAdded,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                          if (entry.status != null) ...[
-                            const SizedBox(width: 6),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 96),
-                              child: Text(
-                                s.localizeToolStatus(entry.status!),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                if (expanded) ...[
-                  Builder(
-                    builder: (_) {
-                      final extraToolLocations = filterLocationsNotCoveredByDiffs(entry.locations, entry.diffs);
-                      if (extraToolLocations.isEmpty) return const SizedBox.shrink();
-                      return Padding(
-                        padding: const EdgeInsets.only(top: 6, left: 20),
-                        child: Text(
-                          extraToolLocations.join('\n'),
-                          key: Key('tool_locations_${entry.id}'),
-                          style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle, fontFamily: 'monospace'),
-                        ),
-                      );
-                    },
-                  ),
-                  if (hasDiffs)
-                    InlineDiffPreview(
-                      diffs: entry.diffs,
-                      strings: s,
-                      collapsible: true,
-                      codeHighlightEnabled: widget.codeHighlightEnabled,
-                      onOpenFullDiff: (path) => _openFullDiff(allDiffs, initialPath: path),
-                    ),
-                ],
-              ],
-            ),
-          ),
-        );
-
-      case TimelineEntryKind.error:
-        return Card(
-          shape: highlightBorder != null
-              ? RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  side: highlightBorder,
-                )
-              : null,
-          child: Padding(
-            padding: const EdgeInsets.all(10),
-            child: Text(
-              entry.text.isNotEmpty ? entry.text : s.unknownError,
-              style: TextStyle(color: c.destructive, fontSize: AppType.uiCaption),
-            ),
-          ),
+      case TurnWorkDisplayItem():
+        final turnKey = displayItem.turnKey;
+        return TurnWorkSection(
+          key: ValueKey('turn_section_${_trackedThreadId ?? ''}_$turnKey'),
+          turn: displayItem,
+          strings: s,
+          codeHighlightEnabled: widget.codeHighlightEnabled,
+          allDiffs: allDiffs,
+          matchedEntryIndices: matchIndexSet,
+          activeSearchEntryIdx: activeEntryIdx,
+          activeMatchInThought: activeMatchInThought,
+          entryKeyResolver: _resolveEntryKey,
+          cachedDiffTotals: _cachedDiffTotals,
+          locationsFilter: filterLocationsNotCoveredByDiffs,
+          manualTurnOpen: _turnOpenMap[turnKey],
+          liveCollapsed: _turnLiveCollapsedMap[turnKey] ?? false,
+          toolOpenMap: _toolOpenMap,
+          toolGroupOpenMap: _toolGroupOpenMap,
+          reasoningOpenMap: _reasoningOpenMap,
+          onToggleTurn: ({required bool isRunning, required bool nextExpanded}) {
+            setState(() {
+              if (isRunning) {
+                final collapsed = !nextExpanded;
+                _turnLiveCollapsedMap[turnKey] = collapsed;
+                if (collapsed) {
+                  _turnManualLiveCollapsedKeys.add(turnKey);
+                } else {
+                  _turnManualLiveCollapsedKeys.remove(turnKey);
+                }
+              } else {
+                _turnOpenMap[turnKey] = nextExpanded;
+              }
+            });
+          },
+          onTurnCompleted: () {
+            if (!mounted) return;
+            final manuallyCollapsed = _turnManualLiveCollapsedKeys.remove(turnKey);
+            final hadLiveState = _turnLiveCollapsedMap.remove(turnKey) != null;
+            if (manuallyCollapsed) {
+              setState(() => _turnOpenMap[turnKey] = false);
+            } else if (hadLiveState) {
+              setState(() {});
+            }
+          },
+          onToggleTool: (toolStateKey, nextOpen) => setState(() => _toolOpenMap[toolStateKey] = nextOpen),
+          onToggleToolGroup: (groupStateKey, nextOpen) =>
+              setState(() => _toolGroupOpenMap[groupStateKey] = nextOpen),
+          onToggleReasoning: (entryKey, nextOpen) => setState(() => _reasoningOpenMap[entryKey] = nextOpen),
+          onOpenFullDiff: (path) => _openFullDiff(allDiffs, initialPath: path),
+          onCopyReply: (text) {
+            Clipboard.setData(ClipboardData(text: text)).catchError((Object _) {});
+            _showNotice(s.replyCopied);
+          },
         );
     }
-  }
-}
-
-/// A2 restrained reasoning block:
-/// - Streaming: fixed 2-line [ShimmerText] preview (no layout jump)
-/// - Completed: defaults collapsed to a single tappable summary row
-class _ReasoningBlock extends StatelessWidget {
-  const _ReasoningBlock({
-    required this.entryId,
-    required this.thought,
-    required this.streaming,
-    required this.expanded,
-    required this.strings,
-    required this.onToggle,
-  });
-
-  final String entryId;
-  final String thought;
-  final bool streaming;
-  final bool expanded;
-  final KiteonStrings strings;
-  final VoidCallback onToggle;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final preview = thought.replaceAll(RegExp(r'\s+'), ' ').trim();
-
-    if (streaming && !expanded) {
-      return InkWell(
-        key: Key('reasoning_toggle_$entryId'),
-        borderRadius: BorderRadius.circular(AppRadius.sm),
-        onTap: onToggle,
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: BorderRadius.circular(AppRadius.sm),
-          ),
-          child: ShimmerText(
-            text: preview,
-            minLines: 2,
-            maxLines: 2,
-            style: TextStyle(fontSize: AppType.uiSm, color: c.foregroundSubtle),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: c.surface,
-        borderRadius: BorderRadius.circular(AppRadius.sm),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          InkWell(
-            key: Key('reasoning_toggle_$entryId'),
-            borderRadius: BorderRadius.circular(AppRadius.sm),
-            onTap: onToggle,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 36),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                child: Row(
-                  children: [
-                    Icon(
-                      expanded ? Icons.expand_more : Icons.chevron_right,
-                      size: 15,
-                      color: c.foregroundSubtlest,
-                    ),
-                    const SizedBox(width: 4),
-                    Icon(Icons.psychology_outlined, size: 14, color: c.foregroundSubtle),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        expanded ? strings.thinkingLabel : '${strings.thinkingLabel} · $preview',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: AppType.uiSm,
-                          fontWeight: FontWeight.w500,
-                          color: c.foregroundSubtle,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (expanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-              child: Text(
-                thought,
-                key: Key('reasoning_body_$entryId'),
-                style: TextStyle(fontSize: AppType.uiCaption, color: c.foregroundSubtle, height: 1.55),
-              ),
-            ),
-        ],
-      ),
-    );
   }
 }
 
@@ -2142,19 +1794,35 @@ class _PermissionBanner extends StatelessWidget {
             spacing: 8,
             runSpacing: 6,
             children: [
-              ...permission.options.map((opt) {
+              ...permission.options.indexed.map((pair) {
+                final (idx, opt) = pair;
                 final isAllow = opt.kind.startsWith('allow');
-                return isAllow
-                    ? FilledButton(
-                        key: Key('perm_opt_${opt.optionId}'),
-                        onPressed: busy ? null : () => onSelect(opt.optionId),
-                        child: Text(opt.name),
-                      )
-                    : OutlinedButton(
-                        key: Key('perm_opt_${opt.optionId}'),
-                        onPressed: busy ? null : () => onSelect(opt.optionId),
-                        child: Text(opt.name),
-                      );
+                final isReject = opt.kind.startsWith('reject') || opt.kind == 'deny';
+                if (isAllow && idx == 0) {
+                  return FilledButton(
+                    key: Key('perm_opt_${opt.optionId}'),
+                    onPressed: busy ? null : () => onSelect(opt.optionId),
+                    child: Text(opt.name),
+                  );
+                }
+                if (isAllow) {
+                  return FilledButton.tonal(
+                    key: Key('perm_opt_${opt.optionId}'),
+                    onPressed: busy ? null : () => onSelect(opt.optionId),
+                    child: Text(opt.name),
+                  );
+                }
+                return OutlinedButton(
+                  key: Key('perm_opt_${opt.optionId}'),
+                  style: isReject
+                      ? OutlinedButton.styleFrom(
+                          foregroundColor: c.destructive,
+                          side: BorderSide(color: c.destructive.withValues(alpha: AppAlpha.strong)),
+                        )
+                      : null,
+                  onPressed: busy ? null : () => onSelect(opt.optionId),
+                  child: Text(opt.name),
+                );
               }),
               TextButton(onPressed: busy ? null : onCancel, child: Text(strings.cancel)),
             ],
@@ -2262,27 +1930,19 @@ class _WorkingIndicatorRow extends StatelessWidget {
     final c = context.colors;
     return Padding(
       key: const Key('agent_working_indicator'),
-      padding: const EdgeInsets.only(top: 2, bottom: 10),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-        decoration: BoxDecoration(
-          color: c.card,
-          borderRadius: BorderRadius.circular(AppRadius.sm),
-          border: Border.all(color: c.borderFaint),
-        ),
-        child: Row(
-          children: [
-            RunningPulseDot(color: c.running, size: 14),
-            const SizedBox(width: 8),
-            Expanded(
-              child: ShimmerText(
-                text: strings.agentWorkingHint,
-                maxLines: 1,
-                style: TextStyle(fontSize: AppType.uiSm, color: c.foregroundSubtle),
-              ),
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+      child: Row(
+        children: [
+          RunningPulseDot(color: c.running, size: 13),
+          const SizedBox(width: 7),
+          Expanded(
+            child: ShimmerText(
+              text: strings.agentWorkingHint,
+              maxLines: 1,
+              style: TextStyle(fontSize: AppType.uiBase, fontWeight: FontWeight.w500, color: c.running),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

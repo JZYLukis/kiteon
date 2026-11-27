@@ -102,9 +102,10 @@
 ## Phase 5 — Public Open-Source Release (v1.0) & v1.1 Backlog
 
 ### Deliverables
-1. Complete bilingual `README.md` / `README.zh-CN.md`, self-hosted relay guides, adapter authoring guide, `CONTRIBUTING.md`, `SECURITY.md`, and `THIRD-PARTY-NOTICES.md`.
-2. Run unified `tools/quality_gate.sh` (lint, unit/integration tests, visual baseline, license check, full privacy audit).
-3. Execute explicit human release checklist → flip private repository to Public → publish `v1.0.0`.
-4. **v1.1 Backlog (Deferred)**:
+1. Finalize Kiteon brand visual identity: project & app logo mark, adaptive mobile app icons, and final brand accent color token (replacing the temporary placeholder accent palette).
+2. Complete bilingual `README.md` / `README.zh-CN.md`, self-hosted relay guides, adapter authoring guide, `CONTRIBUTING.md`, `SECURITY.md`, and `THIRD-PARTY-NOTICES.md`.
+3. Run unified `tools/quality_gate.sh` (lint, unit/integration tests, visual baseline, license check, full privacy audit).
+4. Execute explicit human release checklist → flip private repository to Public → publish `v1.0.0`.
+5. **v1.1 Backlog (Deferred)**:
    - Gate 2 evaluation & optional embedded userspace `tsnet` transport plugin (non-VPN-conflicting mobile mesh).
    - Additional turnkey engine presets (`codex-acp`, `claude-agent-acp`, `opencode acp`, and community adapters).
