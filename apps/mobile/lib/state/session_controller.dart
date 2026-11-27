@@ -644,12 +644,55 @@ class SessionController extends ChangeNotifier {
       }
     }
 
-    void startCandidate(String targetUrl, ActiveTransportKind transport) {
+    late void Function(String targetUrl, ActiveTransportKind transport) startCandidate;
+
+    void handleCandidateError(Object err, ActiveTransportKind transport) {
+      if (completer.isCompleted) return;
+      errors.add(err);
+      remaining -= 1;
+
+      // Happy-Eyeballs fast-fail: if LAN fails immediately, start Relay right away
+      // without waiting out the remainder of the LAN head-start window.
+      if (transport == ActiveTransportKind.lan &&
+          !relayStarted &&
+          hasDistinctRelay &&
+          !_disposed &&
+          epoch == _connectEpoch) {
+        headStartTimer?.cancel();
+        headStartTimer = null;
+        relayStarted = true;
+        startCandidate(cleanRelay, ActiveTransportKind.relay);
+        return;
+      }
+      if (remaining <= 0 && !completer.isCompleted) {
+        headStartTimer?.cancel();
+        headStartTimer = null;
+        completer.completeError(_selectBestRaceError(errors));
+      }
+    }
+
+    startCandidate = (String targetUrl, ActiveTransportKind transport) {
       if (completer.isCompleted || _disposed || epoch != _connectEpoch) return;
-      final candidate = createClient(targetUrl);
+      final KiteonClient candidate;
+      try {
+        candidate = createClient(targetUrl);
+      } catch (err) {
+        handleCandidateError(err, transport);
+        return;
+      }
       activeCandidates.add(candidate);
 
-      candidate.connect().then((ready) {
+      Future<ServerReadyInfo> connectFuture;
+      try {
+        connectFuture = candidate.connect();
+      } catch (err) {
+        activeCandidates.remove(candidate);
+        unawaited(candidate.dispose().catchError((Object _) {}));
+        handleCandidateError(err, transport);
+        return;
+      }
+
+      connectFuture.then((ready) {
         if (!completer.isCompleted && !_disposed && epoch == _connectEpoch) {
           headStartTimer?.cancel();
           headStartTimer = null;
@@ -661,26 +704,9 @@ class SessionController extends ChangeNotifier {
       }, onError: (Object err) {
         activeCandidates.remove(candidate);
         unawaited(candidate.dispose().catchError((Object _) {}));
-        if (completer.isCompleted) return;
-        errors.add(err);
-        remaining -= 1;
-
-        // Happy-Eyeballs fast-fail: if LAN fails immediately, start Relay right away
-        // without waiting out the remainder of the LAN head-start window.
-        if (transport == ActiveTransportKind.lan && !relayStarted && hasDistinctRelay && !_disposed && epoch == _connectEpoch) {
-          headStartTimer?.cancel();
-          headStartTimer = null;
-          relayStarted = true;
-          startCandidate(cleanRelay, ActiveTransportKind.relay);
-          return;
-        }
-        if (remaining <= 0 && !completer.isCompleted) {
-          headStartTimer?.cancel();
-          headStartTimer = null;
-          completer.completeError(_selectBestRaceError(errors));
-        }
+        handleCandidateError(err, transport);
       });
-    }
+    };
 
     _cancelActiveRace = () {
       headStartTimer?.cancel();
@@ -691,18 +717,17 @@ class SessionController extends ChangeNotifier {
       }
     };
 
-    startCandidate(cleanLan, ActiveTransportKind.lan);
-    if (hasDistinctRelay) {
-      headStartTimer = Timer(_lanHeadStart, () {
-        headStartTimer = null;
-        if (!relayStarted && !completer.isCompleted && !_disposed && epoch == _connectEpoch) {
-          relayStarted = true;
-          startCandidate(cleanRelay, ActiveTransportKind.relay);
-        }
-      });
-    }
-
     try {
+      startCandidate(cleanLan, ActiveTransportKind.lan);
+      if (hasDistinctRelay && !relayStarted && !completer.isCompleted) {
+        headStartTimer = Timer(_lanHeadStart, () {
+          headStartTimer = null;
+          if (!relayStarted && !completer.isCompleted && !_disposed && epoch == _connectEpoch) {
+            relayStarted = true;
+            startCandidate(cleanRelay, ActiveTransportKind.relay);
+          }
+        });
+      }
       return await completer.future;
     } finally {
       headStartTimer?.cancel();

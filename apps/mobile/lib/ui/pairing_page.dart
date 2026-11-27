@@ -39,16 +39,44 @@ class _PairingPageState extends State<PairingPage> {
   final TextEditingController _uriController = TextEditingController();
   bool _openingScanner = false;
   String? _modalError;
+  // Kept strictly in-memory (never echoed into the visible TextField) so users can
+  // retry a scanned QR after switching Wi-Fi without re-scanning or leaking the token.
+  String? _lastFailedScannedUri;
 
   @override
   void dispose() {
+    _lastFailedScannedUri = null;
     _uriController.dispose();
     super.dispose();
+  }
+
+  static bool _isRetryableQrError(String? err) {
+    if (err == null || err.isEmpty) return false;
+    final upper = err.toUpperCase();
+    const nonRetryableMarkers = [
+      'INVALID_PAIRING_TOKEN',
+      'MITM_KEY_MISMATCH',
+      'INVALID_SIGNATURE',
+      'UNAUTHORIZED',
+      'UNSUPPORTED_VERSION',
+      'INVALID_URL',
+      'FORMATEXCEPTION',
+      'KITEONCRYPTOEXCEPTION',
+      'INVALID PAIRING',
+      'INVALID WEBSOCKET URL',
+    ];
+    for (final marker in nonRetryableMarkers) {
+      if (upper.contains(marker)) return false;
+    }
+    return true;
   }
 
   Future<void> _scanQr() async {
     if (_openingScanner || widget.controller.isBusy) return;
     _openingScanner = true;
+    if (_lastFailedScannedUri != null) {
+      setState(() => _lastFailedScannedUri = null);
+    }
     String? scanned;
     try {
       scanned = await Navigator.of(context).push<String>(
@@ -64,31 +92,47 @@ class _PairingPageState extends State<PairingPage> {
     }
     if (!mounted || scanned == null || scanned.isEmpty) return;
     // Pass scanned URI directly without copying the one-time token into the visible TextField.
-    await _pairUri(scanned, clearFieldOnSuccess: false);
+    await _pairUri(scanned, clearFieldOnSuccess: false, fromQrScan: true);
   }
 
-  Future<void> _pairUri(String rawUri, {required bool clearFieldOnSuccess}) async {
-    if (widget.isModal) {
-      setState(() => _modalError = null);
-    }
+  Future<void> _pairUri(
+    String rawUri, {
+    required bool clearFieldOnSuccess,
+    bool fromQrScan = false,
+  }) async {
+    setState(() {
+      if (widget.isModal) _modalError = null;
+      if (!fromQrScan) _lastFailedScannedUri = null;
+    });
     final ok = await widget.controller.pairAndConnect(rawUri);
     if (!mounted) return;
     if (ok) {
+      _lastFailedScannedUri = null;
       if (clearFieldOnSuccess) {
         _uriController.clear();
       }
       if (widget.isModal && Navigator.of(context).canPop()) {
         Navigator.of(context).pop(true);
       }
-    } else if (widget.isModal) {
+    } else {
       final err = widget.controller.lastError;
-      // Keep pairing failure scoped locally to modal so TaskHomeShell isn't polluted on Back.
-      widget.controller.clearError();
-      setState(() => _modalError = err);
+      if (widget.isModal) {
+        // Keep pairing failure scoped locally to modal so TaskHomeShell isn't polluted on Back.
+        widget.controller.clearError();
+      }
+      final retainForRetry =
+          fromQrScan && !widget.controller.isConnected && _isRetryableQrError(err);
+      setState(() {
+        if (widget.isModal) _modalError = err;
+        _lastFailedScannedUri = retainForRetry ? rawUri : null;
+      });
     }
   }
 
   Future<void> _enterDemo() async {
+    if (_lastFailedScannedUri != null) {
+      setState(() => _lastFailedScannedUri = null);
+    }
     final ok = await widget.controller.enterDemoMode();
     if (!mounted) return;
     if (ok && widget.isModal && Navigator.of(context).canPop()) {
@@ -228,6 +272,11 @@ class _PairingPageState extends State<PairingPage> {
                             maxLines: 2,
                             style: const TextStyle(fontSize: AppType.uiCaption, fontFamily: 'monospace'),
                             decoration: InputDecoration(hintText: s.pairUriHint),
+                            onChanged: (_) {
+                              if (_lastFailedScannedUri != null) {
+                                setState(() => _lastFailedScannedUri = null);
+                              }
+                            },
                           ),
                         ),
                         if (displayedError != null) ...[
@@ -239,6 +288,29 @@ class _PairingPageState extends State<PairingPage> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(color: c.destructive, fontSize: AppType.uiSm),
                           ),
+                          if (_lastFailedScannedUri != null) ...[
+                            const SizedBox(height: 8),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: OutlinedButton.icon(
+                                key: const Key('retry_scanned_qr_btn'),
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  minimumSize: const Size(0, 36),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                ),
+                                onPressed: (ctrl.isBusy || (widget.isModal && ctrl.isConnected))
+                                    ? null
+                                    : () => _pairUri(
+                                          _lastFailedScannedUri!,
+                                          clearFieldOnSuccess: false,
+                                          fromQrScan: true,
+                                        ),
+                                icon: const Icon(Icons.refresh, size: 16),
+                                label: Text(s.retryScannedQr),
+                              ),
+                            ),
+                          ],
                         ],
                         const SizedBox(height: 14),
                         PressScale(

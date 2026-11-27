@@ -5,6 +5,7 @@ import 'package:kiteon_mobile/state/file_kv_store.dart';
 import 'package:kiteon_mobile/state/host_store.dart';
 import 'package:kiteon_mobile/state/send_queue_store.dart';
 import 'package:kiteon_mobile/state/session_controller.dart';
+import 'package:kiteon_mobile/ui/conversation_pane.dart';
 import 'package:kiteon_mobile/ui/kiteon_app.dart';
 import 'package:kiteon_mobile/ui/session_controls_sheet.dart';
 
@@ -347,6 +348,115 @@ void main() {
     Navigator.of(tester.element(find.byKey(const Key('confirm_handoff_btn')))).pop();
     await tester.pumpAndSettle();
     expect(promptField.focusNode?.hasFocus, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Real-phone polish regressions: retry scanned QR without leaking token, deduplicated tool-card diff locations & header running pulse',
+      (tester) async {
+    // 1. Shared path deduplication strips leading `./` and keeps distinct relative sibling files
+    expect(
+      filterLocationsNotCoveredByDiffs(
+        ['/workspace/app/src/calc.js', './src/calc.js', 'other/calc.js', '/workspace/app/src/other.js'],
+        const [DiffContent(path: 'src/calc.js', oldText: 'a', newText: 'b')],
+      ),
+      equals(['other/calc.js', '/workspace/app/src/other.js']),
+    );
+
+    // 2. Expanded tool card in Demo thread hides duplicate location covered by InlineDiffPreview
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final demoCtrl = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
+    addTearDown(demoCtrl.dispose);
+    await demoCtrl.initialize();
+
+    await tester.pumpWidget(KiteonApp(controller: demoCtrl));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('enter_demo_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('tool_locations_tc_demo_theme')), findsNothing);
+    expect(find.byKey(const Key('open_full_diff_lib/core/theme.dart')), findsOneWidget);
+
+    // 3. Failed QR scan offers one-tap Retry Scanned QR button while keeping raw pairing token out of visible TextField
+    var pairAttempts = 0;
+    final qrCtrl = SessionController(
+      hostStore: HostStore(InMemoryKeyValueStore()),
+      clientFactory: (_) => throw StateError('Simulated LAN timeout'),
+    );
+    addTearDown(qrCtrl.dispose);
+    await qrCtrl.initialize();
+    final dpk = toBase64Url(randomBytes(32));
+    final tok = toBase64Url(randomBytes(32));
+    final validScannedUri =
+        'kiteon://pair?v=1&url=ws%3A%2F%2F192.168.1.99%3A8765%2Fws&dpk=$dpk&tok=$tok&name=Desktop';
+
+    await tester.pumpWidget(
+      KiteonApp(
+        controller: qrCtrl,
+        qrScannerSurfaceBuilder: (ctx, onDetect) => Center(
+          child: ElevatedButton(
+            key: const Key('fake_qr_emit_btn'),
+            onPressed: () {
+              pairAttempts++;
+              onDetect(validScannedUri);
+            },
+            child: const Text('Emit QR'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('scan_qr_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('fake_qr_emit_btn')));
+    await tester.pumpAndSettle();
+
+    expect(pairAttempts, equals(1));
+    expect(find.byKey(const Key('pairing_error_text')), findsOneWidget);
+    expect(find.byKey(const Key('retry_scanned_qr_btn')), findsOneWidget);
+    final uriField = tester.widget<TextField>(find.byKey(const Key('pairing_uri_field')));
+    expect(uriField.controller?.text ?? '', isEmpty, reason: 'One-time token must never leak into visible TextField');
+
+    // Tapping Retry Scanned QR retries cleanly without re-scanning; typing manually clears the retry button
+    await tester.tap(find.byKey(const Key('retry_scanned_qr_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('retry_scanned_qr_btn')), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('pairing_uri_field')), 'kiteon://pair');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('retry_scanned_qr_btn')), findsNothing);
+
+    // 4. Flash review P1: non-retryable INVALID_PAIRING_TOKEN must NOT retain token or offer retry button
+    final invalidTokCtrl = SessionController(
+      hostStore: HostStore(InMemoryKeyValueStore()),
+      clientFactory: (_) => throw KiteonClientException('Expired token', code: 'INVALID_PAIRING_TOKEN'),
+    );
+    addTearDown(invalidTokCtrl.dispose);
+    await invalidTokCtrl.initialize();
+    await tester.pumpWidget(
+      KiteonApp(
+        controller: invalidTokCtrl,
+        qrScannerSurfaceBuilder: (ctx, onDetect) => Center(
+          child: ElevatedButton(
+            key: const Key('fake_qr_invalid_tok_btn'),
+            onPressed: () => onDetect(validScannedUri),
+            child: const Text('Emit Expired QR'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('scan_qr_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('fake_qr_invalid_tok_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('pairing_error_text')), findsOneWidget);
+    expect(find.byKey(const Key('retry_scanned_qr_btn')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

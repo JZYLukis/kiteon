@@ -89,6 +89,7 @@ class KiteonStrings {
   String get toggleTheme => isZh ? '切换浅色 / 深色主题' : 'Switch theme mode';
   String get close => isZh ? '关闭' : 'Close';
   String get retry => isZh ? '重试' : 'Retry';
+  String get retryScannedQr => isZh ? '重试刚才扫码的配对' : 'Retry Scanned QR';
   String get removeHostTooltip => isZh ? '移除此主机' : 'Remove host';
   String get hostSwitcherSemantics => isZh ? '切换或管理已配对电脑' : 'Switch or manage paired hosts';
   String get notConnectedError => isZh ? '当前未连接到主机，请先重连。' : 'Not connected to host. Please reconnect.';

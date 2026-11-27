@@ -261,7 +261,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
           },
           child: Scaffold(
             appBar: AppBar(
-              titleSpacing: 10,
+              titleSpacing: 8,
               title: Align(
                 alignment: Alignment.centerLeft,
                 child: ConstrainedBox(
@@ -284,6 +284,9 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                 IconButton(
                   key: const Key('theme_toggle_btn'),
                   visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
                   tooltip: s.toggleTheme,
                   onPressed: widget.onToggleTheme,
                   icon: Icon(
@@ -297,8 +300,9 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                   key: const Key('locale_toggle_btn'),
                   style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,
-                    minimumSize: const Size(34, 36),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: const Size(36, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
                   ),
                   onPressed: widget.onToggleLocale,
                   child: Text(s.isZh ? 'EN' : '中文'),
@@ -307,6 +311,9 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                   IconButton(
                     key: const Key('reconnect_sync_btn'),
                     visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                    style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
                     tooltip: s.reconnectSync,
                     onPressed: ctrl.isBusy ? null : () => ctrl.reconnectAndSync(),
                     icon: const Icon(Icons.sync, size: 19),
@@ -315,10 +322,14 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                   IconButton(
                     key: const Key('settings_btn'),
                     visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                    style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
                     tooltip: s.settingsTitle,
                     onPressed: widget.onOpenSettings,
                     icon: const Icon(Icons.settings_outlined, size: 19),
                   ),
+                const SizedBox(width: 4),
               ],
               bottom: const PreferredSize(preferredSize: Size.fromHeight(1), child: Divider(height: 1)),
             ),
@@ -737,7 +748,7 @@ class _HostSwitcherPill extends StatelessWidget {
         onTap: onTap,
         child: Container(
           constraints: const BoxConstraints(minHeight: 36),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
           decoration: BoxDecoration(
             color: c.surface,
             borderRadius: BorderRadius.circular(AppRadius.pill),

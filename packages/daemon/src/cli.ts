@@ -206,6 +206,17 @@ async function main(): Promise<void> {
         console.log(`    [${tag} | ${ep.interfaceName}] ${pairing.buildUri(ep.url, relayClientUrl)}`);
       }
     }
+    if (
+      !opts.explicitUrl &&
+      process.platform === "win32" &&
+      opts.host !== "127.0.0.1" &&
+      opts.host !== "localhost" &&
+      opts.host !== "::1"
+    ) {
+      console.log(
+        `[kiteon-daemon] LAN tip: ensure your phone and host are on the same Wi-Fi network and Windows Firewall allows inbound TCP ${addr.port}.`,
+      );
+    }
     if (process.stdin.isTTY) {
       console.log("[kiteon-daemon] Type 'r' + Enter to issue a fresh pairing code, or 'q' + Enter to stop.");
     }

@@ -83,6 +83,37 @@ String _sanitizeAttachmentName(String? raw, String mimeType) {
   return cleaned.length > 120 ? cleaned.substring(0, 120) : cleaned;
 }
 
+String _normLocationPath(String raw) {
+  var norm = raw.trim().replaceAll('\\', '/').toLowerCase();
+  while (norm.startsWith('./')) {
+    norm = norm.substring(2);
+  }
+  return norm;
+}
+
+bool _isRootedLocationPath(String norm) => norm.startsWith('/') || RegExp(r'^[a-z]:/').hasMatch(norm);
+
+/// Returns [locations] not already represented by a file header in [diffs].
+/// Suffix matching is restricted to absolute-vs-relative pairs so distinct
+/// sibling files sharing a filename are never hidden.
+List<String> filterLocationsNotCoveredByDiffs(List<String> locations, List<DiffContent> diffs) {
+  if (locations.isEmpty) return const [];
+  if (diffs.isEmpty) return locations;
+  final diffPaths = diffs.map((d) => _normLocationPath(d.path)).where((p) => p.isNotEmpty).toList(growable: false);
+  if (diffPaths.isEmpty) return locations;
+  return locations.where((loc) {
+    final normLoc = _normLocationPath(loc);
+    final locRooted = _isRootedLocationPath(normLoc);
+    for (final dp in diffPaths) {
+      if (normLoc == dp) return false;
+      final dpRooted = _isRootedLocationPath(dp);
+      if (locRooted && !dpRooted && normLoc.endsWith('/$dp')) return false;
+      if (!locRooted && dpRooted && dp.endsWith('/$normLoc')) return false;
+    }
+    return true;
+  }).toList(growable: false);
+}
+
 String _formatBytesLabel(int bytes) {
   if (bytes < 1024) return '${bytes}B';
   if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)}KB';
@@ -950,11 +981,25 @@ class _ConversationPaneState extends State<ConversationPane> {
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              headerTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiBase),
+                            Row(
+                              children: [
+                                if (ctrl.isConnected && isRunning && !hasPerms && timeline != null && !timeline.isCachedPreview) ...[
+                                  RunningPulseDot(
+                                    key: const Key('header_running_pulse'),
+                                    color: c.running,
+                                    size: 10,
+                                  ),
+                                  const SizedBox(width: 5),
+                                ],
+                                Expanded(
+                                  child: Text(
+                                    headerTitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiBase),
+                                  ),
+                                ),
+                              ],
                             ),
                             if (timeline != null && timeline.isCachedPreview)
                               Padding(
@@ -1880,14 +1925,20 @@ class _ConversationPaneState extends State<ConversationPane> {
                   ),
                 ),
                 if (expanded) ...[
-                  if (entry.locations.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6, left: 20),
-                      child: Text(
-                        entry.locations.join('\n'),
-                        style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle, fontFamily: 'monospace'),
-                      ),
-                    ),
+                  Builder(
+                    builder: (_) {
+                      final extraToolLocations = filterLocationsNotCoveredByDiffs(entry.locations, entry.diffs);
+                      if (extraToolLocations.isEmpty) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 6, left: 20),
+                        child: Text(
+                          extraToolLocations.join('\n'),
+                          key: Key('tool_locations_${entry.id}'),
+                          style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle, fontFamily: 'monospace'),
+                        ),
+                      );
+                    },
+                  ),
                   if (hasDiffs)
                     InlineDiffPreview(
                       diffs: entry.diffs,
@@ -2049,34 +2100,10 @@ class _PermissionBanner extends StatelessWidget {
   final void Function(String optionId) onSelect;
   final VoidCallback onCancel;
 
-  static String _normPath(String raw) => raw.trim().replaceAll('\\', '/').toLowerCase();
-
-  static bool _isRooted(String norm) => norm.startsWith('/') || RegExp(r'^[a-z]:/').hasMatch(norm);
-
-  List<String> _extraLocations() {
-    if (permission.locations.isEmpty) return const [];
-    if (permission.diffs.isEmpty) return permission.locations;
-    final diffPaths = permission.diffs.map((d) => _normPath(d.path)).where((p) => p.isNotEmpty).toList(growable: false);
-    if (diffPaths.isEmpty) return permission.locations;
-    return permission.locations.where((loc) {
-      final normLoc = _normPath(loc);
-      final locRooted = _isRooted(normLoc);
-      for (final dp in diffPaths) {
-        if (normLoc == dp) return false;
-        final dpRooted = _isRooted(dp);
-        // Only treat suffix matches as the same file when one path is absolute
-        // and the other is a relative path within the workspace.
-        if (locRooted && !dpRooted && normLoc.endsWith('/$dp')) return false;
-        if (!locRooted && dpRooted && dp.endsWith('/$normLoc')) return false;
-      }
-      return true;
-    }).toList(growable: false);
-  }
-
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final extraLocations = _extraLocations();
+    final extraLocations = filterLocationsNotCoveredByDiffs(permission.locations, permission.diffs);
     return Container(
       key: Key('permission_banner_${permission.requestId}'),
       width: double.infinity,
