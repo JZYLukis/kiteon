@@ -2,6 +2,79 @@ import 'package:meta/meta.dart';
 
 const int kiteonProtocolVersion = 1;
 
+const List<String> allowedImageMimeTypes = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+];
+const int maxPromptAttachments = 4;
+const int maxAttachmentBase64Chars = 2 * 1024 * 1024;
+const int maxTotalAttachmentsBase64Chars = 6 * 1024 * 1024;
+
+@immutable
+class PromptImageAttachment {
+  const PromptImageAttachment({
+    required this.mimeType,
+    required this.data,
+    this.fileName,
+  });
+
+  final String mimeType;
+  final String data;
+  final String? fileName;
+
+  int get estimatedSizeBytes {
+    final pad = data.endsWith('==') ? 2 : (data.endsWith('=') ? 1 : 0);
+    final raw = (data.length * 3) ~/ 4 - pad;
+    return raw < 0 ? 0 : raw;
+  }
+
+  Map<String, Object?> toJson() => {
+        'mimeType': mimeType,
+        'data': data,
+        if (fileName != null && fileName!.isNotEmpty) 'fileName': fileName,
+      };
+
+  factory PromptImageAttachment.fromJson(Map<String, Object?> json) {
+    final mime = _reqString(json, 'mimeType');
+    if (!allowedImageMimeTypes.contains(mime)) {
+      throw FormatException('Unsupported attachment mimeType: $mime');
+    }
+    return PromptImageAttachment(
+      mimeType: mime,
+      data: _reqString(json, 'data'),
+      fileName: _optString(json, 'fileName'),
+    );
+  }
+}
+
+@immutable
+class PromptAttachmentSummary {
+  const PromptAttachmentSummary({
+    required this.mimeType,
+    required this.sizeBytes,
+    this.fileName,
+  });
+
+  final String mimeType;
+  final String? fileName;
+  final int sizeBytes;
+
+  Map<String, Object?> toJson() => {
+        'mimeType': mimeType,
+        'sizeBytes': sizeBytes,
+        if (fileName != null && fileName!.isNotEmpty) 'fileName': fileName,
+      };
+
+  factory PromptAttachmentSummary.fromJson(Map<String, Object?> json) {
+    return PromptAttachmentSummary(
+      mimeType: _optString(json, 'mimeType') ?? 'image/png',
+      fileName: _optString(json, 'fileName'),
+      sizeBytes: _optInt(json, 'sizeBytes') ?? 0,
+    );
+  }
+}
+
 enum KiteonDirection {
   c2d('c2d'),
   d2c('d2c');
@@ -174,6 +247,18 @@ class ThreadSummary {
   final int createdAt;
   final int updatedAt;
 
+  Map<String, Object?> toJson() => {
+        'threadId': threadId,
+        'title': title,
+        'cwd': cwd,
+        'activeSegmentId': activeSegmentId,
+        'activeEngineId': activeEngineId,
+        'status': status,
+        'latestSeq': latestSeq,
+        'createdAt': createdAt,
+        'updatedAt': updatedAt,
+      };
+
   factory ThreadSummary.fromJson(Map<String, Object?> json) {
     return ThreadSummary(
       threadId: _reqString(json, 'threadId'),
@@ -200,6 +285,12 @@ class DiffContent {
   final String path;
   final String? oldText;
   final String newText;
+
+  Map<String, Object?> toJson() => {
+        'path': path,
+        if (oldText != null) 'oldText': oldText,
+        'newText': newText,
+      };
 
   factory DiffContent.fromJson(Map<String, Object?> json) {
     return DiffContent(
@@ -300,6 +391,12 @@ class ConfigOptionValue {
   final String name;
   final String? description;
 
+  Map<String, Object?> toJson() => {
+        'value': value,
+        'name': name,
+        if (description != null) 'description': description,
+      };
+
   factory ConfigOptionValue.fromJson(Map<String, Object?> json) {
     return ConfigOptionValue(
       value: _reqString(json, 'value'),
@@ -325,6 +422,14 @@ class ConfigOption {
   final String currentValue;
   final List<ConfigOptionValue> options;
 
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'name': name,
+        if (category != null) 'category': category,
+        'currentValue': currentValue,
+        'options': options.map((o) => o.toJson()).toList(growable: false),
+      };
+
   factory ConfigOption.fromJson(Map<String, Object?> json) {
     final rawOpts = json['options'];
     return ConfigOption(
@@ -348,6 +453,11 @@ class SlashCommandInfo {
 
   final String name;
   final String? description;
+
+  Map<String, Object?> toJson() => {
+        'name': name,
+        if (description != null) 'description': description,
+      };
 
   factory SlashCommandInfo.fromJson(Map<String, Object?> json) {
     return SlashCommandInfo(
@@ -374,6 +484,15 @@ class SessionConfigSnapshot {
   final List<SlashCommandInfo> availableCommands;
   final int? contextUsed;
   final int? contextSize;
+
+  Map<String, Object?> toJson() => {
+        if (currentModelId != null) 'currentModelId': currentModelId,
+        if (currentModeId != null) 'currentModeId': currentModeId,
+        'configOptions': configOptions.map((o) => o.toJson()).toList(growable: false),
+        'availableCommands': availableCommands.map((c) => c.toJson()).toList(growable: false),
+        if (contextUsed != null) 'contextUsed': contextUsed,
+        if (contextSize != null) 'contextSize': contextSize,
+      };
 
   factory SessionConfigSnapshot.fromJson(Map<String, Object?> json) {
     final rawConfig = json['configOptions'];

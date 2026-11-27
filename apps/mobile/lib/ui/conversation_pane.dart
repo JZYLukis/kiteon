@@ -1,18 +1,91 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/code_highlight.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
+import '../state/send_queue_store.dart';
 import '../state/session_controller.dart';
 import 'conversation_search.dart';
 import 'diff_viewer_page.dart';
+import 'image_annotator_page.dart';
 import 'inline_diff_preview.dart';
 import 'markdown_view.dart';
 import 'motion.dart';
+import 'queue_strip.dart';
 import 'task_home_model.dart';
+
+@immutable
+class PickedImageData {
+  const PickedImageData({
+    required this.bytes,
+    required this.mimeType,
+    this.fileName,
+  });
+
+  final Uint8List bytes;
+  final String mimeType;
+  final String? fileName;
+}
+
+typedef ImagePickerCallback = Future<PickedImageData?> Function();
+
+/// Detects image MIME type strictly from file header magic bytes (`PNG`, `JPEG`, `WebP`).
+String? detectAllowedImageMime(Uint8List bytes) {
+  if (bytes.length >= 8 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47 &&
+      bytes[4] == 0x0D &&
+      bytes[5] == 0x0A &&
+      bytes[6] == 0x1A &&
+      bytes[7] == 0x0A) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+    return 'image/jpeg';
+  }
+  if (bytes.length >= 12 &&
+      bytes[0] == 0x52 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x46 &&
+      bytes[8] == 0x57 &&
+      bytes[9] == 0x45 &&
+      bytes[10] == 0x42 &&
+      bytes[11] == 0x50) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+String _sanitizeAttachmentName(String? raw, String mimeType) {
+  final ext = switch (mimeType) {
+    'image/jpeg' => 'jpg',
+    'image/webp' => 'webp',
+    _ => 'png',
+  };
+  if (raw == null || raw.trim().isEmpty) return 'image.$ext';
+  var cleaned = raw.trim().replaceAll('\\', '/');
+  final slash = cleaned.lastIndexOf('/');
+  if (slash >= 0) cleaned = cleaned.substring(slash + 1);
+  cleaned = cleaned.replaceAll('\x00', '').trim();
+  if (cleaned.isEmpty) return 'image.$ext';
+  return cleaned.length > 120 ? cleaned.substring(0, 120) : cleaned;
+}
+
+String _formatBytesLabel(int bytes) {
+  if (bytes < 1024) return '${bytes}B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)}KB';
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)}MB';
+}
 
 /// Rich conversation pane featuring:
 /// - Markdown + syntax-highlighted code blocks with copy & language labels
@@ -23,6 +96,8 @@ import 'task_home_model.dart';
 /// - ReDoS-safe in-session search with match navigation
 /// - Anchored anti-jump auto-scroll with "Jump to latest" pill
 /// - Interactive ACP mode switcher
+/// - Per-thread draft persistence, offline/busy send queue, image attachments &
+///   on-device screenshot annotation
 class ConversationPane extends StatefulWidget {
   const ConversationPane({
     super.key,
@@ -31,6 +106,9 @@ class ConversationPane extends StatefulWidget {
     required this.strings,
     required this.showBackButton,
     this.codeHighlightEnabled = true,
+    this.autoDrainQueue = true,
+    this.onToggleAutoDrain,
+    this.onPickImage,
   });
 
   final SessionController controller;
@@ -38,9 +116,30 @@ class ConversationPane extends StatefulWidget {
   final KiteonStrings strings;
   final bool showBackButton;
   final bool codeHighlightEnabled;
+  final bool autoDrainQueue;
+  final VoidCallback? onToggleAutoDrain;
+  final ImagePickerCallback? onPickImage;
 
   @override
   State<ConversationPane> createState() => _ConversationPaneState();
+}
+
+class _PendingAttachment {
+  const _PendingAttachment({
+    required this.bytes,
+    required this.mimeType,
+    required this.fileName,
+  });
+
+  final Uint8List bytes;
+  final String mimeType;
+  final String fileName;
+
+  PromptImageAttachment toProtocolAttachment() => PromptImageAttachment(
+        mimeType: mimeType,
+        data: base64Encode(bytes),
+        fileName: fileName,
+      );
 }
 
 class _ConversationPaneState extends State<ConversationPane> {
@@ -48,6 +147,8 @@ class _ConversationPaneState extends State<ConversationPane> {
   final TextEditingController _searchController = TextEditingController();
 
   bool _sending = false;
+  bool _restoringDraft = false;
+  final List<_PendingAttachment> _pendingAttachments = [];
   final Set<String> _replyingRequestIds = {};
   final Set<String> _expandedReasoningIds = {};
   final Set<String> _expandedToolIds = {};
@@ -78,13 +179,19 @@ class _ConversationPaneState extends State<ConversationPane> {
     super.initState();
     _scrollController.addListener(_onScroll);
     widget.controller.addListener(_onControllerChanged);
+    widget.promptController.addListener(_onPromptChanged);
     _trackedThreadId = widget.controller.selectedThreadId;
     _trackedSeq = widget.controller.activeTimeline?.lastSeq ?? 0;
+    _restoreDraftForThread(_trackedThreadId);
   }
 
   @override
   void didUpdateWidget(covariant ConversationPane oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.promptController != widget.promptController) {
+      oldWidget.promptController.removeListener(_onPromptChanged);
+      widget.promptController.addListener(_onPromptChanged);
+    }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onControllerChanged);
       widget.controller.addListener(_onControllerChanged);
@@ -100,11 +207,39 @@ class _ConversationPaneState extends State<ConversationPane> {
 
   @override
   void dispose() {
+    widget.promptController.removeListener(_onPromptChanged);
     widget.controller.removeListener(_onControllerChanged);
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onPromptChanged() {
+    if (_restoringDraft) return;
+    final hostKey = widget.controller.activeHostKey;
+    final threadId = widget.controller.selectedThreadId;
+    if (hostKey == null || threadId == null) return;
+    widget.controller.draftStore?.setDraft(hostKey, threadId, widget.promptController.text);
+  }
+
+  void _restoreDraftForThread(String? threadId) {
+    final store = widget.controller.draftStore;
+    final hostKey = widget.controller.activeHostKey;
+    final draft = (store != null && hostKey != null && threadId != null)
+        ? store.draftFor(hostKey, threadId)
+        : '';
+    if (store == null && hostKey != null && threadId != null) return;
+    if (widget.promptController.text == draft) return;
+    _restoringDraft = true;
+    try {
+      widget.promptController.value = TextEditingValue(
+        text: draft,
+        selection: TextSelection.collapsed(offset: draft.length),
+      );
+    } finally {
+      _restoringDraft = false;
+    }
   }
 
   void _invalidateSearchCache() {
@@ -126,12 +261,17 @@ class _ConversationPaneState extends State<ConversationPane> {
     _expandedReasoningIds.clear();
     _expandedToolIds.clear();
     _collapsedDiffToolIds.clear();
+    _pendingAttachments.clear();
     _entryKeys.clear();
     _diffTotalsCache.clear();
     _invalidateSearchCache();
     _pinnedToBottom = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _scrollToBottom(animate: false);
+      if (!mounted) return;
+      if (_trackedThreadId == threadId) {
+        _restoreDraftForThread(threadId);
+      }
+      _scrollToBottom(animate: false);
     });
   }
 
@@ -344,14 +484,138 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
   }
 
+  void _showNotice(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+    );
+  }
+
+  Future<void> _pickImage() async {
+    final s = widget.strings;
+    if (_pendingAttachments.length >= maxPromptAttachments) {
+      _showNotice(s.attachmentLimitError);
+      return;
+    }
+    PickedImageData? picked;
+    try {
+      if (widget.onPickImage != null) {
+        picked = await widget.onPickImage!();
+      } else {
+        final xfile = await ImagePicker().pickImage(
+          source: ImageSource.gallery,
+          maxWidth: 1600,
+          maxHeight: 1600,
+          imageQuality: 85,
+        );
+        if (xfile == null) return;
+        final bytes = await xfile.readAsBytes();
+        final detected = detectAllowedImageMime(bytes);
+        if (detected == null) {
+          _showNotice(s.attachmentUnsupportedError);
+          return;
+        }
+        picked = PickedImageData(bytes: bytes, mimeType: detected, fileName: xfile.name);
+      }
+    } catch (_) {
+      return;
+    }
+    if (!mounted || picked == null) return;
+
+    final detectedMime = detectAllowedImageMime(picked.bytes) ??
+        (allowedImageMimeTypes.contains(picked.mimeType) ? picked.mimeType : null);
+    if (detectedMime == null) {
+      _showNotice(s.attachmentUnsupportedError);
+      return;
+    }
+    final b64Len = ((picked.bytes.length + 2) ~/ 3) * 4;
+    if (b64Len == 0 || b64Len > maxAttachmentBase64Chars) {
+      _showNotice(s.attachmentTooLargeError);
+      return;
+    }
+    final currentTotal = _pendingAttachments.fold<int>(
+      0,
+      (sum, a) => sum + ((a.bytes.length + 2) ~/ 3) * 4,
+    );
+    if (currentTotal + b64Len > maxTotalAttachmentsBase64Chars) {
+      _showNotice(s.attachmentTooLargeError);
+      return;
+    }
+    setState(() {
+      _pendingAttachments.add(_PendingAttachment(
+        bytes: picked!.bytes,
+        mimeType: detectedMime,
+        fileName: _sanitizeAttachmentName(picked.fileName, detectedMime),
+      ));
+    });
+  }
+
+  Future<void> _annotateAttachment(int index) async {
+    if (index < 0 || index >= _pendingAttachments.length) return;
+    final original = _pendingAttachments[index];
+    final annotated = await Navigator.of(context).push<Uint8List>(
+      MaterialPageRoute<Uint8List>(
+        builder: (_) => ImageAnnotatorPage(
+          imageBytes: original.bytes,
+          strings: widget.strings,
+        ),
+      ),
+    );
+    if (!mounted || annotated == null || identical(annotated, original.bytes)) return;
+    final b64Len = ((annotated.length + 2) ~/ 3) * 4;
+    if (b64Len > maxAttachmentBase64Chars) {
+      _showNotice(widget.strings.attachmentTooLargeError);
+      return;
+    }
+    var otherTotal = 0;
+    for (var i = 0; i < _pendingAttachments.length; i++) {
+      if (i == index) continue;
+      otherTotal += ((_pendingAttachments[i].bytes.length + 2) ~/ 3) * 4;
+    }
+    if (otherTotal + b64Len > maxTotalAttachmentsBase64Chars) {
+      _showNotice(widget.strings.attachmentTooLargeError);
+      return;
+    }
+    final mime = detectAllowedImageMime(annotated) ?? 'image/png';
+    final nextName = original.fileName.endsWith('.png')
+        ? original.fileName
+        : '${original.fileName.replaceAll(RegExp(r'\.[^.]+$'), '')}.png';
+    setState(() {
+      if (index < _pendingAttachments.length) {
+        _pendingAttachments[index] = _PendingAttachment(
+          bytes: annotated,
+          mimeType: mime,
+          fileName: _sanitizeAttachmentName(nextName, mime),
+        );
+      }
+    });
+  }
+
   Future<void> _submitPrompt(String text) async {
-    if (_sending || text.trim().isEmpty) return;
+    if (_sending) return;
+    final hasText = text.trim().isNotEmpty;
+    final hasAtts = _pendingAttachments.isNotEmpty;
+    if (!hasText && !hasAtts) return;
+
+    final protocolAtts =
+        _pendingAttachments.map((a) => a.toProtocolAttachment()).toList(growable: false);
+    final hostKey = widget.controller.activeHostKey;
+    final threadId = widget.controller.selectedThreadId;
+
     setState(() => _sending = true);
     try {
-      final ok = await widget.controller.sendPrompt(text);
-      if (mounted && ok && widget.promptController.text == text) {
-        widget.promptController.clear();
-        setState(() => _pinnedToBottom = true);
+      final ok = await widget.controller.sendPrompt(text, attachments: protocolAtts);
+      if (mounted && ok) {
+        if (widget.promptController.text == text) {
+          widget.promptController.clear();
+        }
+        if (hostKey != null && threadId != null) {
+          widget.controller.draftStore?.clearDraft(hostKey, threadId);
+        }
+        setState(() {
+          _pendingAttachments.clear();
+          _pinnedToBottom = true;
+        });
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _scrollToBottom(animate: true);
         });
@@ -361,6 +625,65 @@ class _ConversationPaneState extends State<ConversationPane> {
         setState(() => _sending = false);
       }
     }
+  }
+
+  Future<void> _queueCurrentPrompt(String text) async {
+    final hasText = text.trim().isNotEmpty;
+    final hasAtts = _pendingAttachments.isNotEmpty;
+    if (!hasText && !hasAtts) return;
+    final protocolAtts =
+        _pendingAttachments.map((a) => a.toProtocolAttachment()).toList(growable: false);
+    final hostKey = widget.controller.activeHostKey;
+    final threadId = widget.controller.selectedThreadId;
+
+    final queued = await widget.controller.enqueuePrompt(text, attachments: protocolAtts);
+    if (!mounted) return;
+    if (queued == null) {
+      _showNotice(widget.strings.queueFullError);
+      return;
+    }
+    if (widget.promptController.text == text) {
+      widget.promptController.clear();
+    }
+    if (hostKey != null && threadId != null) {
+      widget.controller.draftStore?.clearDraft(hostKey, threadId);
+    }
+    setState(() => _pendingAttachments.clear());
+  }
+
+  Future<void> _editQueuedPrompt(QueuedPrompt item) async {
+    final queue = widget.controller.sendQueueStore;
+    if (queue == null) return;
+    final origHostKey = widget.controller.activeHostKey;
+    final origThreadId = widget.controller.selectedThreadId;
+    await queue.remove(item.id);
+    if (!mounted ||
+        widget.controller.activeHostKey != origHostKey ||
+        widget.controller.selectedThreadId != origThreadId) {
+      await queue.requeueFront(item);
+      return;
+    }
+    widget.promptController.value = TextEditingValue(
+      text: item.text,
+      selection: TextSelection.collapsed(offset: item.text.length),
+    );
+    final restored = <_PendingAttachment>[];
+    for (final a in item.attachments) {
+      try {
+        restored.add(_PendingAttachment(
+          bytes: Uint8List.fromList(base64Decode(a.data)),
+          mimeType: a.mimeType,
+          fileName: _sanitizeAttachmentName(a.fileName, a.mimeType),
+        ));
+      } catch (_) {
+        // ignore malformed cached base64
+      }
+    }
+    setState(() {
+      _pendingAttachments
+        ..clear()
+        ..addAll(restored.take(maxPromptAttachments));
+    });
   }
 
   Future<void> _replyPermission({
@@ -426,11 +749,39 @@ class _ConversationPaneState extends State<ConversationPane> {
                     onPressed: () => ctrl.selectThread(null),
                   ),
                 Expanded(
-                  child: Text(
-                    headerTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiBase),
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          headerTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiBase),
+                        ),
+                      ),
+                      if (timeline != null && timeline.isCachedPreview) ...[
+                        const SizedBox(width: 6),
+                        Flexible(
+                          flex: 0,
+                          child: Container(
+                            key: const Key('cached_preview_badge'),
+                            constraints: const BoxConstraints(maxWidth: 96),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: c.surface,
+                              borderRadius: BorderRadius.circular(AppRadius.pill),
+                              border: Border.all(color: c.border),
+                            ),
+                            child: Text(
+                              s.cachedPreviewBadge,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
                 IconButton(
@@ -656,6 +1007,29 @@ class _ConversationPaneState extends State<ConversationPane> {
               ),
             ),
           ),
+        if (ctrl.sendQueueStore != null && ctrl.activeHostKey != null && ctrl.selectedThreadId != null)
+          ListenableBuilder(
+            listenable: ctrl.sendQueueStore!,
+            builder: (context, _) {
+              final queued = ctrl.sendQueueStore!.itemsFor(ctrl.activeHostKey!, ctrl.selectedThreadId!);
+              return QueueStrip(
+                items: queued,
+                autoDrainEnabled: widget.autoDrainQueue,
+                strings: s,
+                onToggleAutoDrain: () {
+                  widget.onToggleAutoDrain?.call();
+                  if (!widget.autoDrainQueue) {
+                    // Turning auto-drain ON immediately checks whether active thread is idle.
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) unawaited(ctrl.triggerQueueDrain());
+                    });
+                  }
+                },
+                onEditItem: _editQueuedPrompt,
+                onRemoveItem: (id) => ctrl.sendQueueStore!.remove(id),
+              );
+            },
+          ),
         Container(
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
@@ -664,38 +1038,159 @@ class _ConversationPaneState extends State<ConversationPane> {
           ),
           child: SafeArea(
             top: false,
-            child: Row(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: TextField(
-                    key: const Key('prompt_input_field'),
-                    controller: widget.promptController,
-                    style: const TextStyle(fontSize: AppType.mobileInputSafe),
-                    decoration: InputDecoration(hintText: s.promptHint),
-                    onSubmitted: (val) {
-                      if (!isRunning) {
-                        _submitPrompt(val);
-                      }
-                    },
+                if (_pendingAttachments.isNotEmpty) ...[
+                  SizedBox(
+                    height: 68,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _pendingAttachments.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 8),
+                      itemBuilder: (context, i) {
+                        final att = _pendingAttachments[i];
+                        return Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            InkWell(
+                              key: Key('pending_attachment_$i'),
+                              borderRadius: BorderRadius.circular(AppRadius.sm),
+                              onTap: () => _annotateAttachment(i),
+                              child: Container(
+                                width: 64,
+                                height: 64,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                                  border: Border.all(color: c.border),
+                                  color: c.surface,
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    Image.memory(att.bytes, fit: BoxFit.cover, gaplessPlayback: true),
+                                    Positioned(
+                                      left: 3,
+                                      bottom: 3,
+                                      child: Container(
+                                        padding: const EdgeInsets.all(2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black.withValues(alpha: 0.65),
+                                          borderRadius: BorderRadius.circular(4),
+                                        ),
+                                        child: const Icon(Icons.edit, size: 11, color: Colors.white),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            Positioned(
+                              top: -4,
+                              right: -4,
+                              child: InkWell(
+                                key: Key('remove_attachment_$i'),
+                                onTap: () => setState(() => _pendingAttachments.removeAt(i)),
+                                child: Container(
+                                  width: 20,
+                                  height: 20,
+                                  decoration: BoxDecoration(
+                                    color: c.brand,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(color: c.card, width: 1.5),
+                                  ),
+                                  child: Icon(Icons.close, size: 12, color: c.onBrand),
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
                   ),
+                  const SizedBox(height: 8),
+                ],
+                Row(
+                  children: [
+                    IconButton(
+                      key: const Key('attach_image_btn'),
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                      padding: EdgeInsets.zero,
+                      tooltip: s.attachImageTooltip,
+                      icon: Icon(Icons.add_photo_alternate_outlined, size: 20, color: c.foregroundSubtle),
+                      onPressed: _sending ? null : _pickImage,
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: TextField(
+                        key: const Key('prompt_input_field'),
+                        controller: widget.promptController,
+                        style: const TextStyle(fontSize: AppType.mobileInputSafe),
+                        decoration: InputDecoration(hintText: s.promptHint),
+                        onSubmitted: (val) {
+                          final shouldQueue = ctrl.sendQueueStore != null && (!ctrl.isConnected || isRunning);
+                          if (shouldQueue) {
+                            _queueCurrentPrompt(val);
+                          } else if (!isRunning) {
+                            _submitPrompt(val);
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (isRunning) ...[
+                      if (ctrl.sendQueueStore != null) ...[
+                        IconButton.outlined(
+                          key: const Key('queue_prompt_btn'),
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                          padding: EdgeInsets.zero,
+                          tooltip: s.queuePrompt,
+                          onPressed: () => _queueCurrentPrompt(widget.promptController.text),
+                          icon: const Icon(Icons.playlist_add, size: 19),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      PressScale(
+                        child: FilledButton.tonal(
+                          key: const Key('cancel_turn_btn'),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            minimumSize: const Size(0, 38),
+                          ),
+                          onPressed: () => ctrl.cancelTurn(),
+                          child: Text(s.stopTurn),
+                        ),
+                      ),
+                    ] else if (!ctrl.isConnected && ctrl.sendQueueStore != null)
+                      PressScale(
+                        child: FilledButton.tonal(
+                          key: const Key('queue_prompt_btn'),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            minimumSize: const Size(0, 38),
+                          ),
+                          onPressed: () => _queueCurrentPrompt(widget.promptController.text),
+                          child: Text(s.queuePrompt),
+                        ),
+                      )
+                    else
+                      PressScale(
+                        child: FilledButton(
+                          key: const Key('send_prompt_btn'),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            minimumSize: const Size(0, 38),
+                          ),
+                          onPressed: _sending ? null : () => _submitPrompt(widget.promptController.text),
+                          child: Text(s.send),
+                        ),
+                      ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                if (isRunning)
-                  PressScale(
-                    child: FilledButton.tonal(
-                      key: const Key('cancel_turn_btn'),
-                      onPressed: () => ctrl.cancelTurn(),
-                      child: Text(s.stopTurn),
-                    ),
-                  )
-                else
-                  PressScale(
-                    child: FilledButton(
-                      key: const Key('send_prompt_btn'),
-                      onPressed: _sending ? null : () => _submitPrompt(widget.promptController.text),
-                      child: Text(s.send),
-                    ),
-                  ),
               ],
             ),
           ),
@@ -750,7 +1245,49 @@ class _ConversationPaneState extends State<ConversationPane> {
                 bottomRight: Radius.circular(AppRadius.bubble),
               ),
             ),
-            child: Text(entry.text, style: TextStyle(color: c.onBrand, fontSize: AppType.uiBase, height: 1.5)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (entry.attachments.isNotEmpty)
+                  Padding(
+                    padding: EdgeInsets.only(bottom: entry.text.isNotEmpty ? 6 : 0),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: entry.attachments
+                          .map(
+                            (a) => Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: c.onBrand.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(AppRadius.sm),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.image_outlined, size: 13, color: c.onBrand),
+                                  const SizedBox(width: 4),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(maxWidth: 160),
+                                    child: Text(
+                                      '${a.fileName ?? a.mimeType} (${_formatBytesLabel(a.sizeBytes)})',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(color: c.onBrand, fontSize: AppType.uiXs),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                          .toList(growable: false),
+                    ),
+                  ),
+                if (entry.text.isNotEmpty)
+                  Text(entry.text, style: TextStyle(color: c.onBrand, fontSize: AppType.uiBase, height: 1.5)),
+              ],
+            ),
           ),
         );
 

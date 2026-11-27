@@ -1,0 +1,161 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+
+import 'file_kv_store.dart';
+
+const String _kUiPrefsBlobKey = 'ui_prefs_v1';
+
+/// Persisted non-secret user preferences (theme mode, language, code
+/// highlighting, offline queue auto-drain, and local notification opt-in).
+class UiPrefsController extends ChangeNotifier {
+  UiPrefsController(
+    this._store, {
+    Locale initialLocale = const Locale('en'),
+    ThemeMode initialThemeMode = ThemeMode.system,
+    bool initialCodeHighlight = true,
+    bool initialAutoDrainQueue = true,
+    bool initialNotificationsEnabled = true,
+  })  : _locale = initialLocale,
+        _themeMode = initialThemeMode,
+        _codeHighlightEnabled = initialCodeHighlight,
+        _autoDrainQueue = initialAutoDrainQueue,
+        _notificationsEnabled = initialNotificationsEnabled;
+
+  final LocalBlobStore _store;
+  Locale _locale;
+  ThemeMode _themeMode;
+  bool _codeHighlightEnabled;
+  bool _autoDrainQueue;
+  bool _notificationsEnabled;
+  bool _loaded = false;
+  bool _disposed = false;
+  final Set<String> _dirtyFields = {};
+
+  Locale get locale => _locale;
+  ThemeMode get themeMode => _themeMode;
+  bool get codeHighlightEnabled => _codeHighlightEnabled;
+  bool get autoDrainQueue => _autoDrainQueue;
+  bool get notificationsEnabled => _notificationsEnabled;
+  bool get isLoaded => _loaded;
+
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> load() async {
+    try {
+      final raw = await _store.read(_kUiPrefsBlobKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<Object?, Object?>) return;
+      if (!_dirtyFields.contains('locale')) {
+        final lang = decoded['locale'];
+        if (lang == 'zh') {
+          _locale = const Locale('zh', 'CN');
+        } else if (lang == 'en') {
+          _locale = const Locale('en');
+        }
+      }
+      if (!_dirtyFields.contains('themeMode')) {
+        final tm = decoded['themeMode'];
+        if (tm == 'light') {
+          _themeMode = ThemeMode.light;
+        } else if (tm == 'dark') {
+          _themeMode = ThemeMode.dark;
+        } else if (tm == 'system') {
+          _themeMode = ThemeMode.system;
+        }
+      }
+      if (!_dirtyFields.contains('codeHighlightEnabled') && decoded['codeHighlightEnabled'] is bool) {
+        _codeHighlightEnabled = decoded['codeHighlightEnabled']! as bool;
+      }
+      if (!_dirtyFields.contains('autoDrainQueue') && decoded['autoDrainQueue'] is bool) {
+        _autoDrainQueue = decoded['autoDrainQueue']! as bool;
+      }
+      if (!_dirtyFields.contains('notificationsEnabled') && decoded['notificationsEnabled'] is bool) {
+        _notificationsEnabled = decoded['notificationsEnabled']! as bool;
+      }
+    } catch (_) {
+      // Ignore corrupt prefs file
+    } finally {
+      _loaded = true;
+      _safeNotify();
+    }
+  }
+
+  Future<void> setLocale(Locale locale) async {
+    if (_locale.languageCode == locale.languageCode) return;
+    _dirtyFields.add('locale');
+    _locale = locale.languageCode == 'zh' ? const Locale('zh', 'CN') : const Locale('en');
+    _safeNotify();
+    await _persist();
+  }
+
+  Future<void> toggleLocale() {
+    return setLocale(_locale.languageCode == 'zh' ? const Locale('en') : const Locale('zh', 'CN'));
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    if (_themeMode == mode) return;
+    _dirtyFields.add('themeMode');
+    _themeMode = mode;
+    _safeNotify();
+    await _persist();
+  }
+
+  Future<void> toggleThemeMode(Brightness platformBrightness) {
+    final currentlyDark =
+        _themeMode == ThemeMode.dark || (_themeMode == ThemeMode.system && platformBrightness == Brightness.dark);
+    return setThemeMode(currentlyDark ? ThemeMode.light : ThemeMode.dark);
+  }
+
+  Future<void> setCodeHighlightEnabled(bool enabled) async {
+    if (_codeHighlightEnabled == enabled) return;
+    _dirtyFields.add('codeHighlightEnabled');
+    _codeHighlightEnabled = enabled;
+    _safeNotify();
+    await _persist();
+  }
+
+  Future<void> setAutoDrainQueue(bool enabled) async {
+    if (_autoDrainQueue == enabled) return;
+    _dirtyFields.add('autoDrainQueue');
+    _autoDrainQueue = enabled;
+    _safeNotify();
+    await _persist();
+  }
+
+  Future<void> setNotificationsEnabled(bool enabled) async {
+    if (_notificationsEnabled == enabled) return;
+    _dirtyFields.add('notificationsEnabled');
+    _notificationsEnabled = enabled;
+    _safeNotify();
+    await _persist();
+  }
+
+  Future<void> _persist() async {
+    final modeStr = switch (_themeMode) {
+      ThemeMode.light => 'light',
+      ThemeMode.dark => 'dark',
+      ThemeMode.system => 'system',
+    };
+    await _store.write(
+      _kUiPrefsBlobKey,
+      jsonEncode({
+        'locale': _locale.languageCode == 'zh' ? 'zh' : 'en',
+        'themeMode': modeStr,
+        'codeHighlightEnabled': _codeHighlightEnabled,
+        'autoDrainQueue': _autoDrainQueue,
+        'notificationsEnabled': _notificationsEnabled,
+      }),
+    );
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}

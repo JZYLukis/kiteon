@@ -12,6 +12,8 @@ import {
   normalizeAgentPath,
   PendingPermission,
   PermissionOption,
+  PromptAttachmentSummary,
+  PromptImageAttachment,
   PROTOCOL_VERSION,
   randomBytes,
   SessionConfigSnapshot,
@@ -459,7 +461,12 @@ export class DaemonCore {
     }
   }
 
-  async sendPrompt(threadId: string, text: string, clientMessageId?: string): Promise<{ accepted: true }> {
+  async sendPrompt(
+    threadId: string,
+    text: string,
+    clientMessageId?: string,
+    attachments?: PromptImageAttachment[],
+  ): Promise<{ accepted: true }> {
     const runtime = await this.ensureRuntime(threadId);
     if (runtime.inFlightTurn) {
       const err = new Error("A turn is already in progress on this thread") as Error & { code?: string };
@@ -471,13 +478,24 @@ export class DaemonCore {
     const runningThread = this.journal.updateThread(threadId, { status: "running" });
     this.broadcastThreadUpdated(runningThread);
 
+    const attachmentSummaries: PromptAttachmentSummary[] = (attachments ?? []).map((att) => {
+      const pad = att.data.endsWith("==") ? 2 : att.data.endsWith("=") ? 1 : 0;
+      const sizeBytes = Math.max(0, Math.floor((att.data.length * 3) / 4) - pad);
+      return {
+        mimeType: att.mimeType,
+        ...(att.fileName ? { fileName: att.fileName } : {}),
+        sizeBytes,
+      };
+    });
+
     this.appendAndBroadcast(threadId, runtime.segmentId, "user_message", {
       text,
+      ...(attachmentSummaries.length > 0 ? { attachments: attachmentSummaries } : {}),
       ...(clientMessageId ? { clientMessageId } : {}),
     });
 
     void runtime.client
-      .prompt(runtime.engineSessionId, text)
+      .prompt(runtime.engineSessionId, text, attachments)
       .then((res) => {
         runtime.inFlightTurn = false;
         this.cancelAllPendingPermissions(runtime);

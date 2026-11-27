@@ -22,6 +22,7 @@ class TimelineEntry {
     this.status,
     this.locations = const [],
     this.diffs = const [],
+    this.attachments = const [],
     this.engineId,
     this.recovered = false,
     this.stopReason,
@@ -36,6 +37,7 @@ class TimelineEntry {
   final String? status;
   final List<String> locations;
   final List<DiffContent> diffs;
+  final List<PromptAttachmentSummary> attachments;
   final String? engineId;
   final bool recovered;
   final String? stopReason;
@@ -47,6 +49,7 @@ class TimelineEntry {
     String? status,
     List<String>? locations,
     List<DiffContent>? diffs,
+    List<PromptAttachmentSummary>? attachments,
     bool? recovered,
     String? stopReason,
   }) {
@@ -60,9 +63,79 @@ class TimelineEntry {
       status: status ?? this.status,
       locations: locations ?? this.locations,
       diffs: diffs ?? this.diffs,
+      attachments: attachments ?? this.attachments,
       engineId: engineId,
       recovered: recovered ?? this.recovered,
       stopReason: stopReason ?? this.stopReason,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'seq': seq,
+        'kind': kind.name,
+        if (text.isNotEmpty) 'text': text,
+        if (thought.isNotEmpty) 'thought': thought,
+        if (title != null) 'title': title,
+        if (status != null) 'status': status,
+        if (locations.isNotEmpty) 'locations': locations,
+        if (diffs.isNotEmpty) 'diffs': diffs.map((d) => d.toJson()).toList(growable: false),
+        if (attachments.isNotEmpty)
+          'attachments': attachments.map((a) => a.toJson()).toList(growable: false),
+        if (engineId != null) 'engineId': engineId,
+        if (recovered) 'recovered': true,
+        if (stopReason != null) 'stopReason': stopReason,
+      };
+
+  static TimelineEntry? tryFromJson(Map<String, Object?> json) {
+    final id = json['id'];
+    final seq = json['seq'];
+    final kindName = json['kind'];
+    if (id is! String || id.isEmpty || seq is! int || kindName is! String) return null;
+    TimelineEntryKind? kind;
+    for (final k in TimelineEntryKind.values) {
+      if (k.name == kindName) {
+        kind = k;
+        break;
+      }
+    }
+    if (kind == null) return null;
+    final rawLocations = json['locations'];
+    final rawDiffs = json['diffs'];
+    final rawAttachments = json['attachments'];
+    return TimelineEntry(
+      id: id,
+      seq: seq,
+      kind: kind,
+      text: json['text'] is String ? json['text']! as String : '',
+      thought: json['thought'] is String ? json['thought']! as String : '',
+      title: json['title'] is String ? json['title']! as String : null,
+      status: json['status'] is String ? json['status']! as String : null,
+      locations: rawLocations is List
+          ? rawLocations.whereType<String>().toList(growable: false)
+          : const [],
+      diffs: rawDiffs is List
+          ? rawDiffs
+              .whereType<Map<Object?, Object?>>()
+              .map((m) {
+                try {
+                  return DiffContent.fromJson(m.map((k, v) => MapEntry(k.toString(), v)));
+                } on FormatException {
+                  return null;
+                }
+              })
+              .whereType<DiffContent>()
+              .toList(growable: false)
+          : const [],
+      attachments: rawAttachments is List
+          ? rawAttachments
+              .whereType<Map<Object?, Object?>>()
+              .map((m) => PromptAttachmentSummary.fromJson(m.map((k, v) => MapEntry(k.toString(), v))))
+              .toList(growable: false)
+          : const [],
+      engineId: json['engineId'] is String ? json['engineId']! as String : null,
+      recovered: json['recovered'] == true,
+      stopReason: json['stopReason'] is String ? json['stopReason']! as String : null,
     );
   }
 }
@@ -81,16 +154,58 @@ class ThreadTimelineState {
   final Map<String, PendingPermission> _pendingPermissions = {};
   final Map<String, int> _toolIndexById = {};
   int? _activeAssistantIndex;
+  bool _isCachedPreview = false;
 
   int get lastSeq => _lastSeq;
   String get status => _status;
   String get title => _title;
   SessionConfigSnapshot get config => _config;
+  bool get isCachedPreview => _isCachedPreview;
   List<TimelineEntry> get entries => List.unmodifiable(_entries);
   List<PendingPermission> get pendingPermissions => List.unmodifiable(_pendingPermissions.values);
 
+  /// Hydrates a read-only offline SWR preview snapshot. Live [applySyncBatch]
+  /// will replace this preview authoritatively once reconnected.
+  void hydrateCachedPreview({
+    required String title,
+    required SessionConfigSnapshot config,
+    required List<TimelineEntry> entries,
+  }) {
+    if (!_isCachedPreview && _entries.isNotEmpty) return;
+    _isCachedPreview = true;
+    _lastSeq = 0;
+    _status = 'idle';
+    _title = title;
+    _config = config;
+    _entries
+      ..clear()
+      ..addAll(entries);
+    _pendingPermissions.clear();
+    _toolIndexById.clear();
+    _activeAssistantIndex = null;
+  }
+
+  Map<String, Object?> toCacheJson({int maxEntries = 120}) {
+    final slice = _entries.length > maxEntries
+        ? _entries.sublist(_entries.length - maxEntries)
+        : _entries;
+    return {
+      'threadId': threadId,
+      'title': _title,
+      'config': _config.toJson(),
+      'entries': slice.map((e) => e.toJson()).toList(growable: false),
+    };
+  }
+
   void applySyncBatch(SyncBatch batch) {
     if (batch.threadId != threadId) return;
+    if (_isCachedPreview) {
+      _isCachedPreview = false;
+      _lastSeq = 0;
+      _entries.clear();
+      _toolIndexById.clear();
+      _activeAssistantIndex = null;
+    }
     _status = batch.thread.status;
     _title = batch.thread.title;
     _config = batch.config;
@@ -133,11 +248,19 @@ class ThreadTimelineState {
         _lastSeq = event.seq;
         _activeAssistantIndex = null;
         _status = 'running';
+        final rawAtts = p['attachments'];
+        final attachments = rawAtts is List
+            ? rawAtts
+                .whereType<Map<Object?, Object?>>()
+                .map((m) => PromptAttachmentSummary.fromJson(m.map((k, v) => MapEntry(k.toString(), v))))
+                .toList(growable: false)
+            : const <PromptAttachmentSummary>[];
         _entries.add(TimelineEntry(
           id: 'usr_${event.seq}',
           seq: event.seq,
           kind: TimelineEntryKind.userMessage,
           text: p['text'] is String ? p['text']! as String : '',
+          attachments: attachments,
         ));
         return true;
 

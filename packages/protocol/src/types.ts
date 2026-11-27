@@ -1,5 +1,24 @@
 export const PROTOCOL_VERSION = 1 as const;
 
+export const ALLOWED_IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+export type AllowedImageMimeType = (typeof ALLOWED_IMAGE_MIME_TYPES)[number];
+
+export const MAX_PROMPT_ATTACHMENTS = 4;
+export const MAX_ATTACHMENT_BASE64_CHARS = 2 * 1024 * 1024; // ~1.5 MiB raw image per attachment
+export const MAX_TOTAL_ATTACHMENTS_BASE64_CHARS = 6 * 1024 * 1024; // ~4.5 MiB raw total per prompt
+
+export interface PromptImageAttachment {
+  mimeType: AllowedImageMimeType;
+  data: string; // standard base64 (no data: URI prefix)
+  fileName?: string;
+}
+
+export interface PromptAttachmentSummary {
+  mimeType: AllowedImageMimeType;
+  fileName?: string;
+  sizeBytes: number;
+}
+
 export type Direction = "c2d" | "d2c";
 
 // ---------------------------------------------------------------------------
@@ -184,7 +203,14 @@ export type ClientMessage =
   | { type: "create_thread"; reqId: string; cwd: string; engineId?: string; title?: string }
   | { type: "subscribe_thread"; reqId: string; threadId: string; afterSeq: number }
   | { type: "unsubscribe_thread"; reqId: string; threadId: string }
-  | { type: "send_prompt"; reqId: string; threadId: string; text: string; clientMessageId?: string }
+  | {
+      type: "send_prompt";
+      reqId: string;
+      threadId: string;
+      text: string;
+      attachments?: PromptImageAttachment[];
+      clientMessageId?: string;
+    }
   | { type: "cancel_turn"; reqId: string; threadId: string }
   | {
       type: "reply_permission";

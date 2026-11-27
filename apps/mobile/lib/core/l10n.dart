@@ -113,6 +113,72 @@ class KiteonStrings {
   String get jumpToLatest => isZh ? '回到底部' : 'Jump to latest';
   String get switchModeTitle => isZh ? '切换运行模式' : 'Switch Mode';
 
+  // Phase 2 Batch 3: Cache, Drafts, Queue, Attachments, Annotation, Settings & PIN Lock
+  String get cachedPreviewBadge => isZh ? '离线预览' : 'Cached preview';
+  String get queuePrompt => isZh ? '加入队列' : 'Queue';
+  String queuedBannerTitle(int count) => isZh ? '待发送队列 ($count)' : 'Queued ($count)';
+  String get autoSendQueueLabel => isZh ? '空闲时自动发送' : 'Auto-send';
+  String get editQueuedTooltip => isZh ? '移回输入框编辑' : 'Edit in composer';
+  String get removeQueuedTooltip => isZh ? '移除此条' : 'Remove';
+  String get queueFullError => isZh ? '待发送队列已满，请先清理或等待发送完成。' : 'Send queue is full.';
+
+  String get attachImageTooltip => isZh ? '添加图片或截图' : 'Attach image or screenshot';
+  String get annotateImageTooltip => isZh ? '标注截图' : 'Annotate image';
+  String get removeAttachmentTooltip => isZh ? '移除附件' : 'Remove attachment';
+  String get attachmentLimitError => isZh ? '单条消息最多附加 4 张图片。' : 'At most 4 images per prompt.';
+  String get attachmentTooLargeError =>
+      isZh ? '图片过大（单张上限 1.5 MB），请缩小后重试。' : 'Image is too large (1.5 MB max per image).';
+  String get attachmentUnsupportedError =>
+      isZh ? '仅支持 PNG、JPEG 或 WebP 图片格式。' : 'Only PNG, JPEG, or WebP images are supported.';
+  String get annotatorTitle => isZh ? '标注截图' : 'Annotate Image';
+  String get annotatorPen => isZh ? '画笔' : 'Pen';
+  String get annotatorArrow => isZh ? '箭头' : 'Arrow';
+  String get annotatorRect => isZh ? '方框' : 'Box';
+  String get annotatorUndo => isZh ? '撤销' : 'Undo';
+  String get annotatorClear => isZh ? '清空' : 'Clear';
+  String get annotatorDone => isZh ? '完成' : 'Done';
+
+  String get settingsTitle => isZh ? '设置' : 'Settings';
+  String get settingsSectionAppearance => isZh ? '外观与阅读' : 'Appearance & Reading';
+  String get themeModeLabel => isZh ? '主题模式' : 'Theme Mode';
+  String get themeSystem => isZh ? '跟随系统' : 'System';
+  String get themeLight => isZh ? '浅色' : 'Light';
+  String get themeDark => isZh ? '深色' : 'Dark';
+  String get languageLabel => isZh ? '界面语言' : 'Language';
+  String get codeHighlightLabel => isZh ? '代码与 Diff 语法高亮' : 'Code & Diff Syntax Highlighting';
+  String get codeHighlightSubtitle =>
+      isZh ? '关闭后以纯等宽文本渲染，适合超长代码块或低配设备。' : 'Disable for plain monospace rendering on very large blocks.';
+  String get settingsSectionBehavior => isZh ? '发送与通知' : 'Composer & Notifications';
+  String get autoDrainSettingLabel => isZh ? '空闲时自动发送队列消息' : 'Auto-send Queued Prompts';
+  String get autoDrainSettingSubtitle =>
+      isZh ? '会话空闲且保持 E2EE 连接时自动依次发送队列中的指令。' : 'Automatically send queued prompts when connected and idle.';
+  String get notificationsSettingLabel => isZh ? '后台本地通知' : 'Background Local Notifications';
+  String get notificationsSettingSubtitle =>
+      isZh ? '应用处于后台时，对权限审批和任务完成发送本机提醒（不经第三方推送）。' : 'Alert locally when approvals arrive or turns complete in the background.';
+  String get settingsSectionSecurity => isZh ? '设备安全' : 'Device Security';
+  String get pinLockLabel => isZh ? '应用 PIN 码锁' : 'PIN App Lock';
+  String get pinLockEnabledSub => isZh ? '已开启（本地安全密钥库加盐哈希保护）' : 'Enabled (salted hash in device secure storage)';
+  String get pinLockDisabledSub => isZh ? '未开启，可设置 4–8 位数字密码保护本机视图' : 'Off. Set a 4–8 digit PIN to lock Kiteon on resume.';
+  String get setPinAction => isZh ? '设置 PIN 码' : 'Set PIN';
+  String get changePinAction => isZh ? '修改 PIN 码' : 'Change PIN';
+  String get disablePinAction => isZh ? '关闭 PIN 锁' : 'Disable PIN';
+  String get lockNowAction => isZh ? '立即锁定' : 'Lock Now';
+  String get enterCurrentPin => isZh ? '输入当前 PIN 码' : 'Current PIN';
+  String get enterNewPin => isZh ? '输入新 PIN 码（4–8 位数字）' : 'New PIN (4–8 digits)';
+  String get confirmNewPin => isZh ? '再次确认新 PIN 码' : 'Confirm new PIN';
+  String get pinInvalidFormat => isZh ? 'PIN 码必须为 4–8 位纯数字' : 'PIN must be 4–8 digits';
+  String get pinMismatch => isZh ? '两次输入的 PIN 码不一致' : 'PINs do not match';
+  String get pinIncorrect => isZh ? 'PIN 码不正确' : 'Incorrect PIN';
+  String pinCooldownText(int seconds) =>
+      isZh ? '尝试次数过多，请 $seconds 秒后再试' : 'Too many attempts. Try again in ${seconds}s';
+  String get appLockedHeading => isZh ? 'Kiteon 已锁定' : 'Kiteon is Locked';
+  String get appLockedSubtitle => isZh ? '输入本机 PIN 码以解锁继续' : 'Enter your PIN to unlock';
+  String get unlockAction => isZh ? '解锁' : 'Unlock';
+  String get settingsSectionAbout => isZh ? '关于与许可' : 'About & Licenses';
+  String get aboutPledge =>
+      isZh ? 'Apache-2.0 开源 · 本地优先 · 零遥测 · 应用层 E2EE' : 'Apache-2.0 Open Source · Local-first · Zero Telemetry · E2EE';
+  String get openSourceLicenses => isZh ? '第三方开源许可声明' : 'Open-Source Licenses & Notices';
+
   String localizeToolStatus(String status) => switch (status) {
         'in_progress' || 'running' => isZh ? '进行中' : 'Running',
         'completed' || 'done' => isZh ? '已完成' : 'Completed',

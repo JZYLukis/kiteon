@@ -161,7 +161,9 @@ rl.on("line", (raw) => {
 
   if (method === "session/prompt") {
     const { sessionId, prompt = [] } = params;
-    const text = prompt[0]?.text ?? "";
+    const textBlocks = prompt.filter((b) => b && b.type === "text" && typeof b.text === "string");
+    const imageBlocks = prompt.filter((b) => b && b.type === "image" && typeof b.data === "string");
+    const text = textBlocks.map((b) => b.text).join("\n");
     const state = { cancelled: false, resolveCancel: null };
     activePrompts.set(sessionId, state);
 
@@ -171,7 +173,10 @@ rl.on("line", (raw) => {
         method: "session/update",
         params: {
           sessionId,
-          update: { sessionUpdate: "session_info_update", title: `Title: ${text.slice(0, 24)}` },
+          update: {
+            sessionUpdate: "session_info_update",
+            title: `Title: ${(text || "image prompt").slice(0, 24)}`,
+          },
         },
       });
       send({
@@ -268,12 +273,16 @@ rl.on("line", (raw) => {
         });
         return;
       } else {
+        const suffix =
+          imageBlocks.length > 0
+            ? ` [images=${imageBlocks.length}:${imageBlocks.map((b) => b.mimeType).join(",")}]`
+            : "";
         send({
           jsonrpc: "2.0",
           method: "session/update",
           params: {
             sessionId,
-            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Echo: ${text}` } },
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Echo: ${text}${suffix}` } },
           },
         });
       }

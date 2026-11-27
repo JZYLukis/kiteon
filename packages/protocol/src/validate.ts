@@ -1,13 +1,120 @@
+import { fromBase64 } from "./e2ee.js";
 import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  AllowedImageMimeType,
   ClientAuthFrame,
   ClientHelloFrame,
   ClientMessage,
   EncryptedEnvelopeFrame,
   HandshakeErrorFrame,
+  MAX_ATTACHMENT_BASE64_CHARS,
+  MAX_PROMPT_ATTACHMENTS,
+  MAX_TOTAL_ATTACHMENTS_BASE64_CHARS,
+  PromptImageAttachment,
   PROTOCOL_VERSION,
   ServerHelloFrame,
   ServerReadyFrame,
 } from "./types.js";
+
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+
+function isAllowedImageMime(v: unknown): v is AllowedImageMimeType {
+  return typeof v === "string" && (ALLOWED_IMAGE_MIME_TYPES as readonly string[]).includes(v);
+}
+
+function detectImageMagicMime(bytes: Uint8Array): AllowedImageMimeType | null {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
+function parseAttachments(raw: unknown): PromptImageAttachment[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    throw new Error("send_prompt attachments must be an array");
+  }
+  if (raw.length > MAX_PROMPT_ATTACHMENTS) {
+    throw new Error(`send_prompt allows at most ${MAX_PROMPT_ATTACHMENTS} attachments`);
+  }
+  let totalChars = 0;
+  const out: PromptImageAttachment[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) {
+      throw new Error("Each attachment must be an object");
+    }
+    if (!isAllowedImageMime(item.mimeType)) {
+      throw new Error(`Unsupported attachment mimeType: ${String(item.mimeType)}`);
+    }
+    if (
+      typeof item.data !== "string" ||
+      item.data.length === 0 ||
+      item.data.length > MAX_ATTACHMENT_BASE64_CHARS
+    ) {
+      throw new Error("Invalid or oversized attachment base64 data");
+    }
+    let decodedBytes: Uint8Array;
+    try {
+      decodedBytes = fromBase64(item.data);
+    } catch {
+      throw new Error("Attachment data must be canonical base64");
+    }
+    const detectedMime = detectImageMagicMime(decodedBytes);
+    if (detectedMime !== item.mimeType) {
+      throw new Error(`Attachment content does not match declared mimeType (${item.mimeType})`);
+    }
+    totalChars += item.data.length;
+    if (totalChars > MAX_TOTAL_ATTACHMENTS_BASE64_CHARS) {
+      throw new Error("Total attachment payload exceeds limit");
+    }
+    let fileName: string | undefined;
+    if (item.fileName !== undefined) {
+      if (
+        !isNonEmptyString(item.fileName, 128) ||
+        item.fileName === "." ||
+        item.fileName === ".." ||
+        item.fileName.includes("/") ||
+        item.fileName.includes("\\") ||
+        CONTROL_CHARS_RE.test(item.fileName)
+      ) {
+        throw new Error("Invalid attachment fileName");
+      }
+      fileName = item.fileName;
+    }
+    out.push({
+      mimeType: item.mimeType,
+      data: item.data,
+      ...(fileName ? { fileName } : {}),
+    });
+  }
+  return out;
+}
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -182,21 +289,28 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         throw new Error("unsubscribe_thread requires reqId and threadId");
       }
       return { type: "unsubscribe_thread", reqId: raw.reqId, threadId: raw.threadId };
-    case "send_prompt":
+    case "send_prompt": {
       if (
         !isNonEmptyString(raw.reqId, 128) ||
         !isNonEmptyString(raw.threadId, 128) ||
-        !isNonEmptyString(raw.text, 512 * 1024)
+        typeof raw.text !== "string" ||
+        Buffer.byteLength(raw.text, "utf8") > 512 * 1024
       ) {
-        throw new Error("send_prompt requires reqId, threadId, and text");
+        throw new Error("send_prompt requires reqId, threadId, and string text within 512 KiB UTF-8");
+      }
+      const attachments = parseAttachments(raw.attachments);
+      if (raw.text.trim().length === 0 && (!attachments || attachments.length === 0)) {
+        throw new Error("send_prompt requires non-empty text or at least one attachment");
       }
       return {
         type: "send_prompt",
         reqId: raw.reqId,
         threadId: raw.threadId,
         text: raw.text,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
         ...(isNonEmptyString(raw.clientMessageId, 128) ? { clientMessageId: raw.clientMessageId } : {}),
       };
+    }
     case "cancel_turn":
       if (!isNonEmptyString(raw.reqId, 128) || !isNonEmptyString(raw.threadId, 128)) {
         throw new Error("cancel_turn requires reqId and threadId");

@@ -1,0 +1,171 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:path_provider/path_provider.dart';
+
+/// Minimal key-value blob store for non-secret local UI caches, drafts,
+/// queues, and preferences. Secret keys and PIN digests MUST stay in
+/// [SecureKeyValueStore] (OS Keychain / Keystore), never here.
+abstract class LocalBlobStore {
+  Future<String?> read(String key);
+  Future<void> write(String key, String content);
+  Future<void> delete(String key);
+  Future<void> sweepTempFiles();
+}
+
+/// Deterministic in-memory blob store for unit and widget tests.
+class InMemoryBlobStore implements LocalBlobStore {
+  final Map<String, String> _data = {};
+
+  Map<String, String> get debugSnapshot => Map.unmodifiable(_data);
+
+  @override
+  Future<String?> read(String key) async => _data[key];
+
+  @override
+  Future<void> write(String key, String content) async {
+    _data[key] = content;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    _data.remove(key);
+  }
+
+  @override
+  Future<void> sweepTempFiles() async {}
+}
+
+/// Atomic file-backed blob store under the app support directory.
+///
+/// Writes go to a sibling `.tmp` file followed by atomic rename, serialized
+/// per key so overlapping updates never race or leave truncated JSON on disk.
+class DirectoryBlobStore implements LocalBlobStore {
+  DirectoryBlobStore({Future<Directory> Function()? directoryProvider})
+      : _directoryProvider = directoryProvider ?? _defaultDirectory;
+
+  final Future<Directory> Function() _directoryProvider;
+  Future<Directory>? _dirFuture;
+  final Map<String, Future<void>> _locks = {};
+  int _tmpCounter = 0;
+
+  static Future<Directory> _defaultDirectory() async {
+    final base = await getApplicationSupportDirectory();
+    final sub = Directory('${base.path}${Platform.pathSeparator}kiteon_state');
+    if (!await sub.exists()) {
+      await sub.create(recursive: true);
+    }
+    return sub;
+  }
+
+  Future<Directory> _dir() {
+    return _dirFuture ??= _directoryProvider().then((d) async {
+      if (!await d.exists()) {
+        await d.create(recursive: true);
+      }
+      return d;
+    });
+  }
+
+  /// Maps any arbitrary logical key to a traversal-proof filename.
+  static String safeFileName(String key) {
+    final digest = sha256.convert(utf8.encode(key)).toString().substring(0, 24);
+    final safePrefix = key.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    final prefix = safePrefix.length > 24 ? safePrefix.substring(0, 24) : safePrefix;
+    return '${prefix}_$digest.json';
+  }
+
+  Future<T> _serialized<T>(String key, Future<T> Function() op) {
+    final prev = _locks[key] ?? Future<void>.value();
+    final completer = Completer<T>();
+    final next = prev.then((_) async {
+      try {
+        completer.complete(await op());
+      } catch (err, st) {
+        completer.completeError(err, st);
+      }
+    });
+    _locks[key] = next.catchError((Object _) {}).whenComplete(() {
+      if (identical(_locks[key], next)) {
+        _locks.remove(key);
+      }
+    });
+    return completer.future;
+  }
+
+  @override
+  Future<String?> read(String key) {
+    return _serialized(key, () async {
+      try {
+        final dir = await _dir();
+        final file = File('${dir.path}${Platform.pathSeparator}${safeFileName(key)}');
+        if (!await file.exists()) return null;
+        return await file.readAsString();
+      } catch (_) {
+        return null;
+      }
+    });
+  }
+
+  @override
+  Future<void> write(String key, String content) {
+    return _serialized(key, () async {
+      try {
+        final dir = await _dir();
+        final name = safeFileName(key);
+        final target = File('${dir.path}${Platform.pathSeparator}$name');
+        final tmp = File(
+          '${dir.path}${Platform.pathSeparator}$name.${DateTime.now().microsecondsSinceEpoch}_${_tmpCounter++}.tmp',
+        );
+        await tmp.writeAsString(content, flush: true);
+        try {
+          await tmp.rename(target.path);
+        } on FileSystemException {
+          // Windows rename over an existing file can fail if concurrently indexed; fall back safely.
+          if (await target.exists()) {
+            await target.delete();
+          }
+          await tmp.rename(target.path);
+        }
+      } catch (_) {
+        // Non-fatal cache/preference IO failure must never crash the UI.
+      }
+    });
+  }
+
+  @override
+  Future<void> delete(String key) {
+    return _serialized(key, () async {
+      try {
+        final dir = await _dir();
+        final file = File('${dir.path}${Platform.pathSeparator}${safeFileName(key)}');
+        if (await file.exists()) {
+          await file.delete();
+        }
+      } catch (_) {
+        // ignore
+      }
+    });
+  }
+
+  @override
+  Future<void> sweepTempFiles() async {
+    try {
+      final dir = await _dir();
+      if (!await dir.exists()) return;
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is File && entity.path.endsWith('.tmp')) {
+          try {
+            await entity.delete();
+          } catch (_) {
+            // ignore
+          }
+        }
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+}

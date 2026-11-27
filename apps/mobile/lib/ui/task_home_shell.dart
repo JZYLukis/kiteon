@@ -21,6 +21,11 @@ class TaskHomeShell extends StatefulWidget {
     required this.strings,
     required this.onToggleLocale,
     required this.onToggleTheme,
+    this.codeHighlightEnabled = true,
+    this.autoDrainQueue = true,
+    this.onToggleAutoDrain,
+    this.onOpenSettings,
+    this.onPickImage,
     this.qrScannerSurfaceBuilder,
   });
 
@@ -28,6 +33,11 @@ class TaskHomeShell extends StatefulWidget {
   final KiteonStrings strings;
   final VoidCallback onToggleLocale;
   final VoidCallback onToggleTheme;
+  final bool codeHighlightEnabled;
+  final bool autoDrainQueue;
+  final VoidCallback? onToggleAutoDrain;
+  final VoidCallback? onOpenSettings;
+  final ImagePickerCallback? onPickImage;
   final QrScannerSurfaceBuilder? qrScannerSurfaceBuilder;
 
   @override
@@ -134,6 +144,14 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                     tooltip: s.reconnectSync,
                     onPressed: ctrl.isBusy ? null : () => ctrl.reconnectAndSync(),
                     icon: const Icon(Icons.sync, size: 19),
+                  ),
+                if (widget.onOpenSettings != null)
+                  IconButton(
+                    key: const Key('settings_btn'),
+                    visualDensity: VisualDensity.compact,
+                    tooltip: s.settingsTitle,
+                    onPressed: widget.onOpenSettings,
+                    icon: const Icon(Icons.settings_outlined, size: 19),
                   ),
               ],
               bottom: const PreferredSize(preferredSize: Size.fromHeight(1), child: Divider(height: 1)),
@@ -268,6 +286,10 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                                       promptController: _promptController,
                                       strings: s,
                                       showBackButton: false,
+                                      codeHighlightEnabled: widget.codeHighlightEnabled,
+                                      autoDrainQueue: widget.autoDrainQueue,
+                                      onToggleAutoDrain: widget.onToggleAutoDrain,
+                                      onPickImage: widget.onPickImage,
                                     ),
                             ),
                           ],
@@ -284,6 +306,10 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                                 promptController: _promptController,
                                 strings: s,
                                 showBackButton: true,
+                                codeHighlightEnabled: widget.codeHighlightEnabled,
+                                autoDrainQueue: widget.autoDrainQueue,
+                                onToggleAutoDrain: widget.onToggleAutoDrain,
+                                onPickImage: widget.onPickImage,
                               ),
                             ),
                 ),

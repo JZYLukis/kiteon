@@ -170,6 +170,32 @@ process.stdin.on("end", async () => {
       final updatedCfg = await reconnected.setMode(thread.threadId, 'plan');
       expect(updatedCfg.currentModeId, equals('plan'));
 
+      // 6. Cross-language Dart -> TS multimodal ACP image attachment E2E
+      final imgEchoFuture = reconnected.events.firstWhere(
+        (e) => e.kind == 'message_chunk' && (e.payload['text'] as String? ?? '').contains('[images=1:image/png]'),
+      );
+      final imgDoneFuture = reconnected.events.firstWhere((e) => e.kind == 'turn_completed');
+      final tinyPngB64 = base64Encode(const [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+      await reconnected.sendPrompt(
+        thread.threadId,
+        'Inspect screenshot',
+        attachments: [
+          PromptImageAttachment(mimeType: 'image/png', data: tinyPngB64, fileName: 'annotated.png'),
+        ],
+      );
+      await imgEchoFuture.timeout(const Duration(seconds: 10));
+      await imgDoneFuture.timeout(const Duration(seconds: 10));
+      expect(
+        timeline.entries.any(
+          (e) =>
+              e.kind == TimelineEntryKind.userMessage &&
+              e.attachments.length == 1 &&
+              e.attachments.first.fileName == 'annotated.png' &&
+              e.attachments.first.sizeBytes == 12,
+        ),
+        isTrue,
+      );
+
       await subEv2.cancel();
       await reconnected.dispose();
     } finally {

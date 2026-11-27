@@ -69,7 +69,7 @@ export class KiteonWsServer {
     this.host = options.host ?? "127.0.0.1";
     this.requestedPort = options.port ?? 8765;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
-    this.maxPayloadBytes = options.maxPayloadBytes ?? 2 * 1024 * 1024;
+    this.maxPayloadBytes = options.maxPayloadBytes ?? 12 * 1024 * 1024;
     this.maxBufferedBytes = options.maxBufferedBytes ?? 4 * 1024 * 1024;
     this.maxConnections = options.maxConnections ?? 32;
     this.maxPendingHandshakes = options.maxPendingHandshakes ?? 8;
@@ -515,7 +515,12 @@ export class KiteonWsServer {
           });
           return;
         case "send_prompt": {
-          const result = await this.core.sendPrompt(msg.threadId, msg.text, msg.clientMessageId);
+          const result = await this.core.sendPrompt(
+            msg.threadId,
+            msg.text,
+            msg.clientMessageId,
+            msg.attachments,
+          );
           sub.send({ type: "response", reqId: msg.reqId, ok: true, result });
           return;
         }

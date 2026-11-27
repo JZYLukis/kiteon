@@ -425,6 +425,66 @@ test("Multi-client E2EE streaming, early notifications, Windows path normalizati
       const postMsg = (await postRestartMsgP) as Extract<DaemonMessage, { type: "event" }>;
       assert.ok(postMsg.event.seq > seqBeforeRestart);
       await postRestartDoneP;
+
+      // Multimodal ACP image attachment E2E + validation guards (P1-10)
+      const badMime = await c1AfterRestart.request({
+        type: "send_prompt",
+        threadId,
+        text: "bad mime",
+        attachments: [{ mimeType: "image/svg+xml" as unknown as "image/png", data: "AAAA" }],
+      });
+      assert.equal(badMime.ok, false);
+
+      // Spoofed SVG bytes labeled as image/png must be rejected by magic-byte verification
+      const spoofedSvg = await c1AfterRestart.request({
+        type: "send_prompt",
+        threadId,
+        text: "spoof",
+        attachments: [{ mimeType: "image/png", data: Buffer.from("<svg></svg>").toString("base64") }],
+      });
+      assert.equal(spoofedSvg.ok, false);
+
+      // Traversal / control-char fileName must be rejected
+      const tinyPngB64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]).toString("base64");
+      const badName = await c1AfterRestart.request({
+        type: "send_prompt",
+        threadId,
+        text: "bad name",
+        attachments: [{ mimeType: "image/png", data: tinyPngB64, fileName: ".." }],
+      });
+      assert.equal(badName.ok, false);
+
+      const imgUserP = waitForMessage(
+        c1AfterRestart,
+        (m) => m.type === "event" && m.event.kind === "user_message" && Array.isArray(m.event.payload.attachments),
+      );
+      const imgEchoP = waitForMessage(
+        c1AfterRestart,
+        (m) =>
+          m.type === "event" &&
+          m.event.kind === "message_chunk" &&
+          String(m.event.payload.text).includes("[images=1:image/png]"),
+      );
+      const imgDoneP = waitForMessage(
+        c1AfterRestart,
+        (m) => m.type === "event" && m.event.kind === "turn_completed",
+      );
+      const imgRes = await c1AfterRestart.request({
+        type: "send_prompt",
+        threadId,
+        text: "",
+        attachments: [{ mimeType: "image/png", data: tinyPngB64, fileName: "shot.png" }],
+      });
+      assert.equal(imgRes.ok, true);
+      const imgUser = (await imgUserP) as Extract<DaemonMessage, { type: "event" }>;
+      const atts = imgUser.event.payload.attachments as { mimeType: string; fileName?: string; sizeBytes: number }[];
+      assert.equal(atts.length, 1);
+      assert.equal(atts[0]!.mimeType, "image/png");
+      assert.equal(atts[0]!.fileName, "shot.png");
+      assert.equal(atts[0]!.sizeBytes, 12);
+      await imgEchoP;
+      await imgDoneP;
+
       await c1AfterRestart.close();
     } finally {
       await server2.close();

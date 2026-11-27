@@ -86,7 +86,12 @@ class _FakeKiteonClient extends KiteonClient {
   }
 
   @override
-  Future<void> sendPrompt(String threadId, String text, {String? clientMessageId}) async {
+  Future<void> sendPrompt(
+    String threadId,
+    String text, {
+    List<PromptImageAttachment> attachments = const [],
+    String? clientMessageId,
+  }) async {
     _emit(EventRecord(
       seq: harness.nextSeq(),
       ts: 200,
@@ -244,7 +249,12 @@ class _FailableFakeClient extends _FakeKiteonClient {
   }
 
   @override
-  Future<void> sendPrompt(String threadId, String text, {String? clientMessageId}) async {
+  Future<void> sendPrompt(
+    String threadId,
+    String text, {
+    List<PromptImageAttachment> attachments = const [],
+    String? clientMessageId,
+  }) async {
     if (shouldFailSend()) {
       throw KiteonClientException('Daemon busy', code: 'BUSY');
     }

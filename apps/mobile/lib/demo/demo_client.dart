@@ -368,17 +368,45 @@ class DemoKiteonClient extends KiteonClient {
   }
 
   @override
-  Future<void> sendPrompt(String threadId, String text, {String? clientMessageId}) async {
+  Future<void> sendPrompt(
+    String threadId,
+    String text, {
+    List<PromptImageAttachment> attachments = const [],
+    String? clientMessageId,
+  }) async {
     _requireConnected();
     final thread = _threads[threadId];
     if (thread == null) throw KiteonClientException('Thread not found', code: 'THREAD_NOT_FOUND');
 
-    _append(threadId, 'user_message', {'text': text}, status: 'running');
+    final summaries = attachments
+        .map(
+          (a) => {
+            'mimeType': a.mimeType,
+            'sizeBytes': a.estimatedSizeBytes,
+            if (a.fileName != null && a.fileName!.isNotEmpty) 'fileName': a.fileName,
+          },
+        )
+        .toList(growable: false);
+    _append(
+      threadId,
+      'user_message',
+      {
+        'text': text,
+        if (summaries.isNotEmpty) 'attachments': summaries,
+      },
+      status: 'running',
+    );
     _append(threadId, 'thought_chunk', {'text': 'Analyzing request in ${thread.cwd}…'}, status: 'running');
+    final attNote = attachments.isEmpty
+        ? ''
+        : '\n\nReceived **${attachments.length}** image attachment(s): ${attachments.map((a) => '`${a.fileName ?? a.mimeType}`').join(', ')}.';
+    final reply = text.trim().isEmpty
+        ? 'Demo reply: received your annotated image.$attNote'
+        : 'Demo reply for: "$text"$attNote\n\nEverything stays local in Demo mode.';
     _append(
       threadId,
       'message_chunk',
-      {'text': 'Demo reply for: "$text"\n\nEverything stays local in Demo mode.'},
+      {'text': reply},
       status: 'running',
     );
     _append(threadId, 'turn_completed', {'stopReason': 'end_turn'}, status: 'idle');

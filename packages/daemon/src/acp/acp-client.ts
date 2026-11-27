@@ -1,6 +1,6 @@
 import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { PROTOCOL_VERSION } from "@kiteon/protocol";
+import { PromptImageAttachment, PROTOCOL_VERSION } from "@kiteon/protocol";
 
 export interface AcpEngineConfig {
   id: string;
@@ -305,12 +305,29 @@ export class AcpClient extends EventEmitter {
     return this.call("session/load", { sessionId, cwd, mcpServers: [] });
   }
 
-  async prompt(sessionId: string, text: string): Promise<Record<string, unknown>> {
+  async prompt(
+    sessionId: string,
+    text: string,
+    attachments?: PromptImageAttachment[],
+  ): Promise<Record<string, unknown>> {
+    const blocks: Record<string, unknown>[] = [];
+    if (text.length > 0) {
+      blocks.push({ type: "text", text });
+    }
+    if (attachments && attachments.length > 0) {
+      for (const att of attachments) {
+        blocks.push({
+          type: "image",
+          mimeType: att.mimeType,
+          data: att.data,
+        });
+      }
+    }
     return this.call(
       "session/prompt",
       {
         sessionId,
-        prompt: [{ type: "text", text }],
+        prompt: blocks,
       },
       PROMPT_RPC_TIMEOUT_MS,
     );

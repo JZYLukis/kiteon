@@ -582,11 +582,18 @@ class KiteonClient {
     await _request({'type': 'unsubscribe_thread', 'threadId': threadId});
   }
 
-  Future<void> sendPrompt(String threadId, String text, {String? clientMessageId}) async {
+  Future<void> sendPrompt(
+    String threadId,
+    String text, {
+    List<PromptImageAttachment> attachments = const [],
+    String? clientMessageId,
+  }) async {
     await _request({
       'type': 'send_prompt',
       'threadId': threadId,
       'text': text,
+      if (attachments.isNotEmpty)
+        'attachments': attachments.map((a) => a.toJson()).toList(growable: false),
       if (clientMessageId != null) 'clientMessageId': clientMessageId,
     });
   }

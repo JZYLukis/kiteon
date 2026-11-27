@@ -8,7 +8,7 @@
 ## 1. Project Snapshot & Live Status
 
 - **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry cross-device AI coding agent controller built on the open **ACP (Agent Client Protocol)** standard.
-- **Current Stage**: **Phase 2 Batch 2 Complete** (Markdown + AST syntax highlighting, 24-line collapsible inline diff + directory-grouped full-screen Diff viewer, A2 restrained collapse, ReDoS-safe in-session search, anti-jump scroll, interactive mode switcher; Flash adversarial review & hardening green) → Next: **Phase 2 Batch 3 (SWR local cache, per-thread drafts & offline send queue, image attachments + screenshot annotation, Settings & optional PIN lock, mobile lifecycle & notifications, `phase-2-retro.md`)**.
+- **Current Stage**: **Phase 2 Complete** (`apps/mobile` native polish across Batches 1–3: dual light/dark `AppThemeSpec`, Task Home `Recent`/`Workspaces` + Host Switcher, QR pairing & Demo Mode, Markdown + AST syntax highlighting, 24-line inline & full-screen directory-grouped Diff viewer, A2 collapse, ReDoS-safe search, SWR local cache, per-thread drafts & offline/busy send queue, multimodal ACP image attachments + on-device screenshot annotator, Settings + salted iterated PIN lock, mobile lifecycle grace disconnect & local notifications; all 3 Flash adversarial reviews hardened; [docs/retro/phase-2-retro.md](docs/retro/phase-2-retro.md)) → Next: **Phase 3 (`packages/adapter-sdk`, `packages/adapters/zcode-acp`, multi-engine handoff, optional `packages/relay`, `apps/desktop`)**.
 - **Key Reference Docs**:
   - [docs/INCEPTION.md](docs/INCEPTION.md) — Founding blueprint and design rationale
   - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — Phased roadmap, milestones, and exit criteria
@@ -17,6 +17,7 @@
   - [docs/adr/0002-protocol-and-e2ee-design.md](docs/adr/0002-protocol-and-e2ee-design.md) — Wire schema & `kiteon-e2ee-v1` authenticated encryption contract
   - [docs/testing-principles.md](docs/testing-principles.md) — Test layering, red-green regression, and visual baseline rules
   - [docs/retro/phase-1-retro.md](docs/retro/phase-1-retro.md) — Phase 1 delivery summary, adversarial review lessons, and Phase 2 handoff
+  - [docs/retro/phase-2-retro.md](docs/retro/phase-2-retro.md) — Phase 2 mobile UX/reliability delivery summary, Batch 1–3 review lessons, and Phase 3 handoff
 
 ---
 

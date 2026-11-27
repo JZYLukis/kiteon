@@ -4,7 +4,11 @@ import 'package:flutter/foundation.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
 import '../demo/demo_client.dart';
+import '../notify/notification_service.dart';
+import 'draft_store.dart';
 import 'host_store.dart';
+import 'local_cache.dart';
+import 'send_queue_store.dart';
 
 typedef KiteonClientFactory = KiteonClient Function(KiteonClientOptions options);
 
@@ -12,11 +16,28 @@ class SessionController extends ChangeNotifier {
   SessionController({
     required HostStore hostStore,
     KiteonClientFactory? clientFactory,
+    LocalCache? localCache,
+    DraftStore? draftStore,
+    SendQueueStore? sendQueueStore,
+    NotificationService? notificationService,
+    bool Function()? isAutoDrainEnabled,
   })  : _hostStore = hostStore,
-        _clientFactory = clientFactory ?? KiteonClient.new;
+        _clientFactory = clientFactory ?? KiteonClient.new,
+        _localCache = localCache,
+        _draftStore = draftStore,
+        _sendQueueStore = sendQueueStore,
+        _notificationService = notificationService,
+        _isAutoDrainEnabled = isAutoDrainEnabled;
 
   final HostStore _hostStore;
   final KiteonClientFactory _clientFactory;
+  final LocalCache? _localCache;
+  final DraftStore? _draftStore;
+  final SendQueueStore? _sendQueueStore;
+  final NotificationService? _notificationService;
+  final bool Function()? _isAutoDrainEnabled;
+  final Set<String> _drainingThreads = {};
+  SyncBatch? _lastAppliedBatch;
 
   DeviceIdentityRecord? _deviceIdentity;
   Future<DeviceIdentityRecord>? _identityFuture;
@@ -39,6 +60,10 @@ class SessionController extends ChangeNotifier {
 
   List<HostProfile> get savedHosts => _savedHosts;
   HostProfile? get activeHost => _activeHost;
+  String? get activeHostKey =>
+      _isDemoMode ? 'demo' : (_activeHost?.daemonIdentityPub ?? (_savedHosts.isNotEmpty ? _savedHosts.first.daemonIdentityPub : null));
+  DraftStore? get draftStore => _draftStore;
+  SendQueueStore? get sendQueueStore => _sendQueueStore;
   KiteonConnectionState get connectionState => _connectionState;
   bool get isConnected => _connectionState == KiteonConnectionState.connected;
   bool get isBusy => _busy;
@@ -96,9 +121,20 @@ class SessionController extends ChangeNotifier {
 
   Future<void> initialize({bool autoConnect = false}) async {
     try {
+      await _localCache?.init();
+      await _draftStore?.load();
+      await _sendQueueStore?.load();
       await _ensureIdentity();
       if (_disposed) return;
       _savedHosts = await _hostStore.loadHosts();
+      if (!_disposed &&
+          _savedHosts.isNotEmpty &&
+          !_isDemoMode &&
+          !isConnected &&
+          _threads.isEmpty &&
+          _connectEpoch == 0) {
+        await _hydrateCachedHost(_savedHosts.first);
+      }
     } catch (err) {
       if (_disposed) return;
       _lastError = err.toString();
@@ -121,6 +157,34 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  Future<void> _hydrateCachedHost(HostProfile host) async {
+    final cache = _localCache;
+    if (cache == null) return;
+    final snap = await cache.loadHostSnapshot(host.daemonIdentityPub);
+    if (_disposed || snap == null || _isDemoMode || isConnected || _connectEpoch != 0) return;
+    _activeHost = host;
+    _threads = snap.threads;
+    for (final entry in snap.timelines.entries) {
+      final tl = _timelines.putIfAbsent(entry.key, () => ThreadTimelineState(threadId: entry.key));
+      tl.hydrateCachedPreview(
+        title: entry.value.title,
+        config: entry.value.config,
+        entries: entry.value.entries,
+      );
+    }
+  }
+
+  void _scheduleCacheSave() {
+    if (_disposed || _isDemoMode) return;
+    final hostKey = _activeHost?.daemonIdentityPub;
+    if (hostKey == null || hostKey.isEmpty) return;
+    _localCache?.scheduleSave(
+      hostKey: hostKey,
+      threads: _threads,
+      timelines: _timelines,
+    );
+  }
+
   /// Launches offline Demo Mode using an ephemeral in-memory identity without
   /// reading or modifying secure storage (always works even if keychain fails).
   Future<bool> enterDemoMode() async {
@@ -132,6 +196,7 @@ class SessionController extends ChangeNotifier {
     _detachCurrentClient();
     _resetHostWorkspaceState();
     _isDemoMode = true;
+    unawaited(_purgeDemoEphemeralState());
     _safeNotify();
 
     KiteonClient? client;
@@ -168,7 +233,12 @@ class SessionController extends ChangeNotifier {
       if (_disposed || epoch != _connectEpoch) return false;
 
       _busy = false;
+      _scheduleCacheSave();
       _safeNotify();
+      final activeTid = _selectedThreadId;
+      if (activeTid != null) {
+        unawaited(_maybeDrainQueue(activeTid));
+      }
       return true;
     } catch (err) {
       if (client != null && !identical(_client, client)) {
@@ -185,6 +255,11 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  Future<void> _purgeDemoEphemeralState() async {
+    await _draftStore?.removeHost('demo');
+    await _sendQueueStore?.removeHost('demo');
+  }
+
   Future<void> exitDemoMode() async {
     if (!_isDemoMode) return;
     _connectEpoch += 1;
@@ -195,6 +270,7 @@ class SessionController extends ChangeNotifier {
     _detachCurrentClient();
     _resetHostWorkspaceState();
     _connectionState = KiteonConnectionState.disconnected;
+    await _purgeDemoEphemeralState();
     _safeNotify();
   }
 
@@ -258,7 +334,12 @@ class SessionController extends ChangeNotifier {
       }
       if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return false;
       _busy = false;
+      _scheduleCacheSave();
       _safeNotify();
+      final activeTid = _selectedThreadId;
+      if (activeTid != null) {
+        unawaited(_maybeDrainQueue(activeTid));
+      }
       return true;
     } catch (err) {
       if (_disposed || epoch != _connectEpoch) return false;
@@ -384,7 +465,12 @@ class SessionController extends ChangeNotifier {
       if (_disposed || epoch != _connectEpoch) return false;
 
       _busy = false;
+      _scheduleCacheSave();
       _safeNotify();
+      final activeTid = _selectedThreadId;
+      if (activeTid != null) {
+        unawaited(_maybeDrainQueue(activeTid));
+      }
       return true;
     } catch (err) {
       if (client != null && !identical(_client, client)) {
@@ -413,10 +499,27 @@ class SessionController extends ChangeNotifier {
     }
     try {
       _savedHosts = await _hostStore.removeHost(daemonIdentityPub);
+      await _localCache?.removeHost(daemonIdentityPub);
+      await _draftStore?.removeHost(daemonIdentityPub);
+      await _sendQueueStore?.removeHost(daemonIdentityPub);
     } catch (err) {
       if (_disposed) return;
       _lastError = err.toString();
     }
+    _safeNotify();
+  }
+
+  /// Battery-friendly disconnect used after the mobile background grace window.
+  /// Preserves active host, threads, selected thread, and timelines so returning
+  /// to foreground immediately triggers lossless `reconnectAndSync()`.
+  Future<void> disconnectForBackground() async {
+    if (_disposed || _isDemoMode) return;
+    _connectEpoch += 1;
+    _busy = false;
+    _detachCurrentClient();
+    _connectionState = KiteonConnectionState.disconnected;
+    await _localCache?.flushAll();
+    await _draftStore?.flush();
     _safeNotify();
   }
 
@@ -429,6 +532,7 @@ class SessionController extends ChangeNotifier {
     if (_isDemoMode) {
       _isDemoMode = false;
       _resetHostWorkspaceState();
+      await _purgeDemoEphemeralState();
     } else {
       _threads = const [];
       _selectedThreadId = null;
@@ -494,18 +598,33 @@ class SessionController extends ChangeNotifier {
     final client = _client;
     if (_disposed || client == null || !client.isConnected) return;
     final state = _timelines.putIfAbsent(threadId, () => ThreadTimelineState(threadId: threadId));
-    final batch = await client.subscribeThread(threadId, afterSeq: state.lastSeq);
+    final afterSeq = state.isCachedPreview ? 0 : state.lastSeq;
+    final batch = await client.subscribeThread(threadId, afterSeq: afterSeq);
     if (_disposed || !identical(_client, client) || selectEpoch != _selectEpoch) return;
-    state.applySyncBatch(batch);
-    _upsertThread(batch.thread);
-    _safeNotify();
+    _applySyncBatchOnce(batch);
   }
 
-  Future<bool> sendPrompt(String text) async {
+  void _applySyncBatchOnce(SyncBatch batch) {
+    if (identical(_lastAppliedBatch, batch)) return;
+    _lastAppliedBatch = batch;
+    final state = _timelines.putIfAbsent(batch.threadId, () => ThreadTimelineState(threadId: batch.threadId));
+    state.applySyncBatch(batch);
+    _upsertThread(batch.thread);
+    _scheduleCacheSave();
+    _safeNotify();
+    if (batch.thread.status == 'idle') {
+      unawaited(_maybeDrainQueue(batch.threadId));
+    }
+  }
+
+  Future<bool> sendPrompt(
+    String text, {
+    List<PromptImageAttachment> attachments = const [],
+  }) async {
     final client = _client;
     final threadId = _selectedThreadId;
     final trimmed = text.trim();
-    if (_disposed || threadId == null || trimmed.isEmpty) return false;
+    if (_disposed || threadId == null || (trimmed.isEmpty && attachments.isEmpty)) return false;
     if (client == null || !client.isConnected) {
       _lastError = 'Not connected to host';
       _safeNotify();
@@ -514,13 +633,90 @@ class SessionController extends ChangeNotifier {
     _lastError = null;
     _safeNotify();
     try {
-      await client.sendPrompt(threadId, trimmed);
+      await client.sendPrompt(threadId, trimmed, attachments: attachments);
       return true;
     } catch (err) {
       if (_disposed || !identical(_client, client)) return false;
       _lastError = err.toString();
       _safeNotify();
       return false;
+    }
+  }
+
+  Future<QueuedPrompt?> enqueuePrompt(
+    String text, {
+    List<PromptImageAttachment> attachments = const [],
+  }) async {
+    final queue = _sendQueueStore;
+    final hostKey = activeHostKey;
+    final threadId = _selectedThreadId;
+    final trimmed = text.trim();
+    if (_disposed || queue == null || hostKey == null || threadId == null) return null;
+    if (trimmed.isEmpty && attachments.isEmpty) return null;
+    return queue.enqueue(
+      hostKey: hostKey,
+      threadId: threadId,
+      text: trimmed,
+      attachments: attachments,
+    );
+  }
+
+  /// Manually triggers draining the next queued prompt when connected and idle.
+  Future<void> triggerQueueDrain([String? threadId]) {
+    final tid = threadId ?? _selectedThreadId;
+    if (tid == null) return Future<void>.value();
+    return _maybeDrainQueue(tid);
+  }
+
+  Future<void> _maybeDrainQueue(String threadId) async {
+    final queue = _sendQueueStore;
+    final hostKey = activeHostKey;
+    final client = _client;
+    if (_disposed || queue == null || hostKey == null || client == null || !client.isConnected) {
+      return;
+    }
+    if (!(_isAutoDrainEnabled?.call() ?? true)) return;
+    if (_drainingThreads.contains(threadId)) return;
+
+    final timeline = _timelines[threadId];
+    // Require a live-synced timeline and idle thread summary so we never drain
+    // into an unsubscribed or already-running thread.
+    if (timeline == null ||
+        timeline.isCachedPreview ||
+        timeline.status != 'idle' ||
+        timeline.pendingPermissions.isNotEmpty) {
+      return;
+    }
+    final summary = _threads.where((t) => t.threadId == threadId).firstOrNull;
+    if (summary != null && summary.status != 'idle') {
+      return;
+    }
+    if (queue.itemsFor(hostKey, threadId).isEmpty) return;
+
+    _drainingThreads.add(threadId);
+    try {
+      final next = await queue.takeFirst(hostKey, threadId);
+      if (next == null) return;
+      // Re-check connection BEFORE wire transmission; only requeue if not yet sent.
+      if (_disposed || !identical(_client, client) || !client.isConnected) {
+        await queue.requeueFront(next);
+        return;
+      }
+      try {
+        await client.sendPrompt(threadId, next.text, attachments: next.attachments);
+      } catch (err) {
+        if (err is KiteonClientException &&
+            (err.code == 'TURN_IN_PROGRESS' || err.code == 'NOT_CONNECTED')) {
+          await queue.requeueFront(next);
+          return;
+        }
+        if (!_disposed && identical(_client, client)) {
+          _lastError = err.toString();
+          _safeNotify();
+        }
+      }
+    } finally {
+      _drainingThreads.remove(threadId);
     }
   }
 
@@ -590,20 +786,56 @@ class SessionController extends ChangeNotifier {
   void _onEvent(EventRecord event) {
     final state = _timelines.putIfAbsent(event.threadId, () => ThreadTimelineState(threadId: event.threadId));
     if (state.applyEvent(event)) {
+      _scheduleCacheSave();
       _safeNotify();
+
+      final threadTitle = state.title.isNotEmpty
+          ? state.title
+          : (_threads.where((t) => t.threadId == event.threadId).firstOrNull?.title ?? 'Kiteon');
+
+      if (event.kind == 'permission_request') {
+        final reqId = event.payload['requestId'];
+        final permTitle = event.payload['title'];
+        if (reqId is String && reqId.isNotEmpty) {
+          unawaited(
+            _notificationService?.notifyPermissionRequired(
+              threadId: event.threadId,
+              requestId: reqId,
+              threadTitle: threadTitle,
+              permissionTitle: permTitle is String ? permTitle : '',
+              hostKey: activeHostKey,
+            ),
+          );
+        }
+      } else if (event.kind == 'turn_completed') {
+        final stopReason = event.payload['stopReason'] is String
+            ? event.payload['stopReason']! as String
+            : 'end_turn';
+        unawaited(
+          _notificationService?.notifyTurnCompleted(
+            threadId: event.threadId,
+            seq: event.seq,
+            threadTitle: threadTitle,
+            stopReason: stopReason,
+            hostKey: activeHostKey,
+          ),
+        );
+        unawaited(_maybeDrainQueue(event.threadId));
+      }
     }
   }
 
   void _onSyncBatch(SyncBatch batch) {
-    final state = _timelines.putIfAbsent(batch.threadId, () => ThreadTimelineState(threadId: batch.threadId));
-    state.applySyncBatch(batch);
-    _upsertThread(batch.thread);
-    _safeNotify();
+    _applySyncBatchOnce(batch);
   }
 
   void _onThreadUpdated(ThreadSummary thread) {
     _upsertThread(thread);
+    _scheduleCacheSave();
     _safeNotify();
+    if (thread.status == 'idle') {
+      unawaited(_maybeDrainQueue(thread.threadId));
+    }
   }
 
   void _upsertThread(ThreadSummary summary) {
