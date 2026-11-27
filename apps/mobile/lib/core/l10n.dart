@@ -93,6 +93,26 @@ class KiteonStrings {
   String get hostSwitcherSemantics => isZh ? '切换或管理已配对电脑' : 'Switch or manage paired hosts';
   String get notConnectedError => isZh ? '当前未连接到主机，请先重连。' : 'Not connected to host. Please reconnect.';
 
+  String get copyCode => isZh ? '复制代码' : 'Copy code';
+  String get codeCopied => isZh ? '代码已复制' : 'Code copied';
+  String linkCopied(String url) => isZh ? '已复制链接：$url' : 'Copied link: $url';
+  String get fullDiffTitle => isZh ? '变更对比' : 'File Changes';
+  String get openFullDiff => isZh ? '全屏对比' : 'Full Diff';
+  String get noFileDiffs => isZh ? '当前会话暂无文件变更' : 'No file diffs in this thread yet';
+  String showAllDiffLines(int total) => isZh ? '显示全部 $total 行' : 'Show all $total lines';
+  String get copyNewContent => isZh ? '复制修改后内容' : 'Copy updated content';
+  String get contentCopied => isZh ? '已复制文件内容' : 'File content copied';
+
+  String get searchInThread => isZh ? '会话内搜索' : 'Search in thread';
+  String get searchThreadHint => isZh ? '搜索消息、思考或工具…' : 'Search messages, reasoning, or tools…';
+  String get regexToggleTooltip => isZh ? '正则匹配' : 'Regular expression';
+  String get unsafeRegexError => isZh ? '正则表达式过于复杂（已拦截潜在回溯）' : 'Regular expression is too complex';
+  String get invalidRegexError => isZh ? '正则表达式语法无效' : 'Invalid regular expression';
+  String get prevMatch => isZh ? '上一条匹配' : 'Previous match';
+  String get nextMatch => isZh ? '下一条匹配' : 'Next match';
+  String get jumpToLatest => isZh ? '回到底部' : 'Jump to latest';
+  String get switchModeTitle => isZh ? '切换运行模式' : 'Switch Mode';
+
   String localizeToolStatus(String status) => switch (status) {
         'in_progress' || 'running' => isZh ? '进行中' : 'Running',
         'completed' || 'done' => isZh ? '已完成' : 'Completed',

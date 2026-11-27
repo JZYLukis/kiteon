@@ -239,7 +239,14 @@ class ThreadTimelineState {
           return false;
         }
         _lastSeq = event.seq;
-        _config = snap;
+        _config = SessionConfigSnapshot(
+          currentModelId: p.containsKey('currentModelId') ? snap.currentModelId : _config.currentModelId,
+          currentModeId: p.containsKey('currentModeId') ? snap.currentModeId : _config.currentModeId,
+          configOptions: p.containsKey('configOptions') ? snap.configOptions : _config.configOptions,
+          availableCommands: p.containsKey('availableCommands') ? snap.availableCommands : _config.availableCommands,
+          contextUsed: p.containsKey('contextUsed') ? snap.contextUsed : _config.contextUsed,
+          contextSize: p.containsKey('contextSize') ? snap.contextSize : _config.contextSize,
+        );
         return true;
 
       case 'turn_completed':

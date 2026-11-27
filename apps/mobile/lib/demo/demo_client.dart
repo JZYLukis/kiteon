@@ -54,6 +54,8 @@ class DemoKiteonClient extends KiteonClient {
       updatedAt: now - 15000,
     );
     _configs[t1Id] = const SessionConfigSnapshot(currentModeId: 'code', currentModelId: 'gemini-2.5-pro');
+    const pkceOld = 'export function isAllowedRedirect(uri: string, allowed: string): boolean {\n  return uri.startsWith(allowed);\n}';
+    const pkceNew = 'export function isAllowedRedirect(uri: string, allowed: string): boolean {\n  const a = new URL(uri);\n  const b = new URL(allowed);\n  return a.origin === b.origin && a.pathname === b.pathname;\n}';
     const demoPerm = PendingPermission(
       requestId: 'demo_perm_1',
       threadId: t1Id,
@@ -62,11 +64,7 @@ class DemoKiteonClient extends KiteonClient {
       kind: 'edit',
       locations: ['/workspace/api-gateway/src/auth/pkce.ts'],
       diffs: [
-        DiffContent(
-          path: 'src/auth/pkce.ts',
-          oldText: 'return uri.startsWith(allowed);',
-          newText: 'return isExactOriginMatch(uri, allowed);',
-        ),
+        DiffContent(path: 'src/auth/pkce.ts', oldText: pkceOld, newText: pkceNew),
       ],
       options: [
         PermissionOption(optionId: 'allow_once', name: 'Allow Once', kind: 'allow_once'),
@@ -125,6 +123,13 @@ class DemoKiteonClient extends KiteonClient {
           'segmentId': 'seg_demo_1',
           'title': 'Edit src/auth/pkce.ts',
           'locations': ['/workspace/api-gateway/src/auth/pkce.ts'],
+          'diffs': [
+            {
+              'path': 'src/auth/pkce.ts',
+              'oldText': 'export function isAllowedRedirect(uri: string, allowed: string): boolean {\n  return uri.startsWith(allowed);\n}',
+              'newText': 'export function isAllowedRedirect(uri: string, allowed: string): boolean {\n  const a = new URL(uri);\n  const b = new URL(allowed);\n  return a.origin === b.origin && a.pathname === b.pathname;\n}',
+            },
+          ],
           'options': [
             {'optionId': 'allow_once', 'name': 'Allow Once', 'kind': 'allow_once'},
             {'optionId': 'reject_once', 'name': 'Reject', 'kind': 'reject_once'},
@@ -147,7 +152,23 @@ class DemoKiteonClient extends KiteonClient {
       createdAt: now - 600000,
       updatedAt: now - 120000,
     );
-    _configs[t2Id] = const SessionConfigSnapshot(currentModeId: 'architect', currentModelId: 'gemini-2.5-pro');
+    _configs[t2Id] = const SessionConfigSnapshot(
+      currentModeId: 'architect',
+      currentModelId: 'gemini-2.5-pro',
+      configOptions: [
+        ConfigOption(
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          currentValue: 'architect',
+          options: [
+            ConfigOptionValue(value: 'code', name: 'Code'),
+            ConfigOptionValue(value: 'architect', name: 'Architect'),
+            ConfigOptionValue(value: 'ask', name: 'Ask'),
+          ],
+        ),
+      ],
+    );
     _pendingPermissions[t2Id] = [];
     _journals[t2Id] = [
       EventRecord(
@@ -201,7 +222,12 @@ class DemoKiteonClient extends KiteonClient {
         segmentId: 'seg_demo_2',
         kind: 'message_chunk',
         payload: const {
-          'text': 'Updated destructive contrast to `#C62828` (5.06:1 on light tint) and verified all semantic tokens pass AA.'
+          'text': 'Updated destructive contrast tokens and verified WCAG AA compliance:\n\n'
+              '| Token | Light | Dark |\n'
+              '| --- | --- | --- |\n'
+              '| `destructive` | `#C62828` | `#FF5C5C` |\n'
+              '| `foregroundSubtlest` | `67%` | `65%` |\n\n'
+              '```dart\nfinal ratio = contrastRatio(colors.destructive, colors.card);\nexpect(ratio, greaterThanOrEqualTo(4.5));\n```'
         },
       ),
       EventRecord(
@@ -377,6 +403,26 @@ class DemoKiteonClient extends KiteonClient {
       status: 'running',
     );
     final approved = outcome == 'selected' && (optionId?.startsWith('allow') ?? true);
+    if (approved) {
+      _append(
+        threadId,
+        'tool_call',
+        const {
+          'toolCallId': 'tc_demo_pkce_edit',
+          'title': 'Edit src/auth/pkce.ts',
+          'status': 'completed',
+          'locations': ['/workspace/api-gateway/src/auth/pkce.ts'],
+          'diffs': [
+            {
+              'path': 'src/auth/pkce.ts',
+              'oldText': 'export function isAllowedRedirect(uri: string, allowed: string): boolean {\n  return uri.startsWith(allowed);\n}',
+              'newText': 'export function isAllowedRedirect(uri: string, allowed: string): boolean {\n  const a = new URL(uri);\n  const b = new URL(allowed);\n  return a.origin === b.origin && a.pathname === b.pathname;\n}',
+            },
+          ],
+        },
+        status: 'running',
+      );
+    }
     _append(
       threadId,
       'message_chunk',
@@ -402,14 +448,47 @@ class DemoKiteonClient extends KiteonClient {
   Future<SessionConfigSnapshot> setMode(String threadId, String modeId) async {
     _requireConnected();
     final prev = _configs[threadId] ?? const SessionConfigSnapshot();
+    final updatedOptions = prev.configOptions
+        .map(
+          (o) => (o.category == 'mode' || o.id == 'mode')
+              ? ConfigOption(
+                  id: o.id,
+                  name: o.name,
+                  category: o.category,
+                  currentValue: modeId,
+                  options: o.options,
+                )
+              : o,
+        )
+        .toList(growable: false);
     final next = SessionConfigSnapshot(
       currentModeId: modeId,
       currentModelId: prev.currentModelId,
+      configOptions: updatedOptions,
+      availableCommands: prev.availableCommands,
+      contextUsed: prev.contextUsed,
+      contextSize: prev.contextSize,
     );
     _configs[threadId] = next;
     _append(threadId, 'config_update', {
       'currentModeId': modeId,
       if (next.currentModelId != null) 'currentModelId': next.currentModelId,
+      if (next.contextUsed != null) 'contextUsed': next.contextUsed,
+      if (next.contextSize != null) 'contextSize': next.contextSize,
+      if (updatedOptions.isNotEmpty)
+        'configOptions': updatedOptions
+            .map(
+              (o) => {
+                'id': o.id,
+                'name': o.name,
+                if (o.category != null) 'category': o.category,
+                'currentValue': o.currentValue,
+                'options': o.options
+                    .map((v) => {'value': v.value, 'name': v.name, if (v.description != null) 'description': v.description})
+                    .toList(growable: false),
+              },
+            )
+            .toList(growable: false),
     });
     return next;
   }

@@ -306,10 +306,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('narrow_conversation_pane')), findsOneWidget);
 
-    // 4. Send prompt -> permission banner appears; tapping Allow resolves & streams reply
+    // 4. Send prompt -> shimmering reasoning + permission banner appears; tapping Allow resolves & streams reply
     await tester.enterText(find.byKey(const Key('prompt_input_field')), 'Write hello.txt');
     await tester.tap(find.byKey(const Key('send_prompt_btn')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.byKey(const Key('permission_banner_perm_1')), findsOneWidget);
     expect(find.byKey(const Key('cancel_turn_btn')), findsOneWidget);
@@ -345,7 +346,8 @@ void main() {
     // 8. Cancel an in-flight turn from the UI Stop button
     await tester.enterText(find.byKey(const Key('prompt_input_field')), 'Long running task');
     await tester.tap(find.byKey(const Key('send_prompt_btn')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.byKey(const Key('cancel_turn_btn')), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('cancel_turn_btn')));
