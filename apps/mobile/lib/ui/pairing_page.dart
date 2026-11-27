@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/error_format.dart';
 import '../core/l10n.dart';
@@ -222,6 +223,8 @@ class _PairingPageState extends State<PairingPage> {
                             autocorrect: false,
                             enableSuggestions: false,
                             enableIMEPersonalizedLearning: false,
+                            maxLength: kiteonMaxPairingUriLength,
+                            buildCounter: (_, {required currentLength, required isFocused, required maxLength}) => null,
                             maxLines: 2,
                             style: const TextStyle(fontSize: AppType.uiCaption, fontFamily: 'monospace'),
                             decoration: InputDecoration(hintText: s.pairUriHint),

@@ -29,6 +29,8 @@ export const PAIRING_PROOF_BYTES = 32;
 export const GCM_TAG_BYTES = 16;
 export const NONCE_PREFIX_BYTES = 4;
 export const MAX_FRAME_COUNTER = Number.MAX_SAFE_INTEGER;
+export const MAX_PAIRING_URI_LENGTH = 4096;
+export const MAX_DAEMON_NAME_LENGTH = 80;
 
 export interface RawKeyPair {
   publicKey: Uint8Array; // 32 bytes
@@ -570,18 +572,33 @@ export function buildRelayEndpoints(
   };
 }
 
+function sanitizeDaemonName(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const clean = raw.replace(/[\x00-\x1f\x7f]/g, " ").trim();
+  if (clean.length === 0) return undefined;
+  if (clean.length <= MAX_DAEMON_NAME_LENGTH) return clean;
+  let end = MAX_DAEMON_NAME_LENGTH;
+  const lastCode = clean.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  const sliced = clean.slice(0, end).trimEnd();
+  return sliced.length > 0 ? sliced : undefined;
+}
+
 export function buildPairingUri(data: PairingUriData): string {
   assertStrictWebSocketUrl(data.url, "pairing WebSocket URL");
   if (data.relayUrl !== undefined && data.relayUrl.trim().length > 0) {
     assertStrictWebSocketUrl(data.relayUrl, "pairing relay URL");
   }
+  const cleanName = sanitizeDaemonName(data.daemonName);
   const params = new URLSearchParams();
   params.set("v", String(data.v));
   params.set("url", data.url.trim());
   params.set("dpk", data.daemonIdentityPub);
   params.set("tok", data.pairingToken);
-  if (data.daemonName) {
-    params.set("name", data.daemonName);
+  if (cleanName) {
+    params.set("name", cleanName);
   }
   if (data.relayUrl && data.relayUrl.trim().length > 0) {
     params.set("relay", data.relayUrl.trim());
@@ -590,9 +607,13 @@ export function buildPairingUri(data: PairingUriData): string {
 }
 
 export function parsePairingUri(uri: string): PairingUriData {
+  const trimmed = typeof uri === "string" ? uri.trim() : "";
+  if (trimmed.length === 0 || trimmed.length > MAX_PAIRING_URI_LENGTH) {
+    throw new Error("Pairing URI exceeds maximum length or is empty");
+  }
   let parsed: URL;
   try {
-    parsed = new URL(uri);
+    parsed = new URL(trimmed);
   } catch {
     throw new Error("Invalid pairing URI syntax");
   }
@@ -619,7 +640,7 @@ export function parsePairingUri(uri: string): PairingUriData {
   const tok = parsed.searchParams.get("tok") ?? "";
   fromBase64Url(dpk, KEY_BYTES);
   fromBase64Url(tok, KEY_BYTES);
-  const name = parsed.searchParams.get("name") ?? undefined;
+  const name = sanitizeDaemonName(parsed.searchParams.get("name") ?? undefined);
   return {
     v: PROTOCOL_VERSION,
     url: url.trim(),

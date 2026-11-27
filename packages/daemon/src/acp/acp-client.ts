@@ -55,7 +55,10 @@ export class AcpClient extends EventEmitter {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private nextId = 1;
   private stdoutBuf = "";
+  private discardingOversizedLine = false;
   private closed = false;
+  private closePromise: Promise<void> | null = null;
+  private exitEmitted = false;
   private readonly pending = new Map<number, PendingCall>();
   private permissionHandler: PermissionRequestHandler | null = null;
 
@@ -82,6 +85,7 @@ export class AcpClient extends EventEmitter {
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
       windowsHide: true,
+      detached: process.platform !== "win32",
     });
     this.proc = proc;
 
@@ -103,40 +107,59 @@ export class AcpClient extends EventEmitter {
         this.proc = null;
       }
       this.failAllPending(new Error(`ACP process error (${this.config.id}): ${err.message}`));
-      this.emit("exit", { code: null, signal: null, error: err.message });
+      this.emitExitOnce({ code: null, signal: null, error: err.message });
     });
 
-    proc.on("exit", (code, signal) => {
+    // Listen to "close" instead of "exit" so stdout flushes all trailing JSON-RPC frames
+    // before pending RPCs fail or consumers observe process teardown.
+    proc.on("close", (code, signal) => {
       if (this.proc === proc) {
         this.proc = null;
       }
       this.failAllPending(
         new Error(`ACP process exited (${this.config.id}, code=${String(code)}, signal=${String(signal)})`),
       );
-      this.emit("exit", { code, signal });
+      this.emitExitOnce({ code, signal });
     });
   }
 
+  private emitExitOnce(info: { code: number | null; signal: NodeJS.Signals | null; error?: string }): void {
+    if (this.exitEmitted) return;
+    this.exitEmitted = true;
+    this.emit("exit", info);
+  }
+
   private onStdoutChunk(chunk: string): void {
-    this.stdoutBuf += chunk;
-    if (this.stdoutBuf.length > MAX_STDOUT_LINE_BYTES && !this.stdoutBuf.includes("\n")) {
-      this.stdoutBuf = "";
-      this.emit("stderr", "ACP stdout line exceeded safety cap and was discarded\n");
-      return;
+    let data = chunk;
+    if (this.discardingOversizedLine) {
+      const nl = data.indexOf("\n");
+      if (nl === -1) return;
+      this.discardingOversizedLine = false;
+      data = data.slice(nl + 1);
+      if (data.length === 0) return;
     }
 
+    this.stdoutBuf += data;
     let start = 0;
     let newlineIdx = this.stdoutBuf.indexOf("\n", start);
     while (newlineIdx !== -1) {
       const line = this.stdoutBuf.slice(start, newlineIdx).trim();
       start = newlineIdx + 1;
-      if (line.length > 0 && line.length <= MAX_STDOUT_LINE_BYTES) {
+      if (line.length > MAX_STDOUT_LINE_BYTES) {
+        this.emit("stderr", "ACP stdout line exceeded safety cap and was discarded\n");
+      } else if (line.length > 0) {
         this.handleLine(line);
       }
       newlineIdx = this.stdoutBuf.indexOf("\n", start);
     }
-    if (start > 0) {
-      this.stdoutBuf = this.stdoutBuf.slice(start);
+
+    const remainder = start > 0 ? this.stdoutBuf.slice(start) : this.stdoutBuf;
+    if (remainder.length > MAX_STDOUT_LINE_BYTES) {
+      this.stdoutBuf = "";
+      this.discardingOversizedLine = true;
+      this.emit("stderr", "ACP stdout line exceeded safety cap and was discarded\n");
+    } else {
+      this.stdoutBuf = remainder;
     }
   }
 
@@ -156,10 +179,10 @@ export class AcpClient extends EventEmitter {
     const hasMethod = typeof msg.method === "string";
 
     if (hasId && !hasMethod) {
-      const id = Number(msg.id);
-      const pending = this.pending.get(id);
+      if (typeof msg.id !== "number" || !Number.isInteger(msg.id)) return;
+      const pending = this.pending.get(msg.id);
       if (!pending) return;
-      this.pending.delete(id);
+      this.pending.delete(msg.id);
       clearTimeout(pending.timer);
       if (msg.error && typeof msg.error === "object") {
         const errObj = msg.error as { code?: number; message?: string };
@@ -350,17 +373,18 @@ export class AcpClient extends EventEmitter {
     return this.call("session/set_config_option", { sessionId, configId, value });
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
     this.closed = true;
     const proc = this.proc;
     this.failAllPending(new Error("ACP client closing"));
     if (!proc || proc.exitCode !== null) {
       this.proc = null;
-      return;
+      this.closePromise = Promise.resolve();
+      return this.closePromise;
     }
 
-    await new Promise<void>((resolve) => {
+    this.closePromise = new Promise<void>((resolve) => {
       let settled = false;
       const done = () => {
         if (settled) return;
@@ -370,7 +394,7 @@ export class AcpClient extends EventEmitter {
         resolve();
       };
 
-      proc.once("exit", done);
+      proc.once("close", done);
       proc.once("error", done);
       try {
         proc.stdin.end();
@@ -385,6 +409,7 @@ export class AcpClient extends EventEmitter {
         setTimeout(done, 500);
       }, 3000);
     });
+    return this.closePromise;
   }
 
   private forceKill(proc: ChildProcessWithoutNullStreams): void {
@@ -401,6 +426,15 @@ export class AcpClient extends EventEmitter {
         }
       });
     } else {
+      // Kill the entire detached process group on POSIX so grandchild agent workers are never stranded.
+      if (proc.pid) {
+        try {
+          process.kill(-proc.pid, "SIGKILL");
+          return;
+        } catch {
+          // Fallback to direct child signal if process group already exited
+        }
+      }
       try {
         proc.kill("SIGKILL");
       } catch {

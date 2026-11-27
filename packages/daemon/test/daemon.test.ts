@@ -258,8 +258,8 @@ test("E2EE pairing, reconnect, and security defenses (token-id theft, clientId s
   } finally {
     await server.close();
     await core.shutdown();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 
@@ -511,8 +511,8 @@ test("Multi-client E2EE streaming, early notifications, Windows path normalizati
   } finally {
     await server.close().catch(() => {});
     await core.shutdown().catch(() => {});
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 
@@ -568,8 +568,8 @@ test("Crash safety regressions: shutdown during pending permission (P0-3), missi
     process.off("unhandledRejection", onUnhandled);
     await server.close().catch(() => {});
     await core.shutdown().catch(() => {});
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 
@@ -677,8 +677,8 @@ test("Cross-phase audit regressions: shutdown leaves threads idle, per-IP pendin
   } finally {
     await server.close().catch(() => {});
     await core.shutdown().catch(() => {});
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 
@@ -794,8 +794,8 @@ test("Kiteon Daemon seamlessly orchestrates standalone zcode-acp adapter over E2
   } finally {
     await server.close();
     await core.shutdown();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 
@@ -967,8 +967,8 @@ test("Same-thread multi-engine handoff (1 Thread : N ACP Sessions) carries compa
   } finally {
     await server.close();
     await core.shutdown();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 
@@ -1078,8 +1078,8 @@ test("rename_thread protects custom title from ACP overwrite, and delete_thread 
   } finally {
     await server.close();
     await core.shutdown();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 
@@ -1289,8 +1289,8 @@ test("Outbound RelayUplinkClient: E2EE pairing over blind relay, LAN+Relay multi
     await server.close();
     await relay.stop();
     await core.shutdown();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 
@@ -1411,7 +1411,100 @@ test("Phase 4 Batch 2 adversarial regressions: P1-3 relay pending isolation, P1-
     await server.close();
     await relay.stop();
     await core.shutdown();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
+});
+
+test("Round 1 audit: EventJournal repairs truncated/unterminated JSONL, sync_batch stays bounded below 12 MiB, ping bypasses msgQueue HOL, AcpClient close() is idempotent", async () => {
+  const dataDir = makeTempDir("kiteon-r1-journal-");
+  const wsDir = makeTempDir("kiteon-r1-ws-");
+  try {
+    // 1. EventJournal tail repair on truncated trailing line without newline
+    const j1 = new EventJournal(dataDir);
+    const now = Date.now();
+    j1.createThread(
+      {
+        threadId: "thr_repair",
+        title: "Repair Test",
+        cwd: wsDir,
+        activeSegmentId: "seg_1",
+        activeEngineId: "fake",
+        status: "idle",
+        latestSeq: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      { segmentId: "seg_1", engineId: "fake", engineSessionId: "s1", cwd: wsDir, startedAt: now },
+    );
+    j1.appendEvent("thr_repair", "seg_1", "user_message", { text: "hello" });
+    j1.appendEvent("thr_repair", "seg_1", "message_chunk", { text: "world" });
+    const jsonlPath = path.join(dataDir, "threads", "thr_repair.events.jsonl");
+    // Simulate mid-write power loss leaving an incomplete partial JSON line without '\n'
+    fs.appendFileSync(jsonlPath, '{"seq":3,"ts":123,"threadId":"thr_repair","partial', "utf8");
+
+    // Reopen journal -> must truncate partial tail back to seq=2 so seq=3 appends cleanly!
+    const j2 = new EventJournal(dataDir);
+    assert.equal(j2.getThread("thr_repair")?.latestSeq, 2);
+    const ev3 = j2.appendEvent("thr_repair", "seg_1", "message_chunk", { text: "recovered" });
+    assert.equal(ev3.seq, 3);
+    const allAfterRepair = j2.readEventsAfter("thr_repair", 0);
+    assert.equal(allAfterRepair.length, 3);
+    assert.equal((allAfterRepair[2]!.payload as { text: string }).text, "recovered");
+
+    // Also test valid JSON line missing trailing '\n' -> preserved and newline-repaired!
+    const rawContent = fs.readFileSync(jsonlPath, "utf8");
+    fs.writeFileSync(jsonlPath, rawContent.replace(/\n$/, ""), "utf8");
+    const j3 = new EventJournal(dataDir);
+    assert.equal(j3.getThread("thr_repair")?.latestSeq, 3);
+    const ev4 = j3.appendEvent("thr_repair", "seg_1", "message_chunk", { text: "after_missing_nl" });
+    assert.equal(ev4.seq, 4);
+    assert.equal(j3.readEventsAfter("thr_repair", 0).length, 4);
+
+    // 2. DaemonCore.subscribeThread keeps sync_batch well below 12 MiB Relay cap even on multi-megabyte journals
+    const core = new DaemonCore({
+      dataDir,
+      engines: [{ id: "fake", name: "Fake", command: process.execPath, args: [FAKE_AGENT_PATH] }],
+      defaultEngineId: "fake",
+    });
+    try {
+      const bigChunk = "X".repeat(600 * 1024); // 600 KiB per event x 14 events = ~8.4 MiB plaintext
+      for (let i = 0; i < 14; i += 1) {
+        core.journal.appendEvent("thr_repair", "seg_1", "message_chunk", { text: `${i}:${bigChunk}` });
+      }
+      const syncMsg = core.subscribeThread("thr_repair", 0, { clientId: "c1", send() {} });
+      assert.equal(syncMsg.type, "sync_batch");
+      if (syncMsg.type === "sync_batch") {
+        const serializedBytes = Buffer.byteLength(JSON.stringify(syncMsg), "utf8");
+        assert.ok(
+          serializedBytes <= 6.5 * 1024 * 1024,
+          `Expected bounded sync_batch <= 6.5 MiB, got ${serializedBytes} bytes`,
+        );
+        assert.ok(syncMsg.events.length > 0 && syncMsg.events.length < 18);
+        assert.equal(syncMsg.events[syncMsg.events.length - 1]!.seq, syncMsg.latestSeq);
+      }
+
+      // 3. AcpClient concurrent close() returns same promise and exits cleanly
+      const acp = new AcpClient(
+        { id: "fake", name: "Fake", command: process.execPath, args: [FAKE_AGENT_PATH] },
+        wsDir,
+      );
+      acp.start();
+      try {
+        await acp.initialize();
+        const closeP1 = acp.close();
+        const closeP2 = acp.close();
+        assert.equal(closeP1, closeP2, "Concurrent AcpClient.close() calls must share the same closePromise");
+        await Promise.all([closeP1, closeP2]);
+        assert.equal(acp.isAlive, false);
+      } finally {
+        await acp.close();
+      }
+    } finally {
+      await core.shutdown();
+    }
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });

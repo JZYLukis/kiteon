@@ -378,4 +378,66 @@ test("Adversarial review regressions: symlink escape blocked, split oversized li
   assert.equal((frames[0]!.error as { code: number }).code, JSONRPC_INVALID_REQUEST);
   assert.equal(frames[1]!.id, 7);
   assert.equal((frames[1]!.result as { protocolVersion: number }).protocolVersion, ACP_PROTOCOL_VERSION);
+
+  // Round 1 audit: Multi-byte UTF-8 characters split across Buffer chunks must decode cleanly without corruption
+  let receivedPromptText = "";
+  const utf8In = new PassThrough();
+  const utf8Out = new PassThrough();
+  const utf8Server = new StdioAcpServer(
+    {
+      async initialize() {
+        return {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          agentInfo: { name: "utf8-test", version: "0.1.0" },
+          agentCapabilities: {},
+        };
+      },
+      async newSession() {
+        return { sessionId: "s_utf8" };
+      },
+      async prompt(params) {
+        const first = params.prompt[0];
+        if (first && first.type === "text" && typeof first.text === "string") {
+          receivedPromptText = first.text;
+        }
+        return { stopReason: "end_turn" };
+      },
+      cancel() {},
+    },
+    { input: utf8In, output: utf8Out },
+  );
+  utf8Server.start();
+  const utf8Frames: Record<string, unknown>[] = [];
+  let utf8Acc = "";
+  utf8Out.setEncoding("utf8");
+  utf8Out.on("data", (c: string) => {
+    utf8Acc += c;
+    let nl = utf8Acc.indexOf("\n");
+    while (nl !== -1) {
+      const line = utf8Acc.slice(0, nl).trim();
+      utf8Acc = utf8Acc.slice(nl + 1);
+      if (line) utf8Frames.push(JSON.parse(line) as Record<string, unknown>);
+      nl = utf8Acc.indexOf("\n");
+    }
+  });
+  const payload = Buffer.from(
+    `${JSON.stringify({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "session/prompt",
+      params: { sessionId: "s_utf8", prompt: [{ type: "text", text: "你好世界🚀端到端加密" }] },
+    })}\n`,
+    "utf8",
+  );
+  // Split right inside a 3-byte UTF-8 character ("你" starts with 0xE4 0xBD 0xA0)
+  const splitIdx = payload.indexOf(Buffer.from("你", "utf8")) + 1;
+  assert.ok(splitIdx > 1);
+  utf8In.write(payload.subarray(0, splitIdx));
+  utf8In.write(payload.subarray(splitIdx));
+  utf8In.end();
+  await new Promise((r) => setImmediate(r));
+  await utf8Server.stop({ drainInFlight: true });
+  assert.equal(receivedPromptText, "你好世界🚀端到端加密");
+  assert.equal(utf8Frames.length, 1);
+  assert.equal(utf8Frames[0]!.id, 99);
 });

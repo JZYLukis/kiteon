@@ -820,7 +820,35 @@ test("Adversarial review regressions: malformed HTTP target (P1-1), escape-expan
     assert.equal(cfCloseNotif.type, "close");
     assert.equal(cfCloseNotif.connId, openFrame.connId);
     assert.equal(cfCloseNotif.code, 1009);
+
+    // Round 1 audit: Unauthenticated > 16 KiB frame on CF Worker /d/<channelId> is rejected immediately with LIMIT_EXCEEDED (1009)
+    await room.fetch(new Request(`https://relay.example.com/d/${cfChannelId}`, { headers: { upgrade: "websocket" } }));
+    const bigPreAuthCf = createdPairs[createdPairs.length - 1]!.client;
+    assert.equal(JSON.parse(bigPreAuthCf.sent.shift()!).type, "relay_challenge");
+    bigPreAuthCf.send(`{"type":"relay_auth","pad":"${"x".repeat(20 * 1024)}"}`);
+    assert.equal(JSON.parse(bigPreAuthCf.sent.shift()!).code, "LIMIT_EXCEEDED");
+    assert.equal(bigPreAuthCf.closeCode, 1009);
   } finally {
     room.dispose();
+  }
+
+  // Round 1 audit: Unauthenticated > 16 KiB frame on Node /d/<channelId> is rejected with LIMIT_EXCEEDED (1009)
+  const preAuthRelay = new KiteonRelayServer({ host: "127.0.0.1", port: 0 });
+  const preAuthInfo = await preAuthRelay.start();
+  try {
+    const id = generateIdentityKeyPair();
+    const chId = computeRelayChannelId(id.publicKey);
+    const { daemonUrl } = buildRelayEndpoints(preAuthInfo.baseUrl, chId);
+    const { ws, q } = await openWs(daemonUrl);
+    const chFrame = await q.nextJson<{ type: string }>();
+    assert.equal(chFrame.type, "relay_challenge");
+    const closedP = waitClose(ws);
+    ws.send(`{"type":"relay_auth","pad":"${"x".repeat(20 * 1024)}"}`);
+    const errFrame = await q.nextJson<{ type: string; code: string }>();
+    assert.equal(errFrame.type, "relay_error");
+    assert.equal(errFrame.code, "LIMIT_EXCEEDED");
+    assert.equal((await closedP).code, 1009);
+  } finally {
+    await preAuthRelay.stop();
   }
 });

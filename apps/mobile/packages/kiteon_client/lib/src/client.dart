@@ -91,6 +91,7 @@ class KiteonClient {
   Stream<KiteonConnectionState> get connectionStates => _stateController.stream;
   KiteonConnectionState get connectionState => _connectionState;
   bool get isConnected => _phase == _HandshakePhase.established;
+  bool _disposed = false;
 
   void _setState(KiteonConnectionState state) {
     if (_connectionState == state) return;
@@ -101,6 +102,11 @@ class KiteonClient {
   }
 
   Future<ServerReadyInfo> connect() {
+    if (_disposed) {
+      return Future<ServerReadyInfo>.error(
+        KiteonClientException('Client has been disposed', code: 'DISPOSED'),
+      );
+    }
     if (_phase != _HandshakePhase.idle && _phase != _HandshakePhase.closed) {
       return Future<ServerReadyInfo>.error(
         KiteonClientException('Client is already connecting or connected', code: 'ALREADY_CONNECTING'),
@@ -461,6 +467,9 @@ class KiteonClient {
   Future<int> ping() async {
     final reqId = 'ping_${_nextReqId++}';
     final completer = Completer<int>();
+    // Pre-attach an error absorber so disconnect errors arriving while
+    // `_sendEncrypted` is awaiting `_sendQueue` never leak as unhandled async errors.
+    unawaited(completer.future.then<void>((_) {}, onError: (Object _) {}));
     _pendingPings[reqId] = completer;
     try {
       await _sendEncrypted({
@@ -484,6 +493,9 @@ class KiteonClient {
   Future<DaemonResponse> _request(Map<String, Object?> body) async {
     final reqId = 'req_${_nextReqId++}';
     final completer = Completer<DaemonResponse>();
+    // Pre-attach an error absorber so disconnect errors arriving while
+    // `_sendEncrypted` is awaiting `_sendQueue` never leak as unhandled async errors.
+    unawaited(completer.future.then<void>((_) {}, onError: (Object _) {}));
     _pendingReqs[reqId] = completer;
     try {
       await _sendEncrypted({...body, 'reqId': reqId});
@@ -608,11 +620,13 @@ class KiteonClient {
         resultCompleter.completeError(err, st);
       }
     });
-    _subscribeQueues[threadId] = next.whenComplete(() {
-      if (identical(_subscribeQueues[threadId], next)) {
+    late final Future<void> tail;
+    tail = next.whenComplete(() {
+      if (identical(_subscribeQueues[threadId], tail)) {
         _subscribeQueues.remove(threadId);
       }
     });
+    _subscribeQueues[threadId] = tail;
     return resultCompleter.future;
   }
 
@@ -777,7 +791,9 @@ class KiteonClient {
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     await disconnect();
+    _subscribeQueues.clear();
     await _eventsController.close();
     await _syncController.close();
     await _threadUpdatedController.close();

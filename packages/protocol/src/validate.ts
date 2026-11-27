@@ -260,7 +260,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
     case "list_threads":
       if (!isNonEmptyString(raw.reqId, 128)) throw new Error("list_threads requires reqId");
       return { type: "list_threads", reqId: raw.reqId };
-    case "create_thread":
+    case "create_thread": {
       if (
         !isNonEmptyString(raw.reqId, 128) ||
         !isNonEmptyString(raw.cwd, 2048) ||
@@ -269,13 +269,24 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       ) {
         throw new Error("create_thread requires reqId and valid cwd");
       }
+      let title: string | undefined;
+      if (raw.title !== undefined) {
+        if (typeof raw.title !== "string" || raw.title.length > 160 || CONTROL_CHARS_RE.test(raw.title)) {
+          throw new Error("create_thread title must be a string <= 160 chars without control characters");
+        }
+        const trimmed = raw.title.trim();
+        if (trimmed.length > 0) {
+          title = trimmed;
+        }
+      }
       return {
         type: "create_thread",
         reqId: raw.reqId,
         cwd: raw.cwd,
         ...(isNonEmptyString(raw.engineId, 128) ? { engineId: raw.engineId } : {}),
-        ...(isNonEmptyString(raw.title, 256) ? { title: raw.title } : {}),
+        ...(title !== undefined ? { title } : {}),
       };
+    }
     case "rename_thread": {
       if (
         !isNonEmptyString(raw.reqId, 128) ||

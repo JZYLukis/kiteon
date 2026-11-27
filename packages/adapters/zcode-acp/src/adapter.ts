@@ -431,22 +431,30 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
       throw new AcpRpcError(JSONRPC_INVALID_PARAMS, "session/prompt requires non-empty text or image content");
     }
 
-    const client = await this.ensureSessionReady(session, ctx);
-
+    // Reserve activeTurn synchronously BEFORE any await so concurrent prompts
+    // on the same session cannot race during ensureSessionReady(), and attach
+    // an immediate error absorber so subprocess crashes while awaiting
+    // sendPrompt() never cause an UnhandledPromiseRejection.
     let turnState!: ActiveTurnState;
     const turnPromise = new Promise<AcpPromptResult>((resolve, reject) => {
       turnState = { resolve, reject, cancelled: false };
       session.activeTurn = turnState;
     });
+    turnPromise.catch(() => {});
 
     try {
+      const client = await this.ensureSessionReady(session, ctx);
+      if (turnState.cancelled) {
+        if (session.activeTurn === turnState) {
+          session.activeTurn = null;
+        }
+        return { stopReason: "cancelled" };
+      }
       await client.sendPrompt(session.sessionId, content, attachments);
     } catch (err) {
       if (session.activeTurn === turnState) {
         session.activeTurn = null;
       }
-      // Absorb unhandled rejection on turnPromise before rethrowing
-      turnPromise.catch(() => {});
       if (turnState.cancelled) {
         return { stopReason: "cancelled" };
       }

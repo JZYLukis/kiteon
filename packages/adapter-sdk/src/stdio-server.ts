@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder";
 import {
   AcpAdapterHandler,
   AcpCancelParams,
@@ -65,6 +66,7 @@ export class StdioAcpServer {
   private stopped = false;
   private inputClosed = false;
   private stopPromise: Promise<void> | null = null;
+  private inputDecoder = new StringDecoder("utf8");
   private inputBuf = "";
   private discardingOversizedLine = false;
   private nextServerReqId = 1;
@@ -73,7 +75,7 @@ export class StdioAcpServer {
   private readonly ctx: AcpServerContext;
 
   private readonly onDataBound = (chunk: string | Buffer) => {
-    this.onInputChunk(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+    this.onInputChunk(typeof chunk === "string" ? chunk : this.inputDecoder.write(chunk));
   };
   private readonly onEndBound = () => {
     const p = this.stop({ drainInFlight: true });
@@ -122,6 +124,7 @@ export class StdioAcpServer {
   stop(options: { drainInFlight?: boolean } = {}): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
     this.inputClosed = true;
+    this.inputDecoder = new StringDecoder("utf8");
     this.inputBuf = "";
     this.discardingOversizedLine = false;
 

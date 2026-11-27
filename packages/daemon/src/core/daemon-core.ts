@@ -579,18 +579,36 @@ export class DaemonCore {
     }
     set.add(sub);
 
-    const events = this.journal.readEventsAfter(threadId, afterSeq);
+    const rawEvents = this.journal.readEventsAfter(threadId, afterSeq);
+    const segments = this.journal.getSegments(threadId);
     const runtime = this.runtimes.get(threadId);
     const pendingPermissions = runtime
       ? Array.from(runtime.pendingPermissions.values()).map((p) => p.info)
       : [];
     const config: SessionConfigSnapshot = runtime ? structuredClone(runtime.config) : this.journal.getConfig(threadId);
+    const baseOverheadBytes = Buffer.byteLength(
+      JSON.stringify({
+        type: "sync_batch",
+        threadId,
+        thread,
+        segments,
+        events: [],
+        latestSeq: thread.latestSeq,
+        pendingPermissions,
+        config,
+      }),
+      "utf8",
+    );
+    const events = boundSyncBatchEvents(
+      rawEvents,
+      Math.max(256 * 1024, MAX_SYNC_BATCH_JSON_BYTES - baseOverheadBytes),
+    );
 
     return {
       type: "sync_batch",
       threadId,
       thread,
-      segments: this.journal.getSegments(threadId),
+      segments,
       events,
       latestSeq: thread.latestSeq,
       pendingPermissions,
@@ -1138,8 +1156,10 @@ export class DaemonCore {
           ...(typeof update.status === "string" ? { status: update.status } : {}),
           ...(locations.length > 0 ? { locations } : {}),
           ...(diffs.length > 0 ? { diffs } : {}),
-          ...(update.rawInput && typeof update.rawInput === "object" ? { rawInput: update.rawInput } : {}),
-          ...(update.rawOutput !== undefined ? { rawOutput: update.rawOutput } : {}),
+          ...(update.rawInput && typeof update.rawInput === "object"
+            ? { rawInput: boundToolIoValue(update.rawInput) }
+            : {}),
+          ...(update.rawOutput !== undefined ? { rawOutput: boundToolIoValue(update.rawOutput) } : {}),
         };
         this.appendAndBroadcast(
           runtime.threadId,
@@ -1291,17 +1311,116 @@ function extractNormalizedLocations(rawLocations: unknown): string[] {
   return out;
 }
 
+const MAX_TOOL_IO_JSON_BYTES = 128 * 1024;
+const MAX_DIFF_TEXT_CHARS = 512 * 1024;
+const MAX_TOTAL_DIFFS_CHARS = 1536 * 1024;
+// Keep sync_batch plaintext well below the 12 MiB LAN/Relay ciphertext frame cap
+// (base64 AES-256-GCM expansion is ~1.34x plaintext size).
+const MAX_SYNC_BATCH_JSON_BYTES = 6 * 1024 * 1024;
+
+function truncateWithNotice(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${text.slice(0, end)}\n... [truncated by Kiteon daemon]`;
+}
+
+function boundToolIoValue(value: unknown): unknown {
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    return { truncated: true, preview: "[unserializable tool payload]" };
+  }
+  if (typeof serialized !== "string") return undefined;
+  const byteLen = Buffer.byteLength(serialized, "utf8");
+  if (byteLen <= MAX_TOOL_IO_JSON_BYTES) return value;
+  return {
+    truncated: true,
+    originalBytes: byteLen,
+    preview: serialized.slice(0, 4096),
+  };
+}
+
+function compactOversizedEventForSync(ev: EventRecord): EventRecord {
+  const payload: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(ev.payload)) {
+    if (k === "rawInput" || k === "rawOutput") {
+      payload[k] = { truncated: true, reason: "omitted_oversized_sync_payload" };
+    } else if (typeof v === "string" && v.length > 64 * 1024) {
+      payload[k] = truncateWithNotice(v, 64 * 1024);
+    } else if (k === "diffs" && Array.isArray(v)) {
+      payload[k] = extractNormalizedDiffs(
+        v.map((d) =>
+          d && typeof d === "object"
+            ? {
+                type: "diff",
+                path: (d as Record<string, unknown>).path,
+                oldText:
+                  typeof (d as Record<string, unknown>).oldText === "string"
+                    ? truncateWithNotice((d as Record<string, unknown>).oldText as string, 64 * 1024)
+                    : undefined,
+                newText:
+                  typeof (d as Record<string, unknown>).newText === "string"
+                    ? truncateWithNotice((d as Record<string, unknown>).newText as string, 64 * 1024)
+                    : "",
+              }
+            : null,
+        ),
+      );
+    } else {
+      payload[k] = v;
+    }
+  }
+  return { ...ev, payload };
+}
+
+function boundSyncBatchEvents(events: EventRecord[], maxBytes: number): EventRecord[] {
+  if (events.length === 0) return events;
+  const selectedReversed: EventRecord[] = [];
+  let usedBytes = 0;
+
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    let ev = events[i]!;
+    let evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8") + 1;
+    if (evBytes > maxBytes) {
+      ev = compactOversizedEventForSync(ev);
+      evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8") + 1;
+    }
+    if (usedBytes + evBytes > maxBytes) {
+      if (selectedReversed.length === 0 && evBytes <= maxBytes) {
+        selectedReversed.push(ev);
+      }
+      break;
+    }
+    selectedReversed.push(ev);
+    usedBytes += evBytes;
+  }
+
+  selectedReversed.reverse();
+  return selectedReversed;
+}
+
 function extractNormalizedDiffs(rawContent: unknown): DiffContent[] {
   if (!Array.isArray(rawContent)) return [];
   const diffs: DiffContent[] = [];
+  let totalChars = 0;
   for (const item of rawContent) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
     if (obj.type === "diff" && typeof obj.path === "string" && typeof obj.newText === "string") {
+      const oldText = typeof obj.oldText === "string" ? truncateWithNotice(obj.oldText, MAX_DIFF_TEXT_CHARS) : undefined;
+      const newText = truncateWithNotice(obj.newText, MAX_DIFF_TEXT_CHARS);
+      const addedChars = (oldText?.length ?? 0) + newText.length;
+      if (diffs.length > 0 && totalChars + addedChars > MAX_TOTAL_DIFFS_CHARS) {
+        break;
+      }
+      totalChars += addedChars;
       diffs.push({
         path: normalizeAgentPath(obj.path),
-        ...(typeof obj.oldText === "string" ? { oldText: obj.oldText } : {}),
-        newText: obj.newText,
+        ...(oldText !== undefined ? { oldText } : {}),
+        newText,
       });
     }
   }

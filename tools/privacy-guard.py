@@ -13,6 +13,7 @@ Design principles:
 Usage:
   python tools/privacy-guard.py --staged [--check-git-identity]
   python tools/privacy-guard.py --range <base_ref>
+  python tools/privacy-guard.py --new-ref <sha>
   python tools/privacy-guard.py --full
   python tools/privacy-guard.py --check-git-identity
 """
@@ -29,7 +30,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 MAX_STAGED_BYTES = 2 * 1024 * 1024  # 2 MiB
 
 PERSONAL_EMAIL_RE = re.compile(
-    r"[A-Za-z0-9._%+-]+@(?:163|126|qq|gmail|outlook|hotmail|icloud|foxmail|sina|yahoo)\.(?:com|net|cn)\b",
+    r"[A-Za-z0-9._%+-]+@(?:163|126|yeah|qq|foxmail|gmail|googlemail|outlook|hotmail|live|msn|icloud|me|mac|sina|sohu|yahoo|proton|protonmail|pm|aliyun|yandex)\.(?:com|net|cn|me|org|ru)\b",
     re.IGNORECASE,
 )
 
@@ -69,8 +70,25 @@ GENERIC_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
 )
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
-FORBIDDEN_EXTS = (".raw", ".pcap", ".pcapng", ".jks", ".keystore", ".p12", ".pfx", ".pem")
+FORBIDDEN_EXTS = (".raw", ".pcap", ".pcapng", ".jks", ".keystore", ".p12", ".pfx", ".pem", ".key", ".der", ".crt", ".cer", ".env")
+FORBIDDEN_BASENAMES = frozenset(
+    {
+        "key.properties",
+        "local.properties",
+        "google-services.json",
+        "googleservice-info.plist",
+        ".env",
+    }
+)
 BINARY_SKIP_TEXT_EXTS = IMAGE_EXTS + FORBIDDEN_EXTS + (".zip", ".ico", ".pdf", ".ttf", ".otf", ".woff2")
+
+
+def _is_forbidden_path(rel: str) -> bool:
+    low = rel.lower()
+    if low.endswith(FORBIDDEN_EXTS):
+        return True
+    name = low.rsplit("/", 1)[-1]
+    return name in FORBIDDEN_BASENAMES
 
 IMAGE_SILENT_PREFIXES = (
     "apps/mobile/assets/",
@@ -199,9 +217,12 @@ def scan_staged(
     for rel in files:
         if rel in deleted:
             continue
+        path_hit = check_line(f"{rel}:path", rel, exact_terms, regex_rules)
+        if path_hit:
+            fails.append(path_hit)
         low = rel.lower()
-        if low.endswith(FORBIDDEN_EXTS):
-            fails.append(f"{rel}: forbidden sensitive/raw artifact extension")
+        if _is_forbidden_path(rel):
+            fails.append(f"{rel}: forbidden sensitive/raw artifact path")
             continue
 
         try:
@@ -239,39 +260,40 @@ def scan_staged(
     return fails, warns
 
 
-def scan_range(
+def scan_commits(
     root: Path,
-    range_spec: str,
+    commits: Sequence[str],
     exact_terms: Sequence[str],
     regex_rules: Sequence[Tuple[re.Pattern[str], str]],
 ) -> List[str]:
     fails: List[str] = []
-    if ".." in range_spec:
-        base_ref, head_ref = range_spec.split("..", 1)
-        head_ref = head_ref or "HEAD"
-    else:
-        base_ref, head_ref = range_spec, "HEAD"
-
-    commits = [
-        sha.strip()
-        for sha in run_git(["rev-list", "--reverse", f"{base_ref}..{head_ref}"], cwd=root).splitlines()
-        if sha.strip()
-    ]
     for sha in commits:
         short_sha = sha[:8]
-        diff_stat = run_git(["diff-tree", "--no-commit-id", "--no-renames", "-r", "--numstat", sha], cwd=root)
+        meta_lines = run_git(["log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B", sha], cwd=root).splitlines()
+        for idx, line in enumerate(meta_lines, 1):
+            hit = check_line(f"{short_sha}:commit-meta:{idx}", line, exact_terms, regex_rules)
+            if hit:
+                fails.append(hit)
+
+        diff_stat = run_git(
+            ["diff-tree", "--root", "--no-commit-id", "--no-renames", "-r", "--numstat", sha],
+            cwd=root,
+        )
         files = [row.split("\t")[2] for row in diff_stat.splitlines() if len(row.split("\t")) == 3]
         deleted = set(
             run_git(
-                ["diff-tree", "--no-commit-id", "--no-renames", "-r", "--diff-filter=D", "--name-only", sha],
+                ["diff-tree", "--root", "--no-commit-id", "--no-renames", "-r", "--diff-filter=D", "--name-only", sha],
                 cwd=root,
             ).splitlines()
         )
         for rel in files:
             if rel in deleted:
                 continue
+            path_hit = check_line(f"{short_sha}:{rel}:path", rel, exact_terms, regex_rules)
+            if path_hit:
+                fails.append(path_hit)
             low = rel.lower()
-            if low.endswith(FORBIDDEN_EXTS):
+            if _is_forbidden_path(rel):
                 fails.append(f"{short_sha}:{rel}: forbidden sensitive/raw artifact in push range")
                 continue
             try:
@@ -295,23 +317,86 @@ def scan_range(
     return fails
 
 
+def scan_range(
+    root: Path,
+    range_spec: str,
+    exact_terms: Sequence[str],
+    regex_rules: Sequence[Tuple[re.Pattern[str], str]],
+) -> List[str]:
+    if ".." in range_spec:
+        base_ref, head_ref = range_spec.split("..", 1)
+        head_ref = head_ref or "HEAD"
+    else:
+        base_ref, head_ref = range_spec, "HEAD"
+
+    commits = [
+        sha.strip()
+        for sha in run_git(["rev-list", "--reverse", f"{base_ref}..{head_ref}"], cwd=root).splitlines()
+        if sha.strip()
+    ]
+    return scan_commits(root, commits, exact_terms, regex_rules)
+
+
+def scan_new_ref(
+    root: Path,
+    local_sha: str,
+    exact_terms: Sequence[str],
+    regex_rules: Sequence[Tuple[re.Pattern[str], str]],
+) -> List[str]:
+    commits = [
+        sha.strip()
+        for sha in run_git(["rev-list", "--reverse", local_sha, "--not", "--remotes"], cwd=root).splitlines()
+        if sha.strip()
+    ]
+    return scan_commits(root, commits, exact_terms, regex_rules)
+
+
 def scan_full(
     root: Path,
     exact_terms: Sequence[str],
     regex_rules: Sequence[Tuple[re.Pattern[str], str]],
 ) -> List[str]:
     fails: List[str] = []
-    for rel in run_git(["ls-files"], cwd=root).splitlines():
+    has_head = True
+    try:
+        run_git(["rev-parse", "--verify", "HEAD"], cwd=root)
+    except RuntimeError:
+        has_head = False
+
+    if has_head:
+        tracked_files = [
+            rel
+            for rel in run_git(["ls-tree", "-r", "--name-only", "HEAD"], cwd=root).splitlines()
+            if rel.strip()
+        ]
+    else:
+        tracked_files = [rel for rel in run_git(["ls-files"], cwd=root).splitlines() if rel.strip()]
+
+    for rel in tracked_files:
+        path_hit = check_line(f"{rel}:path", rel, exact_terms, regex_rules)
+        if path_hit:
+            fails.append(path_hit)
         low = rel.lower()
-        if low.endswith(FORBIDDEN_EXTS):
+        if _is_forbidden_path(rel):
             fails.append(f"{rel}: forbidden sensitive/raw tracked file")
             continue
+        if has_head:
+            try:
+                size = int(run_git(["cat-file", "-s", f"HEAD:{rel}"], cwd=root).strip())
+                if size > MAX_STAGED_BYTES:
+                    fails.append(f"{rel}: tracked file exceeds 2 MiB ({size} bytes)")
+                    continue
+            except (RuntimeError, ValueError):
+                pass
         if low.endswith(BINARY_SKIP_TEXT_EXTS):
             continue
-        full_path = root / rel
-        if not full_path.is_file():
-            continue
-        text = full_path.read_text(encoding="utf-8", errors="replace")
+        if has_head:
+            text = run_git(["show", f"HEAD:{rel}"], cwd=root)
+        else:
+            full_path = root / rel
+            if not full_path.is_file():
+                continue
+            text = full_path.read_text(encoding="utf-8", errors="replace")
         for idx, line in enumerate(text.splitlines(), 1):
             hit = check_line(f"{rel}:{idx}", line, exact_terms, regex_rules)
             if hit:
@@ -324,7 +409,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--staged", action="store_true", help="Scan staged git diff (default)")
     mode.add_argument("--range", metavar="BASE", help="Scan commits from BASE..HEAD")
-    mode.add_argument("--full", action="store_true", help="Scan all tracked files")
+    mode.add_argument("--new-ref", metavar="SHA", help="Scan all commits reachable from SHA not on any remote")
+    mode.add_argument("--full", action="store_true", help="Scan all tracked files in HEAD")
     parser.add_argument("--check-git-identity", action="store_true", help="Verify git user.email is not personal")
     parser.add_argument("--local-patterns", action="append", default=[], help="Extra local pattern file path")
     args = parser.parse_args(argv)
@@ -343,6 +429,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         fails.extend(scan_full(root, exact_terms, regex_rules))
     elif args.range:
         fails.extend(scan_range(root, args.range, exact_terms, regex_rules))
+    elif args.new_ref:
+        fails.extend(scan_new_ref(root, args.new_ref, exact_terms, regex_rules))
     elif args.staged or not args.check_git_identity:
         s_fails, s_warns = scan_staged(root, exact_terms, regex_rules)
         fails.extend(s_fails)

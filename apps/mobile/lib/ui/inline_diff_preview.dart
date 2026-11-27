@@ -84,7 +84,17 @@ class _InlineDiffPreviewState extends State<InlineDiffPreview> {
     final c = context.colors;
 
     final shouldCollapse = widget.collapsible && !_expanded && _totalLines > kInlineDiffCollapseLines;
+    final flatRows = <Object>[];
     var emitted = 0;
+    for (final block in _blocks) {
+      if (shouldCollapse && emitted >= kInlineDiffCollapseLines) break;
+      flatRows.add(block);
+      for (final v in block.views) {
+        if (shouldCollapse && emitted >= kInlineDiffCollapseLines) break;
+        flatRows.add(v);
+        emitted++;
+      }
+    }
 
     return Padding(
       padding: const EdgeInsets.only(top: 6),
@@ -101,66 +111,68 @@ class _InlineDiffPreviewState extends State<InlineDiffPreview> {
           children: [
             ConstrainedBox(
               constraints: BoxConstraints(maxHeight: widget.maxHeight),
-              child: SingleChildScrollView(
+              child: ListView.builder(
+                shrinkWrap: true,
                 padding: const EdgeInsets.all(8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final block in _blocks) ...[
-                      if (!shouldCollapse || emitted < kInlineDiffCollapseLines)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  block.diff.path,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: AppType.uiXs,
-                                    fontFamily: 'monospace',
-                                    fontWeight: FontWeight.w600,
-                                    color: c.foregroundSubtle,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                '+${block.unified.additions}/-${block.unified.deletions}',
-                                style: TextStyle(
-                                  fontSize: AppType.uiXs,
-                                  fontFamily: 'monospace',
-                                  color: c.foregroundSubtlest,
-                                ),
-                              ),
-                              if (widget.onOpenFullDiff != null) ...[
-                                const SizedBox(width: 4),
-                                InkWell(
-                                  key: Key('open_full_diff_${block.diff.path}'),
-                                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                                  onTap: () => widget.onOpenFullDiff!(block.diff.path),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                    child: Text(
-                                      widget.strings.openFullDiff,
-                                      style: TextStyle(
-                                        fontSize: AppType.uiXs,
-                                        fontWeight: FontWeight.w600,
-                                        color: c.brandAccentBright,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
+                itemCount: flatRows.length,
+                itemBuilder: (context, idx) {
+                  final row = flatRows[idx];
+                  if (row is DiffLineView) {
+                    return DiffLineRow(view: row);
+                  }
+                  final block = row as _PreparedDiffBlock;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            block.diff.path,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: AppType.uiXs,
+                              fontFamily: 'monospace',
+                              fontWeight: FontWeight.w600,
+                              color: c.foregroundSubtle,
+                            ),
                           ),
                         ),
-                      for (final v in block.views)
-                        if (!shouldCollapse || emitted++ < kInlineDiffCollapseLines) DiffLineRow(view: v),
-                    ],
-                  ],
-                ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '+${block.unified.additions}/-${block.unified.deletions}',
+                          style: TextStyle(
+                            fontSize: AppType.uiXs,
+                            fontFamily: 'monospace',
+                            color: c.foregroundSubtlest,
+                          ),
+                        ),
+                        if (widget.onOpenFullDiff != null) ...[
+                          const SizedBox(width: 4),
+                          InkWell(
+                            key: Key('open_full_diff_${block.diff.path}'),
+                            borderRadius: BorderRadius.circular(AppRadius.sm),
+                            onTap: () => widget.onOpenFullDiff!(block.diff.path),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 36),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                                child: Text(
+                                  widget.strings.openFullDiff,
+                                  style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    fontWeight: FontWeight.w600,
+                                    color: c.brandAccentBright,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                },
               ),
             ),
             if (shouldCollapse) ...[
@@ -177,7 +189,7 @@ class _InlineDiffPreviewState extends State<InlineDiffPreview> {
                   ),
                   style: TextButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 10),
-                    minimumSize: const Size(0, 32),
+                    minimumSize: const Size(0, 36),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                 ),

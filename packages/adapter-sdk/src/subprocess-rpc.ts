@@ -94,6 +94,7 @@ export class LineJsonRpcSubprocess extends EventEmitter {
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
       windowsHide: true,
+      detached: process.platform !== "win32",
     });
     this.proc = proc;
 
@@ -369,6 +370,14 @@ export class LineJsonRpcSubprocess extends EventEmitter {
         }
       });
     } else {
+      if (proc.pid) {
+        try {
+          process.kill(-proc.pid, "SIGKILL");
+          return;
+        } catch {
+          // Fallback to direct child kill if process group already exited
+        }
+      }
       try {
         proc.kill("SIGKILL");
       } catch {

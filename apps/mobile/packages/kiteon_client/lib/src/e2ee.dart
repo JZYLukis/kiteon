@@ -15,6 +15,8 @@ const int kiteonPairingProofBytes = 32;
 const int kiteonGcmTagBytes = 16;
 const int kiteonNoncePrefixBytes = 4;
 const int kiteonMaxFrameCounter = 9007199254740991; // 2^53 - 1 (JS MAX_SAFE_INTEGER parity)
+const int kiteonMaxPairingUriLength = 4096;
+const int kiteonMaxDaemonNameLength = 80;
 
 final Uint8List _transcriptDomain = Uint8List.fromList(utf8.encode('kiteon-e2ee-v1-transcript'));
 final Uint8List _serverAuthDomain = Uint8List.fromList(utf8.encode('kiteon-server-auth'));
@@ -593,27 +595,45 @@ void _assertStrictWsUrl(String raw, String label) {
   }
 }
 
+String? _sanitizeDaemonName(String? raw) {
+  if (raw == null) return null;
+  final clean = raw.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), ' ').trim();
+  if (clean.isEmpty) return null;
+  if (clean.length <= kiteonMaxDaemonNameLength) return clean;
+  // Truncate safely without splitting UTF-16 surrogate pairs.
+  var end = kiteonMaxDaemonNameLength;
+  if (end > 0 && clean.codeUnitAt(end - 1) >= 0xD800 && clean.codeUnitAt(end - 1) <= 0xDBFF) {
+    end -= 1;
+  }
+  return clean.substring(0, end).trimRight();
+}
+
 String buildPairingUri(PairingUriData data) {
   _assertStrictWsUrl(data.url, 'pairing WebSocket URL');
   final cleanRelay = data.relayUrl?.trim();
   if (cleanRelay != null && cleanRelay.isNotEmpty) {
     _assertStrictWsUrl(cleanRelay, 'pairing relay URL');
   }
+  final cleanName = _sanitizeDaemonName(data.daemonName);
   final params = <String, String>{
     'v': data.version.toString(),
     'url': data.url.trim(),
     'dpk': data.daemonIdentityPub,
     'tok': data.pairingToken,
-    if (data.daemonName != null && data.daemonName!.isNotEmpty) 'name': data.daemonName!,
+    if (cleanName != null) 'name': cleanName,
     if (cleanRelay != null && cleanRelay.isNotEmpty) 'relay': cleanRelay,
   };
   return Uri(scheme: 'kiteon', host: 'pair', queryParameters: params).toString();
 }
 
 PairingUriData parsePairingUri(String rawUri) {
+  final trimmed = rawUri.trim();
+  if (trimmed.isEmpty || trimmed.length > kiteonMaxPairingUriLength) {
+    throw KiteonCryptoException('Pairing URI exceeds maximum length or is empty');
+  }
   final Uri uri;
   try {
-    uri = Uri.parse(rawUri.trim());
+    uri = Uri.parse(trimmed);
   } on FormatException {
     throw KiteonCryptoException('Invalid pairing URI syntax');
   }
@@ -641,13 +661,13 @@ PairingUriData parsePairingUri(String rawUri) {
   final tok = uri.queryParameters['tok'] ?? '';
   fromBase64Url(dpk, expectedBytes: kiteonKeyBytes);
   fromBase64Url(tok, expectedBytes: kiteonKeyBytes);
-  final name = uri.queryParameters['name'];
+  final name = _sanitizeDaemonName(uri.queryParameters['name']);
   return PairingUriData(
     version: kiteonProtocolVersion,
     url: url,
     daemonIdentityPub: dpk,
     pairingToken: tok,
-    daemonName: (name != null && name.isNotEmpty) ? name : null,
+    daemonName: name,
     relayUrl: relayUrl,
   );
 }

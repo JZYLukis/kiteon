@@ -14,6 +14,7 @@ import {
   translateZCodeHistoryMessages,
   translateZCodePermissionRequest,
   translateZCodeSessionEvent,
+  ZCodeAcpAdapter,
 } from "../src/index.js";
 
 const CLI_PATH = path.resolve(import.meta.dirname, "../src/cli.js");
@@ -187,7 +188,7 @@ test("Standalone zcode-acp binary passes full black-box ACP Conformance Suite (s
   }
 });
 
-test("Adversarial review regressions: partial state.updated preserves models/commands, disallow never approves, tracker cleanup, relative perm path, CLI flag validation", () => {
+test("Adversarial review regressions: partial state.updated preserves models/commands, disallow never approves, tracker cleanup, relative perm path, CLI flag validation", async () => {
   // P1-3 & P1-4: Partial patch preserves availableModels, availableCommands, and clamps reasoningLevel to target model
   const fullCfg = buildAcpConfigFromSnapshot({
     session: {
@@ -288,6 +289,36 @@ test("Adversarial review regressions: partial state.updated preserves models/com
   // P2-9: Invalid --surface fails fast with non-zero exit code
   const badCli = spawnSync(process.execPath, [CLI_PATH, "--surface", "invalid"], { encoding: "utf8" });
   assert.equal(badCli.status, 2);
+
+  // Round 1 audit: ZCodeAcpAdapter reserves activeTurn synchronously before await ensureSessionReady
+  // so concurrent prompt calls reject with -32010 and pre-send cancel resolves cleanly without unhandled rejection.
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-zcode-r1-"));
+  const dummyBuiltin = path.join(wsDir, "zcode-builtin.json");
+  fs.writeFileSync(dummyBuiltin, "{}", "utf8");
+  const adapter = new ZCodeAcpAdapter({
+    zcodeCliPath: FAKE_ZCODE_PATH,
+    builtinProviderConfigFile: dummyBuiltin,
+  });
+  const ctx = {
+    sendSessionUpdate: () => true,
+    requestPermission: async () => ({ outcome: "cancelled" as const }),
+    logStderr: () => {},
+  };
+  try {
+    await adapter.initialize({}, ctx);
+    const created = await adapter.newSession({ cwd: wsDir }, ctx);
+    // Fire two concurrent prompts before the first even hits sendPrompt; 2nd must reject with -32010!
+    const p1 = adapter.prompt({ sessionId: created.sessionId, prompt: [{ type: "text", text: "first" }] }, ctx);
+    await assert.rejects(
+      adapter.prompt({ sessionId: created.sessionId, prompt: [{ type: "text", text: "second" }] }, ctx),
+      (err: unknown) => (err as { code?: number })?.code === -32010,
+    );
+    const r1 = await p1;
+    assert.ok(r1.stopReason === "end_turn" || r1.stopReason === "cancelled");
+  } finally {
+    await adapter.shutdown();
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
 });
 
 test(

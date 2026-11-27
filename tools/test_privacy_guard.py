@@ -99,6 +99,56 @@ class PrivacyGuardTests(unittest.TestCase):
         unsafe = "store" + 'Password = "mySecretPassword123"'
         self.assertIsNotNone(guard.check_line("build.gradle.kts:43", unsafe, [], []))
 
+    def test_round1_hardening_new_ref_head_blobs_commit_meta_paths_and_forbidden_files(self) -> None:
+        # Expanded personal email domains caught
+        for addr in ["user" + "@" + "proton.me", "user" + "@" + "live.com", "user" + "@" + "yeah.net"]:
+            self.assertIsNotNone(guard.check_line("email:1", addr, [], []))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.name", "tester")
+            _git(repo, "config", "user.email", "12345+tester@users.noreply.github.com")
+
+            # 1. Root commit containing a secret, later wiped in commit #2 -> --new-ref MUST still catch root commit!
+            secret_file = repo / "notes.txt"
+            secret_file.write_text("token=" + "ghp_" + "R" * 24 + "\n", encoding="utf-8")
+            _git(repo, "add", "notes.txt")
+            _git(repo, "commit", "-m", "initial root commit")
+
+            secret_file.write_text("clean\n", encoding="utf-8")
+            _git(repo, "add", "notes.txt")
+            _git(repo, "commit", "-m", "clean up")
+            head_sha = guard.run_git(["rev-parse", "HEAD"], cwd=repo).strip()
+
+            new_ref_fails = guard.scan_new_ref(repo, head_sha, [], [])
+            self.assertTrue(any("GitHub token" in f for f in new_ref_fails))
+
+            # 2. scan_full scans committed HEAD blobs even if working tree was locally scrubbed!
+            secret_file.write_text("token=" + "sk-" + "H" * 24 + "\n", encoding="utf-8")
+            _git(repo, "add", "notes.txt")
+            _git(repo, "commit", "-m", "commit with secret in HEAD")
+            # Overwrite working tree file without committing
+            secret_file.write_text("locally scrubbed\n", encoding="utf-8")
+            full_fails = guard.scan_full(repo, [], [])
+            self.assertTrue(any("cloud/API key" in f for f in full_fails))
+
+            # 3. Forbidden basenames/extensions (key.properties, google-services.json, .env, .key) & commit message leak
+            kp = repo / "key.properties"
+            kp.write_text("storeFile=release.jks\n", encoding="utf-8")
+            _git(repo, "add", "key.properties")
+            staged_fails, _ = guard.scan_staged(repo, [], [])
+            self.assertTrue(any("forbidden" in f for f in staged_fails))
+            _git(repo, "reset", "HEAD", "key.properties")
+            kp.unlink()
+
+            secret_file.write_text("clean again\n", encoding="utf-8")
+            _git(repo, "add", "notes.txt")
+            base_before_msg = guard.run_git(["rev-parse", "HEAD"], cwd=repo).strip()
+            _git(repo, "commit", "-m", "fix for " + "alice" + "@" + "proton.me")
+            msg_fails = guard.scan_range(repo, f"{base_before_msg}..HEAD", [], [])
+            self.assertTrue(any("commit-meta" in f for f in msg_fails))
+
 
 if __name__ == "__main__":
     unittest.main()

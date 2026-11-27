@@ -609,6 +609,7 @@ class DemoKiteonClient extends KiteonClient {
       );
       _append(threadId, 'usage_update', {'used': nextUsed, 'size': prevCfg.contextSize}, status: 'running');
     }
+    _pendingPermissions[threadId]?.clear();
     _append(threadId, 'turn_completed', {'stopReason': 'end_turn'}, status: 'idle');
   }
 
@@ -661,6 +662,7 @@ class DemoKiteonClient extends KiteonClient {
       },
       status: 'running',
     );
+    _pendingPermissions[threadId]?.clear();
     _append(threadId, 'turn_completed', {'stopReason': 'end_turn'}, status: 'idle');
   }
 

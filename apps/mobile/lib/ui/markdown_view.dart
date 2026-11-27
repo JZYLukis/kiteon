@@ -7,10 +7,17 @@ import '../core/code_highlight.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 
-final RegExp _localLinkRe = RegExp(r'\[([^\]\n]+)\]\(([A-Za-z]:[\\/][^)\n]*|/[^\s)][^)\n]*)\)');
+final RegExp _localLinkRe = RegExp(r'\[([^\[\]\n]+)\]\(([A-Za-z]:[\\/][^)\n]*|/[^\s)][^)\n]*)\)');
 final RegExp _fenceOpenRe = RegExp(r'^[ \t]*(`{3,}|~{3,})(.*)$');
 final RegExp _fenceCloseRe = RegExp(r'^[ \t]*(`{3,}|~{3,})[ \t]*$');
 final RegExp _localPathCheck = RegExp(r'^[A-Za-z]:[\\/]');
+final RegExp _controlCharsRe = RegExp(r'[\x00-\x1F\x7F]');
+
+String _sanitizeSnackBarPreview(String raw) {
+  final clean = raw.replaceAll(_controlCharsRe, ' ').trim();
+  if (clean.length <= 160) return clean;
+  return '${clean.substring(0, 159)}…';
+}
 
 String _safeEncodeFull(String raw) {
   try {
@@ -21,9 +28,14 @@ String _safeEncodeFull(String raw) {
 }
 
 String _encodeInlineSegment(String line) {
+  if (!line.contains('](')) return line;
+  if (!line.contains('`')) {
+    return line.replaceAllMapped(_localLinkRe, (m) => '[${m.group(1)!}](${_safeEncodeFull(m.group(2)!)})');
+  }
   final buf = StringBuffer();
   var i = 0;
   var plainStart = 0;
+  var backtickScans = 0;
 
   void flushPlain(int end) {
     if (end <= plainStart) return;
@@ -35,6 +47,12 @@ String _encodeInlineSegment(String line) {
 
   while (i < line.length) {
     if (line.codeUnitAt(i) == 0x60 /* ` */) {
+      backtickScans++;
+      if (backtickScans > 256) {
+        // Bound worst-case backtick scan on adversarial lines to O(N).
+        flushPlain(line.length);
+        return buf.toString();
+      }
       var tickEnd = i;
       while (tickEnd < line.length && line.codeUnitAt(tickEnd) == 0x60) {
         tickEnd++;
@@ -142,8 +160,12 @@ class KiteonMarkdownView extends StatelessWidget {
     final styleSheet = _buildStyleSheet(c, base);
     final highlightOn = codeHighlightEnabled && !streaming;
 
+    final trimmedRight = data.trimRight();
+    final endsWithFence = trimmedRight.endsWith('```') || trimmedRight.endsWith('~~~');
+    final displayData = streaming ? (endsWithFence ? '$data\n▍' : '$data ▍') : data;
+
     return MarkdownBody(
-      data: encodeMarkdownLocalLinks(streaming ? '$data ▍' : data),
+      data: encodeMarkdownLocalLinks(displayData),
       selectable: !streaming,
       builders: {
         'pre': _CodeBlockBuilder(
@@ -162,17 +184,24 @@ class KiteonMarkdownView extends StatelessWidget {
         } catch (_) {
           decoded = href;
         }
+        final preview = _sanitizeSnackBarPreview(decoded);
         if (_localPathCheck.hasMatch(decoded) || decoded.startsWith('/')) {
           HapticFeedback.selectionClick().catchError((Object _) {});
           Clipboard.setData(ClipboardData(text: decoded)).catchError((Object _) {});
           ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            SnackBar(content: Text(strings.pathCopied(decoded)), duration: const Duration(seconds: 2)),
+            SnackBar(
+              content: Text(strings.pathCopied(preview), maxLines: 2, overflow: TextOverflow.ellipsis),
+              duration: const Duration(seconds: 2),
+            ),
           );
           return;
         }
         Clipboard.setData(ClipboardData(text: decoded)).catchError((Object _) {});
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text(strings.linkCopied(decoded)), duration: const Duration(seconds: 2)),
+          SnackBar(
+            content: Text(strings.linkCopied(preview), maxLines: 2, overflow: TextOverflow.ellipsis),
+            duration: const Duration(seconds: 2),
+          ),
         );
       },
       styleSheet: styleSheet,

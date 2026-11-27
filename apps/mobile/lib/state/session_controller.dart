@@ -61,6 +61,7 @@ class SessionController extends ChangeNotifier {
   final Duration _networkProbeTimeout;
   final List<Duration> _autoReconnectDelays;
   final Set<String> _drainingThreads = {};
+  final Set<String> _subscribedThreads = {};
   SyncBatch? _lastAppliedBatch;
   String? _connectingHostPub;
   Timer? _autoReconnectTimer;
@@ -525,6 +526,9 @@ class SessionController extends ChangeNotifier {
       if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return false;
       await _refreshEnginesBestEffort(client, epoch);
       if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return false;
+      if (!client.isConnected) {
+        throw KiteonClientException('Connection lost during sync', code: 'DISCONNECTED');
+      }
       final selected = _selectedThreadId;
       if (selected != null && _threads.any((t) => t.threadId == selected)) {
         await _subscribeCurrentThread(selected, selectEpoch: _selectEpoch);
@@ -565,6 +569,7 @@ class SessionController extends ChangeNotifier {
     _defaultEngineId = null;
     _switchingEngine = false;
     _selectedThreadId = null;
+    _subscribedThreads.clear();
     _timelines.clear();
   }
 
@@ -849,6 +854,9 @@ class SessionController extends ChangeNotifier {
       if (_disposed || epoch != _connectEpoch) return false;
       await _refreshEnginesBestEffort(client, epoch);
       if (_disposed || epoch != _connectEpoch) return false;
+      if (!client.isConnected) {
+        throw KiteonClientException('Connection lost during sync', code: 'DISCONNECTED');
+      }
 
       final selected = _selectedThreadId;
       if (selected != null) {
@@ -899,19 +907,21 @@ class SessionController extends ChangeNotifier {
 
   Future<void> removeSavedHost(String daemonIdentityPub) async {
     if (_disposed) return;
-    if (!_isDemoMode &&
-        (_activeHost?.daemonIdentityPub == daemonIdentityPub ||
-            _connectingHostPub == daemonIdentityPub)) {
+    final isConnectingTarget = _connectingHostPub == daemonIdentityPub;
+    final isActiveTarget = !_isDemoMode && _activeHost?.daemonIdentityPub == daemonIdentityPub;
+    if (isConnectingTarget || isActiveTarget) {
       _connectEpoch += 1;
       _abortActiveRace();
-      _allowAutoReconnect = false;
-      _cancelAutoReconnect();
       _connectingHostPub = null;
       _busy = false;
-      _activeTransport = ActiveTransportKind.none;
-      _detachCurrentClient();
-      _resetHostWorkspaceState();
-      _connectionState = KiteonConnectionState.disconnected;
+      if (isActiveTarget) {
+        _allowAutoReconnect = false;
+        _cancelAutoReconnect();
+        _activeTransport = ActiveTransportKind.none;
+        _detachCurrentClient();
+        _resetHostWorkspaceState();
+        _connectionState = KiteonConnectionState.disconnected;
+      }
     }
     try {
       _savedHosts = await _hostStore.removeHost(daemonIdentityPub);
@@ -1196,6 +1206,7 @@ class SessionController extends ChangeNotifier {
     if (client == null || !client.isConnected) return;
 
     if (previous != null && previous != threadId) {
+      _subscribedThreads.remove(previous);
       unawaited(client.unsubscribeThread(previous).catchError((Object _) {}));
     }
 
@@ -1217,6 +1228,7 @@ class SessionController extends ChangeNotifier {
     final afterSeq = state.isCachedPreview ? 0 : state.lastSeq;
     final batch = await client.subscribeThread(threadId, afterSeq: afterSeq);
     if (_disposed || !identical(_client, client) || selectEpoch != _selectEpoch) return;
+    _subscribedThreads.add(threadId);
     _applySyncBatchOnce(batch);
   }
 
@@ -1228,7 +1240,9 @@ class SessionController extends ChangeNotifier {
     _upsertThread(batch.thread);
     _scheduleCacheSave();
     _safeNotify();
-    if (batch.thread.status == 'idle') {
+    if (batch.thread.status == 'idle' &&
+        batch.threadId == _selectedThreadId &&
+        _subscribedThreads.contains(batch.threadId)) {
       unawaited(_maybeDrainQueue(batch.threadId));
     }
   }
@@ -1295,9 +1309,10 @@ class SessionController extends ChangeNotifier {
     if (_switchingEngine || _drainingThreads.contains(threadId)) return;
 
     final timeline = _timelines[threadId];
-    // Require a live-synced timeline and idle thread summary so we never drain
-    // into an unsubscribed or already-running thread.
-    if (timeline == null ||
+    // Require an actively subscribed, live-synced timeline and idle thread
+    // summary so we never drain into an unsubscribed or already-running thread.
+    if (!_subscribedThreads.contains(threadId) ||
+        timeline == null ||
         timeline.isCachedPreview ||
         timeline.status != 'idle' ||
         timeline.pendingPermissions.isNotEmpty) {
@@ -1309,14 +1324,28 @@ class SessionController extends ChangeNotifier {
     }
     if (queue.itemsFor(hostKey, threadId).isEmpty) return;
 
+    bool shouldRequeueForHost() {
+      if (_disposed) return false;
+      final hostStillExists = hostKey == 'demo'
+          ? _isDemoMode
+          : _savedHosts.any((h) => h.daemonIdentityPub == hostKey);
+      if (!hostStillExists) return false;
+      // If still on the same host, do not resurrect a prompt for a deleted thread.
+      if (activeHostKey == hostKey && !_threads.any((t) => t.threadId == threadId)) {
+        return false;
+      }
+      return true;
+    }
+
     _drainingThreads.add(threadId);
+    var sentSuccessfully = false;
     try {
       final next = await queue.takeFirst(hostKey, threadId);
       if (next == null) return;
       // Re-check connection & thread existence BEFORE wire transmission;
-      // never resurrect a queued prompt if the thread was deleted while awaiting.
+      // requeue across host switches unless the host or thread was removed.
       if (_disposed || !identical(_client, client) || !client.isConnected) {
-        if (!_disposed && activeHostKey == hostKey && _threads.any((t) => t.threadId == threadId)) {
+        if (shouldRequeueForHost()) {
           await queue.requeueFront(next);
         }
         return;
@@ -1326,10 +1355,11 @@ class SessionController extends ChangeNotifier {
       }
       try {
         await client.sendPrompt(threadId, next.text, attachments: next.attachments);
+        sentSuccessfully = true;
       } catch (err) {
         if (err is KiteonClientException &&
-            (err.code == 'TURN_IN_PROGRESS' || err.code == 'NOT_CONNECTED')) {
-          if (!_disposed && activeHostKey == hostKey && _threads.any((t) => t.threadId == threadId)) {
+            (err.code == 'TURN_IN_PROGRESS' || err.code == 'NOT_CONNECTED' || err.code == 'DISCONNECTED')) {
+          if (shouldRequeueForHost()) {
             await queue.requeueFront(next);
           }
           return;
@@ -1341,6 +1371,16 @@ class SessionController extends ChangeNotifier {
       }
     } finally {
       _drainingThreads.remove(threadId);
+      // If sendPrompt completed synchronously (e.g. Demo mode or instant turn),
+      // the turn_completed event fired while `_drainingThreads` still guarded
+      // this thread — schedule one follow-up check so remaining queued items drain.
+      if (sentSuccessfully &&
+          !_disposed &&
+          identical(_client, client) &&
+          client.isConnected &&
+          queue.itemsFor(hostKey, threadId).isNotEmpty) {
+        unawaited(Future<void>.microtask(() => _maybeDrainQueue(threadId)));
+      }
     }
   }
 
@@ -1481,6 +1521,7 @@ class SessionController extends ChangeNotifier {
   }
 
   bool _cleanupDeletedThreadState(String threadId) {
+    _subscribedThreads.remove(threadId);
     final removedTimeline = _timelines.remove(threadId) != null;
     var clearedSelection = false;
     if (_selectedThreadId == threadId) {
@@ -1518,6 +1559,7 @@ class SessionController extends ChangeNotifier {
   /// Synchronously detaches active stream subscriptions and schedules disposal
   /// of the previous client so reconnect/disconnect never stalls on a dead socket.
   void _detachCurrentClient() {
+    _subscribedThreads.clear();
     final subs = List<StreamSubscription<dynamic>>.of(_subs);
     _subs.clear();
     for (final s in subs) {

@@ -467,14 +467,27 @@ export class KiteonSessionRouter {
           return;
         }
         const activeSub = subscriber;
-        msgQueue = msgQueue
-          .then(() => {
-            if (phase !== "established") return;
-            return this.handleClientMessage(decrypted, activeSub);
-          })
-          .catch(() => {
+        const msgType =
+          decrypted && typeof decrypted === "object"
+            ? (decrypted as Record<string, unknown>).type
+            : undefined;
+        // Dispatch latency-sensitive control messages immediately so pings,
+        // turn cancellations, and permission approvals are never HOL-blocked
+        // behind slow ACP session startup or prompt RPCs.
+        if (msgType === "ping" || msgType === "cancel_turn" || msgType === "reply_permission") {
+          void this.handleClientMessage(decrypted, activeSub).catch(() => {
             // Errors are already reported back via encrypted response frames
           });
+        } else {
+          msgQueue = msgQueue
+            .then(() => {
+              if (phase !== "established") return;
+              return this.handleClientMessage(decrypted, activeSub);
+            })
+            .catch(() => {
+              // Errors are already reported back via encrypted response frames
+            });
+        }
       }
     });
   }

@@ -15,6 +15,7 @@ class QueueStrip extends StatelessWidget {
     required this.onToggleAutoDrain,
     required this.onEditItem,
     required this.onRemoveItem,
+    this.maxListHeight = 112,
   });
 
   final List<QueuedPrompt> items;
@@ -23,6 +24,7 @@ class QueueStrip extends StatelessWidget {
   final VoidCallback onToggleAutoDrain;
   final void Function(QueuedPrompt item) onEditItem;
   final void Function(String id) onRemoveItem;
+  final double maxListHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -62,7 +64,9 @@ class QueueStrip extends StatelessWidget {
                 borderRadius: BorderRadius.circular(AppRadius.pill),
                 onTap: onToggleAutoDrain,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  constraints: const BoxConstraints(minHeight: 36),
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
                     color: autoDrainEnabled
                         ? c.brandAccent.withValues(alpha: AppAlpha.faint)
@@ -84,55 +88,59 @@ class QueueStrip extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 112),
-            child: ListView.builder(
-              shrinkWrap: true,
-              itemCount: items.length,
-              itemBuilder: (context, idx) {
-                final item = items[idx];
-                final preview = item.text.trim().isNotEmpty
-                    ? item.text.trim()
-                    : strings.queuedImagesPlaceholder(item.attachments.length);
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Row(
-                    children: [
-                      if (item.attachments.isNotEmpty) ...[
-                        Icon(Icons.image_outlined, size: 13, color: c.foregroundSubtlest),
-                        const SizedBox(width: 4),
-                      ],
-                      Expanded(
-                        child: Text(
-                          preview,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: AppType.uiSm, color: c.foreground),
+          const SizedBox(height: 2),
+          Flexible(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxListHeight),
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: items.length,
+                itemBuilder: (context, idx) {
+                  final item = items[idx];
+                  final preview = item.text.trim().isNotEmpty
+                      ? item.text.trim()
+                      : strings.queuedImagesPlaceholder(item.attachments.length);
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 1),
+                    child: Row(
+                      children: [
+                        if (item.attachments.isNotEmpty) ...[
+                          Icon(Icons.image_outlined, size: 13, color: c.foregroundSubtlest),
+                          const SizedBox(width: 4),
+                        ],
+                        Expanded(
+                          child: Text(
+                            preview,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: AppType.uiSm, color: c.foreground),
+                          ),
                         ),
-                      ),
-                      IconButton(
-                        key: Key('queue_edit_${item.id}'),
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                        padding: EdgeInsets.zero,
-                        tooltip: strings.editQueuedTooltip,
-                        icon: Icon(Icons.edit_outlined, size: 15, color: c.foregroundSubtle),
-                        onPressed: () => onEditItem(item),
-                      ),
-                      IconButton(
-                        key: Key('queue_remove_${item.id}'),
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                        padding: EdgeInsets.zero,
-                        tooltip: strings.removeQueuedTooltip,
-                        icon: Icon(Icons.close, size: 15, color: c.foregroundSubtlest),
-                        onPressed: () => onRemoveItem(item.id),
-                      ),
-                    ],
-                  ),
-                );
-              },
+                        IconButton(
+                          key: Key('queue_edit_${item.id}'),
+                          style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                          padding: EdgeInsets.zero,
+                          tooltip: strings.editQueuedTooltip,
+                          icon: Icon(Icons.edit_outlined, size: 16, color: c.foregroundSubtle),
+                          onPressed: () => onEditItem(item),
+                        ),
+                        IconButton(
+                          key: Key('queue_remove_${item.id}'),
+                          style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                          padding: EdgeInsets.zero,
+                          tooltip: strings.removeQueuedTooltip,
+                          icon: Icon(Icons.close, size: 16, color: c.foregroundSubtlest),
+                          onPressed: () => onRemoveItem(item.id),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
             ),
           ),
         ],

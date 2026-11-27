@@ -22,7 +22,7 @@ We need a stack and cryptographic wire protocol that:
 ### 1. Programming Language Stack
 - **Host, protocol, adapters & relay (`packages/*`)**: **TypeScript on Node.js 22+ (ESM, npm workspaces)**.
   - Uses Node 22 built-in `node:crypto` (Ed25519, X25519, HKDF-SHA256, HMAC-SHA256, AES-256-GCM) and `node:test`.
-  - Runtime dependencies are kept minimal and permissive (`packages/protocol`: **zero** runtime dependencies; `packages/daemon`: `ws` [MIT] only).
+  - Runtime dependencies are kept minimal and permissive (`packages/protocol`: **zero** runtime dependencies; `packages/daemon` & `packages/relay` Node entrypoints: `ws` [MIT] + `qrcode-terminal` [Apache-2.0] for terminal pairing QR; Cloudflare Workers relay entrypoint: **zero** runtime dependencies).
 - **Mobile client (`apps/mobile` & `apps/mobile/packages/kiteon_client`)**: **Dart / Flutter**, using `cryptography` (Apache-2.0) for byte-identical cryptographic parity.
 - **Repository governance tooling (`tools/`)**: **Python 3**.
 
@@ -61,6 +61,7 @@ Every client-to-daemon connection performs an authenticated ephemeral key exchan
      Daemon signs `"kiteon-server-auth" || H` with `daemonIdentityPriv` → `serverSig`, and sends `server_hello` (`daemonIdentityPub`, `dEphPub`, `dNonce`, `serverSig`).
    - **Step 3 (`client_auth`)**: Client verifies `daemonIdentityPub === pinnedDaemonIdentityPub` and verifies `serverSig`. Client then signs `"kiteon-client-auth" || H` with `clientIdentityPriv` → `clientSig`, computes `pairingProof` (if pairing), derives session keys, and sends `client_auth` (`clientSig`, optional `pairingProof`).
    - Daemon verifies `clientSig`; if pairing, atomically verifies `pairingProof` in constant time and consumes the pairing token, persists `PairedClientRecord` keyed by canonical `clientIdentityPub`, and sends `server_ready`.
+     - *Protocol v1 note*: In v1, `server_ready` carries `daemonId`, `daemonName`, and `paired` as the final handshake frame before encrypted framing begins (while all threads, prompts, diffs, and tool outputs are strictly encrypted inside `enc` frames). Moving `server_ready` metadata inside encrypted record #1 is tracked for a future v2 protocol revision.
    - On reconnects, `subscriber.clientId` is always sourced from the persisted `PairedClientRecord` (never trusted blindly from the wire).
 4. **Key Schedule (Forward Secret, Directional)**:
    - Shared secret: `ss = X25519(myEphPriv, peerEphPub)` (32 B; all-zero/low-order points MUST be rejected).

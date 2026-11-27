@@ -14,6 +14,7 @@ const RELAY_CHANNEL_DOMAIN = "kiteon-relay-channel-v1";
 const RELAY_DAEMON_AUTH_PREFIX = "kiteon-relay-daemon-v1|";
 const RELAY_CHANNEL_ID_RE = /^[A-Za-z0-9_-]{43}$/;
 const VALID_CLOSE_CODES = new Set([1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014]);
+const MAX_PRE_AUTH_FRAME_BYTES = 16 * 1024;
 
 const textEncoder = new TextEncoder();
 
@@ -399,6 +400,16 @@ export class KiteonRelayRoom {
         releasePending();
         closed = true;
         this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Binary frames are not supported", 1003);
+        return;
+      }
+
+      if (
+        !authenticated &&
+        (ev.data.length > MAX_PRE_AUTH_FRAME_BYTES || textEncoder.encode(ev.data).byteLength > MAX_PRE_AUTH_FRAME_BYTES)
+      ) {
+        releasePending();
+        closed = true;
+        this.sendRelayErrorAndClose(ws, "LIMIT_EXCEEDED", "Pre-auth control frame exceeds size limit", 1009);
         return;
       }
 

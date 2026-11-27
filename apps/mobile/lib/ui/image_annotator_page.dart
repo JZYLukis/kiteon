@@ -273,6 +273,13 @@ class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
                                   widget.imageBytes,
                                   fit: BoxFit.contain,
                                   gaplessPlayback: true,
+                                  errorBuilder: (_, __, ___) => Center(
+                                    child: Icon(
+                                      Icons.broken_image_outlined,
+                                      size: 40,
+                                      color: c.foregroundSubtlest,
+                                    ),
+                                  ),
                                 ),
                                 CustomPaint(
                                   painter: AnnotationCanvasPainter(allStrokes),
@@ -390,7 +397,9 @@ class _ToolButton extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppRadius.sm),
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          constraints: const BoxConstraints(minHeight: 36),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
             color: selected ? c.brand : c.surface,
             borderRadius: BorderRadius.circular(AppRadius.sm),

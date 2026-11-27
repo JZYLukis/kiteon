@@ -8,7 +8,9 @@ const int _kMaxRegexPatternLength = 256;
 const int _kMaxRegexMatchesPerEntry = 200;
 const int _kMaxTotalSearchMatches = 2000;
 const int _kMaxRegexScanLength = 200000;
-const int _kMaxUnboundedQuantifiers = 2;
+const int _kMaxQuantifiedRegexScanLength = 25000;
+const int _kMaxUnboundedQuantifiers = 1;
+const int _kMaxOptionalQuantifiers = 4;
 final RegExp _whitespaceRe = RegExp(r'\s+');
 
 ({int end, bool variableRepeat, bool repeatsMultiple, bool overflow})? _readBracedQuantifier(
@@ -73,6 +75,7 @@ bool isPotentiallyUnsafeRegex(String pattern) {
   final groupHasAlternation = <bool>[];
   var inCharClass = false;
   var unboundedCount = 0;
+  var optionalCount = 0;
 
   bool isTrailingQuantifierUnsafe(int afterIndex) {
     if (afterIndex >= pattern.length) return false;
@@ -188,7 +191,10 @@ bool isPotentiallyUnsafeRegex(String pattern) {
       continue;
     }
     if (c == 0x3F) {
-      // Optional `?` inside a group (e.g. `(a?a)+`) enables exponential backtracking
+      // Optional `?` inside a group (e.g. `(a?a)+`) OR chained optional `?`
+      // (`a?a?a?...a^n`) enables exponential backtracking.
+      optionalCount++;
+      if (optionalCount > _kMaxOptionalQuantifiers) return true;
       if (groupHasQuantifier.isNotEmpty) {
         groupHasQuantifier[groupHasQuantifier.length - 1] = true;
       }
@@ -228,9 +234,32 @@ bool isPotentiallyUnsafeRegex(String pattern) {
   }
 }
 
-String _clipScanSource(String source) {
-  if (source.length <= _kMaxRegexScanLength) return source;
-  var end = _kMaxRegexScanLength;
+bool _patternHasQuantifier(String pattern) {
+  var inCharClass = false;
+  for (var i = 0; i < pattern.length; i++) {
+    final c = pattern.codeUnitAt(i);
+    if (c == 0x5C) {
+      i++;
+      continue;
+    }
+    if (inCharClass) {
+      if (c == 0x5D) inCharClass = false;
+      continue;
+    }
+    if (c == 0x5B) {
+      inCharClass = true;
+      continue;
+    }
+    if (c == 0x2A || c == 0x2B || c == 0x3F || c == 0x7B) {
+      return true;
+    }
+  }
+  return false;
+}
+
+String _clipScanSource(String source, {int maxLen = _kMaxRegexScanLength}) {
+  if (source.length <= maxLen) return source;
+  var end = maxLen;
   final last = source.codeUnitAt(end - 1);
   if (last >= 0xD800 && last <= 0xDBFF) end--;
   return source.substring(0, end);
@@ -264,7 +293,8 @@ List<({int start, int end})> findSearchMatchRanges(
   if (useRegex) {
     final re = compiledRegex ?? compileSearchRegex(trimmed).regex;
     if (re == null) return const [];
-    final scanSource = _clipScanSource(source);
+    final maxLen = _patternHasQuantifier(re.pattern) ? _kMaxQuantifiedRegexScanLength : _kMaxRegexScanLength;
+    final scanSource = _clipScanSource(source, maxLen: maxLen);
     final ranges = <({int start, int end})>[];
     for (final m in re.allMatches(scanSource)) {
       if (m.end <= m.start) continue;
@@ -441,6 +471,8 @@ class ConversationSearchBar extends StatelessWidget {
                 child: Tooltip(
                   message: strings.regexToggleTooltip,
                   child: Container(
+                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                    alignment: Alignment.center,
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
                     decoration: BoxDecoration(
                       color: useRegex ? c.brandAccent.withValues(alpha: AppAlpha.light) : c.surface,
@@ -477,7 +509,7 @@ class ConversationSearchBar extends StatelessWidget {
                 key: const Key('conv_search_prev_btn'),
                 style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
                 visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                 padding: EdgeInsets.zero,
                 tooltip: strings.prevMatch,
                 icon: const Icon(Icons.keyboard_arrow_up, size: 18),
@@ -487,7 +519,7 @@ class ConversationSearchBar extends StatelessWidget {
                 key: const Key('conv_search_next_btn'),
                 style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
                 visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                 padding: EdgeInsets.zero,
                 tooltip: strings.nextMatch,
                 icon: const Icon(Icons.keyboard_arrow_down, size: 18),
@@ -497,7 +529,7 @@ class ConversationSearchBar extends StatelessWidget {
                 key: const Key('conv_search_close_btn'),
                 style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
                 visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                 padding: EdgeInsets.zero,
                 tooltip: strings.close,
                 icon: const Icon(Icons.close, size: 17),

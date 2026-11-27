@@ -148,10 +148,82 @@ class _DiffViewerPageState extends State<DiffViewerPage> {
     _fileCount = prepared.length;
   }
 
+  List<Widget Function(BuildContext)> _buildVirtualizedRows(KiteonStrings s, AppColors c) {
+    final rows = <Widget Function(BuildContext)>[];
+    for (final entry in _byDir.entries) {
+      final dir = entry.key;
+      final files = entry.value;
+      final dirAdd = files.fold<int>(0, (sum, e) => sum + e.additions);
+      final dirDel = files.fold<int>(0, (sum, e) => sum + e.deletions);
+      rows.add((_) => _DirHeader(dir: dir, additions: dirAdd, deletions: dirDel));
+
+      for (final item in files) {
+        final isOpen = _openPaths.contains(item.normalizedPath);
+        final isLargeTruncated =
+            item.views.length > _kDiffViewerFileLineCap && !_expandedLargePaths.contains(item.normalizedPath);
+        final visibleCount = isOpen
+            ? (isLargeTruncated ? _kDiffViewerFileLineCap : item.views.length)
+            : 0;
+
+        rows.add((ctx) => _buildFileHeaderRow(ctx, item, isOpen: isOpen, s: s, c: c));
+
+        if (isOpen) {
+          for (var i = 0; i < visibleCount; i++) {
+            final lineView = item.views[i];
+            final isLastLine = i == visibleCount - 1 && !isLargeTruncated;
+            rows.add(
+              (_) => Container(
+                margin: EdgeInsets.only(bottom: isLastLine ? 8 : 0),
+                padding: EdgeInsets.fromLTRB(8, i == 0 ? 6 : 0, 8, isLastLine ? 8 : 0),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  border: Border(
+                    left: BorderSide(color: c.borderFaint),
+                    right: BorderSide(color: c.borderFaint),
+                    bottom: isLastLine ? BorderSide(color: c.borderFaint) : BorderSide.none,
+                  ),
+                  borderRadius: isLastLine
+                      ? const BorderRadius.vertical(bottom: Radius.circular(AppRadius.sm))
+                      : null,
+                ),
+                child: DiffLineRow(view: lineView),
+              ),
+            );
+          }
+          if (isLargeTruncated) {
+            rows.add(
+              (_) => Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  border: Border(
+                    left: BorderSide(color: c.borderFaint),
+                    right: BorderSide(color: c.borderFaint),
+                    bottom: BorderSide(color: c.borderFaint),
+                  ),
+                  borderRadius: const BorderRadius.vertical(bottom: Radius.circular(AppRadius.sm)),
+                ),
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => setState(() => _expandedLargePaths.add(item.normalizedPath)),
+                  icon: const Icon(Icons.unfold_more, size: 15),
+                  label: Text(s.showAllDiffLines(item.views.length)),
+                ),
+              ),
+            );
+          }
+        }
+      }
+    }
+    return rows;
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final s = widget.strings;
+    final rows = _fileCount == 0 ? const <Widget Function(BuildContext)>[] : _buildVirtualizedRows(s, c);
 
     return Scaffold(
       appBar: AppBar(
@@ -162,134 +234,107 @@ class _DiffViewerPageState extends State<DiffViewerPage> {
           ? Center(
               child: Text(s.noFileDiffs, style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiBase)),
             )
-          : ListView(
+          : ListView.builder(
               padding: const EdgeInsets.all(12),
-              children: [
-                for (final entry in _byDir.entries) ...[
-                  _DirHeader(
-                    dir: entry.key,
-                    additions: entry.value.fold<int>(0, (sum, e) => sum + e.additions),
-                    deletions: entry.value.fold<int>(0, (sum, e) => sum + e.deletions),
-                  ),
-                  for (final item in entry.value) _buildFileCard(context, item, s, c),
-                ],
-              ],
+              itemCount: rows.length,
+              itemBuilder: (context, idx) => rows[idx](context),
             ),
     );
   }
 
-  Widget _buildFileCard(BuildContext context, _PreparedFileDiff item, KiteonStrings s, AppColors c) {
-    final isOpen = _openPaths.contains(item.normalizedPath);
-    final isLargeTruncated =
-        item.views.length > _kDiffViewerFileLineCap && !_expandedLargePaths.contains(item.normalizedPath);
-    final visibleViews = isLargeTruncated ? item.views.take(_kDiffViewerFileLineCap) : item.views;
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Card(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Semantics(
-              button: true,
-              expanded: isOpen,
-              label: '${item.normalizedPath} +${item.additions} -${item.deletions}',
-              child: InkWell(
-                key: Key('diff_file_header_${item.normalizedPath}'),
-                borderRadius: BorderRadius.circular(AppRadius.sm),
-                onTap: () {
-                  setState(() {
-                    if (isOpen) {
-                      _openPaths.remove(item.normalizedPath);
-                    } else {
-                      _openPaths.add(item.normalizedPath);
-                    }
-                  });
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                  child: Row(
-                    children: [
-                      Icon(
-                        isOpen ? Icons.expand_more : Icons.chevron_right,
-                        size: 17,
-                        color: c.foregroundSubtle,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          _fileName(item.normalizedPath),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: AppType.uiCaption,
-                            fontFamily: 'monospace',
-                          ),
-                        ),
-                      ),
-                      Text(
-                        '+${item.additions}',
-                        style: TextStyle(
-                          fontSize: AppType.uiXs,
-                          fontFamily: 'monospace',
-                          color: c.diffAdded,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        '-${item.deletions}',
-                        style: TextStyle(
-                          fontSize: AppType.uiXs,
-                          fontFamily: 'monospace',
-                          color: c.diffRemoved,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                        padding: EdgeInsets.zero,
-                        tooltip: s.copyNewContent,
-                        icon: Icon(Icons.copy_outlined, size: 15, color: c.foregroundSubtle),
-                        onPressed: () {
-                          unawaited(
-                            Clipboard.setData(ClipboardData(text: item.latestNewText)).catchError((Object _) {}),
-                          );
-                          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                            SnackBar(content: Text(s.contentCopied), duration: const Duration(seconds: 2)),
-                          );
-                        },
-                      ),
-                    ],
+  Widget _buildFileHeaderRow(
+    BuildContext context,
+    _PreparedFileDiff item, {
+    required bool isOpen,
+    required KiteonStrings s,
+    required AppColors c,
+  }) {
+    final radius = isOpen
+        ? const BorderRadius.vertical(top: Radius.circular(AppRadius.sm))
+        : BorderRadius.circular(AppRadius.sm);
+    return Container(
+      margin: EdgeInsets.only(bottom: isOpen ? 0 : 8),
+      decoration: BoxDecoration(
+        color: c.card,
+        borderRadius: radius,
+        border: Border.all(color: c.borderFaint),
+      ),
+      child: Semantics(
+        button: true,
+        expanded: isOpen,
+        label: '${item.normalizedPath} +${item.additions} -${item.deletions}',
+        child: InkWell(
+          key: Key('diff_file_header_${item.normalizedPath}'),
+          borderRadius: radius,
+          onTap: () {
+            setState(() {
+              if (isOpen) {
+                _openPaths.remove(item.normalizedPath);
+              } else {
+                _openPaths.add(item.normalizedPath);
+              }
+            });
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Row(
+              children: [
+                Icon(
+                  isOpen ? Icons.expand_more : Icons.chevron_right,
+                  size: 17,
+                  color: c.foregroundSubtle,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    _fileName(item.normalizedPath),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: AppType.uiCaption,
+                      fontFamily: 'monospace',
+                    ),
                   ),
                 ),
-              ),
-            ),
-            if (isOpen) ...[
-              const Divider(height: 1),
-              Container(
-                color: c.surface,
-                padding: const EdgeInsets.all(8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final v in visibleViews) DiffLineRow(view: v),
-                    if (isLargeTruncated)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          onPressed: () => setState(() => _expandedLargePaths.add(item.normalizedPath)),
-                          icon: const Icon(Icons.unfold_more, size: 15),
-                          label: Text(s.showAllDiffLines(item.views.length)),
-                        ),
-                      ),
-                  ],
+                Text(
+                  '+${item.additions}',
+                  style: TextStyle(
+                    fontSize: AppType.uiXs,
+                    fontFamily: 'monospace',
+                    color: c.diffAdded,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-            ],
-          ],
+                const SizedBox(width: 4),
+                Text(
+                  '-${item.deletions}',
+                  style: TextStyle(
+                    fontSize: AppType.uiXs,
+                    fontFamily: 'monospace',
+                    color: c.diffRemoved,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                IconButton(
+                  style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  padding: EdgeInsets.zero,
+                  tooltip: s.copyNewContent,
+                  icon: Icon(Icons.copy_outlined, size: 15, color: c.foregroundSubtle),
+                  onPressed: () {
+                    unawaited(
+                      Clipboard.setData(ClipboardData(text: item.latestNewText)).catchError((Object _) {}),
+                    );
+                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                      SnackBar(content: Text(s.contentCopied), duration: const Duration(seconds: 2)),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

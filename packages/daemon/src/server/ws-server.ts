@@ -26,6 +26,9 @@ function rawDataToUtf8(data: RawData): string {
 }
 
 function wrapWebSocketTransport(ws: WebSocket): KiteonTransportSocket {
+  // Always absorb socket errors immediately so connections rejected before
+  // session-router attaches its listener never crash Node on TCP RST.
+  ws.on("error", () => {});
   return {
     get isOpen(): boolean {
       return ws.readyState === WebSocket.OPEN;
@@ -143,7 +146,8 @@ export class KiteonWsServer {
       return [{ url: `ws://127.0.0.1:${port}${wsPath}`, interfaceName: "loopback", isVirtual: false }];
     }
     if (host !== "0.0.0.0" && host !== "::") {
-      return [{ url: `ws://${host}:${port}${wsPath}`, interfaceName: "bound", isVirtual: false }];
+      const hostPart = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+      return [{ url: `ws://${hostPart}:${port}${wsPath}`, interfaceName: "bound", isVirtual: false }];
     }
     const ranked = rankLanAddresses(os.networkInterfaces());
     if (ranked.length === 0) {

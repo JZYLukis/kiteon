@@ -6,6 +6,9 @@ import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/ui_prefs.dart';
 
+const String _kAppVersion = String.fromEnvironment('KITEON_APP_VERSION', defaultValue: '0.1.0+2026112701');
+const String _kBuildSha = String.fromEnvironment('KITEON_BUILD_SHA');
+
 /// Monochrome grouped Settings page covering appearance, language, syntax
 /// highlighting, queue/notification preferences, optional PIN lock, and
 /// open-source third-party license notices.
@@ -214,7 +217,7 @@ class SettingsPage extends StatelessWidget {
                       onTap: () => showLicensePage(
                         context: context,
                         applicationName: 'Kiteon',
-                        applicationVersion: '0.1.0+2026112701',
+                        applicationVersion: _kBuildSha.isNotEmpty ? '$_kAppVersion ($_kBuildSha)' : _kAppVersion,
                         applicationLegalese: 'Apache License 2.0',
                       ),
                     ),

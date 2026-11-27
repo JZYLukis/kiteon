@@ -60,10 +60,21 @@ String formatUserFriendlyError(String raw, KiteonStrings s) {
   if (trimmed.contains('INVALID_TITLE')) {
     return s.errInvalidThreadTitle;
   }
-  if (trimmed.contains('Not connected to host') || trimmed.contains('NOT_CONNECTED')) {
+  if (trimmed.contains('Not connected to host') ||
+      trimmed.contains('NOT_CONNECTED') ||
+      trimmed.contains('DISCONNECTED')) {
     return s.notConnectedError;
   }
   if (trimmed.contains('KiteonCryptoException')) {
+    if (trimmed.contains('Frame counter') ||
+        trimmed.contains('GCM') ||
+        trimmed.contains('Ciphertext') ||
+        trimmed.contains('Decrypted payload') ||
+        trimmed.contains('rekey') ||
+        trimmed.contains('SecretBox') ||
+        trimmed.contains('encrypted envelope')) {
+      return s.errEncryptedSessionFailed;
+    }
     return s.errInvalidPairingUri;
   }
 

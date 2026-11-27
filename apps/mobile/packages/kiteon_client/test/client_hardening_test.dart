@@ -670,4 +670,50 @@ void main() {
       throwsA(isA<KiteonCryptoException>()),
     );
   });
+
+  test('Round 1 audit: disconnect mid-send produces zero unhandled zone errors, disposed client rejects connect(), and pairing URI bounds enforced',
+      () async {
+    final uncaught = <Object>[];
+    await runZonedGuarded(() async {
+      final est = await _establishLoopbackClient();
+      // Start ping() and listThreads() back-to-back, then disconnect immediately while _sendEncrypted is queued.
+      final pingFuture = est.client.ping();
+      final listFuture = est.client.listThreads();
+      await est.client.disconnect();
+      await expectLater(
+        pingFuture,
+        throwsA(isA<KiteonClientException>().having((e) => e.code, 'code', anyOf('DISCONNECTED', 'NOT_CONNECTED'))),
+      );
+      await expectLater(
+        listFuture,
+        throwsA(isA<KiteonClientException>().having((e) => e.code, 'code', anyOf('DISCONNECTED', 'NOT_CONNECTED'))),
+      );
+
+      await est.client.dispose();
+      await expectLater(
+        est.client.connect(),
+        throwsA(isA<KiteonClientException>().having((e) => e.code, 'code', 'DISPOSED')),
+      );
+      await est.server.close(force: true);
+    }, (err, _) {
+      uncaught.add(err);
+    });
+    expect(uncaught, isEmpty);
+
+    // Pairing URI > 4096 chars rejected; daemonName sanitized and capped to <= 80 chars
+    final dpk = toBase64Url(randomBytes(32));
+    final tok = toBase64Url(randomBytes(32));
+    expect(
+      () => parsePairingUri(
+        'kiteon://pair?v=1&url=ws%3A%2F%2F127.0.0.1%3A8765%2Fws&dpk=$dpk&tok=$tok&name=${'x' * 4200}',
+      ),
+      throwsA(isA<KiteonCryptoException>()),
+    );
+    final sanitized = parsePairingUri(
+      'kiteon://pair?v=1&url=ws%3A%2F%2F127.0.0.1%3A8765%2Fws&dpk=$dpk&tok=$tok&name=${Uri.encodeQueryComponent('Host\n\x07${'A' * 120}')}',
+    );
+    expect(sanitized.daemonName, isNotNull);
+    expect(sanitized.daemonName!.length, lessThanOrEqualTo(kiteonMaxDaemonNameLength));
+    expect(RegExp(r'[\x00-\x1F\x7F]').hasMatch(sanitized.daemonName!), isFalse);
+  });
 }

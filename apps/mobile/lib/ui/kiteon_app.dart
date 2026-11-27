@@ -66,7 +66,7 @@ class KiteonApp extends StatefulWidget {
   State<KiteonApp> createState() => _KiteonAppState();
 }
 
-class _KiteonAppState extends State<KiteonApp> {
+class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
   late final UiPrefsController _prefs;
   late final bool _ownsPrefs;
   late final AppLockController _appLock;
@@ -82,6 +82,10 @@ class _KiteonAppState extends State<KiteonApp> {
   @override
   void initState() {
     super.initState();
+    // Register BEFORE MaterialApp mounts so our didPopRoute() interceptor runs
+    // ahead of _WidgetsAppState and prevents Android Back from popping routes
+    // hidden underneath AppLockGate.
+    WidgetsBinding.instance.addObserver(this);
     _ownsPrefs = widget.uiPrefs == null;
     _prefs = widget.uiPrefs ??
         UiPrefsController(
@@ -98,7 +102,7 @@ class _KiteonAppState extends State<KiteonApp> {
     _notifications = widget.notifications ?? NotificationService(InMemoryNotificationBackend());
 
     _prefs.addListener(_syncNotificationPreference);
-    _appLock.addListener(_flushPendingNotificationIfUnlocked);
+    _appLock.addListener(_flushPendingNotificationIfReady);
     _lifecycle = MobileLifecycleManager(
       sessionController: widget.controller,
       localCache: _localCache,
@@ -110,6 +114,11 @@ class _KiteonAppState extends State<KiteonApp> {
     )..attach();
 
     unawaited(_bootstrap());
+  }
+
+  @override
+  Future<bool> didPopRoute() async {
+    return _appLock.shouldObscureContent;
   }
 
   Future<void> _bootstrap() async {
@@ -130,18 +139,21 @@ class _KiteonAppState extends State<KiteonApp> {
       // Non-fatal notification init failure
     }
     await widget.controller.initialize(autoConnect: widget.autoConnectOnStart);
+    if (mounted) {
+      _flushPendingNotificationIfReady();
+    }
   }
 
   void _handleNotificationTarget(NotificationTarget target) {
-    if (_appLock.isLocked) {
+    if (_appLock.isLocked || !widget.controller.isInitialized) {
       _pendingNotificationTarget = target;
       return;
     }
     _applyNotificationTarget(target);
   }
 
-  void _flushPendingNotificationIfUnlocked() {
-    if (_appLock.isLocked) return;
+  void _flushPendingNotificationIfReady() {
+    if (_appLock.isLocked || !widget.controller.isInitialized) return;
     final target = _pendingNotificationTarget;
     if (target == null) return;
     _pendingNotificationTarget = null;
@@ -162,9 +174,10 @@ class _KiteonAppState extends State<KiteonApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _lifecycle.detach();
     _prefs.removeListener(_syncNotificationPreference);
-    _appLock.removeListener(_flushPendingNotificationIfUnlocked);
+    _appLock.removeListener(_flushPendingNotificationIfReady);
     if (_ownsPrefs) _prefs.dispose();
     if (_ownsAppLock) _appLock.dispose();
     if (_ownsLocalCache) _localCache.dispose();

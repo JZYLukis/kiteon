@@ -683,24 +683,28 @@ class _ConversationPaneState extends State<ConversationPane> {
     setState(() => _sending = true);
     try {
       final ok = await widget.controller.sendPrompt(text, attachments: protocolAtts);
-      if (mounted && ok) {
-        unawaited(HapticFeedback.lightImpact());
+      if (ok) {
+        // Always clear persisted draft and matching promptController even if the
+        // user navigated back before sendPrompt resolved.
         if (hostKey != null && threadId != null) {
           widget.controller.draftStore?.clearDraft(hostKey, threadId);
         }
         final stillSameThread = widget.controller.activeHostKey == hostKey &&
             widget.controller.selectedThreadId == threadId;
-        if (stillSameThread) {
-          if (widget.promptController.text == text) {
-            widget.promptController.clear();
+        if (stillSameThread && widget.promptController.text == text) {
+          widget.promptController.clear();
+        }
+        if (mounted) {
+          unawaited(HapticFeedback.lightImpact());
+          if (stillSameThread) {
+            setState(() {
+              _pendingAttachments.clear();
+              _pinnedToBottom = true;
+            });
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _scrollToBottom(animate: true);
+            });
           }
-          setState(() {
-            _pendingAttachments.clear();
-            _pinnedToBottom = true;
-          });
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _scrollToBottom(animate: true);
-          });
         }
       }
     } finally {
@@ -720,9 +724,10 @@ class _ConversationPaneState extends State<ConversationPane> {
     final threadId = widget.controller.selectedThreadId;
 
     final queued = await widget.controller.enqueuePrompt(text, attachments: protocolAtts);
-    if (!mounted) return;
     if (queued == null) {
-      _showNotice(widget.strings.queueFullError);
+      if (mounted) {
+        _showNotice(widget.strings.queueFullError);
+      }
       return;
     }
     if (hostKey != null && threadId != null) {
@@ -730,10 +735,10 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
     final stillSameThread = widget.controller.activeHostKey == hostKey &&
         widget.controller.selectedThreadId == threadId;
-    if (stillSameThread) {
-      if (widget.promptController.text == text) {
-        widget.promptController.clear();
-      }
+    if (stillSameThread && widget.promptController.text == text) {
+      widget.promptController.clear();
+    }
+    if (mounted && stillSameThread) {
       setState(() => _pendingAttachments.clear());
     }
   }
@@ -866,12 +871,26 @@ class _ConversationPaneState extends State<ConversationPane> {
             : MediaQuery.sizeOf(context).height;
         final headerReserve = (widget.showBackButton || thread != null ? 56.0 : 0.0) +
             (_searchOpen ? 50.0 : 0.0);
+        final queuedNow = (ctrl.sendQueueStore != null &&
+                ctrl.activeHostKey != null &&
+                ctrl.selectedThreadId != null)
+            ? ctrl.sendQueueStore!.itemsFor(ctrl.activeHostKey!, ctrl.selectedThreadId!)
+            : const <QueuedPrompt>[];
+        final hasQueue = queuedNow.isNotEmpty;
         final bodyBudget = math.max(80.0, paneHeight - headerReserve);
-        final maxPermHeight = hasPerms
-            ? math.min(260.0, math.max(80.0, bodyBudget * 0.42))
+        // Reserve at least 24dp for the scrollable timeline viewport and divide
+        // remaining space strictly across QueueStrip, PermissionBanner, and Composer
+        // (including its 20dp vertical container padding) so small screens with an
+        // open IME keyboard never trigger a bottom RenderFlex overflow.
+        final nonTimelineBudget = math.max(60.0, bodyBudget - 24.0);
+        final maxQueueHeight = hasQueue
+            ? math.min(148.0, math.max(56.0, nonTimelineBudget * 0.28))
             : 0.0;
-        final composerBudget = math.max(52.0, bodyBudget - maxPermHeight - 24.0);
-        final maxComposerHeight = math.min(280.0, math.max(52.0, composerBudget * (hasPerms ? 0.60 : 0.72)));
+        final maxPermHeight = hasPerms
+            ? math.min(280.0, math.max(64.0, (nonTimelineBudget - maxQueueHeight) * (hasQueue ? 0.44 : 0.52)))
+            : 0.0;
+        final composerOuterBudget = math.max(48.0, nonTimelineBudget - maxPermHeight - maxQueueHeight);
+        final maxComposerHeight = math.min(280.0, math.max(36.0, composerOuterBudget - 20.0));
         final maxSlashHeight = math.min(180.0, math.max(60.0, maxComposerHeight - 96.0));
         return Column(
       children: [
@@ -999,7 +1018,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                               child: Opacity(
                                 opacity: ctrl.isConnected ? 1.0 : 0.55,
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                  constraints: const BoxConstraints(minHeight: 36),
+                                  alignment: Alignment.center,
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                                   decoration: BoxDecoration(
                                     color: c.surface,
                                     borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -1215,21 +1236,27 @@ class _ConversationPaneState extends State<ConversationPane> {
             listenable: ctrl.sendQueueStore!,
             builder: (context, _) {
               final queued = ctrl.sendQueueStore!.itemsFor(ctrl.activeHostKey!, ctrl.selectedThreadId!);
-              return QueueStrip(
-                items: queued,
-                autoDrainEnabled: widget.autoDrainQueue,
-                strings: s,
-                onToggleAutoDrain: () {
-                  widget.onToggleAutoDrain?.call();
-                  if (!widget.autoDrainQueue) {
-                    // Turning auto-drain ON immediately checks whether active thread is idle.
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted) unawaited(ctrl.triggerQueueDrain());
-                    });
-                  }
-                },
-                onEditItem: _editQueuedPrompt,
-                onRemoveItem: (id) => ctrl.sendQueueStore!.remove(id),
+              if (queued.isEmpty) return const SizedBox.shrink();
+              final boundedHeight = hasQueue ? maxQueueHeight : math.min(148.0, math.max(56.0, nonTimelineBudget * 0.28));
+              return ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: boundedHeight),
+                child: QueueStrip(
+                  items: queued,
+                  autoDrainEnabled: widget.autoDrainQueue,
+                  strings: s,
+                  maxListHeight: math.max(24.0, boundedHeight - 48.0),
+                  onToggleAutoDrain: () {
+                    widget.onToggleAutoDrain?.call();
+                    if (!widget.autoDrainQueue) {
+                      // Turning auto-drain ON immediately checks whether active thread is idle.
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) unawaited(ctrl.triggerQueueDrain());
+                      });
+                    }
+                  },
+                  onEditItem: _editQueuedPrompt,
+                  onRemoveItem: (id) => ctrl.sendQueueStore!.remove(id),
+                ),
               );
             },
           ),
@@ -1250,11 +1277,12 @@ class _ConversationPaneState extends State<ConversationPane> {
                   children: [
                         if (_pendingAttachments.isNotEmpty) ...[
                           SizedBox(
-                            height: 68,
+                            height: 76,
                             child: ListView.separated(
                               scrollDirection: Axis.horizontal,
+                              padding: const EdgeInsets.only(top: 6, right: 6),
                               itemCount: _pendingAttachments.length,
-                              separatorBuilder: (_, __) => const SizedBox(width: 8),
+                              separatorBuilder: (_, __) => const SizedBox(width: 10),
                               itemBuilder: (context, i) {
                                 final att = _pendingAttachments[i];
                                 return Stack(
@@ -1276,7 +1304,18 @@ class _ConversationPaneState extends State<ConversationPane> {
                                         child: Stack(
                                           fit: StackFit.expand,
                                           children: [
-                                            Image.memory(att.bytes, fit: BoxFit.cover, gaplessPlayback: true),
+                                            Image.memory(
+                                              att.bytes,
+                                              fit: BoxFit.cover,
+                                              gaplessPlayback: true,
+                                              errorBuilder: (_, __, ___) => Center(
+                                                child: Icon(
+                                                  Icons.broken_image_outlined,
+                                                  size: 22,
+                                                  color: c.foregroundSubtlest,
+                                                ),
+                                              ),
+                                            ),
                                             Positioned(
                                               left: 3,
                                               bottom: 3,
@@ -1294,20 +1333,27 @@ class _ConversationPaneState extends State<ConversationPane> {
                                       ),
                                     ),
                                     Positioned(
-                                      top: -4,
-                                      right: -4,
+                                      top: -10,
+                                      right: -10,
                                       child: InkWell(
                                         key: Key('remove_attachment_$i'),
+                                        borderRadius: BorderRadius.circular(18),
                                         onTap: () => setState(() => _pendingAttachments.removeAt(i)),
-                                        child: Container(
-                                          width: 20,
-                                          height: 20,
-                                          decoration: BoxDecoration(
-                                            color: c.brand,
-                                            shape: BoxShape.circle,
-                                            border: Border.all(color: c.card, width: 1.5),
+                                        child: SizedBox(
+                                          width: 36,
+                                          height: 36,
+                                          child: Center(
+                                            child: Container(
+                                              width: 20,
+                                              height: 20,
+                                              decoration: BoxDecoration(
+                                                color: c.brand,
+                                                shape: BoxShape.circle,
+                                                border: Border.all(color: c.card, width: 1.5),
+                                              ),
+                                              child: Icon(Icons.close, size: 12, color: c.onBrand),
+                                            ),
                                           ),
-                                          child: Icon(Icons.close, size: 12, color: c.onBrand),
                                         ),
                                       ),
                                     ),
@@ -1633,18 +1679,21 @@ class _ConversationPaneState extends State<ConversationPane> {
                           Clipboard.setData(ClipboardData(text: entry.text)).catchError((Object _) {});
                           _showNotice(s.replyCopied);
                         },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.copy_outlined, size: 13, color: c.foregroundSubtlest),
-                              const SizedBox(width: 4),
-                              Text(
-                                s.copyReplyTooltip,
-                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
-                              ),
-                            ],
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 36),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.copy_outlined, size: 13, color: c.foregroundSubtlest),
+                                const SizedBox(width: 4),
+                                Text(
+                                  s.copyReplyTooltip,
+                                  style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -2012,7 +2061,9 @@ class _EngineHeaderPill extends StatelessWidget {
           child: Opacity(
             opacity: dimmed ? 0.55 : 1.0,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              constraints: const BoxConstraints(minHeight: 36),
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               decoration: BoxDecoration(
                 color: c.surface,
                 borderRadius: BorderRadius.circular(AppRadius.pill),

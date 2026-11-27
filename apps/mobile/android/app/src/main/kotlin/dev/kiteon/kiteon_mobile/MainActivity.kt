@@ -1,6 +1,8 @@
 package dev.kiteon.kiteon_mobile
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -15,12 +17,16 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val SECURITY_CHANNEL = "dev.kiteon/security"
         private const val NETWORK_CHANNEL = "dev.kiteon/network"
+        private const val QR_SCANNER_CHANNEL = "dev.kiteon/qr_scanner"
+        private const val REQ_SCAN_QR = 4102
     }
 
     private val networkLock = Any()
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var networkEventSink: EventChannel.EventSink? = null
+    private var screenSecureEnabled: Boolean = false
+    private var pendingQrResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -29,6 +35,7 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "setScreenSecure" -> {
                         val secure = call.argument<Boolean>("secure") ?: false
+                        screenSecureEnabled = secure
                         runOnUiThread {
                             if (secure) {
                                 window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -37,6 +44,34 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                         result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, QR_SCANNER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "scanQr" -> {
+                        if (pendingQrResult != null) {
+                            result.error("SCAN_IN_PROGRESS", "QR scanner is already open", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingQrResult = result
+                        val intent = Intent(this, QrScanActivity::class.java).apply {
+                            putExtra(QrScanActivity.EXTRA_TITLE, call.argument<String>("title"))
+                            putExtra(QrScanActivity.EXTRA_HINT, call.argument<String>("hint"))
+                            putExtra(QrScanActivity.EXTRA_INVALID_HINT, call.argument<String>("invalidHint"))
+                            putExtra(QrScanActivity.EXTRA_CANCEL_LABEL, call.argument<String>("cancelLabel"))
+                            putExtra(QrScanActivity.EXTRA_SCREEN_SECURE, screenSecureEnabled)
+                        }
+                        try {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, REQ_SCAN_QR)
+                        } catch (err: Throwable) {
+                            pendingQrResult = null
+                            result.error("CAMERA_UNAVAILABLE", err.message ?: "Unable to launch scanner", null)
+                        }
                     }
                     else -> result.notImplemented()
                 }
@@ -57,7 +92,31 @@ class MainActivity : FlutterActivity() {
             })
     }
 
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_SCAN_QR) {
+            val pending = pendingQrResult
+            pendingQrResult = null
+            if (pending != null) {
+                if (resultCode == Activity.RESULT_OK) {
+                    pending.success(data?.getStringExtra(QrScanActivity.EXTRA_QR_VALUE))
+                } else {
+                    val errCode = data?.getStringExtra(QrScanActivity.EXTRA_ERROR_CODE)
+                    if (!errCode.isNullOrEmpty()) {
+                        pending.error(errCode, "Camera unavailable or permission denied", null)
+                    } else {
+                        pending.success(null)
+                    }
+                }
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onDestroy() {
+        pendingQrResult?.success(null)
+        pendingQrResult = null
         unregisterNetworkCallback()
         networkEventSink = null
         super.onDestroy()
@@ -124,9 +183,10 @@ class MainActivity : FlutterActivity() {
                     val transportChanged = kind != null && kind != lastTransport
                     if (networkChanged || transportChanged) {
                         lastNetworkId = netId
-                        if (kind != null) {
-                            lastTransport = kind
-                        }
+                        // Reset lastTransport to kind (including null) when switching to a
+                        // new network so stale transport metadata cannot suppress or trigger
+                        // spurious events on the subsequent onCapabilitiesChanged callback.
+                        lastTransport = kind
                         shouldEmit = "changed:${kind ?: "other"}"
                     }
                 }

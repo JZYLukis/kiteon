@@ -118,8 +118,9 @@ export class EventJournal {
 
     for (const [threadId, rec] of Object.entries(parsed.threads)) {
       if (!THREAD_ID_RE.test(threadId)) continue;
-      // Reconcile latestSeq & updatedAt with actual JSONL file
-      const tailMeta = this.readTailMetadata(threadId);
+      // Repair any partial/unterminated trailing JSONL line left by a crash
+      // and reconcile latestSeq & updatedAt with the actual JSONL file.
+      const tailMeta = this.repairAndReadTailMetadata(threadId);
       if (tailMeta.maxSeq > rec.summary.latestSeq) {
         rec.summary.latestSeq = tailMeta.maxSeq;
       }
@@ -133,24 +134,29 @@ export class EventJournal {
     }
   }
 
-  private readTailMetadata(threadId: string): { maxSeq: number; lastTs: number } {
+  private repairAndReadTailMetadata(threadId: string): { maxSeq: number; lastTs: number } {
     const filePath = this.eventsFilePath(threadId);
     if (!fs.existsSync(filePath)) return { maxSeq: 0, lastTs: 0 };
     const stat = fs.statSync(filePath);
     if (stat.size === 0) return { maxSeq: 0, lastTs: 0 };
 
-    // Read only the trailing 64 KiB first so startup stays O(1) even on large journals
+    // Inspect only the trailing 64 KiB first so startup stays O(1) on healthy large journals.
     const tailBytes = Math.min(stat.size, 64 * 1024);
     const startOffset = stat.size - tailBytes;
-    const chunk = this.readFileSliceUtf8(filePath, startOffset, tailBytes);
-    const parsedTail = this.scanMaxSeqFromText(chunk, startOffset > 0);
-    if (parsedTail.maxSeq > 0 || startOffset === 0) {
-      return parsedTail;
+    const tailBuf = this.readFileSliceBuffer(filePath, startOffset, tailBytes);
+    const inspected = this.inspectTailBuffer(tailBuf, startOffset, startOffset > 0);
+    if (inspected.found || startOffset === 0) {
+      this.applyTailRepair(filePath, stat.size, inspected);
+      return { maxSeq: inspected.maxSeq, lastTs: inspected.lastTs };
     }
-    return this.scanMaxSeqFromText(fs.readFileSync(filePath, "utf8"), false);
+
+    const fullBuf = fs.readFileSync(filePath);
+    const fullInspected = this.inspectTailBuffer(fullBuf, 0, false);
+    this.applyTailRepair(filePath, fullBuf.length, fullInspected);
+    return { maxSeq: fullInspected.maxSeq, lastTs: fullInspected.lastTs };
   }
 
-  private readFileSliceUtf8(filePath: string, offset: number, length: number): string {
+  private readFileSliceBuffer(filePath: string, offset: number, length: number): Buffer {
     const fd = fs.openSync(filePath, "r");
     try {
       const buf = Buffer.allocUnsafe(length);
@@ -160,34 +166,79 @@ export class EventJournal {
         if (n <= 0) break;
         readTotal += n;
       }
-      return buf.subarray(0, readTotal).toString("utf8");
+      return buf.subarray(0, readTotal);
     } finally {
       fs.closeSync(fd);
     }
   }
 
-  private scanMaxSeqFromText(content: string, dropLeadingPartialLine: boolean): { maxSeq: number; lastTs: number } {
-    let lines = content.split("\n");
-    if (dropLeadingPartialLine && lines.length > 1) {
-      lines = lines.slice(1);
+  private readFileSliceUtf8(filePath: string, offset: number, length: number): string {
+    return this.readFileSliceBuffer(filePath, offset, length).toString("utf8");
+  }
+
+  private inspectTailBuffer(
+    buf: Buffer,
+    baseOffset: number,
+    dropLeadingPartialLine: boolean,
+  ): { found: boolean; maxSeq: number; lastTs: number; validEndOffset: number; needsNewline: boolean } {
+    let minStart = 0;
+    if (dropLeadingPartialLine) {
+      const firstNl = buf.indexOf(0x0a);
+      minStart = firstNl === -1 ? buf.length : firstNl + 1;
     }
-    let maxSeq = 0;
-    let lastTs = 0;
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = lines[i]!.trim();
+
+    const segments: Array<{ start: number; contentEnd: number; recordEnd: number; hasNewline: boolean }> = [];
+    let pos = minStart;
+    while (pos < buf.length) {
+      const nl = buf.indexOf(0x0a, pos);
+      if (nl === -1) {
+        segments.push({ start: pos, contentEnd: buf.length, recordEnd: buf.length, hasNewline: false });
+        break;
+      }
+      segments.push({ start: pos, contentEnd: nl, recordEnd: nl + 1, hasNewline: true });
+      pos = nl + 1;
+    }
+
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
+      const seg = segments[i]!;
+      const line = buf.subarray(seg.start, seg.contentEnd).toString("utf8").trim();
       if (!line) continue;
       try {
         const parsed = JSON.parse(line) as Partial<EventRecord>;
-        if (typeof parsed.seq === "number" && parsed.seq > maxSeq) {
-          maxSeq = parsed.seq;
-          if (typeof parsed.ts === "number") lastTs = parsed.ts;
-          break;
+        if (typeof parsed.seq === "number" && Number.isFinite(parsed.seq) && parsed.seq > 0) {
+          return {
+            found: true,
+            maxSeq: parsed.seq,
+            lastTs: typeof parsed.ts === "number" ? parsed.ts : 0,
+            validEndOffset: baseOffset + seg.recordEnd,
+            needsNewline: !seg.hasNewline,
+          };
         }
       } catch {
-        // Ignore truncated trailing line after power loss and continue scanning backward
+        // Ignore truncated/corrupt trailing line after power loss and continue scanning backward
       }
     }
-    return { maxSeq, lastTs };
+
+    return {
+      found: false,
+      maxSeq: 0,
+      lastTs: 0,
+      validEndOffset: 0,
+      needsNewline: false,
+    };
+  }
+
+  private applyTailRepair(
+    filePath: string,
+    fileSize: number,
+    inspected: { validEndOffset: number; needsNewline: boolean },
+  ): void {
+    if (inspected.validEndOffset < fileSize) {
+      fs.truncateSync(filePath, inspected.validEndOffset);
+    }
+    if (inspected.needsNewline) {
+      fs.appendFileSync(filePath, "\n", { encoding: "utf8", mode: 0o600 });
+    }
   }
 
   flush(): void {

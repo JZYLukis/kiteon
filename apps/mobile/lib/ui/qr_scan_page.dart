@@ -1,17 +1,23 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:kiteon_client/kiteon_client.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../core/l10n.dart';
 import '../core/theme.dart';
+
+const MethodChannel _kQrScannerChannel = MethodChannel('dev.kiteon/qr_scanner');
 
 typedef QrScannerSurfaceBuilder = Widget Function(
   BuildContext context,
   void Function(String rawValue) onRawScanned,
 );
 
-/// Camera QR scanner for `kiteon://pair` URIs.
+/// Pure Apache-2.0, zero-telemetry camera QR scanner for `kiteon://pair` URIs.
 ///
+/// On Android, launches the native CameraX + ZXing `QrScanActivity` via
+/// `dev.kiteon/qr_scanner` (zero proprietary ML Kit / Clearcut dependencies).
 /// Validates scanned codes with [parsePairingUri] before popping and guards
 /// route currency so an in-flight camera frame can never double-pop an
 /// underlying route during dismissal.
@@ -33,18 +39,78 @@ class QrScanPage extends StatefulWidget {
 
 class _QrScanPageState extends State<QrScanPage> {
   bool _handled = false;
+  bool _nativeLaunching = false;
+  bool _cameraUnavailable = false;
   String? _invalidHint;
-  int _scannerRetrySeed = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.scannerSurfaceBuilder == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_handled) {
+          unawaited(_launchNativeScanner());
+        }
+      });
+    }
+  }
+
+  Future<void> _launchNativeScanner() async {
+    if (_nativeLaunching || _handled || !mounted) return;
+    setState(() {
+      _nativeLaunching = true;
+      _cameraUnavailable = false;
+      _invalidHint = null;
+    });
+    final s = widget.strings;
+    try {
+      final raw = await _kQrScannerChannel.invokeMethod<String>('scanQr', {
+        'title': s.qrScanTitle,
+        'hint': s.qrScanHint,
+        'invalidHint': s.qrInvalidUri,
+        'cancelLabel': s.usePasteInstead,
+      });
+      if (!mounted || _handled) return;
+      if (raw == null || raw.trim().isEmpty) {
+        _cancelScan();
+        return;
+      }
+      _handleRawCode(raw);
+      if (mounted && !_handled) {
+        setState(() => _nativeLaunching = false);
+      }
+    } on PlatformException {
+      if (!mounted || _handled) return;
+      setState(() {
+        _nativeLaunching = false;
+        _cameraUnavailable = true;
+      });
+    } on MissingPluginException {
+      if (!mounted || _handled) return;
+      setState(() {
+        _nativeLaunching = false;
+        _cameraUnavailable = true;
+      });
+    }
+  }
 
   void _handleRawCode(String raw) {
     final route = ModalRoute.of(context);
     if (_handled || !mounted || (route != null && !route.isCurrent)) return;
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return;
+    if (trimmed.length > kiteonMaxPairingUriLength) {
+      if (_invalidHint != widget.strings.qrInvalidUri) {
+        setState(() => _invalidHint = widget.strings.qrInvalidUri);
+      }
+      return;
+    }
     try {
       parsePairingUri(trimmed);
     } catch (_) {
-      setState(() => _invalidHint = widget.strings.qrInvalidUri);
+      if (_invalidHint != widget.strings.qrInvalidUri) {
+        setState(() => _invalidHint = widget.strings.qrInvalidUri);
+      }
       return;
     }
     _handled = true;
@@ -80,37 +146,33 @@ class _QrScanPageState extends State<QrScanPage> {
                 children: [
                   if (widget.scannerSurfaceBuilder != null)
                     widget.scannerSurfaceBuilder!(context, _handleRawCode)
+                  else if (_cameraUnavailable)
+                    _CameraFallback(
+                      strings: s,
+                      onRetry: () => unawaited(_launchNativeScanner()),
+                    )
                   else
-                    // Omit external controller so MobileScanner manages app
-                    // pause/resume camera lifecycle automatically.
-                    MobileScanner(
-                      key: ValueKey<int>(_scannerRetrySeed),
-                      onDetect: (capture) {
-                        for (final barcode in capture.barcodes) {
-                          final raw = barcode.rawValue;
-                          if (raw != null && raw.isNotEmpty) {
-                            _handleRawCode(raw);
-                            if (_handled) break;
-                          }
-                        }
-                      },
-                      errorBuilder: (context, error) => _CameraFallback(
-                        strings: s,
-                        onRetry: () => setState(() => _scannerRetrySeed += 1),
-                      ),
+                    Center(
+                      child: _nativeLaunching
+                          ? const CircularProgressIndicator(strokeWidth: 2)
+                          : _CameraFallback(
+                              strings: s,
+                              onRetry: () => unawaited(_launchNativeScanner()),
+                            ),
                     ),
-                  IgnorePointer(
-                    child: Center(
-                      child: Container(
-                        width: 240,
-                        height: 240,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(AppRadius.card),
-                          border: Border.all(color: c.brandAccent, width: 2.5),
+                  if (widget.scannerSurfaceBuilder != null)
+                    IgnorePointer(
+                      child: Center(
+                        child: Container(
+                          width: 240,
+                          height: 240,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(AppRadius.card),
+                            border: Border.all(color: c.brandAccent, width: 2.5),
+                          ),
                         ),
                       ),
                     ),
-                  ),
                 ],
               ),
             ),

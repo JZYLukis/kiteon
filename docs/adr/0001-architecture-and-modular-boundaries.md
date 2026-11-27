@@ -35,9 +35,9 @@ Finally, we want to deliver daily-driver value fastest by focusing Phases 1–2 
    - **Block 4 — UI-Agnostic Mobile Client Package (`apps/mobile/packages/kiteon_client`)**:
      - Encapsulates E2EE framing, pairing, LAN/relay racing, `seq` delta recovery, and session event streams in a pure Dart package cleanly decoupled from Flutter UI widgets.
 
-3. **Mobile-First Sequencing, Desktop Deferred to Phase 3**:
+3. **Mobile-First Sequencing, Desktop Deferred**:
    - Phases 1–2 focus exclusively on `packages/protocol`, `packages/daemon`, and `apps/mobile` (selectively reusing clean, decoupled original Flutter UI/UX modules).
-   - `apps/desktop` is deferred to Phase 3 (technology choice to be recorded in ADR 0003 after real-world trials of Harnss / Paseo / Flutter Desktop).
+   - `apps/desktop` remains deferred while remote zero-knowledge relay support was prioritized and recorded in [ADR 0003](0003-zero-knowledge-blind-relay-and-transport-racing.md); the desktop workbench technology decision will be recorded in a future ADR once prioritized.
 
 ---
 

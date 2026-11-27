@@ -179,6 +179,8 @@ class KiteonStrings {
       isZh ? '安全连接（TLS）握手失败，请检查地址与证书配置。' : 'Secure connection (TLS) failed. Check the host address and certificate.';
   String get errInvalidPairingUri =>
       isZh ? '配对链接或密钥格式无效，请重新扫码或粘贴。' : 'Invalid pairing link or key format. Please scan or paste it again.';
+  String get errEncryptedSessionFailed =>
+      isZh ? '加密会话校验失败，请重新连接主机。' : 'Encrypted session verification failed. Please reconnect to the host.';
   String get errThreadNotFound =>
       isZh ? '该会话在电脑端已不存在。' : 'This thread no longer exists on the host.';
   String get errInvalidThreadTitle =>
@@ -298,6 +300,7 @@ class KiteonStrings {
   String get openSourceLicenses => isZh ? '第三方开源许可声明' : 'Open-Source Licenses & Notices';
 
   String localizeToolStatus(String status) => switch (status) {
+        'pending' => isZh ? '等待中' : 'Pending',
         'in_progress' || 'running' => isZh ? '进行中' : 'Running',
         'completed' || 'done' => isZh ? '已完成' : 'Completed',
         'failed' || 'error' => isZh ? '失败' : 'Failed',

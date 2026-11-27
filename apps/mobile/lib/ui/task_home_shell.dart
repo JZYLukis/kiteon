@@ -51,6 +51,9 @@ class TaskHomeShell extends StatefulWidget {
 class _TaskHomeShellState extends State<TaskHomeShell> {
   final TextEditingController _promptController = TextEditingController();
   final TextEditingController _searchController = TextEditingController();
+  // Shared GlobalKey preserves ConversationPane state (pending attachments,
+  // search query, expanded diff/tool states) across the 600dp layout breakpoint.
+  final GlobalKey _conversationPaneKey = GlobalKey();
 
   TaskHomeMode _mode = TaskHomeMode.recent;
   String _query = '';
@@ -203,7 +206,10 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
               ),
               FilledButton(
                 key: const Key('confirm_delete_thread_btn'),
-                style: FilledButton.styleFrom(backgroundColor: dc.destructive, foregroundColor: Colors.white),
+                style: FilledButton.styleFrom(
+                  backgroundColor: dc.destructive,
+                  foregroundColor: Theme.of(dlgCtx).brightness == Brightness.dark ? dc.onBrand : Colors.white,
+                ),
                 onPressed: () => Navigator.of(dlgCtx).pop(true),
                 child: Text(s.deleteAction),
               ),
@@ -436,6 +442,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                                       ),
                                     )
                                   : ConversationPane(
+                                      key: _conversationPaneKey,
                                       controller: ctrl,
                                       promptController: _promptController,
                                       strings: s,
@@ -456,6 +463,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                           : KeyedSubtree(
                               key: const Key('narrow_conversation_pane'),
                               child: ConversationPane(
+                                key: _conversationPaneKey,
                                 controller: ctrl,
                                 promptController: _promptController,
                                 strings: s,
@@ -715,7 +723,9 @@ class _HostSwitcherPill extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppRadius.pill),
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          constraints: const BoxConstraints(minHeight: 36),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
             color: c.surface,
             borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -790,7 +800,9 @@ class _ModeChip extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppRadius.pill),
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          constraints: const BoxConstraints(minHeight: 36),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
             color: selected ? c.brand : c.surface,
             borderRadius: BorderRadius.circular(AppRadius.pill),

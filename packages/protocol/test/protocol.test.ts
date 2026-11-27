@@ -451,4 +451,27 @@ test("ClientMessage strict runtime validation", () => {
     }).type,
     "switch_engine",
   );
+
+  // Round 1 audit: create_thread.title length/control-char parity & pairing URI length/daemonName bounds
+  assert.throws(() =>
+    parseClientMessage({ type: "create_thread", reqId: "r12", cwd: "/tmp/app", title: "a".repeat(161) }),
+  );
+  assert.throws(() =>
+    parseClientMessage({ type: "create_thread", reqId: "r13", cwd: "/tmp/app", title: "bad\x00title" }),
+  );
+  const createdMsg = parseClientMessage({ type: "create_thread", reqId: "r14", cwd: "/tmp/app", title: "  Clean Title  " });
+  assert.equal(createdMsg.type, "create_thread");
+  if (createdMsg.type === "create_thread") {
+    assert.equal(createdMsg.title, "Clean Title");
+  }
+  const dpk = toBase64Url(randomBytes(32));
+  const tok = toBase64Url(randomBytes(32));
+  assert.throws(() =>
+    parsePairingUri(`kiteon://pair?v=1&url=ws%3A%2F%2F127.0.0.1%3A8765%2Fws&dpk=${dpk}&tok=${tok}&name=${"x".repeat(4200)}`),
+  );
+  const sanitizedUri = parsePairingUri(
+    `kiteon://pair?v=1&url=ws%3A%2F%2F127.0.0.1%3A8765%2Fws&dpk=${dpk}&tok=${tok}&name=${encodeURIComponent("Host\n\x07" + "A".repeat(120))}`,
+  );
+  assert.ok(sanitizedUri.daemonName && sanitizedUri.daemonName.length <= 80);
+  assert.equal(/[\x00-\x1f\x7f]/.test(sanitizedUri.daemonName!), false);
 });

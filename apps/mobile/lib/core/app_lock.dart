@@ -52,16 +52,26 @@ class AppLockController extends ChangeNotifier {
     this._secureStore, {
     LocalBlobStore? hintStore,
     DateTime Function()? clock,
+    Duration Function()? monotonicClock,
     Duration backgroundRelockGrace = const Duration(seconds: 30),
     ScreenSecurityCallback? onScreenSecurityChanged,
   })  : _hintStore = hintStore,
         _clock = clock ?? DateTime.now,
+        _customClock = clock != null,
+        _monotonicClock = monotonicClock,
         _backgroundRelockGrace = backgroundRelockGrace,
-        _onScreenSecurityChanged = onScreenSecurityChanged ?? _defaultSetScreenSecure;
+        _onScreenSecurityChanged = onScreenSecurityChanged ?? _defaultSetScreenSecure {
+    if (!_customClock && _monotonicClock == null) {
+      _monoWatch.start();
+    }
+  }
 
   final SecureKeyValueStore _secureStore;
   final LocalBlobStore? _hintStore;
   final DateTime Function() _clock;
+  final bool _customClock;
+  final Duration Function()? _monotonicClock;
+  final Stopwatch _monoWatch = Stopwatch();
   final Duration _backgroundRelockGrace;
   final ScreenSecurityCallback _onScreenSecurityChanged;
 
@@ -75,9 +85,21 @@ class AppLockController extends ChangeNotifier {
   int _rounds = _kPinHashRounds;
 
   int _failedAttempts = 0;
-  DateTime? _cooldownUntil;
-  DateTime? _backgroundedAt;
+  DateTime? _cooldownUntilWall;
+  Duration? _cooldownUntilMono;
+  Duration? _backgroundedMono;
+  Future<void> _persistQueue = Future<void>.value();
   bool _disposed = false;
+
+  Duration _monoNow() {
+    final injected = _monotonicClock;
+    if (injected != null) return injected();
+    if (_customClock) return Duration(milliseconds: _clock().millisecondsSinceEpoch);
+    return _monoWatch.elapsed;
+  }
+
+  /// Resolves when all queued secure-storage persistence writes have settled.
+  Future<void> get pendingPersist => _persistQueue;
 
   bool get isLoaded => _loaded;
   bool get isEnabled => _enabled;
@@ -87,10 +109,12 @@ class AppLockController extends ChangeNotifier {
   int get failedAttempts => _failedAttempts;
 
   Duration get remainingCooldown {
-    final until = _cooldownUntil;
-    if (until == null) return Duration.zero;
-    final diff = until.difference(_clock());
-    if (diff.isNegative) return Duration.zero;
+    final monoEnd = _cooldownUntilMono;
+    if (monoEnd == null) return Duration.zero;
+    final diff = monoEnd - _monoNow();
+    if (diff <= Duration.zero) {
+      return Duration.zero;
+    }
     return diff > _kLockCooldown ? _kLockCooldown : diff;
   }
 
@@ -116,27 +140,32 @@ class AppLockController extends ChangeNotifier {
     return cur;
   }
 
-  Future<bool> _persistRecord({bool throwOnError = false}) async {
+  Future<bool> _persistRecord({bool throwOnError = false}) {
     final salt = _salt;
     final digest = _digest;
-    if (!_enabled || salt == null || digest == null) return false;
-    try {
-      await _secureStore.write(
-        _kAppLockKey,
-        jsonEncode({
-          'v': 1,
-          'rounds': _rounds,
-          'salt': toBase64Url(salt),
-          'digest': toBase64Url(digest),
-          'failedAttempts': _failedAttempts,
-          if (_cooldownUntil != null) 'cooldownUntilMs': _cooldownUntil!.millisecondsSinceEpoch,
-        }),
-      );
-      return true;
-    } catch (_) {
-      if (throwOnError) rethrow;
-      return false;
-    }
+    if (!_enabled || salt == null || digest == null) return Future<bool>.value(false);
+    final payload = jsonEncode({
+      'v': 1,
+      'rounds': _rounds,
+      'salt': toBase64Url(salt),
+      'digest': toBase64Url(digest),
+      'failedAttempts': _failedAttempts,
+      if (_cooldownUntilWall != null) 'cooldownUntilMs': _cooldownUntilWall!.millisecondsSinceEpoch,
+    });
+    final completer = Completer<bool>();
+    _persistQueue = _persistQueue.then((_) async {
+      try {
+        await _secureStore.write(_kAppLockKey, payload);
+        completer.complete(true);
+      } catch (err, st) {
+        if (throwOnError) {
+          completer.completeError(err, st);
+        } else {
+          completer.complete(false);
+        }
+      }
+    });
+    return completer.future;
   }
 
   Future<bool> _readConfiguredHint() async {
@@ -205,12 +234,16 @@ class AppLockController extends ChangeNotifier {
         final candidate = DateTime.fromMillisecondsSinceEpoch(cooldownMs);
         final maxAllowed = now.add(_kLockCooldown);
         if (candidate.isAfter(now)) {
-          _cooldownUntil = candidate.isAfter(maxAllowed) ? maxAllowed : candidate;
+          final clamped = candidate.isAfter(maxAllowed) ? maxAllowed : candidate;
+          _cooldownUntilWall = clamped;
+          _cooldownUntilMono = _monoNow() + clamped.difference(now);
         } else {
-          _cooldownUntil = null;
+          _cooldownUntilWall = null;
+          _cooldownUntilMono = null;
         }
       } else {
-        _cooldownUntil = null;
+        _cooldownUntilWall = null;
+        _cooldownUntilMono = null;
       }
       _enabled = true;
       _locked = true; // Require PIN on cold launch whenever enabled
@@ -253,7 +286,8 @@ class AppLockController extends ChangeNotifier {
     _locked = false;
     _loadError = false;
     _failedAttempts = 0;
-    _cooldownUntil = null;
+    _cooldownUntilWall = null;
+    _cooldownUntilMono = null;
     try {
       await _persistRecord(throwOnError: true);
     } catch (_) {
@@ -276,13 +310,21 @@ class AppLockController extends ChangeNotifier {
   Future<bool> disablePin(String currentPin) async {
     if (!_enabled) return true;
     final status = verifyAndUnlock(currentPin);
-    if (status != PinUnlockStatus.unlocked) return false;
+    if (status != PinUnlockStatus.unlocked) {
+      await _persistQueue;
+      return false;
+    }
+    await _persistQueue;
+    // Clear the fail-closed hint BEFORE deleting the secure record so a crash
+    // or failure between the two calls can never brick the app into permanent lockout.
+    await _writeConfiguredHint(false);
     try {
       await _secureStore.delete(_kAppLockKey);
     } catch (_) {
+      // Restore hint if secure-store deletion failed so fail-closed remains intact.
+      await _writeConfiguredHint(true);
       return false;
     }
-    await _writeConfiguredHint(false);
     _enabled = false;
     _locked = false;
     _loadError = false;
@@ -290,7 +332,9 @@ class AppLockController extends ChangeNotifier {
     _salt = null;
     _digest = null;
     _failedAttempts = 0;
-    _cooldownUntil = null;
+    _cooldownUntilWall = null;
+    _cooldownUntilMono = null;
+    _backgroundedMono = null;
     _syncNativeScreenSecure();
     _safeNotify();
     return true;
@@ -299,7 +343,10 @@ class AppLockController extends ChangeNotifier {
   Future<bool> changePin(String currentPin, String newPin) async {
     if (!_enabled || !isValidPinFormat(newPin)) return false;
     final status = verifyAndUnlock(currentPin);
-    if (status != PinUnlockStatus.unlocked) return false;
+    if (status != PinUnlockStatus.unlocked) {
+      await _persistQueue;
+      return false;
+    }
     return enablePin(newPin);
   }
 
@@ -316,11 +363,12 @@ class AppLockController extends ChangeNotifier {
     }
     final computed = _deriveDigest(candidatePin, _salt!, _rounds);
     if (timingSafeEqualBytes(computed, _digest!)) {
-      final hadPenalty = _failedAttempts > 0 || _cooldownUntil != null;
+      final hadPenalty = _failedAttempts > 0 || _cooldownUntilMono != null || _cooldownUntilWall != null;
       _locked = false;
       _obscuredForInactive = false;
       _failedAttempts = 0;
-      _cooldownUntil = null;
+      _cooldownUntilWall = null;
+      _cooldownUntilMono = null;
       if (hadPenalty) {
         unawaited(_persistRecord());
       }
@@ -333,7 +381,8 @@ class AppLockController extends ChangeNotifier {
   PinUnlockStatus _recordFailure() {
     _failedAttempts += 1;
     if (_failedAttempts >= _kMaxFailedAttempts) {
-      _cooldownUntil = _clock().add(_kLockCooldown);
+      _cooldownUntilWall = _clock().add(_kLockCooldown);
+      _cooldownUntilMono = _monoNow() + _kLockCooldown;
       _failedAttempts = 0;
       unawaited(_persistRecord());
       _safeNotify();
@@ -359,7 +408,7 @@ class AppLockController extends ChangeNotifier {
   void onAppBackgrounded() {
     if (!_enabled) return;
     _obscuredForInactive = true;
-    _backgroundedAt ??= _clock();
+    _backgroundedMono ??= _monoNow();
     _safeNotify();
   }
 
@@ -367,13 +416,13 @@ class AppLockController extends ChangeNotifier {
     final wasObscured = _obscuredForInactive;
     _obscuredForInactive = false;
     if (!_enabled) {
-      _backgroundedAt = null;
+      _backgroundedMono = null;
       if (wasObscured) _safeNotify();
       return;
     }
-    final bgAt = _backgroundedAt;
-    _backgroundedAt = null;
-    if (bgAt != null && _clock().difference(bgAt) >= _backgroundRelockGrace) {
+    final bgMono = _backgroundedMono;
+    _backgroundedMono = null;
+    if (bgMono != null && (_monoNow() - bgMono) >= _backgroundRelockGrace) {
       _locked = true;
     }
     _safeNotify();

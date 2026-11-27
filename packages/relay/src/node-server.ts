@@ -52,6 +52,14 @@ interface ActiveChannel {
 }
 
 const VALID_CLOSE_CODES = new Set([1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014]);
+const MAX_PRE_AUTH_FRAME_BYTES = 16 * 1024;
+
+function rawDataByteLength(data: RawData): number {
+  if (typeof data === "string") return Buffer.byteLength(data, "utf8");
+  if (Buffer.isBuffer(data)) return data.byteLength;
+  if (Array.isArray(data)) return data.reduce((sum, buf) => sum + buf.byteLength, 0);
+  return data.byteLength;
+}
 
 function normalizeBasePath(raw?: string): string {
   if (!raw) return "";
@@ -400,6 +408,12 @@ export class KiteonRelayServer {
       if (isBinary) {
         releasePending();
         this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Binary frames are not supported", 1003);
+        return;
+      }
+
+      if (!authenticated && rawDataByteLength(data) > MAX_PRE_AUTH_FRAME_BYTES) {
+        releasePending();
+        this.sendRelayErrorAndClose(ws, "LIMIT_EXCEEDED", "Pre-auth control frame exceeds size limit", 1009);
         return;
       }
 

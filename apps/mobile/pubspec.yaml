@@ -12,7 +12,6 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   flutter_secure_storage: ^10.0.0
-  mobile_scanner: ^7.4.0
   flutter_markdown_plus: ^1.0.12
   markdown: ^7.3.1
   highlight: ^0.7.0
