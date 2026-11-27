@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
 import 'file_kv_store.dart';
 
 const String _kDraftsBlobKey = 'thread_drafts_v1';
@@ -12,8 +14,9 @@ const int _kMaxDraftChars = 64 * 1024;
 ///
 /// Uses debounced atomic writes, LRU eviction beyond 200 threads, and strict
 /// per-draft size bounds so switching threads or backgrounding never loses
-/// unfinished input.
-class DraftStore {
+/// unfinished input. Notifies listeners only when a thread's non-empty draft
+/// presence changes (so typing keystrokes do not rebuild Task Home).
+class DraftStore extends ChangeNotifier {
   DraftStore(this._store, {Duration debounce = const Duration(milliseconds: 250)})
       : _debounce = debounce;
 
@@ -28,6 +31,10 @@ class DraftStore {
   static String _key(String hostKey, String threadId) => '$hostKey::$threadId';
 
   bool get isLoaded => _loaded;
+
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
+  }
 
   Future<void> load() async {
     final raw = await _store.read(_kDraftsBlobKey);
@@ -51,6 +58,9 @@ class DraftStore {
         _drafts[entry.key] = entry.value;
       }
       _trimLru();
+      if (_drafts.isNotEmpty) {
+        _safeNotify();
+      }
     } catch (_) {
       // Ignore corrupt drafts file safely
     }
@@ -61,13 +71,17 @@ class DraftStore {
     return _drafts[_key(hostKey, threadId)] ?? '';
   }
 
+  bool hasDraft(String hostKey, String threadId) => draftFor(hostKey, threadId).trim().isNotEmpty;
+
   void setDraft(String hostKey, String threadId, String text) {
     if (_disposed || hostKey.isEmpty || threadId.isEmpty) return;
     final k = _key(hostKey, threadId);
+    final hadDraft = _drafts.containsKey(k);
     _dirtyKeys.add(k);
     if (text.trim().isEmpty) {
       if (_drafts.remove(k) != null) {
         _scheduleSave();
+        _safeNotify();
       }
       return;
     }
@@ -77,6 +91,9 @@ class DraftStore {
     _drafts[k] = bounded;
     _trimLru();
     _scheduleSave();
+    if (!hadDraft) {
+      _safeNotify();
+    }
   }
 
   void clearDraft(String hostKey, String threadId) {
@@ -85,6 +102,7 @@ class DraftStore {
     _dirtyKeys.add(k);
     if (_drafts.remove(k) != null) {
       _scheduleSave();
+      _safeNotify();
     }
   }
 
@@ -94,6 +112,7 @@ class DraftStore {
     final before = _drafts.length;
     _drafts.removeWhere((k, _) => k.startsWith(prefix));
     if (_drafts.length != before) {
+      _safeNotify();
       await flush();
     }
   }
@@ -119,9 +138,11 @@ class DraftStore {
     await _store.write(_kDraftsBlobKey, jsonEncode(_drafts));
   }
 
+  @override
   void dispose() {
     _disposed = true;
     _saveTimer?.cancel();
     _saveTimer = null;
+    super.dispose();
   }
 }

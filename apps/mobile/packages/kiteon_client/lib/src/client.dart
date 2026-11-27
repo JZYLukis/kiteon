@@ -80,12 +80,14 @@ class KiteonClient {
   final StreamController<EventRecord> _eventsController = StreamController<EventRecord>.broadcast();
   final StreamController<SyncBatch> _syncController = StreamController<SyncBatch>.broadcast();
   final StreamController<ThreadSummary> _threadUpdatedController = StreamController<ThreadSummary>.broadcast();
+  final StreamController<String> _threadDeletedController = StreamController<String>.broadcast();
   final StreamController<KiteonConnectionState> _stateController =
       StreamController<KiteonConnectionState>.broadcast();
 
   Stream<EventRecord> get events => _eventsController.stream;
   Stream<SyncBatch> get syncBatches => _syncController.stream;
   Stream<ThreadSummary> get threadUpdates => _threadUpdatedController.stream;
+  Stream<String> get threadDeletes => _threadDeletedController.stream;
   Stream<KiteonConnectionState> get connectionStates => _stateController.stream;
   KiteonConnectionState get connectionState => _connectionState;
   bool get isConnected => _phase == _HandshakePhase.established;
@@ -423,6 +425,13 @@ class KiteonClient {
         final thread = ThreadSummary.fromJson(rawThread.map((k, v) => MapEntry(k.toString(), v)));
         if (!_threadUpdatedController.isClosed) _threadUpdatedController.add(thread);
       }
+      return;
+    }
+    if (type == 'thread_deleted') {
+      final tid = msg['threadId'];
+      if (tid is String && tid.isNotEmpty && !_threadDeletedController.isClosed) {
+        _threadDeletedController.add(tid);
+      }
     }
   }
 
@@ -540,6 +549,29 @@ class KiteonClient {
       throw KiteonClientException('Daemon response missing thread');
     }
     return ThreadSummary.fromJson(rawThread.map((k, v) => MapEntry(k.toString(), v)));
+  }
+
+  Future<ThreadSummary> renameThread({
+    required String threadId,
+    required String title,
+  }) async {
+    final resp = await _request({
+      'type': 'rename_thread',
+      'threadId': threadId,
+      'title': title.trim(),
+    });
+    final rawThread = resp.result?['thread'];
+    if (rawThread is! Map<Object?, Object?>) {
+      throw KiteonClientException('Daemon response missing renamed thread');
+    }
+    return ThreadSummary.fromJson(rawThread.map((k, v) => MapEntry(k.toString(), v)));
+  }
+
+  Future<void> deleteThread(String threadId) async {
+    await _request({
+      'type': 'delete_thread',
+      'threadId': threadId,
+    });
   }
 
   Future<EngineSwitchResult> switchEngine({
@@ -749,6 +781,7 @@ class KiteonClient {
     await _eventsController.close();
     await _syncController.close();
     await _threadUpdatedController.close();
+    await _threadDeletedController.close();
     await _stateController.close();
   }
 }

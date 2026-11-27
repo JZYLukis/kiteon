@@ -250,6 +250,8 @@ export class KiteonNodeClient extends EventEmitter {
       | { type: "list_engines" }
       | { type: "list_threads" }
       | { type: "create_thread"; cwd: string; engineId?: string; title?: string }
+      | { type: "rename_thread"; threadId: string; title: string }
+      | { type: "delete_thread"; threadId: string }
       | {
           type: "switch_engine";
           threadId: string;

@@ -162,6 +162,11 @@ class KiteonMarkdownView extends StatelessWidget {
           decoded = href;
         }
         if (_localPathCheck.hasMatch(decoded) || decoded.startsWith('/')) {
+          HapticFeedback.selectionClick().catchError((Object _) {});
+          Clipboard.setData(ClipboardData(text: decoded)).catchError((Object _) {});
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(content: Text(strings.pathCopied(decoded)), duration: const Duration(seconds: 2)),
+          );
           return;
         }
         Clipboard.setData(ClipboardData(text: decoded)).catchError((Object _) {});

@@ -80,6 +80,7 @@ interface StoredThreadRecord {
   segments: EngineSegment[];
   config?: SessionConfigSnapshot;
   pendingHandoffContext?: string;
+  userRenamed?: boolean;
 }
 
 interface ThreadsIndexFile {
@@ -250,6 +251,36 @@ export class EventJournal {
       delete rec.pendingHandoffContext;
     }
     this.flush();
+  }
+
+  isUserRenamed(threadId: string): boolean {
+    return this.records.get(threadId)?.userRenamed === true;
+  }
+
+  setUserRenamed(threadId: string, renamed: boolean): void {
+    const rec = this.records.get(threadId);
+    if (!rec) return;
+    if (renamed) {
+      rec.userRenamed = true;
+    } else {
+      delete rec.userRenamed;
+    }
+    this.flush();
+  }
+
+  deleteThread(threadId: string): boolean {
+    assertValidThreadId(threadId);
+    const existed = this.records.delete(threadId);
+    this.seqOffsets.delete(threadId);
+    if (!existed) return false;
+    this.flush();
+    const filePath = this.eventsFilePath(threadId);
+    try {
+      fs.rmSync(filePath, { force: true });
+    } catch {
+      // Ignore best-effort JSONL file removal failure on transient FS locks
+    }
+    return true;
   }
 
   addSegment(threadId: string, segment: EngineSegment): ThreadSummary {

@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+import '../core/l10n.dart';
+
 enum TaskHomeMode { recent, workspaces }
 
 enum TaskHomeItemKind { section, workspaceGroup, thread, more }
@@ -134,6 +136,33 @@ String threadDisplayTitle(ThreadSummary thread, {String fallback = 'Other Worksp
   final trimmed = thread.title.trim();
   if (trimmed.isNotEmpty) return trimmed;
   return workspaceLabelForCwd(thread.cwd, fallback: fallback);
+}
+
+/// Formats a Unix millisecond timestamp into a concise bilingual relative label
+/// (`Just now`, `3m ago`, `2h ago`, `Yesterday`, `4d ago`, or `MM-dd`).
+String formatRelativeTime(
+  int timestampMs,
+  KiteonStrings s, {
+  DateTime? now,
+}) {
+  if (timestampMs <= 0) return '';
+  final ref = (now ?? DateTime.now()).toLocal();
+  final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs).toLocal();
+  final diff = ref.difference(dt);
+  if (diff.inSeconds < 60) return s.relativeJustNow;
+  if (diff.inMinutes < 60) return s.relativeMinutesAgo(diff.inMinutes);
+  if (diff.inHours < 24 && ref.day == dt.day && ref.month == dt.month && ref.year == dt.year) {
+    return s.relativeHoursAgo(diff.inHours);
+  }
+  final refDay = DateTime.utc(ref.year, ref.month, ref.day);
+  final dtDay = DateTime.utc(dt.year, dt.month, dt.day);
+  final dayDiff = refDay.difference(dtDay).inDays;
+  if (dayDiff <= 0) return s.relativeHoursAgo(diff.inHours < 1 ? 1 : diff.inHours);
+  if (dayDiff == 1) return s.relativeYesterday;
+  if (dayDiff < 7) return s.relativeDaysAgo(dayDiff);
+  final mm = dt.month.toString().padLeft(2, '0');
+  final dd = dt.day.toString().padLeft(2, '0');
+  return '$mm-$dd';
 }
 
 bool _isActiveThread(ThreadSummary t) => t.status == 'running' || t.status == 'waiting_permission';

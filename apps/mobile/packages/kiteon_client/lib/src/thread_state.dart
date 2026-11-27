@@ -184,6 +184,15 @@ class ThreadTimelineState {
   List<TimelineEntry> get entries => List.unmodifiable(_entries);
   List<PendingPermission> get pendingPermissions => List.unmodifiable(_pendingPermissions.values);
 
+  /// Updates the cached/live timeline title when a thread summary rename
+  /// arrives out-of-band (e.g., via `thread_updated` while unsubscribed).
+  void updateTitle(String title) {
+    final trimmed = title.trim();
+    if (trimmed.isNotEmpty) {
+      _title = trimmed;
+    }
+  }
+
   /// Hydrates a read-only offline SWR preview snapshot. Live [applySyncBatch]
   /// will replace this preview authoritatively once reconnected.
   void hydrateCachedPreview({

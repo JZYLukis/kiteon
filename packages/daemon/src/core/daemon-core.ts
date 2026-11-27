@@ -82,6 +82,7 @@ export class DaemonCore {
   private readonly ensuringRuntimes = new Map<string, Promise<ThreadRuntime>>();
   private readonly startingClients = new Set<AcpClient>();
   private readonly configQueues = new Map<string, Promise<void>>();
+  private readonly deletingThreads = new Set<string>();
   private shuttingDown = false;
   private readonly subscribers = new Map<string, Set<ClientSubscriber>>();
   private readonly allSubscribers = new Set<ClientSubscriber>();
@@ -318,6 +319,78 @@ export class DaemonCore {
     return updated;
   }
 
+  async renameThread(threadId: string, titleInput: string): Promise<ThreadSummary> {
+    return this.runSerializedConfig(threadId, async () => {
+      if (this.shuttingDown) {
+        const err = new Error("Daemon is shutting down") as Error & { code?: string };
+        err.code = "SHUTTING_DOWN";
+        throw err;
+      }
+      const existing = this.journal.getThread(threadId);
+      if (!existing || this.deletingThreads.has(threadId)) {
+        const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+        err.code = "THREAD_NOT_FOUND";
+        throw err;
+      }
+      const trimmed = titleInput.trim();
+      if (trimmed.length === 0 || trimmed.length > 160 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+        const err = new Error("Invalid thread title") as Error & { code?: string };
+        err.code = "INVALID_TITLE";
+        throw err;
+      }
+      this.journal.setUserRenamed(threadId, true);
+      const updated = this.journal.updateThread(threadId, { title: trimmed });
+      this.appendAndBroadcast(threadId, updated.activeSegmentId, "session_info", { title: trimmed });
+      const latest = this.journal.getThread(threadId) ?? updated;
+      this.broadcastThreadUpdated(latest);
+      return latest;
+    });
+  }
+
+  async deleteThread(threadId: string): Promise<{ deleted: true; threadId: string }> {
+    return this.runSerializedConfig(threadId, async () => {
+      if (this.shuttingDown) {
+        const err = new Error("Daemon is shutting down") as Error & { code?: string };
+        err.code = "SHUTTING_DOWN";
+        throw err;
+      }
+      const existing = this.journal.getThread(threadId);
+      if (!existing) {
+        const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+        err.code = "THREAD_NOT_FOUND";
+        throw err;
+      }
+      this.deletingThreads.add(threadId);
+      try {
+        // Wait for any concurrent rehydration to settle before tearing down runtime
+        const inflightEnsure = this.ensuringRuntimes.get(threadId);
+        if (inflightEnsure) {
+          await inflightEnsure.catch(() => {});
+        }
+        const runtime = this.runtimes.get(threadId);
+        if (runtime) {
+          this.runtimes.delete(threadId);
+          this.detachRuntime(runtime, true);
+          if (runtime.inFlightTurn) {
+            runtime.client.cancel(runtime.engineSessionId);
+          }
+          this.startingClients.add(runtime.client);
+          try {
+            await runtime.client.close();
+          } finally {
+            this.startingClients.delete(runtime.client);
+          }
+        }
+        this.subscribers.delete(threadId);
+        this.journal.deleteThread(threadId);
+        this.broadcastThreadDeleted(threadId);
+        return { deleted: true, threadId };
+      } finally {
+        this.deletingThreads.delete(threadId);
+      }
+    });
+  }
+
   /**
    * Ensures a persisted thread has a live ACP runtime, transparently recovering
    * after daemon restart or child subprocess crash (attempting `session/load`
@@ -341,8 +414,10 @@ export class DaemonCore {
 
   private async rehydrateRuntime(threadId: string): Promise<ThreadRuntime> {
     const thread = this.journal.getThread(threadId);
-    if (!thread) {
-      throw new Error(`Thread not found: ${threadId}`);
+    if (!thread || this.deletingThreads.has(threadId)) {
+      const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+      err.code = "THREAD_NOT_FOUND";
+      throw err;
     }
     const engineConfig = this.engines.get(thread.activeEngineId);
     if (!engineConfig) {
@@ -422,6 +497,15 @@ export class DaemonCore {
       throw err;
     }
 
+    if (this.shuttingDown || this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
+      acp.off("notification", onEarlyNotif);
+      this.startingClients.delete(acp);
+      await acp.close();
+      const err = new Error(`Thread deleted or unavailable: ${threadId}`) as Error & { code?: string };
+      err.code = "THREAD_NOT_FOUND";
+      throw err;
+    }
+
     if (openedNewSegment) {
       const seg: EngineSegment = {
         segmentId,
@@ -482,8 +566,10 @@ export class DaemonCore {
 
   subscribeThread(threadId: string, afterSeq: number, sub: ClientSubscriber): DaemonMessage {
     const thread = this.journal.getThread(threadId);
-    if (!thread) {
-      throw new Error(`Thread not found: ${threadId}`);
+    if (!thread || this.deletingThreads.has(threadId)) {
+      const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+      err.code = "THREAD_NOT_FOUND";
+      throw err;
     }
     let set = this.subscribers.get(threadId);
     if (!set) {
@@ -526,11 +612,25 @@ export class DaemonCore {
     clientMessageId?: string,
     attachments?: PromptImageAttachment[],
   ): Promise<{ accepted: true }> {
-    const pendingOp = this.configQueues.get(threadId);
-    if (pendingOp) {
-      await pendingOp;
+    while (this.configQueues.has(threadId)) {
+      await this.configQueues.get(threadId);
+    }
+    if (this.shuttingDown || this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
+      const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+      err.code = "THREAD_NOT_FOUND";
+      throw err;
     }
     const runtime = await this.ensureRuntime(threadId);
+    if (
+      runtime.detached ||
+      this.shuttingDown ||
+      this.deletingThreads.has(threadId) ||
+      !this.journal.getThread(threadId)
+    ) {
+      const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+      err.code = "THREAD_NOT_FOUND";
+      throw err;
+    }
     if (runtime.inFlightTurn) {
       const err = new Error("A turn is already in progress on this thread") as Error & { code?: string };
       err.code = "TURN_IN_PROGRESS";
@@ -567,6 +667,10 @@ export class DaemonCore {
       .prompt(runtime.engineSessionId, effectivePromptText, attachments)
       .then((res) => {
         runtime.inFlightTurn = false;
+        if (runtime.detached || this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
+          this.cancelAllPendingPermissions(runtime, true);
+          return;
+        }
         this.cancelAllPendingPermissions(runtime);
         if (pendingHandoff) {
           this.journal.setPendingHandoffContext(threadId, undefined);
@@ -580,6 +684,10 @@ export class DaemonCore {
       })
       .catch((err: unknown) => {
         runtime.inFlightTurn = false;
+        if (runtime.detached || this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
+          this.cancelAllPendingPermissions(runtime, true);
+          return;
+        }
         this.cancelAllPendingPermissions(runtime);
         if (this.shuttingDown) {
           // Clean daemon shutdown must not corrupt active threads into permanent "error" state
@@ -922,9 +1030,9 @@ export class DaemonCore {
   // ACP Notification & Permission Translation
   // -------------------------------------------------------------------------
 
-  private detachRuntime(runtime: ThreadRuntime): void {
+  private detachRuntime(runtime: ThreadRuntime, silent = false): void {
     runtime.detached = true;
-    this.cancelAllPendingPermissions(runtime);
+    this.cancelAllPendingPermissions(runtime, silent);
     runtime.client.removeAllListeners("notification");
     runtime.client.setPermissionHandler(async () => ({ outcome: "cancelled" }));
   }
@@ -1072,6 +1180,9 @@ export class DaemonCore {
           if (title.includes("<kiteon_handoff_context>") || title.includes("</kiteon_handoff_context>")) {
             break;
           }
+          if (this.journal.isUserRenamed(runtime.threadId)) {
+            break;
+          }
           const segments = this.journal.getSegments(runtime.threadId);
           const currentThread = this.journal.getThread(runtime.threadId);
           const defaultLeaf = currentThread ? pathLeaf(currentThread.cwd) : "";
@@ -1115,14 +1226,16 @@ export class DaemonCore {
     }
   }
 
-  private cancelAllPendingPermissions(runtime: ThreadRuntime): void {
+  private cancelAllPendingPermissions(runtime: ThreadRuntime, silent = false): void {
     for (const [requestId, entry] of runtime.pendingPermissions.entries()) {
       runtime.pendingPermissions.delete(requestId);
       entry.resolve({ outcome: "cancelled" });
-      this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "permission_resolved", {
-        requestId,
-        outcome: "cancelled",
-      });
+      if (!silent && this.journal.getThread(runtime.threadId)) {
+        this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "permission_resolved", {
+          requestId,
+          outcome: "cancelled",
+        });
+      }
     }
   }
 
@@ -1145,6 +1258,13 @@ export class DaemonCore {
 
   private broadcastThreadUpdated(thread: ThreadSummary): void {
     const msg: DaemonMessage = { type: "thread_updated", thread };
+    for (const sub of this.allSubscribers) {
+      sub.send(msg);
+    }
+  }
+
+  private broadcastThreadDeleted(threadId: string): void {
+    const msg: DaemonMessage = { type: "thread_deleted", threadId };
     for (const sub of this.allSubscribers) {
       sub.send(msg);
     }

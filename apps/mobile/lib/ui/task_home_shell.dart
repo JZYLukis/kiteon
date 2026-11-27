@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/breakpoints.dart';
@@ -86,13 +89,147 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     );
   }
 
+  void _showNotice(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+    );
+  }
+
+  Future<void> _showThreadActionsSheet(
+    SessionController ctrl,
+    ThreadSummary thread,
+    KiteonStrings s,
+  ) async {
+    unawaited(HapticFeedback.selectionClick().catchError((Object _) {}));
+    final displayTitle = threadDisplayTitle(thread, fallback: s.otherWorkspace);
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetCtx) {
+        return ListenableBuilder(
+          listenable: ctrl,
+          builder: (listCtx, _) {
+            final c = listCtx.colors;
+            final liveThread = ctrl.threads.where((t) => t.threadId == thread.threadId).firstOrNull;
+            final liveTitle = liveThread != null
+                ? threadDisplayTitle(liveThread, fallback: s.otherWorkspace)
+                : displayTitle;
+            final canModify = ctrl.isConnected && !ctrl.isBusy && liveThread != null;
+            return SafeArea(
+              top: false,
+              child: Column(
+                key: const Key('thread_actions_sheet'),
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                    child: Text(
+                      liveTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: AppType.uiBase, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  if (!ctrl.isConnected)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Text(
+                        s.offlineThreadActionHint,
+                        style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                      ),
+                    )
+                  else if (liveThread == null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Text(
+                        s.errThreadNotFound,
+                        style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                      ),
+                    ),
+                  ListTile(
+                    key: const Key('thread_action_rename'),
+                    dense: true,
+                    enabled: canModify,
+                    leading: const Icon(Icons.drive_file_rename_outline, size: 19),
+                    title: Text(s.renameThreadAction),
+                    onTap: canModify ? () => Navigator.of(sheetCtx).pop('rename') : null,
+                  ),
+                  ListTile(
+                    key: const Key('thread_action_delete'),
+                    dense: true,
+                    enabled: canModify,
+                    leading: Icon(Icons.delete_outline, size: 19, color: canModify ? c.destructive : null),
+                    title: Text(
+                      s.deleteThreadAction,
+                      style: TextStyle(color: canModify ? c.destructive : null),
+                    ),
+                    onTap: canModify ? () => Navigator.of(sheetCtx).pop('delete') : null,
+                  ),
+                  const SizedBox(height: 6),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (!mounted || action == null) return;
+
+    if (action == 'rename') {
+      final newTitle = await showDialog<String>(
+        context: context,
+        builder: (_) => _RenameThreadDialog(initialTitle: displayTitle, strings: s),
+      );
+      if (!mounted || newTitle == null || newTitle.trim().isEmpty) return;
+      final ok = await ctrl.renameThread(thread.threadId, newTitle.trim());
+      if (ok && mounted) {
+        _showNotice(s.threadRenamedNotice);
+      }
+    } else if (action == 'delete') {
+      final isActive = thread.status == 'running' || thread.status == 'waiting_permission';
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dlgCtx) {
+          final dc = dlgCtx.colors;
+          return AlertDialog(
+            title: Text(s.deleteThreadConfirmTitle),
+            content: Text(s.deleteThreadConfirmBody(displayTitle, isActive: isActive)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dlgCtx).pop(false),
+                child: Text(s.cancel),
+              ),
+              FilledButton(
+                key: const Key('confirm_delete_thread_btn'),
+                style: FilledButton.styleFrom(backgroundColor: dc.destructive, foregroundColor: Colors.white),
+                onPressed: () => Navigator.of(dlgCtx).pop(true),
+                child: Text(s.deleteAction),
+              ),
+            ],
+          );
+        },
+      );
+      if (!mounted || confirmed != true) return;
+      final ok = await ctrl.deleteThread(thread.threadId);
+      if (ok && mounted) {
+        _showNotice(s.threadDeletedNotice);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.strings;
     final c = context.colors;
 
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: Listenable.merge([
+        widget.controller,
+        widget.controller.draftStore,
+        widget.controller.sendQueueStore,
+      ]),
       builder: (context, _) {
         final ctrl = widget.controller;
         final width = MediaQuery.sizeOf(context).width;
@@ -498,7 +635,14 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                               selected: item.thread!.threadId == ctrl.selectedThreadId,
                               strings: s,
                               showWorkspaceTag: _mode == TaskHomeMode.recent,
+                              hasDraft: ctrl.activeHostKey != null &&
+                                  (ctrl.draftStore?.hasDraft(ctrl.activeHostKey!, item.thread!.threadId) ?? false),
+                              queuedCount: ctrl.activeHostKey != null
+                                  ? (ctrl.sendQueueStore?.itemsFor(ctrl.activeHostKey!, item.thread!.threadId).length ??
+                                      0)
+                                  : 0,
                               onTap: () => ctrl.selectThread(item.thread!.threadId),
+                              onLongPress: () => unawaited(_showThreadActionsSheet(ctrl, item.thread!, s)),
                             ),
                           TaskHomeItemKind.more => Align(
                               alignment: Alignment.centerLeft,
@@ -708,19 +852,26 @@ class _ThreadRowCard extends StatelessWidget {
     required this.strings,
     required this.showWorkspaceTag,
     required this.onTap,
+    this.hasDraft = false,
+    this.queuedCount = 0,
+    this.onLongPress,
   });
 
   final ThreadSummary thread;
   final bool selected;
   final KiteonStrings strings;
   final bool showWorkspaceTag;
+  final bool hasDraft;
+  final int queuedCount;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final wsLabel = workspaceLabelForCwd(thread.cwd, fallback: strings.otherWorkspace);
     final title = threadDisplayTitle(thread, fallback: strings.otherWorkspace);
+    final relTime = formatRelativeTime(thread.updatedAt, strings);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
@@ -734,6 +885,7 @@ class _ThreadRowCard extends StatelessWidget {
           key: Key('thread_row_${thread.threadId}'),
           borderRadius: BorderRadius.circular(AppRadius.sm),
           onTap: onTap,
+          onLongPress: onLongPress,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             child: Column(
@@ -756,34 +908,180 @@ class _ThreadRowCard extends StatelessWidget {
                 const SizedBox(height: 5),
                 Row(
                   children: [
-                    if (showWorkspaceTag) ...[
-                      Icon(Icons.folder_outlined, size: 12, color: c.foregroundSubtlest),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          wsLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
-                        ),
-                      ),
-                      Text(' · ', style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest)),
-                    ],
-                    Flexible(
-                      child: Text(
-                        '${thread.activeEngineId} · #${thread.latestSeq}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest, fontFamily: 'monospace'),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          if (showWorkspaceTag) ...[
+                            Icon(Icons.folder_outlined, size: 12, color: c.foregroundSubtlest),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                wsLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                              ),
+                            ),
+                            Text(' · ', style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest)),
+                          ],
+                          Flexible(
+                            child: Text(
+                              '${thread.activeEngineId} · #${thread.latestSeq}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                color: c.foregroundSubtlest,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
+                    if (relTime.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        relTime,
+                        key: Key('thread_time_${thread.threadId}'),
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                      ),
+                    ],
                   ],
                 ),
+                if (hasDraft || queuedCount > 0) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      if (hasDraft)
+                        Container(
+                          key: Key('thread_draft_badge_${thread.threadId}'),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: c.warning.withValues(alpha: AppAlpha.faint),
+                            borderRadius: BorderRadius.circular(AppRadius.sm),
+                            border: Border.all(color: c.warning.withValues(alpha: AppAlpha.mid)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.edit_note_outlined, size: 12, color: c.warning),
+                              const SizedBox(width: 3),
+                              Text(
+                                strings.draftBadge,
+                                style: TextStyle(
+                                  fontSize: AppType.uiXs,
+                                  fontWeight: FontWeight.w600,
+                                  color: c.warning,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (queuedCount > 0)
+                        Container(
+                          key: Key('thread_queue_badge_${thread.threadId}'),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: c.brandAccent.withValues(alpha: AppAlpha.faint),
+                            borderRadius: BorderRadius.circular(AppRadius.sm),
+                            border: Border.all(color: c.brandAccent.withValues(alpha: AppAlpha.mid)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.schedule_send_outlined, size: 11, color: c.brandAccentBright),
+                              const SizedBox(width: 3),
+                              Text(
+                                strings.queuedBadge(queuedCount),
+                                style: TextStyle(
+                                  fontSize: AppType.uiXs,
+                                  fontWeight: FontWeight.w600,
+                                  color: c.brandAccentBright,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+class _RenameThreadDialog extends StatefulWidget {
+  const _RenameThreadDialog({required this.initialTitle, required this.strings});
+
+  final String initialTitle;
+  final KiteonStrings strings;
+
+  @override
+  State<_RenameThreadDialog> createState() => _RenameThreadDialogState();
+}
+
+class _RenameThreadDialogState extends State<_RenameThreadDialog> {
+  late final TextEditingController _ctrl;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialTitle);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final text = _ctrl.text.trim();
+    if (text.isEmpty || text.length > 160 || RegExp(r'[\x00-\x1f\x7f]').hasMatch(text)) {
+      setState(() => _error = widget.strings.errInvalidThreadTitle);
+      return;
+    }
+    Navigator.of(context).pop(text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.strings;
+    return AlertDialog(
+      title: Text(s.renameThreadTitle),
+      content: TextField(
+        key: const Key('rename_thread_field'),
+        controller: _ctrl,
+        autofocus: true,
+        maxLength: 160,
+        decoration: InputDecoration(
+          labelText: s.threadTitleLabel,
+          errorText: _error,
+          counterText: '',
+        ),
+        onChanged: (_) {
+          if (_error != null) setState(() => _error = null);
+        },
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(s.cancel)),
+        FilledButton(
+          key: const Key('confirm_rename_thread_btn'),
+          onPressed: _submit,
+          child: Text(s.saveAction),
+        ),
+      ],
     );
   }
 }

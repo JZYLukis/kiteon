@@ -967,3 +967,114 @@ test("Same-thread multi-engine handoff (1 Thread : N ACP Sessions) carries compa
     fs.rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test("rename_thread protects custom title from ACP overwrite, and delete_thread stops active turns & wipes JSONL", async () => {
+  const dataDir = makeTempDir("kiteon-thread-mgmt-data-");
+  const wsDir = makeTempDir("kiteon-thread-mgmt-ws-");
+  const core = new DaemonCore({
+    dataDir,
+    daemonName: "Thread Mgmt Host",
+    engines: [{ id: "agy", name: "Antigravity (agy)", command: process.execPath, args: [FAKE_AGENT_PATH] }],
+    defaultEngineId: "agy",
+  });
+  const server = new KiteonWsServer(core, { host: "127.0.0.1", port: 0 });
+  const addr = await server.start();
+  const wsUrl = `ws://127.0.0.1:${addr.port}${addr.wsPath}`;
+
+  try {
+    const dpk = core.identityStore.identityPublicKeyBase64Url;
+    const tok = core.issuePairingToken(60_000).token;
+    const client = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "phone-mgmt",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: dpk,
+      pairingToken: tok,
+    });
+    await client.connect();
+
+    const createRes = await client.request({ type: "create_thread", cwd: wsDir });
+    assert.equal(createRes.ok, true);
+    const threadId = (createRes.result!.thread as { threadId: string }).threadId;
+
+    const syncP = waitForMessage(client, (m) => m.type === "sync_batch" && m.threadId === threadId);
+    await client.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+    await syncP;
+
+    // 1. Rename thread -> broadcasts session_info + thread_updated and resists subsequent ACP title overwrite
+    const sessionInfoP = waitForMessage(
+      client,
+      (m) => m.type === "event" && m.event.kind === "session_info" && m.event.payload.title === "Auth Refactor",
+    );
+    const updatedP = waitForMessage(
+      client,
+      (m) => m.type === "thread_updated" && m.thread.threadId === threadId && m.thread.title === "Auth Refactor",
+    );
+    const renameRes = await client.request({
+      type: "rename_thread",
+      threadId,
+      title: "  Auth Refactor  ",
+    });
+    assert.equal(renameRes.ok, true);
+    assert.equal((renameRes.result!.thread as { title: string }).title, "Auth Refactor");
+    await sessionInfoP;
+    await updatedP;
+
+    // Subsequent prompt must NOT allow fake-agent session_info_update to overwrite user-renamed title
+    const doneP = waitForMessage(client, (m) => m.type === "event" && m.event.kind === "turn_completed");
+    await client.request({ type: "send_prompt", threadId, text: "Check login handler" });
+    await doneP;
+    assert.equal(core.journal.getThread(threadId)?.title, "Auth Refactor");
+
+    // 2. Delete thread while waiting for permission -> cleanly resolves permission, removes JSONL, broadcasts thread_deleted
+    const permP = waitForMessage(client, (m) => m.type === "event" && m.event.kind === "permission_request");
+    await client.request({ type: "send_prompt", threadId, text: "[PERMISSION] edit while deleting" });
+    await permP;
+
+    const deletedP = waitForMessage(
+      client,
+      (m) => m.type === "thread_deleted" && m.threadId === threadId,
+    );
+    const delRes = await client.request({ type: "delete_thread", threadId });
+    assert.equal(delRes.ok, true);
+    await deletedP;
+
+    assert.equal(core.journal.getThread(threadId), undefined);
+    const listRes = await client.request({ type: "list_threads" });
+    assert.equal((listRes.result!.threads as unknown[]).length, 0);
+    const jsonlPath = path.join(dataDir, "threads", `${threadId}.events.jsonl`);
+    assert.equal(fs.existsSync(jsonlPath), false, "Event log JSONL must be deleted");
+
+    // Deleting again returns THREAD_NOT_FOUND cleanly
+    const delAgain = await client.request({ type: "delete_thread", threadId });
+    assert.equal(delAgain.ok, false);
+    assert.equal(delAgain.error?.code, "THREAD_NOT_FOUND");
+
+    // Flash P1-1 regression: send_prompt & subscribe_thread on a deleting/deleted thread return THREAD_NOT_FOUND
+    const sendDeleted = await client.request({ type: "send_prompt", threadId, text: "ghost prompt" });
+    assert.equal(sendDeleted.ok, false);
+    assert.equal(sendDeleted.error?.code, "THREAD_NOT_FOUND");
+    const subDeleted = await client.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+    assert.equal(subDeleted.ok, false);
+    assert.equal(subDeleted.error?.code, "THREAD_NOT_FOUND");
+
+    // Concurrent delete_thread + send_prompt race must never resurrect JSONL or accept prompt on detached runtime
+    const createRes2 = await client.request({ type: "create_thread", cwd: wsDir });
+    const tid2 = (createRes2.result!.thread as { threadId: string }).threadId;
+    const [delRace, sendRace] = await Promise.all([
+      client.request({ type: "delete_thread", threadId: tid2 }),
+      client.request({ type: "send_prompt", threadId: tid2, text: "racing prompt" }),
+    ]);
+    assert.equal(delRace.ok, true);
+    assert.equal(sendRace.ok, false);
+    assert.equal(sendRace.error?.code, "THREAD_NOT_FOUND");
+    assert.equal(fs.existsSync(path.join(dataDir, "threads", `${tid2}.events.jsonl`)), false);
+
+    await client.close();
+  } finally {
+    await server.close();
+    await core.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});

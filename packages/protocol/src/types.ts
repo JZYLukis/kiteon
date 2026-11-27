@@ -209,6 +209,8 @@ export type ClientMessage =
   | { type: "list_engines"; reqId: string }
   | { type: "list_threads"; reqId: string }
   | { type: "create_thread"; reqId: string; cwd: string; engineId?: string; title?: string }
+  | { type: "rename_thread"; reqId: string; threadId: string; title: string }
+  | { type: "delete_thread"; reqId: string; threadId: string }
   | {
       type: "switch_engine";
       reqId: string;
@@ -259,7 +261,8 @@ export type DaemonMessage =
       config: SessionConfigSnapshot;
     }
   | { type: "event"; event: EventRecord }
-  | { type: "thread_updated"; thread: ThreadSummary };
+  | { type: "thread_updated"; thread: ThreadSummary }
+  | { type: "thread_deleted"; threadId: string };
 
 // ---------------------------------------------------------------------------
 // Pairing URI Payload

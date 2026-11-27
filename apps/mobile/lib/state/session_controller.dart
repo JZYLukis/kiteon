@@ -527,6 +527,10 @@ class SessionController extends ChangeNotifier {
         if (_disposed || epoch != _connectEpoch) return;
         _onThreadUpdated(thread);
       }),
+      client.threadDeletes.listen((threadId) {
+        if (_disposed || epoch != _connectEpoch) return;
+        _onThreadDeleted(threadId);
+      }),
     ]);
   }
 
@@ -633,7 +637,7 @@ class SessionController extends ChangeNotifier {
         if (exists) {
           await _subscribeCurrentThread(selected, selectEpoch: _selectEpoch);
         } else {
-          _selectedThreadId = null;
+          _cleanupDeletedThreadState(selected);
         }
       }
       if (_disposed || epoch != _connectEpoch) return false;
@@ -769,7 +773,7 @@ class SessionController extends ChangeNotifier {
         if (_threads.any((t) => t.threadId == selected)) {
           await _subscribeCurrentThread(selected, selectEpoch: _selectEpoch);
         } else {
-          _selectedThreadId = null;
+          _cleanupDeletedThreadState(selected);
         }
       }
       if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return;
@@ -818,6 +822,53 @@ class SessionController extends ChangeNotifier {
     }
     _connectionState = KiteonConnectionState.disconnected;
     _safeNotify();
+  }
+
+  Future<bool> renameThread(String threadId, String title) async {
+    final client = _client;
+    final trimmed = title.trim();
+    if (_disposed || trimmed.isEmpty) return false;
+    if (client == null || !client.isConnected) {
+      _lastError = 'Not connected to host';
+      _safeNotify();
+      return false;
+    }
+    _lastError = null;
+    try {
+      final updated = await client.renameThread(threadId: threadId, title: trimmed);
+      if (_disposed || !identical(_client, client)) return false;
+      _upsertThread(updated);
+      _scheduleCacheSave();
+      _safeNotify();
+      return true;
+    } catch (err) {
+      if (_disposed || !identical(_client, client)) return false;
+      _lastError = err.toString();
+      _safeNotify();
+      return false;
+    }
+  }
+
+  Future<bool> deleteThread(String threadId) async {
+    final client = _client;
+    if (_disposed || threadId.isEmpty) return false;
+    if (client == null || !client.isConnected) {
+      _lastError = 'Not connected to host';
+      _safeNotify();
+      return false;
+    }
+    _lastError = null;
+    try {
+      await client.deleteThread(threadId);
+      if (_disposed || !identical(_client, client)) return false;
+      _onThreadDeleted(threadId);
+      return true;
+    } catch (err) {
+      if (_disposed || !identical(_client, client)) return false;
+      _lastError = err.toString();
+      _safeNotify();
+      return false;
+    }
   }
 
   Future<void> createThread(String cwd, {String? engineId}) async {
@@ -1040,9 +1091,15 @@ class SessionController extends ChangeNotifier {
     try {
       final next = await queue.takeFirst(hostKey, threadId);
       if (next == null) return;
-      // Re-check connection BEFORE wire transmission; only requeue if not yet sent.
+      // Re-check connection & thread existence BEFORE wire transmission;
+      // never resurrect a queued prompt if the thread was deleted while awaiting.
       if (_disposed || !identical(_client, client) || !client.isConnected) {
-        await queue.requeueFront(next);
+        if (!_disposed && activeHostKey == hostKey && _threads.any((t) => t.threadId == threadId)) {
+          await queue.requeueFront(next);
+        }
+        return;
+      }
+      if (!_threads.any((t) => t.threadId == threadId)) {
         return;
       }
       try {
@@ -1050,7 +1107,9 @@ class SessionController extends ChangeNotifier {
       } catch (err) {
         if (err is KiteonClientException &&
             (err.code == 'TURN_IN_PROGRESS' || err.code == 'NOT_CONNECTED')) {
-          await queue.requeueFront(next);
+          if (!_disposed && activeHostKey == hostKey && _threads.any((t) => t.threadId == threadId)) {
+            await queue.requeueFront(next);
+          }
           return;
         }
         if (!_disposed && identical(_client, client)) {
@@ -1199,12 +1258,39 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  bool _cleanupDeletedThreadState(String threadId) {
+    final removedTimeline = _timelines.remove(threadId) != null;
+    var clearedSelection = false;
+    if (_selectedThreadId == threadId) {
+      _selectEpoch += 1;
+      _selectedThreadId = null;
+      clearedSelection = true;
+    }
+    final hostKey = activeHostKey;
+    if (hostKey != null && hostKey.isNotEmpty) {
+      _draftStore?.clearDraft(hostKey, threadId);
+      unawaited(_sendQueueStore?.removeThread(hostKey, threadId));
+    }
+    return removedTimeline || clearedSelection;
+  }
+
+  void _onThreadDeleted(String threadId) {
+    final removed = _threads.any((t) => t.threadId == threadId);
+    _threads = _threads.where((t) => t.threadId != threadId).toList(growable: false);
+    final cleaned = _cleanupDeletedThreadState(threadId);
+    if (removed || cleaned) {
+      _scheduleCacheSave();
+      _safeNotify();
+    }
+  }
+
   void _upsertThread(ThreadSummary summary) {
     final next = <ThreadSummary>[
       summary,
       ..._threads.where((t) => t.threadId != summary.threadId),
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     _threads = next;
+    _timelines[summary.threadId]?.updateTitle(summary.title);
   }
 
   /// Synchronously detaches active stream subscriptions and schedules disposal

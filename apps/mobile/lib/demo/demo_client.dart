@@ -22,6 +22,7 @@ class DemoKiteonClient extends KiteonClient {
   final StreamController<EventRecord> _eventsCtrl = StreamController<EventRecord>.broadcast();
   final StreamController<SyncBatch> _syncCtrl = StreamController<SyncBatch>.broadcast();
   final StreamController<ThreadSummary> _threadUpdatedCtrl = StreamController<ThreadSummary>.broadcast();
+  final StreamController<String> _threadDeletedCtrl = StreamController<String>.broadcast();
   final StreamController<KiteonConnectionState> _stateCtrl = StreamController<KiteonConnectionState>.broadcast();
 
   final Map<String, ThreadSummary> _threads = {};
@@ -36,6 +37,8 @@ class DemoKiteonClient extends KiteonClient {
   Stream<SyncBatch> get syncBatches => _syncCtrl.stream;
   @override
   Stream<ThreadSummary> get threadUpdates => _threadUpdatedCtrl.stream;
+  @override
+  Stream<String> get threadDeletes => _threadDeletedCtrl.stream;
   @override
   Stream<KiteonConnectionState> get connectionStates => _stateCtrl.stream;
   @override
@@ -729,6 +732,51 @@ class DemoKiteonClient extends KiteonClient {
     return next;
   }
 
+  @override
+  Future<ThreadSummary> renameThread({
+    required String threadId,
+    required String title,
+  }) async {
+    _requireConnected();
+    final existing = _threads[threadId];
+    if (existing == null) {
+      throw KiteonClientException('Thread not found: $threadId', code: 'THREAD_NOT_FOUND');
+    }
+    final trimmed = title.trim();
+    if (trimmed.isEmpty || trimmed.length > 160 || RegExp(r'[\x00-\x1f\x7f]').hasMatch(trimmed)) {
+      throw KiteonClientException('Invalid thread title', code: 'INVALID_TITLE');
+    }
+    final renamed = ThreadSummary(
+      threadId: existing.threadId,
+      title: trimmed,
+      cwd: existing.cwd,
+      activeSegmentId: existing.activeSegmentId,
+      activeEngineId: existing.activeEngineId,
+      status: existing.status,
+      latestSeq: existing.latestSeq,
+      createdAt: existing.createdAt,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    _threads[threadId] = renamed;
+    _append(threadId, 'session_info', {'title': trimmed});
+    return _threads[threadId]!;
+  }
+
+  @override
+  Future<void> deleteThread(String threadId) async {
+    _requireConnected();
+    if (_threads.remove(threadId) == null) {
+      throw KiteonClientException('Thread not found: $threadId', code: 'THREAD_NOT_FOUND');
+    }
+    _journals.remove(threadId);
+    _pendingPermissions.remove(threadId);
+    _configs.remove(threadId);
+    _pendingHandoffNotes.remove(threadId);
+    if (!_threadDeletedCtrl.isClosed) {
+      _threadDeletedCtrl.add(threadId);
+    }
+  }
+
   void _append(
     String threadId,
     String kind,
@@ -780,6 +828,7 @@ class DemoKiteonClient extends KiteonClient {
     await _eventsCtrl.close();
     await _syncCtrl.close();
     await _threadUpdatedCtrl.close();
+    await _threadDeletedCtrl.close();
     await _stateCtrl.close();
     await super.dispose();
   }

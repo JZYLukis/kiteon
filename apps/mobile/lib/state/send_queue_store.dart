@@ -235,6 +235,16 @@ class SendQueueStore extends ChangeNotifier {
     await _persist();
   }
 
+  Future<void> removeThread(String hostKey, String threadId) async {
+    if (hostKey.isEmpty || threadId.isEmpty) return;
+    final before = _items.length;
+    _items.removeWhere((i) => i.hostKey == hostKey && i.threadId == threadId);
+    if (_items.length != before) {
+      _safeNotify();
+      await _persist();
+    }
+  }
+
   Future<void> removeHost(String hostKey) async {
     if (hostKey.isEmpty) return;
     final before = _items.length;

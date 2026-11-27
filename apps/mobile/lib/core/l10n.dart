@@ -179,6 +179,36 @@ class KiteonStrings {
       isZh ? '安全连接（TLS）握手失败，请检查地址与证书配置。' : 'Secure connection (TLS) failed. Check the host address and certificate.';
   String get errInvalidPairingUri =>
       isZh ? '配对链接或密钥格式无效，请重新扫码或粘贴。' : 'Invalid pairing link or key format. Please scan or paste it again.';
+  String get errThreadNotFound =>
+      isZh ? '该会话在电脑端已不存在。' : 'This thread no longer exists on the host.';
+  String get errInvalidThreadTitle =>
+      isZh ? '请输入有效的会话标题（1–160 个字符，不能包含控制字符）。' : 'Enter a valid thread title (1–160 characters, no control characters).';
+
+  // Mobile Polish Batch C: Thread rename/delete, relative timestamps, draft/queue badges & local path copy
+  String get renameThreadAction => isZh ? '重命名会话' : 'Rename thread';
+  String get renameThreadTitle => isZh ? '重命名会话' : 'Rename Thread';
+  String get threadTitleLabel => isZh ? '会话标题' : 'Thread Title';
+  String get deleteThreadAction => isZh ? '删除会话' : 'Delete thread';
+  String get deleteThreadConfirmTitle => isZh ? '删除此会话？' : 'Delete this thread?';
+  String deleteThreadConfirmBody(String title, {bool isActive = false}) => isActive
+      ? (isZh
+          ? '「$title」正在运行或等待审批。删除将中止当前轮次并永久清除电脑端的会话记录。'
+          : '“$title” is currently active. Deleting it will stop the running turn and permanently erase its host history.')
+      : (isZh
+          ? '确定永久删除「$title」及电脑端的历史记录吗？'
+          : 'Permanently delete “$title” and its event log from the host?');
+  String get deleteAction => isZh ? '删除' : 'Delete';
+  String get threadRenamedNotice => isZh ? '会话已重命名' : 'Thread renamed';
+  String get threadDeletedNotice => isZh ? '会话已删除' : 'Thread deleted';
+  String get offlineThreadActionHint => isZh ? '连接主机后才可重命名或删除会话' : 'Connect to the host to rename or delete threads';
+  String get draftBadge => isZh ? '草稿' : 'Draft';
+  String queuedBadge(int count) => isZh ? '待发 $count' : 'Queued $count';
+  String get relativeJustNow => isZh ? '刚刚' : 'Just now';
+  String relativeMinutesAgo(int m) => isZh ? '$m 分钟前' : '${m}m ago';
+  String relativeHoursAgo(int h) => isZh ? '$h 小时前' : '${h}h ago';
+  String get relativeYesterday => isZh ? '昨天' : 'Yesterday';
+  String relativeDaysAgo(int d) => isZh ? '$d 天前' : '${d}d ago';
+  String pathCopied(String path) => isZh ? '已复制路径：$path' : 'Copied path: $path';
 
   // Phase 2 Batch 3: Cache, Drafts, Queue, Attachments, Annotation, Settings & PIN Lock
   String get cachedPreviewBadge => isZh ? '离线预览' : 'Cached preview';

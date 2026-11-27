@@ -276,6 +276,33 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         ...(isNonEmptyString(raw.engineId, 128) ? { engineId: raw.engineId } : {}),
         ...(isNonEmptyString(raw.title, 256) ? { title: raw.title } : {}),
       };
+    case "rename_thread": {
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        !isNonEmptyString(raw.threadId, 128) ||
+        typeof raw.title !== "string" ||
+        raw.title.trim().length === 0 ||
+        raw.title.length > 160 ||
+        CONTROL_CHARS_RE.test(raw.title)
+      ) {
+        throw new Error("rename_thread requires reqId, threadId, and valid non-empty title (<= 160 chars)");
+      }
+      return {
+        type: "rename_thread",
+        reqId: raw.reqId,
+        threadId: raw.threadId,
+        title: raw.title.trim(),
+      };
+    }
+    case "delete_thread":
+      if (!isNonEmptyString(raw.reqId, 128) || !isNonEmptyString(raw.threadId, 128)) {
+        throw new Error("delete_thread requires reqId and threadId");
+      }
+      return {
+        type: "delete_thread",
+        reqId: raw.reqId,
+        threadId: raw.threadId,
+      };
     case "switch_engine": {
       if (
         !isNonEmptyString(raw.reqId, 128) ||

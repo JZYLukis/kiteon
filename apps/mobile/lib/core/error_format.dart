@@ -51,6 +51,12 @@ String formatUserFriendlyError(String raw, KiteonStrings s) {
       trimmed.contains('Cannot switch engine while a turn is in progress')) {
     return s.engineBusyHint;
   }
+  if (trimmed.contains('THREAD_NOT_FOUND')) {
+    return s.errThreadNotFound;
+  }
+  if (trimmed.contains('INVALID_TITLE')) {
+    return s.errInvalidThreadTitle;
+  }
   if (trimmed.contains('Not connected to host') || trimmed.contains('NOT_CONNECTED')) {
     return s.notConnectedError;
   }

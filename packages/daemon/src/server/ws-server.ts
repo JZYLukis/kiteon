@@ -569,6 +569,26 @@ export class KiteonWsServer {
           });
           return;
         }
+        case "rename_thread": {
+          const thread = await this.core.renameThread(msg.threadId, msg.title);
+          sub.send({
+            type: "response",
+            reqId: msg.reqId,
+            ok: true,
+            result: { thread },
+          });
+          return;
+        }
+        case "delete_thread": {
+          const result = await this.core.deleteThread(msg.threadId);
+          sub.send({
+            type: "response",
+            reqId: msg.reqId,
+            ok: true,
+            result,
+          });
+          return;
+        }
         case "switch_engine": {
           const switched = await this.core.switchEngine(msg.threadId, msg.engineId, {
             includeHandoffContext: msg.includeHandoffContext,
