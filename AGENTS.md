@@ -8,7 +8,7 @@
 ## 1. Project Snapshot & Live Status
 
 - **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry cross-device AI coding agent controller built on the open **ACP (Agent Client Protocol)** standard.
-- **Current Stage**: **Phase 1 Complete** (`ADR 0002` + `@kiteon/protocol` + `@kiteon/daemon` + `apps/mobile/packages/kiteon_client` + minimal E2EE LAN Flutter shell, both batches passed independent Flash adversarial review & hardening; [docs/retro/phase-1-retro.md](docs/retro/phase-1-retro.md)) → Next: **Phase 2 (`apps/mobile` native polish & selective UI reuse — align 2–3 concrete user scenarios before coding UI changes per Rule 4)**.
+- **Current Stage**: **Phase 2 Batch 1 Complete** (dual light/dark `AppThemeSpec`, motion library, Task Home `Recent`/`Workspaces` + Host Switcher, QR pairing, offline Demo Mode; Flash adversarial review & hardening green) → Next: **Phase 2 Batch 2 (Markdown + syntax highlighting, inline/full-screen Diff viewer, A2 restrained collapse, in-session search, mode/config bar)**.
 - **Key Reference Docs**:
   - [docs/INCEPTION.md](docs/INCEPTION.md) — Founding blueprint and design rationale
   - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — Phased roadmap, milestones, and exit criteria

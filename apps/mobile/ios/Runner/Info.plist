@@ -10,6 +10,8 @@
 	<string>Kiteon</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Kiteon connects directly to your local Kiteon Daemon on your Wi-Fi network using end-to-end encryption.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Kiteon uses the camera only to scan pairing QR codes printed by your local Kiteon Daemon.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

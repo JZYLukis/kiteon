@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+import '../demo/demo_client.dart';
 import 'host_store.dart';
 
 typedef KiteonClientFactory = KiteonClient Function(KiteonClientOptions options);
@@ -28,6 +29,8 @@ class SessionController extends ChangeNotifier {
   String? _lastError;
   bool _busy = false;
   bool _disposed = false;
+  bool _initialized = false;
+  bool _isDemoMode = false;
   int _connectEpoch = 0;
   int _selectEpoch = 0;
   List<ThreadSummary> _threads = const [];
@@ -39,6 +42,13 @@ class SessionController extends ChangeNotifier {
   KiteonConnectionState get connectionState => _connectionState;
   bool get isConnected => _connectionState == KiteonConnectionState.connected;
   bool get isBusy => _busy;
+  bool get isInitialized => _initialized;
+  bool get isDemoMode => _isDemoMode;
+
+  /// Root navigation predicate: land directly on Task Home whenever at least
+  /// one paired host exists, a session is connected, or Demo Mode is active.
+  bool get shouldShowTaskHome => _isDemoMode || _savedHosts.isNotEmpty || isConnected;
+
   String? get lastError => _lastError;
   List<ThreadSummary> get threads => _threads;
   String? get selectedThreadId => _selectedThreadId;
@@ -61,6 +71,12 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  void clearError() {
+    if (_lastError == null) return;
+    _lastError = null;
+    _safeNotify();
+  }
+
   Future<DeviceIdentityRecord> _ensureIdentity() {
     final cached = _deviceIdentity;
     if (cached != null) return Future<DeviceIdentityRecord>.value(cached);
@@ -78,7 +94,7 @@ class SessionController extends ChangeNotifier {
     return future;
   }
 
-  Future<void> initialize() async {
+  Future<void> initialize({bool autoConnect = false}) async {
     try {
       await _ensureIdentity();
       if (_disposed) return;
@@ -86,7 +102,99 @@ class SessionController extends ChangeNotifier {
     } catch (err) {
       if (_disposed) return;
       _lastError = err.toString();
+    } finally {
+      if (!_disposed) {
+        _initialized = true;
+        _safeNotify();
+      }
     }
+
+    // Only auto-connect if no explicit connect/demo operation started while loading
+    if (autoConnect &&
+        _connectEpoch == 0 &&
+        !_busy &&
+        !_disposed &&
+        !_isDemoMode &&
+        !isConnected &&
+        _savedHosts.isNotEmpty) {
+      unawaited(connectSavedHost(_savedHosts.first));
+    }
+  }
+
+  /// Launches offline Demo Mode using an ephemeral in-memory identity without
+  /// reading or modifying secure storage (always works even if keychain fails).
+  Future<bool> enterDemoMode() async {
+    if (_disposed) return false;
+    final epoch = ++_connectEpoch;
+    _selectEpoch += 1;
+    _busy = true;
+    _lastError = null;
+    _detachCurrentClient();
+    _resetHostWorkspaceState();
+    _isDemoMode = true;
+    _safeNotify();
+
+    KiteonClient? client;
+    try {
+      final ephemeralPub = Uint8List(kiteonKeyBytes);
+      final ephemeralPriv = Uint8List(kiteonKeyBytes);
+      client = DemoKiteonClient(
+        KiteonClientOptions(
+          url: 'ws://127.0.0.1:0/demo',
+          clientId: 'demo_mobile_local',
+          clientLabel: 'Kiteon Mobile Demo',
+          clientIdentity: RawKeyPair(publicKey: ephemeralPub, privateKey: ephemeralPriv),
+          pinnedDaemonIdentityPub: toBase64Url(ephemeralPub),
+        ),
+      );
+      _client = client;
+      _attachClientStreams(client, epoch);
+
+      final ready = await client.connect();
+      if (_disposed || epoch != _connectEpoch) {
+        unawaited(client.dispose().catchError((Object _) {}));
+        return false;
+      }
+
+      _activeHost = HostProfile(
+        daemonId: ready.daemonId,
+        daemonName: ready.daemonName,
+        url: 'offline://demo',
+        daemonIdentityPub: 'demo',
+        addedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      _connectionState = KiteonConnectionState.connected;
+      _threads = await client.listThreads();
+      if (_disposed || epoch != _connectEpoch) return false;
+
+      _busy = false;
+      _safeNotify();
+      return true;
+    } catch (err) {
+      if (client != null && !identical(_client, client)) {
+        unawaited(client.dispose().catchError((Object _) {}));
+      }
+      if (_disposed || epoch != _connectEpoch) return false;
+      _isDemoMode = false;
+      _lastError = err.toString();
+      _connectionState = KiteonConnectionState.error;
+      _busy = false;
+      _detachCurrentClient();
+      _safeNotify();
+      return false;
+    }
+  }
+
+  Future<void> exitDemoMode() async {
+    if (!_isDemoMode) return;
+    _connectEpoch += 1;
+    _selectEpoch += 1;
+    _isDemoMode = false;
+    _lastError = null;
+    _busy = false;
+    _detachCurrentClient();
+    _resetHostWorkspaceState();
+    _connectionState = KiteonConnectionState.disconnected;
     _safeNotify();
   }
 
@@ -119,9 +227,46 @@ class SessionController extends ChangeNotifier {
   }
 
   Future<bool> reconnectAndSync() async {
+    if (_isDemoMode) {
+      return _reconnectDemoPreservingState();
+    }
     final host = _activeHost;
     if (host == null) return false;
     return connectSavedHost(host);
+  }
+
+  /// Reconnects the existing [DemoKiteonClient] in-place so user-created demo
+  /// threads, sent messages, approvals, and `afterSeq` sync state are preserved.
+  Future<bool> _reconnectDemoPreservingState() async {
+    final client = _client;
+    if (_disposed || !_isDemoMode || client == null) return false;
+    final epoch = _connectEpoch;
+    _busy = true;
+    _lastError = null;
+    _safeNotify();
+    try {
+      await client.disconnect();
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return false;
+      await client.connect();
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return false;
+      _connectionState = KiteonConnectionState.connected;
+      _threads = await client.listThreads();
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return false;
+      final selected = _selectedThreadId;
+      if (selected != null && _threads.any((t) => t.threadId == selected)) {
+        await _subscribeCurrentThread(selected, selectEpoch: _selectEpoch);
+      }
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return false;
+      _busy = false;
+      _safeNotify();
+      return true;
+    } catch (err) {
+      if (_disposed || epoch != _connectEpoch) return false;
+      _lastError = err.toString();
+      _busy = false;
+      _safeNotify();
+      return false;
+    }
   }
 
   void _resetHostWorkspaceState() {
@@ -129,6 +274,28 @@ class SessionController extends ChangeNotifier {
     _threads = const [];
     _selectedThreadId = null;
     _timelines.clear();
+  }
+
+  void _attachClientStreams(KiteonClient client, int epoch) {
+    _subs.addAll([
+      client.connectionStates.listen((state) {
+        if (_disposed || epoch != _connectEpoch) return;
+        _connectionState = state;
+        _safeNotify();
+      }),
+      client.events.listen((ev) {
+        if (_disposed || epoch != _connectEpoch) return;
+        _onEvent(ev);
+      }),
+      client.syncBatches.listen((batch) {
+        if (_disposed || epoch != _connectEpoch) return;
+        _onSyncBatch(batch);
+      }),
+      client.threadUpdates.listen((thread) {
+        if (_disposed || epoch != _connectEpoch) return;
+        _onThreadUpdated(thread);
+      }),
+    ]);
   }
 
   Future<bool> _connectInternal({
@@ -139,14 +306,20 @@ class SessionController extends ChangeNotifier {
   }) async {
     if (_disposed) return false;
     final epoch = ++_connectEpoch;
-    final isHostSwitch = _activeHost?.daemonIdentityPub != daemonIdentityPub;
-    if (isHostSwitch) {
-      _resetHostWorkspaceState();
+    final fromDemo = _isDemoMode;
+
+    // When pairing from Demo Mode, keep Demo Mode intact until connect()
+    // succeeds so a typo/unreachable host never kicks the user out of Demo Mode.
+    if (!fromDemo) {
+      final isHostSwitch = _activeHost?.daemonIdentityPub != daemonIdentityPub;
+      if (isHostSwitch) {
+        _resetHostWorkspaceState();
+      }
+      _detachCurrentClient();
     }
 
     _busy = true;
     _lastError = null;
-    _detachCurrentClient();
     _safeNotify();
 
     KiteonClient? client;
@@ -164,32 +337,24 @@ class SessionController extends ChangeNotifier {
           pairingToken: pairingToken,
         ),
       );
-      _client = client;
 
-      _subs.addAll([
-        client.connectionStates.listen((state) {
-          if (_disposed || epoch != _connectEpoch) return;
-          _connectionState = state;
-          _safeNotify();
-        }),
-        client.events.listen((ev) {
-          if (_disposed || epoch != _connectEpoch) return;
-          _onEvent(ev);
-        }),
-        client.syncBatches.listen((batch) {
-          if (_disposed || epoch != _connectEpoch) return;
-          _onSyncBatch(batch);
-        }),
-        client.threadUpdates.listen((thread) {
-          if (_disposed || epoch != _connectEpoch) return;
-          _onThreadUpdated(thread);
-        }),
-      ]);
+      if (!fromDemo) {
+        _client = client;
+        _attachClientStreams(client, epoch);
+      }
 
       final ready = await client.connect();
       if (_disposed || epoch != _connectEpoch) {
         unawaited(client.dispose().catchError((Object _) {}));
         return false;
+      }
+
+      if (fromDemo) {
+        _detachCurrentClient();
+        _resetHostWorkspaceState();
+        _isDemoMode = false;
+        _client = client;
+        _attachClientStreams(client, epoch);
       }
 
       final profile = HostProfile(
@@ -227,9 +392,11 @@ class SessionController extends ChangeNotifier {
       }
       if (_disposed || epoch != _connectEpoch) return false;
       _lastError = err.toString();
-      _connectionState = KiteonConnectionState.error;
       _busy = false;
-      _detachCurrentClient();
+      if (!fromDemo) {
+        _connectionState = KiteonConnectionState.error;
+        _detachCurrentClient();
+      }
       _safeNotify();
       return false;
     }
@@ -237,7 +404,7 @@ class SessionController extends ChangeNotifier {
 
   Future<void> removeSavedHost(String daemonIdentityPub) async {
     if (_disposed) return;
-    if (_activeHost?.daemonIdentityPub == daemonIdentityPub) {
+    if (!_isDemoMode && _activeHost?.daemonIdentityPub == daemonIdentityPub) {
       _connectEpoch += 1;
       _busy = false;
       _detachCurrentClient();
@@ -259,15 +426,25 @@ class SessionController extends ChangeNotifier {
     _lastError = null;
     _busy = false;
     _detachCurrentClient();
-    _threads = const [];
-    _selectedThreadId = null;
+    if (_isDemoMode) {
+      _isDemoMode = false;
+      _resetHostWorkspaceState();
+    } else {
+      _threads = const [];
+      _selectedThreadId = null;
+    }
     _connectionState = KiteonConnectionState.disconnected;
     _safeNotify();
   }
 
   Future<void> createThread(String cwd) async {
     final client = _client;
-    if (_disposed || _busy || client == null || !client.isConnected) return;
+    if (_disposed || _busy) return;
+    if (client == null || !client.isConnected) {
+      _lastError = 'Not connected to host';
+      _safeNotify();
+      return;
+    }
     _lastError = null;
     _busy = true;
     _safeNotify();
@@ -328,7 +505,10 @@ class SessionController extends ChangeNotifier {
     final client = _client;
     final threadId = _selectedThreadId;
     final trimmed = text.trim();
-    if (_disposed || client == null || !client.isConnected || threadId == null || trimmed.isEmpty) {
+    if (_disposed || threadId == null || trimmed.isEmpty) return false;
+    if (client == null || !client.isConnected) {
+      _lastError = 'Not connected to host';
+      _safeNotify();
       return false;
     }
     _lastError = null;
@@ -347,7 +527,12 @@ class SessionController extends ChangeNotifier {
   Future<void> cancelTurn() async {
     final client = _client;
     final threadId = _selectedThreadId;
-    if (_disposed || client == null || !client.isConnected || threadId == null) return;
+    if (_disposed || threadId == null) return;
+    if (client == null || !client.isConnected) {
+      _lastError = 'Not connected to host';
+      _safeNotify();
+      return;
+    }
     try {
       await client.cancelTurn(threadId);
     } catch (err) {
@@ -364,7 +549,12 @@ class SessionController extends ChangeNotifier {
   }) async {
     final client = _client;
     final threadId = _selectedThreadId;
-    if (_disposed || client == null || !client.isConnected || threadId == null) return;
+    if (_disposed || threadId == null) return;
+    if (client == null || !client.isConnected) {
+      _lastError = 'Not connected to host';
+      _safeNotify();
+      return;
+    }
     try {
       await client.replyPermission(
         threadId: threadId,
@@ -382,7 +572,12 @@ class SessionController extends ChangeNotifier {
   Future<void> setMode(String modeId) async {
     final client = _client;
     final threadId = _selectedThreadId;
-    if (_disposed || client == null || !client.isConnected || threadId == null) return;
+    if (_disposed || threadId == null) return;
+    if (client == null || !client.isConnected) {
+      _lastError = 'Not connected to host';
+      _safeNotify();
+      return;
+    }
     try {
       await client.setMode(threadId, modeId);
     } catch (err) {

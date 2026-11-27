@@ -12,6 +12,7 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   flutter_secure_storage: ^10.0.0
+  mobile_scanner: ^7.4.0
   kiteon_client:
     path: packages/kiteon_client
 

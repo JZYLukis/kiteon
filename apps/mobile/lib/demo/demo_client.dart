@@ -1,0 +1,471 @@
+import 'dart:async';
+
+import 'package:kiteon_client/kiteon_client.dart';
+
+/// Fully offline simulated [KiteonClient] for Demo Mode and deterministic UI
+/// testing. Makes zero network calls and never writes to secure storage.
+class DemoKiteonClient extends KiteonClient {
+  DemoKiteonClient(super.options) {
+    _seedDemoData();
+  }
+
+  bool _connected = false;
+  bool _disposed = false;
+  int _threadCounter = 3;
+
+  final StreamController<EventRecord> _eventsCtrl = StreamController<EventRecord>.broadcast();
+  final StreamController<SyncBatch> _syncCtrl = StreamController<SyncBatch>.broadcast();
+  final StreamController<ThreadSummary> _threadUpdatedCtrl = StreamController<ThreadSummary>.broadcast();
+  final StreamController<KiteonConnectionState> _stateCtrl = StreamController<KiteonConnectionState>.broadcast();
+
+  final Map<String, ThreadSummary> _threads = {};
+  final Map<String, List<EventRecord>> _journals = {};
+  final Map<String, List<PendingPermission>> _pendingPermissions = {};
+  final Map<String, SessionConfigSnapshot> _configs = {};
+
+  @override
+  Stream<EventRecord> get events => _eventsCtrl.stream;
+  @override
+  Stream<SyncBatch> get syncBatches => _syncCtrl.stream;
+  @override
+  Stream<ThreadSummary> get threadUpdates => _threadUpdatedCtrl.stream;
+  @override
+  Stream<KiteonConnectionState> get connectionStates => _stateCtrl.stream;
+  @override
+  KiteonConnectionState get connectionState =>
+      _connected ? KiteonConnectionState.connected : KiteonConnectionState.disconnected;
+  @override
+  bool get isConnected => _connected && !_disposed;
+
+  void _seedDemoData() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    // Thread 1: Waiting for permission approval in workspace A
+    const t1Id = 'demo_thr_auth';
+    _threads[t1Id] = ThreadSummary(
+      threadId: t1Id,
+      title: 'Fix OAuth PKCE redirect validation',
+      cwd: '/workspace/api-gateway',
+      activeSegmentId: 'seg_demo_1',
+      activeEngineId: 'agy',
+      status: 'waiting_permission',
+      latestSeq: 5,
+      createdAt: now - 180000,
+      updatedAt: now - 15000,
+    );
+    _configs[t1Id] = const SessionConfigSnapshot(currentModeId: 'code', currentModelId: 'gemini-2.5-pro');
+    const demoPerm = PendingPermission(
+      requestId: 'demo_perm_1',
+      threadId: t1Id,
+      segmentId: 'seg_demo_1',
+      title: 'Edit src/auth/pkce.ts',
+      kind: 'edit',
+      locations: ['/workspace/api-gateway/src/auth/pkce.ts'],
+      diffs: [
+        DiffContent(
+          path: 'src/auth/pkce.ts',
+          oldText: 'return uri.startsWith(allowed);',
+          newText: 'return isExactOriginMatch(uri, allowed);',
+        ),
+      ],
+      options: [
+        PermissionOption(optionId: 'allow_once', name: 'Allow Once', kind: 'allow_once'),
+        PermissionOption(optionId: 'reject_once', name: 'Reject', kind: 'reject_once'),
+      ],
+      createdAt: 1,
+    );
+    _pendingPermissions[t1Id] = [demoPerm];
+    _journals[t1Id] = [
+      EventRecord(
+        seq: 1,
+        ts: now - 180000,
+        threadId: t1Id,
+        segmentId: 'seg_demo_1',
+        kind: 'segment_started',
+        payload: const {'engineId': 'agy'},
+      ),
+      EventRecord(
+        seq: 2,
+        ts: now - 170000,
+        threadId: t1Id,
+        segmentId: 'seg_demo_1',
+        kind: 'user_message',
+        payload: const {'text': 'Tighten PKCE redirect URI origin validation and add a regression test.'},
+      ),
+      EventRecord(
+        seq: 3,
+        ts: now - 160000,
+        threadId: t1Id,
+        segmentId: 'seg_demo_1',
+        kind: 'thought_chunk',
+        payload: const {'text': 'Inspecting src/auth/pkce.ts to verify prefix matching bypass edge cases.'},
+      ),
+      EventRecord(
+        seq: 4,
+        ts: now - 150000,
+        threadId: t1Id,
+        segmentId: 'seg_demo_1',
+        kind: 'tool_call',
+        payload: const {
+          'toolCallId': 'tc_demo_read',
+          'title': 'Read src/auth/pkce.ts',
+          'status': 'completed',
+          'locations': ['src/auth/pkce.ts'],
+        },
+      ),
+      EventRecord(
+        seq: 5,
+        ts: now - 15000,
+        threadId: t1Id,
+        segmentId: 'seg_demo_1',
+        kind: 'permission_request',
+        payload: const {
+          'requestId': 'demo_perm_1',
+          'threadId': t1Id,
+          'segmentId': 'seg_demo_1',
+          'title': 'Edit src/auth/pkce.ts',
+          'locations': ['/workspace/api-gateway/src/auth/pkce.ts'],
+          'options': [
+            {'optionId': 'allow_once', 'name': 'Allow Once', 'kind': 'allow_once'},
+            {'optionId': 'reject_once', 'name': 'Reject', 'kind': 'reject_once'},
+          ],
+          'createdAt': 1,
+        },
+      ),
+    ];
+
+    // Thread 2: Completed conversation with diff in workspace B
+    const t2Id = 'demo_thr_ui';
+    _threads[t2Id] = ThreadSummary(
+      threadId: t2Id,
+      title: 'Add monochrome theme contrast guard',
+      cwd: '/workspace/kiteon-mobile',
+      activeSegmentId: 'seg_demo_2',
+      activeEngineId: 'agy',
+      status: 'idle',
+      latestSeq: 6,
+      createdAt: now - 600000,
+      updatedAt: now - 120000,
+    );
+    _configs[t2Id] = const SessionConfigSnapshot(currentModeId: 'architect', currentModelId: 'gemini-2.5-pro');
+    _pendingPermissions[t2Id] = [];
+    _journals[t2Id] = [
+      EventRecord(
+        seq: 1,
+        ts: now - 600000,
+        threadId: t2Id,
+        segmentId: 'seg_demo_2',
+        kind: 'segment_started',
+        payload: const {'engineId': 'agy'},
+      ),
+      EventRecord(
+        seq: 2,
+        ts: now - 590000,
+        threadId: t2Id,
+        segmentId: 'seg_demo_2',
+        kind: 'user_message',
+        payload: const {'text': 'Audit contrast tokens for light and dark surfaces.'},
+      ),
+      EventRecord(
+        seq: 3,
+        ts: now - 580000,
+        threadId: t2Id,
+        segmentId: 'seg_demo_2',
+        kind: 'thought_chunk',
+        payload: const {'text': 'Checking foreground/background WCAG AA ratios across both palettes.'},
+      ),
+      EventRecord(
+        seq: 4,
+        ts: now - 560000,
+        threadId: t2Id,
+        segmentId: 'seg_demo_2',
+        kind: 'tool_call',
+        payload: const {
+          'toolCallId': 'tc_demo_theme',
+          'title': 'Update lib/core/theme.dart',
+          'status': 'completed',
+          'locations': ['lib/core/theme.dart'],
+          'diffs': [
+            {
+              'path': 'lib/core/theme.dart',
+              'oldText': 'destructive: Color(0xFFE03131),',
+              'newText': 'destructive: Color(0xFFC62828),',
+            }
+          ],
+        },
+      ),
+      EventRecord(
+        seq: 5,
+        ts: now - 540000,
+        threadId: t2Id,
+        segmentId: 'seg_demo_2',
+        kind: 'message_chunk',
+        payload: const {
+          'text': 'Updated destructive contrast to `#C62828` (5.06:1 on light tint) and verified all semantic tokens pass AA.'
+        },
+      ),
+      EventRecord(
+        seq: 6,
+        ts: now - 530000,
+        threadId: t2Id,
+        segmentId: 'seg_demo_2',
+        kind: 'turn_completed',
+        payload: const {'stopReason': 'end_turn'},
+      ),
+    ];
+
+    // Thread 3: Second thread in workspace B (demonstrates workspace grouping)
+    const t3Id = 'demo_thr_docs';
+    _threads[t3Id] = ThreadSummary(
+      threadId: t3Id,
+      title: 'Review E2EE handshake test vectors',
+      cwd: '/workspace/kiteon-mobile',
+      activeSegmentId: 'seg_demo_3',
+      activeEngineId: 'agy',
+      status: 'idle',
+      latestSeq: 2,
+      createdAt: now - 900000,
+      updatedAt: now - 400000,
+    );
+    _configs[t3Id] = const SessionConfigSnapshot(currentModeId: 'code');
+    _pendingPermissions[t3Id] = [];
+    _journals[t3Id] = [
+      EventRecord(
+        seq: 1,
+        ts: now - 900000,
+        threadId: t3Id,
+        segmentId: 'seg_demo_3',
+        kind: 'segment_started',
+        payload: const {'engineId': 'agy'},
+      ),
+      EventRecord(
+        seq: 2,
+        ts: now - 890000,
+        threadId: t3Id,
+        segmentId: 'seg_demo_3',
+        kind: 'message_chunk',
+        payload: const {'text': 'All cross-language HKDF and AES-256-GCM test vectors verified byte-for-byte.'},
+      ),
+    ];
+  }
+
+  @override
+  Future<ServerReadyInfo> connect() async {
+    if (_disposed) {
+      throw KiteonClientException('Demo client disposed', code: 'DISCONNECTED');
+    }
+    _connected = true;
+    if (!_stateCtrl.isClosed) {
+      _stateCtrl.add(KiteonConnectionState.connected);
+    }
+    return const ServerReadyInfo(
+      daemonId: 'demo_daemon_local',
+      daemonName: 'Offline Demo Host',
+      paired: true,
+    );
+  }
+
+  void _requireConnected() {
+    if (_disposed) {
+      throw KiteonClientException('Demo client disposed', code: 'DISCONNECTED');
+    }
+    if (!_connected) {
+      throw KiteonClientException('Demo client is not connected', code: 'NOT_CONNECTED');
+    }
+  }
+
+  @override
+  Future<List<ThreadSummary>> listThreads() async {
+    _requireConnected();
+    final list = _threads.values.toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return List.unmodifiable(list);
+  }
+
+  @override
+  Future<ThreadSummary> createThread({required String cwd, String? engineId, String? title}) async {
+    _requireConnected();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final id = 'demo_thr_${++_threadCounter}';
+    final summary = ThreadSummary(
+      threadId: id,
+      title: (title != null && title.trim().isNotEmpty) ? title.trim() : '',
+      cwd: cwd.trim().isNotEmpty ? cwd.trim() : '/workspace/demo',
+      activeSegmentId: 'seg_$id',
+      activeEngineId: engineId ?? 'agy',
+      status: 'idle',
+      latestSeq: 1,
+      createdAt: now,
+      updatedAt: now,
+    );
+    _threads[id] = summary;
+    _configs[id] = const SessionConfigSnapshot(currentModeId: 'code');
+    _pendingPermissions[id] = [];
+    _journals[id] = [
+      EventRecord(
+        seq: 1,
+        ts: now,
+        threadId: id,
+        segmentId: 'seg_$id',
+        kind: 'segment_started',
+        payload: {'engineId': summary.activeEngineId},
+      ),
+    ];
+    if (!_threadUpdatedCtrl.isClosed) _threadUpdatedCtrl.add(summary);
+    return summary;
+  }
+
+  @override
+  Future<SyncBatch> subscribeThread(String threadId, {int afterSeq = 0}) async {
+    _requireConnected();
+    final thread = _threads[threadId];
+    if (thread == null) {
+      throw KiteonClientException('Demo thread not found', code: 'THREAD_NOT_FOUND');
+    }
+    final all = _journals[threadId] ?? const [];
+    final missed = all.where((e) => e.seq > afterSeq).toList(growable: false);
+    final batch = SyncBatch(
+      threadId: threadId,
+      thread: thread,
+      segments: const [],
+      events: missed,
+      latestSeq: all.isEmpty ? 0 : all.last.seq,
+      pendingPermissions: List.unmodifiable(_pendingPermissions[threadId] ?? const []),
+      config: _configs[threadId] ?? const SessionConfigSnapshot(),
+    );
+    if (!_syncCtrl.isClosed) _syncCtrl.add(batch);
+    return batch;
+  }
+
+  @override
+  Future<void> unsubscribeThread(String threadId) async {
+    _requireConnected();
+  }
+
+  @override
+  Future<void> sendPrompt(String threadId, String text, {String? clientMessageId}) async {
+    _requireConnected();
+    final thread = _threads[threadId];
+    if (thread == null) throw KiteonClientException('Thread not found', code: 'THREAD_NOT_FOUND');
+
+    _append(threadId, 'user_message', {'text': text}, status: 'running');
+    _append(threadId, 'thought_chunk', {'text': 'Analyzing request in ${thread.cwd}…'}, status: 'running');
+    _append(
+      threadId,
+      'message_chunk',
+      {'text': 'Demo reply for: "$text"\n\nEverything stays local in Demo mode.'},
+      status: 'running',
+    );
+    _append(threadId, 'turn_completed', {'stopReason': 'end_turn'}, status: 'idle');
+  }
+
+  @override
+  Future<void> replyPermission({
+    required String threadId,
+    required String requestId,
+    required String outcome,
+    String? optionId,
+  }) async {
+    _requireConnected();
+    final perms = _pendingPermissions[threadId];
+    if (perms != null) {
+      perms.removeWhere((p) => p.requestId == requestId);
+    }
+    _append(
+      threadId,
+      'permission_resolved',
+      {'requestId': requestId, 'outcome': outcome, if (optionId != null) 'optionId': optionId},
+      status: 'running',
+    );
+    final approved = outcome == 'selected' && (optionId?.startsWith('allow') ?? true);
+    _append(
+      threadId,
+      'message_chunk',
+      {
+        'text': approved
+            ? 'Applied `src/auth/pkce.ts` origin validation fix and verified regression tests pass.'
+            : 'Skipped editing `src/auth/pkce.ts` per your decision.',
+      },
+      status: 'running',
+    );
+    _append(threadId, 'turn_completed', {'stopReason': 'end_turn'}, status: 'idle');
+  }
+
+  @override
+  Future<bool> cancelTurn(String threadId) async {
+    _requireConnected();
+    _pendingPermissions[threadId]?.clear();
+    _append(threadId, 'turn_completed', {'stopReason': 'cancelled'}, status: 'idle');
+    return true;
+  }
+
+  @override
+  Future<SessionConfigSnapshot> setMode(String threadId, String modeId) async {
+    _requireConnected();
+    final prev = _configs[threadId] ?? const SessionConfigSnapshot();
+    final next = SessionConfigSnapshot(
+      currentModeId: modeId,
+      currentModelId: prev.currentModelId,
+    );
+    _configs[threadId] = next;
+    _append(threadId, 'config_update', {
+      'currentModeId': modeId,
+      if (next.currentModelId != null) 'currentModelId': next.currentModelId,
+    });
+    return next;
+  }
+
+  void _append(
+    String threadId,
+    String kind,
+    Map<String, Object?> payload, {
+    String? status,
+  }) {
+    final thread = _threads[threadId];
+    if (thread == null) return;
+    final list = _journals.putIfAbsent(threadId, () => <EventRecord>[]);
+    final seq = list.isEmpty ? 1 : list.last.seq + 1;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final ev = EventRecord(
+      seq: seq,
+      ts: now,
+      threadId: threadId,
+      segmentId: thread.activeSegmentId,
+      kind: kind,
+      payload: payload,
+    );
+    list.add(ev);
+    final updated = ThreadSummary(
+      threadId: thread.threadId,
+      title: thread.title,
+      cwd: thread.cwd,
+      activeSegmentId: thread.activeSegmentId,
+      activeEngineId: thread.activeEngineId,
+      status: status ?? thread.status,
+      latestSeq: seq,
+      createdAt: thread.createdAt,
+      updatedAt: now,
+    );
+    _threads[threadId] = updated;
+    if (!_eventsCtrl.isClosed) _eventsCtrl.add(ev);
+    if (!_threadUpdatedCtrl.isClosed) _threadUpdatedCtrl.add(updated);
+  }
+
+  @override
+  Future<void> disconnect() async {
+    _connected = false;
+    if (!_stateCtrl.isClosed) {
+      _stateCtrl.add(KiteonConnectionState.disconnected);
+    }
+  }
+
+  @override
+  Future<void> dispose() async {
+    _disposed = true;
+    _connected = false;
+    await _eventsCtrl.close();
+    await _syncCtrl.close();
+    await _threadUpdatedCtrl.close();
+    await _stateCtrl.close();
+    await super.dispose();
+  }
+}

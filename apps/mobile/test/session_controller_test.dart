@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kiteon_client/kiteon_client.dart';
+import 'package:kiteon_mobile/demo/demo_client.dart';
 import 'package:kiteon_mobile/state/host_store.dart';
 import 'package:kiteon_mobile/state/session_controller.dart';
 
@@ -358,6 +360,114 @@ void main() {
 
     controller.dispose();
   });
+
+  test('P1-3, P1-4, P1-5: Demo mode ignores corrupted keychain, preserves state on reconnect, and resists autoConnect race',
+      () async {
+    // P1-3: Corrupted identity storage must NOT block Demo Mode or get overwritten
+    final corruptedKv = InMemoryKeyValueStore();
+    await corruptedKv.write('kiteon.device_identity.v1', '{corrupted');
+    final demoCtrl = SessionController(hostStore: HostStore(corruptedKv));
+    await demoCtrl.initialize();
+    expect(await demoCtrl.enterDemoMode(), isTrue);
+    expect(demoCtrl.isDemoMode, isTrue);
+    expect(await corruptedKv.read('kiteon.device_identity.v1'), equals('{corrupted'));
+
+    // P1-4: reconnectAndSync in Demo Mode preserves user-created thread & prompt history
+    await demoCtrl.createThread('/workspace/custom-demo');
+    final createdId = demoCtrl.selectedThreadId!;
+    expect(await demoCtrl.sendPrompt('Keep me after reconnect'), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    final seqBefore = demoCtrl.activeTimeline!.lastSeq;
+    final entriesBefore = demoCtrl.activeTimeline!.entries.length;
+    expect(seqBefore, equals(5));
+    expect(await demoCtrl.reconnectAndSync(), isTrue);
+    expect(demoCtrl.threads.any((t) => t.threadId == createdId), isTrue);
+    expect(demoCtrl.activeTimeline!.lastSeq, equals(seqBefore));
+    expect(demoCtrl.activeTimeline!.entries.length, equals(entriesBefore));
+    expect(demoCtrl.activeTimeline!.entries.any((e) => e.text.contains('Keep me after reconnect')), isTrue);
+    demoCtrl.dispose();
+
+    // P1-5: Delayed initialize(autoConnect: true) must NOT override explicit enterDemoMode()
+    final hostsGate = Completer<String?>();
+    final slowKv = _DelayedHostsStore(hostsGate);
+    var realConnects = 0;
+    final raceCtrl = SessionController(
+      hostStore: HostStore(slowKv),
+      clientFactory: (opts) {
+        realConnects += 1;
+        return _UnitFakeClient(opts, <String>[]);
+      },
+    );
+    final initFuture = raceCtrl.initialize(autoConnect: true);
+    expect(await raceCtrl.enterDemoMode(), isTrue);
+    hostsGate.complete(
+      '[{"daemonId":"d1","daemonName":"Host","url":"ws://127.0.0.1:8765/ws","daemonIdentityPub":"${toBase64Url(randomBytes(32))}","addedAt":1}]',
+    );
+    await initFuture;
+    expect(raceCtrl.isDemoMode, isTrue);
+    expect(realConnects, equals(0));
+    raceCtrl.dispose();
+  });
+
+  test('P1-6 & P2-7: DemoKiteonClient enforces connected/disposed guards and preserves currentModelId on setMode',
+      () async {
+    final zeroKey = Uint8List(kiteonKeyBytes);
+    final demo = DemoKiteonClient(KiteonClientOptions(
+      url: 'ws://127.0.0.1:0/demo',
+      clientId: 'demo',
+      clientIdentity: RawKeyPair(publicKey: zeroKey, privateKey: zeroKey),
+      pinnedDaemonIdentityPub: toBase64Url(zeroKey),
+    ));
+
+    // Before connect -> throws NOT_CONNECTED
+    await expectLater(
+      demo.listThreads(),
+      throwsA(isA<KiteonClientException>().having((e) => e.code, 'code', 'NOT_CONNECTED')),
+    );
+
+    await demo.connect();
+    final state = ThreadTimelineState(threadId: 'demo_thr_auth');
+    final sub = demo.events.listen(state.applyEvent);
+    final batch = await demo.subscribeThread('demo_thr_auth');
+    state.applySyncBatch(batch);
+    expect(state.config.currentModelId, equals('gemini-2.5-pro'));
+
+    await demo.setMode('demo_thr_auth', 'architect');
+    await Future<void>.delayed(Duration.zero);
+    expect(state.config.currentModeId, equals('architect'));
+    expect(state.config.currentModelId, equals('gemini-2.5-pro'));
+    await sub.cancel();
+
+    await demo.disconnect();
+    await expectLater(
+      demo.sendPrompt('demo_thr_auth', 'hi'),
+      throwsA(isA<KiteonClientException>().having((e) => e.code, 'code', 'NOT_CONNECTED')),
+    );
+
+    await demo.dispose();
+    await expectLater(
+      demo.listThreads(),
+      throwsA(isA<KiteonClientException>().having((e) => e.code, 'code', 'DISCONNECTED')),
+    );
+  });
+}
+
+class _DelayedHostsStore implements SecureKeyValueStore {
+  _DelayedHostsStore(this._hostsCompleter);
+  final Completer<String?> _hostsCompleter;
+  final Map<String, String> _mem = {};
+
+  @override
+  Future<void> delete(String key) async => _mem.remove(key);
+
+  @override
+  Future<String?> read(String key) {
+    if (key == 'kiteon.paired_hosts.v1') return _hostsCompleter.future;
+    return Future<String?>.value(_mem[key]);
+  }
+
+  @override
+  Future<void> write(String key, String value) async => _mem[key] = value;
 }
 
 class _ThrowingStore implements SecureKeyValueStore {

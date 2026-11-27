@@ -215,8 +215,45 @@ class _FakeDaemonHarness {
   int nextSeq() => events.isEmpty ? 1 : events.last.seq + 1;
 }
 
+class _FailingConnectFakeClient extends _FakeKiteonClient {
+  _FailingConnectFakeClient(super.options, super.harness);
+
+  @override
+  Future<ServerReadyInfo> connect() async {
+    throw KiteonClientException('Host unreachable', code: 'CONNECT_FAILED');
+  }
+}
+
+class _FailableFakeClient extends _FakeKiteonClient {
+  _FailableFakeClient(
+    super.options,
+    super.harness, {
+    required this.shouldFailCreate,
+    required this.shouldFailSend,
+  });
+
+  final bool Function() shouldFailCreate;
+  final bool Function() shouldFailSend;
+
+  @override
+  Future<ThreadSummary> createThread({required String cwd, String? engineId, String? title}) async {
+    if (shouldFailCreate()) {
+      throw KiteonClientException('Workspace path does not exist', code: 'INVALID_CWD');
+    }
+    return super.createThread(cwd: cwd, engineId: engineId, title: title);
+  }
+
+  @override
+  Future<void> sendPrompt(String threadId, String text, {String? clientMessageId}) async {
+    if (shouldFailSend()) {
+      throw KiteonClientException('Daemon busy', code: 'BUSY');
+    }
+    return super.sendPrompt(threadId, text, clientMessageId: clientMessageId);
+  }
+}
+
 void main() {
-  testWidgets('Full pairing, streaming, permission approval, reconnect afterSeq, and narrow/wide layouts',
+  testWidgets('Full pairing, streaming, permission approval, reconnect afterSeq, host switcher, and narrow/wide layouts',
       (tester) async {
     final kv = InMemoryKeyValueStore();
     final harness = _FakeDaemonHarness();
@@ -235,7 +272,7 @@ void main() {
       daemonName: 'Mock Host',
     ));
 
-    // Test narrow single-pane (< 600dp)
+    // Narrow single-pane (< 600dp)
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -290,12 +327,7 @@ void main() {
     await tester.tap(find.byKey(const Key('reconnect_sync_btn')));
     await tester.pumpAndSettle();
     expect(controller.lastError, isNull);
-    expect(
-      harness.connectCalls,
-      equals(2),
-      reason: 'isBusy=${controller.isBusy} activeHost=${controller.activeHost?.daemonId} '
-          'state=${controller.connectionState} recordedAfterSeqs=${harness.recordedAfterSeqs}',
-    );
+    expect(harness.connectCalls, equals(2));
     expect(harness.recordedAfterSeqs.last, equals(seqBeforeSync));
     expect(controller.activeTimeline!.entries.length, equals(entryCountBeforeSync));
 
@@ -321,16 +353,231 @@ void main() {
     expect(harness.cancelCalls, equals(1));
     expect(find.byKey(const Key('send_prompt_btn')), findsOneWidget);
 
-    // 9. Disconnecting reveals pairing view with URI input already cleared (no lingering pairingToken)
-    await tester.tap(find.byKey(const Key('disconnect_btn')));
+    // 9. Open Host Switcher -> Disconnect keeps user in Task Home with offline reconnect strip (A1)
+    await tester.tap(find.byKey(const Key('host_switcher_btn')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('sheet_disconnect_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('offline_reconnect_strip')), findsOneWidget);
+
+    // 10. Removing the only saved host auto-dismisses the bottom sheet and returns to PairingPage (P1-1)
+    await tester.tap(find.byKey(const Key('host_switcher_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('remove_host_btn_daemon_1')));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(BottomSheet), findsNothing);
     final uriField = tester.widget<TextField>(find.byKey(const Key('pairing_uri_field')));
-    expect(uriField.controller!.text, isEmpty, reason: 'One-time pairing URI must be cleared after pairing');
+    expect(uriField.controller!.text, isEmpty, reason: 'One-time pairing URI must never linger');
 
     controller.dispose();
   });
 
-  testWidgets('P2-7 & P2-8: Thread-list error visibility, failed send keeps draft, and multi-permission small viewport no overflow',
+  testWidgets('P0-1 & P1-7: QrScanPage mid-pop scan does not double-pop, and failed QR scan hides pairingToken from field',
+      (tester) async {
+    final kv = InMemoryKeyValueStore();
+    final harness = _FakeDaemonHarness();
+    final controller = SessionController(
+      hostStore: HostStore(kv),
+      clientFactory: (opts) => _FailingConnectFakeClient(opts, harness),
+    );
+
+    final validUri = buildPairingUri(PairingUriData(
+      version: kiteonProtocolVersion,
+      url: 'ws://127.0.0.1:8765/ws',
+      daemonIdentityPub: toBase64Url(randomBytes(32)),
+      pairingToken: toBase64Url(randomBytes(32)),
+      daemonName: 'Offline Host',
+    ));
+
+    void Function(String)? triggerScan;
+
+    await tester.pumpWidget(KiteonApp(
+      controller: controller,
+      qrScannerSurfaceBuilder: (context, onRawScanned) {
+        triggerScan = onRawScanned;
+        return const SizedBox.expand();
+      },
+    ));
+    await tester.pumpAndSettle();
+
+    // Enter Demo Mode -> open Host Switcher -> Pair New Host (modal PairingPage)
+    await tester.tap(find.byKey(const Key('enter_demo_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('host_switcher_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('sheet_add_host_btn')));
+    await tester.pumpAndSettle();
+
+    // Open QR scanner -> tap Paste fallback -> fire late barcode mid-pop transition
+    await tester.tap(find.byKey(const Key('scan_qr_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('qr_paste_fallback_btn')));
+    await tester.pump(const Duration(milliseconds: 50));
+    triggerScan!(validUri);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // Modal PairingPage must still be open (was NOT double-popped!)
+    expect(find.byKey(const Key('pairing_uri_field')), findsOneWidget);
+
+    // Scan valid QR against unreachable host -> fails cleanly, does NOT leak token into TextField
+    await tester.tap(find.byKey(const Key('scan_qr_btn')));
+    await tester.pumpAndSettle();
+    triggerScan!(validUri);
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byKey(const Key('pairing_uri_field')));
+    expect(field.controller!.text, isEmpty, reason: 'Scanned pairingToken must never be exposed in TextField');
+    expect(find.byKey(const Key('pairing_error_text')), findsOneWidget);
+
+    // Popping modal PairingPage returns cleanly to Demo Mode with NO leaked error banner (P1-1 & P2-2)
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('demo_mode_banner')), findsOneWidget);
+    expect(find.byKey(const Key('connected_error_banner')), findsNothing);
+
+    controller.dispose();
+  });
+
+  testWidgets('P1-2: System Back button on narrow ConversationPane returns to thread list', (tester) async {
+    final kv = InMemoryKeyValueStore();
+    final controller = SessionController(hostStore: HostStore(kv));
+
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(KiteonApp(controller: controller));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('enter_demo_btn')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('thread_row_demo_thr_auth')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('narrow_conversation_pane')), findsOneWidget);
+
+    // Simulate Android hardware/gesture Back press
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('narrow_thread_list')), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  testWidgets('QR scan validates invalid codes and auto-connects on valid kiteon://pair QR', (tester) async {
+    final kv = InMemoryKeyValueStore();
+    final harness = _FakeDaemonHarness();
+    final controller = SessionController(
+      hostStore: HostStore(kv),
+      clientFactory: (opts) => _FakeKiteonClient(opts, harness),
+    );
+
+    final validUri = buildPairingUri(PairingUriData(
+      version: kiteonProtocolVersion,
+      url: 'ws://127.0.0.1:8765/ws',
+      daemonIdentityPub: toBase64Url(randomBytes(32)),
+      pairingToken: toBase64Url(randomBytes(32)),
+      daemonName: 'QR Host',
+    ));
+
+    void Function(String)? triggerScan;
+
+    await tester.pumpWidget(KiteonApp(
+      controller: controller,
+      qrScannerSurfaceBuilder: (context, onRawScanned) {
+        triggerScan = onRawScanned;
+        return const SizedBox.expand();
+      },
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('scan_qr_btn')));
+    await tester.pumpAndSettle();
+    expect(triggerScan, isNotNull);
+
+    // Stray non-Kiteon QR code shows inline validation hint and stays in scanner
+    triggerScan!('https://example.com/not-kiteon');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('qr_invalid_hint')), findsOneWidget);
+    expect(harness.connectCalls, equals(0));
+
+    // Valid kiteon://pair QR pops scanner and connects automatically
+    triggerScan!(validUri);
+    await tester.pumpAndSettle();
+    expect(harness.connectCalls, equals(1));
+    expect(find.byKey(const Key('host_switcher_btn')), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  testWidgets('Offline Demo Mode renders workspaces, interactive approval, and exits cleanly without saving hosts',
+      (tester) async {
+    final kv = InMemoryKeyValueStore();
+    final controller = SessionController(hostStore: HostStore(kv));
+
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(KiteonApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('enter_demo_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('demo_mode_banner')), findsOneWidget);
+    expect(find.byKey(const Key('thread_row_demo_thr_auth')), findsOneWidget);
+    expect(await kv.read('kiteon.paired_hosts.v1'), isNull, reason: 'Demo Mode must not write to HostStore');
+
+    // Switch to By Workspace grouping and verify workspace header appears
+    await tester.tap(find.byKey(const Key('task_mode_workspaces')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ws_group_/workspace/kiteon-mobile')), findsOneWidget);
+
+    // Open pending approval demo thread and approve it
+    await tester.tap(find.byKey(const Key('thread_row_demo_thr_auth')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('permission_banner_demo_perm_1')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('perm_opt_allow_once')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('permission_banner_demo_perm_1')), findsNothing);
+
+    // Exit demo mode -> returns cleanly to PairingPage
+    await tester.tap(find.byKey(const Key('exit_demo_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('pairing_uri_field')), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  testWidgets('Cold start with saved host opens Task Home directly and auto-connects (A1)', (tester) async {
+    final kv = InMemoryKeyValueStore();
+    final store = HostStore(kv);
+    await store.saveHost(HostProfile(
+      daemonId: 'daemon_1',
+      daemonName: 'Workstation',
+      url: 'ws://127.0.0.1:8765/ws',
+      daemonIdentityPub: toBase64Url(randomBytes(32)),
+      addedAt: 100,
+    ));
+
+    final harness = _FakeDaemonHarness();
+    final controller = SessionController(
+      hostStore: store,
+      clientFactory: (opts) => _FakeKiteonClient(opts, harness),
+    );
+
+    await tester.pumpWidget(KiteonApp(controller: controller, autoConnectOnStart: true));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('host_switcher_btn')), findsOneWidget);
+    expect(find.byKey(const Key('pairing_uri_field')), findsNothing);
+    expect(harness.connectCalls, equals(1));
+
+    controller.dispose();
+  });
+
+  testWidgets('Thread-list error visibility, failed send keeps draft, and multi-permission small viewport no overflow',
       (tester) async {
     final kv = InMemoryKeyValueStore();
     final harness = _FakeDaemonHarness();
@@ -362,6 +609,8 @@ void main() {
     await tester.pumpWidget(KiteonApp(controller: controller));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('pairing_uri_field')), validUri);
+    await tester.ensureVisible(find.byKey(const Key('pair_connect_btn')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('pair_connect_btn')));
     await tester.pumpAndSettle();
 
@@ -417,32 +666,4 @@ void main() {
 
     controller.dispose();
   });
-}
-
-class _FailableFakeClient extends _FakeKiteonClient {
-  _FailableFakeClient(
-    super.options,
-    super.harness, {
-    required this.shouldFailCreate,
-    required this.shouldFailSend,
-  });
-
-  final bool Function() shouldFailCreate;
-  final bool Function() shouldFailSend;
-
-  @override
-  Future<ThreadSummary> createThread({required String cwd, String? engineId, String? title}) async {
-    if (shouldFailCreate()) {
-      throw KiteonClientException('Workspace path does not exist', code: 'INVALID_CWD');
-    }
-    return super.createThread(cwd: cwd, engineId: engineId, title: title);
-  }
-
-  @override
-  Future<void> sendPrompt(String threadId, String text, {String? clientMessageId}) async {
-    if (shouldFailSend()) {
-      throw KiteonClientException('Daemon busy', code: 'BUSY');
-    }
-    return super.sendPrompt(threadId, text, clientMessageId: clientMessageId);
-  }
 }

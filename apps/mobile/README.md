@@ -5,9 +5,10 @@ Native Flutter client for **Kiteon** — an open-source (Apache-2.0), local-firs
 ## Structure
 
 - `packages/kiteon_client/` — Pure-Dart, UI-agnostic `kiteon-e2ee-v1` E2EE protocol client, handshake, WebSocket transport, and monotonic `seq` timeline reducer (reusable across any Dart/Flutter project).
-- `lib/core/` — Light-first monochrome theme (`theme.dart`), responsive `600dp` breakpoint (`breakpoints.dart`), and English / Simplified Chinese localization (`l10n.dart`).
-- `lib/state/` — Secure host/identity storage (`host_store.dart`, OS cloud backup disabled, never persists one-time pairing tokens) and session controller (`session_controller.dart`).
-- `lib/ui/` — Minimal LAN E2EE mobile shell (`kiteon_app.dart`) supporting both narrow single-pane (`< 600dp`) and wide dual-pane (`>= 600dp`) layouts.
+- `lib/core/` — Dual light/dark `AppThemeSpec` design tokens (`theme.dart`), responsive `600dp` breakpoint (`breakpoints.dart`), and English / Simplified Chinese localization (`l10n.dart`).
+- `lib/state/` — Secure host/identity storage (`host_store.dart`, OS cloud & D2D backup excluded, never persists one-time pairing tokens) and session controller (`session_controller.dart`).
+- `lib/demo/` — Offline Demo Mode (`demo_client.dart`) for zero-network UI previews and deterministic behavioral/visual regression testing.
+- `lib/ui/` — Task Home shell (`task_home_shell.dart` + pure view model `task_home_model.dart`), host switcher (`host_switcher_sheet.dart`), QR/URI pairing flow (`pairing_page.dart`, `qr_scan_page.dart`), modular conversation pane (`conversation_pane.dart`), state-only motion primitives (`motion.dart`), and unified status badges (`status_badge.dart`).
 
 ## Verification
 

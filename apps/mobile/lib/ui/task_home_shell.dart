@@ -1,0 +1,781 @@
+import 'package:flutter/material.dart';
+import 'package:kiteon_client/kiteon_client.dart';
+
+import '../core/breakpoints.dart';
+import '../core/l10n.dart';
+import '../core/theme.dart';
+import '../state/session_controller.dart';
+import 'conversation_pane.dart';
+import 'host_switcher_sheet.dart';
+import 'qr_scan_page.dart';
+import 'status_badge.dart';
+import 'task_home_model.dart';
+
+/// Primary Task Home shell supporting `Recent` and `By Workspace` grouping,
+/// top-bar Host Switcher, offline reconnect strip, Demo Mode banner, and the
+/// `600dp` narrow single-pane / wide dual-pane layout breakpoint.
+class TaskHomeShell extends StatefulWidget {
+  const TaskHomeShell({
+    super.key,
+    required this.controller,
+    required this.strings,
+    required this.onToggleLocale,
+    required this.onToggleTheme,
+    this.qrScannerSurfaceBuilder,
+  });
+
+  final SessionController controller;
+  final KiteonStrings strings;
+  final VoidCallback onToggleLocale;
+  final VoidCallback onToggleTheme;
+  final QrScannerSurfaceBuilder? qrScannerSurfaceBuilder;
+
+  @override
+  State<TaskHomeShell> createState() => _TaskHomeShellState();
+}
+
+class _TaskHomeShellState extends State<TaskHomeShell> {
+  final TextEditingController _promptController = TextEditingController();
+  final TextEditingController _searchController = TextEditingController();
+
+  TaskHomeMode _mode = TaskHomeMode.recent;
+  String _query = '';
+  final Set<String> _collapsedWorkspaces = {};
+  final Set<String> _expandedWorkspaces = {};
+
+  @override
+  void dispose() {
+    _promptController.dispose();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _showCreateThreadDialog() async {
+    final cwd = await showDialog<String>(
+      context: context,
+      builder: (_) => _CreateThreadDialog(strings: widget.strings),
+    );
+    if (!mounted) return;
+    if (cwd != null && cwd.isNotEmpty) {
+      await widget.controller.createThread(cwd);
+    }
+  }
+
+  void _openHostSwitcher() {
+    showHostSwitcherSheet(
+      context: context,
+      controller: widget.controller,
+      strings: widget.strings,
+      qrScannerSurfaceBuilder: widget.qrScannerSurfaceBuilder,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.strings;
+    final c = context.colors;
+
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final ctrl = widget.controller;
+        final width = MediaQuery.sizeOf(context).width;
+        final wide = isWideLayout(width);
+        final hostLabel = ctrl.isDemoMode
+            ? s.demoModeBadge
+            : (ctrl.activeHost?.daemonName ??
+                (ctrl.savedHosts.isNotEmpty ? ctrl.savedHosts.first.daemonName : s.appTitle));
+
+        return PopScope(
+          canPop: wide || ctrl.selectedThreadId == null,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && !wide && ctrl.selectedThreadId != null) {
+              ctrl.selectThread(null);
+            }
+          },
+          child: Scaffold(
+            appBar: AppBar(
+              titleSpacing: 10,
+              title: _HostSwitcherPill(
+                label: hostLabel,
+                semanticsLabel: s.hostSwitcherSemantics,
+                state: ctrl.connectionState,
+                isDemo: ctrl.isDemoMode,
+                seq: ctrl.activeTimeline?.lastSeq,
+                onTap: _openHostSwitcher,
+              ),
+              actions: [
+                IconButton(
+                  key: const Key('theme_toggle_btn'),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: s.toggleTheme,
+                  onPressed: widget.onToggleTheme,
+                  icon: Icon(
+                    Theme.of(context).brightness == Brightness.dark
+                        ? Icons.light_mode_outlined
+                        : Icons.dark_mode_outlined,
+                    size: 19,
+                  ),
+                ),
+                TextButton(
+                  key: const Key('locale_toggle_btn'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    minimumSize: const Size(34, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  onPressed: widget.onToggleLocale,
+                  child: Text(s.isZh ? 'EN' : '中文'),
+                ),
+                if (ctrl.isConnected)
+                  IconButton(
+                    key: const Key('reconnect_sync_btn'),
+                    visualDensity: VisualDensity.compact,
+                    tooltip: s.reconnectSync,
+                    onPressed: ctrl.isBusy ? null : () => ctrl.reconnectAndSync(),
+                    icon: const Icon(Icons.sync, size: 19),
+                  ),
+              ],
+              bottom: const PreferredSize(preferredSize: Size.fromHeight(1), child: Divider(height: 1)),
+            ),
+            body: Column(
+              children: [
+                if (ctrl.isDemoMode)
+                  Container(
+                    key: const Key('demo_mode_banner'),
+                    width: double.infinity,
+                    color: c.brandAccent.withValues(alpha: AppAlpha.faint),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Row(
+                      children: [
+                        Icon(Icons.science_outlined, size: 15, color: c.brandAccentBright),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            s.demoBannerText,
+                            style: TextStyle(fontSize: AppType.uiXs, color: c.foreground),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        TextButton(
+                          key: const Key('exit_demo_btn'),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: const Size(0, 28),
+                          ),
+                          onPressed: () => ctrl.exitDemoMode(),
+                          child: Text(
+                            s.exitDemo,
+                            style: TextStyle(fontSize: AppType.uiXs, color: c.brandAccentBright),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (!ctrl.isConnected && !ctrl.isDemoMode && ctrl.savedHosts.isNotEmpty)
+                  Container(
+                    key: const Key('offline_reconnect_strip'),
+                    width: double.infinity,
+                    color: c.surface,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Row(
+                      children: [
+                        Icon(Icons.cloud_off_outlined, size: 15, color: c.foregroundSubtle),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            ctrl.isBusy ? s.connecting : s.offlineStripText,
+                            style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                          ),
+                        ),
+                        TextButton(
+                          key: const Key('offline_reconnect_btn'),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: const Size(0, 28),
+                          ),
+                          onPressed: ctrl.isBusy
+                              ? null
+                              : () {
+                                  if (ctrl.activeHost != null) {
+                                    ctrl.reconnectAndSync();
+                                  } else if (ctrl.savedHosts.isNotEmpty) {
+                                    ctrl.connectSavedHost(ctrl.savedHosts.first);
+                                  }
+                                },
+                          child: Text(
+                            s.reconnectNow,
+                            style: TextStyle(fontSize: AppType.uiXs, color: c.brandAccentBright),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (ctrl.lastError != null)
+                  Container(
+                    key: const Key('connected_error_banner'),
+                    width: double.infinity,
+                    color: c.destructive.withValues(alpha: AppAlpha.faint),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            ctrl.lastError!,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: AppType.uiSm, color: c.destructive),
+                          ),
+                        ),
+                        IconButton(
+                          key: const Key('dismiss_error_btn'),
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                          tooltip: s.close,
+                          icon: Icon(Icons.close, size: 16, color: c.destructive),
+                          onPressed: ctrl.clearError,
+                        ),
+                      ],
+                    ),
+                  ),
+                Expanded(
+                  child: wide
+                      ? Row(
+                          key: const Key('wide_dual_pane_shell'),
+                          children: [
+                            SizedBox(
+                              width: 320,
+                              child: ColoredBox(
+                                color: c.sidebar,
+                                child: _buildTaskHomePane(ctrl, s),
+                              ),
+                            ),
+                            const VerticalDivider(width: 1),
+                            Expanded(
+                              child: ctrl.selectedThreadId == null
+                                  ? Center(
+                                      child: Text(
+                                        s.selectThreadHint,
+                                        style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiBase),
+                                      ),
+                                    )
+                                  : ConversationPane(
+                                      controller: ctrl,
+                                      promptController: _promptController,
+                                      strings: s,
+                                      showBackButton: false,
+                                    ),
+                            ),
+                          ],
+                        )
+                      : ctrl.selectedThreadId == null
+                          ? KeyedSubtree(
+                              key: const Key('narrow_thread_list'),
+                              child: _buildTaskHomePane(ctrl, s),
+                            )
+                          : KeyedSubtree(
+                              key: const Key('narrow_conversation_pane'),
+                              child: ConversationPane(
+                                controller: ctrl,
+                                promptController: _promptController,
+                                strings: s,
+                                showBackButton: true,
+                              ),
+                            ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTaskHomePane(SessionController ctrl, KiteonStrings s) {
+    final c = context.colors;
+    final items = buildTaskHomeItems(
+      threads: ctrl.threads,
+      mode: _mode,
+      activeSectionLabel: s.activeSection,
+      recentSectionLabel: s.recentSection,
+      otherWorkspaceLabel: s.otherWorkspace,
+      collapsedWorkspaces: _collapsedWorkspaces,
+      expandedWorkspaces: _expandedWorkspaces,
+      query: _query,
+    );
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _ModeChip(
+                        key: const Key('task_mode_recent'),
+                        label: s.recentTab,
+                        selected: _mode == TaskHomeMode.recent,
+                        onTap: () => setState(() => _mode = TaskHomeMode.recent),
+                      ),
+                      const SizedBox(width: 6),
+                      _ModeChip(
+                        key: const Key('task_mode_workspaces'),
+                        label: s.byWorkspaceTab,
+                        selected: _mode == TaskHomeMode.workspaces,
+                        onTap: () => setState(() => _mode = TaskHomeMode.workspaces),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (ctrl.isConnected) ...[
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  key: const Key('create_thread_btn'),
+                  style: IconButton.styleFrom(
+                    backgroundColor: c.brandAccent,
+                    foregroundColor: c.onBrandAccent,
+                    visualDensity: VisualDensity.compact,
+                    minimumSize: const Size(34, 32),
+                    padding: EdgeInsets.zero,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+                  ),
+                  tooltip: s.newThread,
+                  onPressed: ctrl.isBusy ? null : _showCreateThreadDialog,
+                  icon: const Icon(Icons.add, size: 18),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+          child: TextField(
+            key: const Key('task_search_field'),
+            controller: _searchController,
+            onChanged: (v) => setState(() => _query = v),
+            style: const TextStyle(fontSize: AppType.uiCaption),
+            decoration: InputDecoration(
+              hintText: s.searchTasksHint,
+              prefixIcon: Icon(Icons.search, size: 17, color: c.foregroundSubtlest),
+              prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+              suffixIcon: _query.isNotEmpty
+                  ? IconButton(
+                      tooltip: s.close,
+                      icon: Icon(Icons.close, size: 16, color: c.foregroundSubtlest),
+                      onPressed: () {
+                        _searchController.clear();
+                        setState(() => _query = '');
+                      },
+                    )
+                  : null,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: ctrl.threads.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      s.noThreadsYet,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiCaption),
+                    ),
+                  ),
+                )
+              : items.isEmpty
+                  ? Center(
+                      child: Text(
+                        s.noMatchingThreads,
+                        style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiCaption),
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 24),
+                      itemCount: items.length,
+                      itemBuilder: (context, idx) {
+                        final item = items[idx];
+                        return switch (item.kind) {
+                          TaskHomeItemKind.section => Padding(
+                              padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
+                              child: Row(
+                                children: [
+                                  Text(
+                                    item.title,
+                                    style: TextStyle(
+                                      fontSize: AppType.uiXs,
+                                      fontWeight: FontWeight.w600,
+                                      color: c.foregroundSubtlest,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    '${item.count}',
+                                    style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          TaskHomeItemKind.workspaceGroup => _WorkspaceGroupHeader(
+                              item: item,
+                              onToggle: () {
+                                final key = item.workspaceKey;
+                                if (key == null) return;
+                                setState(() {
+                                  if (_collapsedWorkspaces.contains(key)) {
+                                    _collapsedWorkspaces.remove(key);
+                                  } else {
+                                    _collapsedWorkspaces.add(key);
+                                  }
+                                });
+                              },
+                            ),
+                          TaskHomeItemKind.thread => _ThreadRowCard(
+                              thread: item.thread!,
+                              selected: item.thread!.threadId == ctrl.selectedThreadId,
+                              strings: s,
+                              showWorkspaceTag: _mode == TaskHomeMode.recent,
+                              onTap: () => ctrl.selectThread(item.thread!.threadId),
+                            ),
+                          TaskHomeItemKind.more => Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton.icon(
+                                key: Key('ws_more_${item.workspaceKey}'),
+                                onPressed: () {
+                                  final key = item.workspaceKey;
+                                  if (key != null) {
+                                    setState(() => _expandedWorkspaces.add(key));
+                                  }
+                                },
+                                icon: const Icon(Icons.unfold_more, size: 15),
+                                label: Text(
+                                  s.showMoreTasks(item.count),
+                                  style: const TextStyle(fontSize: AppType.uiSm),
+                                ),
+                              ),
+                            ),
+                        };
+                      },
+                    ),
+        ),
+      ],
+    );
+  }
+}
+
+class _HostSwitcherPill extends StatelessWidget {
+  const _HostSwitcherPill({
+    required this.label,
+    required this.semanticsLabel,
+    required this.state,
+    required this.isDemo,
+    required this.seq,
+    required this.onTap,
+  });
+
+  final String label;
+  final String semanticsLabel;
+  final KiteonConnectionState state;
+  final bool isDemo;
+  final int? seq;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final dot = connectionDotColor(c, state, isDemo: isDemo);
+    return Semantics(
+      button: true,
+      label: '$semanticsLabel: $label',
+      child: InkWell(
+        key: const Key('host_switcher_btn'),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            border: Border.all(color: c.border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  seq != null ? '$label · #$seq' : label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: AppType.uiCaption,
+                    fontWeight: FontWeight.w600,
+                    color: c.foreground,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(Icons.expand_more, size: 16, color: c.foregroundSubtle),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModeChip extends StatelessWidget {
+  const _ModeChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: selected ? c.brand : c.surface,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            border: Border.all(color: selected ? c.brand : c.border),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: AppType.uiSm,
+              fontWeight: FontWeight.w600,
+              color: selected ? c.onBrand : c.foregroundSubtle,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WorkspaceGroupHeader extends StatelessWidget {
+  const _WorkspaceGroupHeader({required this.item, required this.onToggle});
+
+  final TaskHomeItem item;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Semantics(
+      button: true,
+      expanded: !item.collapsed,
+      label: '${item.title} (${item.count})',
+      child: InkWell(
+        key: Key('ws_group_${item.workspaceKey}'),
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        onTap: onToggle,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(4, 10, 4, 6),
+          child: Row(
+            children: [
+              Icon(
+                item.collapsed ? Icons.chevron_right : Icons.expand_more,
+                size: 16,
+                color: c.foregroundSubtle,
+              ),
+              const SizedBox(width: 4),
+              Icon(Icons.folder_outlined, size: 15, color: c.foregroundSubtle),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (item.waiting > 0)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Text(
+                    '${item.waiting}',
+                    style: TextStyle(
+                      fontSize: AppType.uiXs,
+                      fontWeight: FontWeight.w700,
+                      color: c.interactionAskForeground,
+                    ),
+                  ),
+                ),
+              if (item.running > 0)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Text(
+                    '${item.running}',
+                    style: TextStyle(fontSize: AppType.uiXs, fontWeight: FontWeight.w700, color: c.running),
+                  ),
+                ),
+              Text(
+                '${item.count}',
+                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ThreadRowCard extends StatelessWidget {
+  const _ThreadRowCard({
+    required this.thread,
+    required this.selected,
+    required this.strings,
+    required this.showWorkspaceTag,
+    required this.onTap,
+  });
+
+  final ThreadSummary thread;
+  final bool selected;
+  final KiteonStrings strings;
+  final bool showWorkspaceTag;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final wsLabel = workspaceLabelForCwd(thread.cwd, fallback: strings.otherWorkspace);
+    final title = threadDisplayTitle(thread, fallback: strings.otherWorkspace);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: selected ? c.selected : c.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          side: BorderSide(color: selected ? c.brandAccent : c.borderFaint),
+        ),
+        child: InkWell(
+          key: Key('thread_row_${thread.threadId}'),
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: AppType.uiBase, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ThreadStatusPill(status: thread.status, strings: strings),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Row(
+                  children: [
+                    if (showWorkspaceTag) ...[
+                      Icon(Icons.folder_outlined, size: 12, color: c.foregroundSubtlest),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          wsLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                        ),
+                      ),
+                      Text(' · ', style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest)),
+                    ],
+                    Flexible(
+                      child: Text(
+                        '${thread.activeEngineId} · #${thread.latestSeq}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest, fontFamily: 'monospace'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CreateThreadDialog extends StatefulWidget {
+  const _CreateThreadDialog({required this.strings});
+
+  final KiteonStrings strings;
+
+  @override
+  State<_CreateThreadDialog> createState() => _CreateThreadDialogState();
+}
+
+class _CreateThreadDialogState extends State<_CreateThreadDialog> {
+  final TextEditingController _cwdController = TextEditingController();
+
+  @override
+  void dispose() {
+    _cwdController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.strings;
+    return AlertDialog(
+      title: Text(s.newThread),
+      content: TextField(
+        key: const Key('new_thread_cwd_field'),
+        controller: _cwdController,
+        decoration: InputDecoration(
+          labelText: s.workspacePathLabel,
+          hintText: s.workspacePathHint,
+        ),
+        autofocus: true,
+        onSubmitted: (v) => Navigator.pop(context, v.trim()),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: Text(s.cancel)),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _cwdController.text.trim()),
+          child: Text(s.create),
+        ),
+      ],
+    );
+  }
+}

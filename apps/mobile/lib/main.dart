@@ -9,5 +9,5 @@ void main() {
   final controller = SessionController(
     hostStore: HostStore(FlutterSecureKeyValueStore()),
   );
-  runApp(KiteonApp(controller: controller));
+  runApp(KiteonApp(controller: controller, autoConnectOnStart: true));
 }
