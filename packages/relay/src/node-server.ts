@@ -94,6 +94,43 @@ function sanitizeCloseReason(reason: unknown): string {
   return out;
 }
 
+function computeJsonEscapedUtf8ByteLength(str: string, limit: number): number {
+  let bytes = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (
+      code === 0x22 ||
+      code === 0x5c ||
+      code === 0x08 ||
+      code === 0x0c ||
+      code === 0x0a ||
+      code === 0x0d ||
+      code === 0x09
+    ) {
+      bytes += 2;
+    } else if (code < 0x20) {
+      bytes += 6;
+    } else if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < str.length && str.charCodeAt(i + 1) >= 0xdc00 && str.charCodeAt(i + 1) <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 6;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      bytes += 6;
+    } else {
+      bytes += 3;
+    }
+    if (bytes > limit) return bytes;
+  }
+  return bytes;
+}
+
 function rawDataToUtf8(data: RawData): string {
   if (typeof data === "string") return data;
   if (Buffer.isBuffer(data)) return data.toString("utf8");
@@ -691,10 +728,13 @@ export class KiteonRelayServer {
       }
 
       // Strictly blind: NEVER parse client payloads (all application frames are E2EE).
+      // Pre-check JSON-escaped byte length in O(1) memory BEFORE calling JSON.stringify.
       const payload = rawDataToUtf8(data);
-      const dataFrame: RelayDataFrame = { type: "data", connId, payload };
-      const serialized = JSON.stringify(dataFrame);
-      if (Buffer.byteLength(serialized, "utf8") > this.maxDaemonPayloadBytes) {
+      const envelopeOverhead = 40 + connId.length;
+      if (
+        computeJsonEscapedUtf8ByteLength(payload, Math.max(0, this.maxDaemonPayloadBytes - envelopeOverhead)) >
+        Math.max(0, this.maxDaemonPayloadBytes - envelopeOverhead)
+      ) {
         channel.clients.delete(connId);
         try {
           ws.close(1009, "Serialized payload exceeds relay frame limit");
@@ -709,6 +749,8 @@ export class KiteonRelayServer {
         });
         return;
       }
+      const dataFrame: RelayDataFrame = { type: "data", connId, payload };
+      const serialized = JSON.stringify(dataFrame);
       this.onObservedFrame?.({
         direction: "client_to_daemon",
         channelId,

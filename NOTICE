@@ -9,3 +9,13 @@ orchestration toolkit. It does not bundle proprietary third-party agent
 binaries, does not host or proxy user OAuth credentials, and does not bypass
 any vendor access controls or quota policies. All third-party product names
 and trademarks remain the property of their respective owners.
+
+Key Bundled Open-Source Components & Upstream Notices:
+- AndroidX CameraX (androidx.camera:camera-{core,camera2,lifecycle,view}) — Apache-2.0
+- ZXing ("Zebra Crossing") Core (com.google.zxing:core) — Apache-2.0
+  Includes upstream NOTICE: Copyright 2007–2024 ZXing authors.
+- Google Tink Android (com.google.crypto.tink:tink-android, via flutter_secure_storage) — Apache-2.0
+- Gson (com.google.code.gson:gson, via flutter_local_notifications) — Apache-2.0
+- Android desugar_jdk_libs (com.android.tools:desugar_jdk_libs) — GPL-2.0 with Classpath Exception
+- Node.js packages: ws (MIT), uqr (MIT)
+- Dart/Flutter packages: see `Settings -> Open-Source Licenses & Notices` inside Kiteon Mobile.

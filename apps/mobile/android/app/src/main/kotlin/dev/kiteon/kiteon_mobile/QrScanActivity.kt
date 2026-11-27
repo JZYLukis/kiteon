@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
@@ -24,6 +25,8 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -274,6 +277,28 @@ class QrScanActivity : Activity(), LifecycleOwner {
         bottomPanel.addView(cancelBtn)
         root.addView(bottomPanel)
 
+        // Apply dynamic system bar & display cutout insets so edge-to-edge Android 15/16
+        // never overlaps the top header or bottom fallback button.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            topBar.setPadding(
+                dp(16) + insets.left,
+                dp(12) + insets.top,
+                dp(12) + insets.right,
+                dp(12),
+            )
+            bottomPanel.setPadding(
+                dp(20) + insets.left,
+                dp(14),
+                dp(20) + insets.right,
+                dp(20) + insets.bottom,
+            )
+            windowInsets
+        }
+        ViewCompat.requestApplyInsets(root)
+
         return root
     }
 
@@ -323,17 +348,14 @@ class QrScanActivity : Activity(), LifecycleOwner {
 
             val yBytes = extractLuminanceBytes(plane.buffer, width, height, plane.rowStride, plane.pixelStride)
             val source = PlanarYUVLuminanceSource(yBytes, width, height, 0, 0, width, height, false)
-            val bitmap = BinaryBitmap(HybridBinarizer(source))
-            val text = try {
-                reader.decode(bitmap, decodeHints)?.text?.trim()
-            } catch (_: Throwable) {
-                null
-            } finally {
-                reader.reset()
+            // Support both normal (dark-on-light) and inverted (light-on-dark terminal) QR codes.
+            var text = decodeQrLuminance(reader, source)
+            if (text.isNullOrEmpty()) {
+                text = decodeQrLuminance(reader, source.invert())
             }
 
             if (text.isNullOrEmpty()) return
-            if (text.length <= MAX_URI_LENGTH && text.startsWith("kiteon://pair?")) {
+            if (isLikelyValidPairingUri(text)) {
                 if (finished.compareAndSet(false, true)) {
                     runOnUiThread {
                         val out = Intent().putExtra(EXTRA_QR_VALUE, text)
@@ -351,6 +373,35 @@ class QrScanActivity : Activity(), LifecycleOwner {
         } finally {
             imageProxy.close()
         }
+    }
+
+    private fun decodeQrLuminance(reader: QRCodeReader, source: com.google.zxing.LuminanceSource): String? {
+        return try {
+            reader.decode(BinaryBitmap(HybridBinarizer(source)), decodeHints)?.text?.trim()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            reader.reset()
+        }
+    }
+
+    private fun isLikelyValidPairingUri(raw: String): Boolean {
+        if (raw.length > MAX_URI_LENGTH) return false
+        val uri = try {
+            Uri.parse(raw)
+        } catch (_: Throwable) {
+            return false
+        }
+        if (uri.scheme != "kiteon" || uri.host != "pair") return false
+        val version = uri.getQueryParameter("v")
+        val url = uri.getQueryParameter("url")?.trim() ?: ""
+        val dpk = uri.getQueryParameter("dpk") ?: ""
+        val tok = uri.getQueryParameter("tok") ?: ""
+        if (version != "1") return false
+        if (!(url.startsWith("ws://") || url.startsWith("wss://"))) return false
+        // 32-byte raw keys encode to 43 canonical base64url chars
+        if (dpk.length != 43 || tok.length != 43) return false
+        return true
     }
 
     private fun extractLuminanceBytes(

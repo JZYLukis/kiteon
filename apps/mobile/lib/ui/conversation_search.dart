@@ -11,6 +11,7 @@ const int _kMaxRegexScanLength = 200000;
 const int _kMaxQuantifiedRegexScanLength = 25000;
 const int _kMaxUnboundedQuantifiers = 1;
 const int _kMaxOptionalQuantifiers = 4;
+const int _kMaxAlternationGroups = 3;
 final RegExp _whitespaceRe = RegExp(r'\s+');
 
 ({int end, bool variableRepeat, bool repeatsMultiple, bool overflow})? _readBracedQuantifier(
@@ -76,47 +77,21 @@ bool isPotentiallyUnsafeRegex(String pattern) {
   var inCharClass = false;
   var unboundedCount = 0;
   var optionalCount = 0;
-
-  bool isTrailingQuantifierUnsafe(int afterIndex) {
-    if (afterIndex >= pattern.length) return false;
-    final next = pattern.codeUnitAt(afterIndex);
-    if (next == 0x2B || next == 0x2A) return true;
-    if (next == 0x7B) {
-      final braced = _readBracedQuantifier(pattern, afterIndex);
-      return braced != null && (braced.variableRepeat || braced.repeatsMultiple);
-    }
-    return false;
-  }
+  var alternationGroupCount = 0;
 
   for (var i = 0; i < pattern.length; i++) {
     final c = pattern.codeUnitAt(i);
     if (c == 0x5C) {
       if (i + 1 < pattern.length) {
         final esc = pattern.codeUnitAt(i + 1);
+        // Reject numeric (\1..\9) and named (\k<name>) backreferences outright
+        // because even unquantified backreferences after quantified captures
+        // enable cubic O(N^3) backtracking (e.g. `(a+)\1b`).
         if (!inCharClass && esc >= 0x31 && esc <= 0x39) {
-          var end = i + 1;
-          while (end + 1 < pattern.length) {
-            final d = pattern.codeUnitAt(end + 1);
-            if (d < 0x30 || d > 0x39) break;
-            end++;
-          }
-          if (isTrailingQuantifierUnsafe(end + 1)) return true;
-          if (groupHasQuantifier.isNotEmpty) {
-            groupHasQuantifier[groupHasQuantifier.length - 1] = true;
-          }
-          i = end;
-          continue;
+          return true;
         }
         if (!inCharClass && esc == 0x6B && i + 2 < pattern.length && pattern.codeUnitAt(i + 2) == 0x3C) {
-          final close = pattern.indexOf('>', i + 3);
-          if (close > i + 3) {
-            if (isTrailingQuantifierUnsafe(close + 1)) return true;
-            if (groupHasQuantifier.isNotEmpty) {
-              groupHasQuantifier[groupHasQuantifier.length - 1] = true;
-            }
-            i = close;
-            continue;
-          }
+          return true;
         }
       }
       i++;
@@ -149,6 +124,10 @@ bool isPotentiallyUnsafeRegex(String pattern) {
       if (groupHasQuantifier.isEmpty) continue;
       final innerHasQuantifier = groupHasQuantifier.removeLast();
       final innerHasAlternation = groupHasAlternation.removeLast();
+      if (innerHasAlternation) {
+        alternationGroupCount++;
+        if (alternationGroupCount > _kMaxAlternationGroups) return true;
+      }
       var outerQuantified = false;
       if (i + 1 < pattern.length) {
         final next = pattern.codeUnitAt(i + 1);
@@ -156,6 +135,8 @@ bool isPotentiallyUnsafeRegex(String pattern) {
           outerQuantified = true;
           unboundedCount++;
           i++;
+          // Consume optional lazy modifier `+?` / `*?` without inflating optionalCount
+          if (i + 1 < pattern.length && pattern.codeUnitAt(i + 1) == 0x3F) i++;
         } else if (next == 0x7B) {
           final braced = _readBracedQuantifier(pattern, i + 1);
           if (braced != null) {
@@ -165,6 +146,7 @@ bool isPotentiallyUnsafeRegex(String pattern) {
             outerQuantified = braced.repeatsMultiple;
             if (braced.variableRepeat) unboundedCount++;
             i = braced.end;
+            if (i + 1 < pattern.length && pattern.codeUnitAt(i + 1) == 0x3F) i++;
           }
         }
       }
@@ -188,6 +170,8 @@ bool isPotentiallyUnsafeRegex(String pattern) {
       if (groupHasQuantifier.isNotEmpty) {
         groupHasQuantifier[groupHasQuantifier.length - 1] = true;
       }
+      // Consume trailing lazy modifier (`+?` / `*?`) without counting as optional `?`
+      if (i + 1 < pattern.length && pattern.codeUnitAt(i + 1) == 0x3F) i++;
       continue;
     }
     if (c == 0x3F) {
@@ -198,6 +182,8 @@ bool isPotentiallyUnsafeRegex(String pattern) {
       if (groupHasQuantifier.isNotEmpty) {
         groupHasQuantifier[groupHasQuantifier.length - 1] = true;
       }
+      // Consume lazy optional `??` modifier without double-counting
+      if (i + 1 < pattern.length && pattern.codeUnitAt(i + 1) == 0x3F) i++;
       continue;
     }
     if (c == 0x7B) {
@@ -212,6 +198,7 @@ bool isPotentiallyUnsafeRegex(String pattern) {
           groupHasQuantifier[groupHasQuantifier.length - 1] = true;
         }
         i = braced.end;
+        if (i + 1 < pattern.length && pattern.codeUnitAt(i + 1) == 0x3F) i++;
       }
     }
   }
@@ -250,7 +237,7 @@ bool _patternHasQuantifier(String pattern) {
       inCharClass = true;
       continue;
     }
-    if (c == 0x2A || c == 0x2B || c == 0x3F || c == 0x7B) {
+    if (c == 0x2A || c == 0x2B || c == 0x3F || c == 0x7B || c == 0x28 || c == 0x7C) {
       return true;
     }
   }
@@ -492,8 +479,8 @@ class ConversationSearchBar extends StatelessWidget {
                 ),
               ),
               if (controller.text.trim().isNotEmpty && errorText == null)
-                Flexible(
-                  flex: 0,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 64),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 5),
                     child: Text(

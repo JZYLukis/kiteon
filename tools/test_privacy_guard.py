@@ -149,6 +149,88 @@ class PrivacyGuardTests(unittest.TestCase):
             msg_fails = guard.scan_range(repo, f"{base_before_msg}..HEAD", [], [])
             self.assertTrue(any("commit-meta" in f for f in msg_fails))
 
+    def test_round2_hardening_merge_env_tags_remote_binary_and_commit_email(self) -> None:
+        # 1. Forbidden .env.* / HMS / publish artifact paths vs allowed .env.example
+        for blocked in [
+            ".env.local",
+            "packages/relay/.env.production",
+            "apps/mobile/android/app/agconnect-services.json",
+            ".publish-plan.json",
+            ".publish-permit.json",
+        ]:
+            with self.subTest(blocked=blocked):
+                self.assertTrue(guard._is_forbidden_path(blocked))
+        self.assertFalse(guard._is_forbidden_path(".env.example"))
+        self.assertFalse(guard._is_forbidden_path("packages/relay/.env.example"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            origin_bare = root / "origin.git"
+            public_bare = root / "public.git"
+            repo.mkdir()
+            _git(root, "init", "--bare", str(origin_bare))
+            _git(root, "init", "--bare", str(public_bare))
+
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.name", "tester")
+            _git(repo, "config", "user.email", "12345+tester@users.noreply.github.com")
+            _git(repo, "remote", "add", "origin", str(origin_bare))
+            _git(repo, "remote", "add", "public", str(public_bare))
+
+            # Base commit + binary (.jar + extensionless NUL binary) clean check
+            (repo / "app.txt").write_text("line1\n", encoding="utf-8")
+            (repo / "lib.jar").write_bytes(b"PK\x03\x04\x00" + ("ghp_" + "B" * 24).encode("ascii"))
+            (repo / "rawblob").write_bytes(b"\x00\x01\x02" + ("sk-" + "C" * 24).encode("ascii"))
+            _git(repo, "add", "app.txt", "lib.jar", "rawblob")
+            _git(repo, "commit", "-m", "base with binaries")
+            self.assertEqual(guard.scan_full(repo, [], []), [])
+
+            # 2. Merge commit conflict resolution introducing a secret MUST be caught (-m --first-parent)
+            base_sha = guard.run_git(["rev-parse", "HEAD"], cwd=repo).strip()
+            _git(repo, "checkout", "-b", "feature")
+            (repo / "app.txt").write_text("feature line\n", encoding="utf-8")
+            _git(repo, "add", "app.txt")
+            _git(repo, "commit", "-m", "feature edit")
+
+            _git(repo, "checkout", "main")
+            (repo / "app.txt").write_text("main line\n", encoding="utf-8")
+            _git(repo, "add", "app.txt")
+            _git(repo, "commit", "-m", "main edit")
+
+            # Trigger conflict and resolve it by sneaking a secret directly into the merge commit
+            res = subprocess.run(["git", "merge", "feature"], cwd=str(repo), capture_output=True)
+            self.assertNotEqual(res.returncode, 0)
+            (repo / "app.txt").write_text("resolved=" + "ghp_" + "M" * 24 + "\n", encoding="utf-8")
+            _git(repo, "add", "app.txt")
+            _git(repo, "commit", "-m", "merge feature")
+            merge_sha = guard.run_git(["rev-parse", "HEAD"], cwd=repo).strip()
+
+            merge_fails = guard.scan_range(repo, f"{base_sha}..{merge_sha}", [], [])
+            self.assertTrue(any("GitHub token" in f for f in merge_fails), f"Expected merge leak catch, got {merge_fails}")
+
+            # 3. Pushing to second remote (`--remote public`) must still scan commits already pushed to `origin`
+            _git(repo, "push", "origin", "main")
+            # Default --remotes sees origin/main so it finds nothing, whereas --remote public MUST catch the merge leak!
+            self.assertEqual(guard.scan_new_ref(repo, merge_sha, [], [], remote_name="origin"), [])
+            public_fails = guard.scan_new_ref(repo, merge_sha, [], [], remote_name="public")
+            self.assertTrue(any("GitHub token" in f for f in public_fails))
+
+            # 4. Annotated tag with personal tagger email caught by scan_new_ref
+            _git(repo, "config", "user.email", "dev" + "@" + "company.example")
+            _git(repo, "tag", "-a", "v0.1.0-test", "-m", "release tag")
+            tag_sha = guard.run_git(["rev-parse", "v0.1.0-test"], cwd=repo).strip()
+            tag_fails = guard.scan_new_ref(repo, tag_sha, [], [], remote_name="origin")
+            self.assertTrue(any("tagger email" in f for f in tag_fails), f"Expected tagger email fail, got {tag_fails}")
+
+            # 5. Commit authored with non-noreply corporate email caught by scan_commits
+            (repo / "app.txt").write_text("clean\n", encoding="utf-8")
+            _git(repo, "add", "app.txt")
+            _git(repo, "commit", "-m", "commit with corp email")
+            corp_sha = guard.run_git(["rev-parse", "HEAD"], cwd=repo).strip()
+            email_fails = guard.scan_commits(repo, [corp_sha], [], [])
+            self.assertTrue(any("must use @users.noreply.github.com" in f for f in email_fails))
+
 
 if __name__ == "__main__":
     unittest.main()

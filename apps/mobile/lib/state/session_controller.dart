@@ -921,6 +921,10 @@ class SessionController extends ChangeNotifier {
         _detachCurrentClient();
         _resetHostWorkspaceState();
         _connectionState = KiteonConnectionState.disconnected;
+      } else if (!_isDemoMode) {
+        // Host switch had already cleared _activeHost and set connecting; reset cleanly.
+        _activeTransport = ActiveTransportKind.none;
+        _connectionState = KiteonConnectionState.disconnected;
       }
     }
     try {
@@ -1117,9 +1121,14 @@ class SessionController extends ChangeNotifier {
     try {
       final created = await client.createThread(cwd: cwd.trim(), engineId: engineId);
       if (_disposed || !identical(_client, client)) return;
+      final previous = _selectedThreadId;
       _upsertThread(created);
       final epoch = ++_selectEpoch;
       _selectedThreadId = created.threadId;
+      if (previous != null && previous != created.threadId) {
+        _subscribedThreads.remove(previous);
+        unawaited(client.unsubscribeThread(previous).catchError((Object _) {}));
+      }
       await _subscribeCurrentThread(created.threadId, selectEpoch: epoch);
     } catch (err) {
       if (_disposed || !identical(_client, client)) return;
@@ -1229,7 +1238,15 @@ class SessionController extends ChangeNotifier {
     final batch = await client.subscribeThread(threadId, afterSeq: afterSeq);
     if (_disposed || !identical(_client, client) || selectEpoch != _selectEpoch) return;
     _subscribedThreads.add(threadId);
+    final alreadyApplied = identical(_lastAppliedBatch, batch);
     _applySyncBatchOnce(batch);
+    // On real daemons, `sync_batch` arrives on the broadcast stream BEFORE
+    // `subscribeThread()` resolves — at that instant `_subscribedThreads` did
+    // not yet contain `threadId`, so `_applySyncBatchOnce` skipped auto-drain.
+    // Always re-evaluate queue drain once subscription is confirmed active.
+    if (alreadyApplied && batch.thread.status == 'idle' && batch.threadId == _selectedThreadId) {
+      unawaited(_maybeDrainQueue(batch.threadId));
+    }
   }
 
   void _applySyncBatchOnce(SyncBatch batch) {

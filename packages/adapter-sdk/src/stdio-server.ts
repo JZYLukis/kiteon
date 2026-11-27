@@ -78,6 +78,13 @@ export class StdioAcpServer {
     this.onInputChunk(typeof chunk === "string" ? chunk : this.inputDecoder.write(chunk));
   };
   private readonly onEndBound = () => {
+    const trailing = this.inputDecoder.end();
+    if (trailing.length > 0) {
+      this.onInputChunk(trailing);
+    }
+    if (this.inputBuf.trim().length > 0 && !this.discardingOversizedLine) {
+      this.onInputChunk("\n");
+    }
     const p = this.stop({ drainInFlight: true });
     if (this.manageProcessSignals) {
       void p.finally(() => process.exit(0));

@@ -851,4 +851,89 @@ test("Adversarial review regressions: malformed HTTP target (P1-1), escape-expan
   } finally {
     await preAuthRelay.stop();
   }
+
+  // Round 2 audit: O(1)-memory JSON-escape pre-check rejects lone surrogates and control-char amplification
+  // BEFORE JSON.stringify on both Node and CF Worker while passing normal 60 KiB frames.
+  const r2NodeRelay = new KiteonRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    maxClientPayloadBytes: 64 * 1024,
+  });
+  const r2NodeInfo = await r2NodeRelay.start();
+  try {
+    const id = generateIdentityKeyPair();
+    const chId = computeRelayChannelId(id.publicKey);
+    const { daemonUrl, clientUrl } = buildRelayEndpoints(r2NodeInfo.baseUrl, chId);
+    const daemon = await authenticateDaemon(daemonUrl, id, chId);
+    const okClient = await openWs(clientUrl);
+    const okOpen = await daemon.q.nextJson<{ type: string; connId: string }>();
+    const ctrlClient = await openWs(clientUrl);
+    await daemon.q.nextJson<{ type: string; connId: string }>();
+
+    const normal60k = "a".repeat(60 * 1024);
+    okClient.ws.send(normal60k);
+    const okFwd = await daemon.q.nextJson<{ type: string; connId: string; payload: string }>();
+    assert.equal(okFwd.connId, okOpen.connId);
+    assert.equal(okFwd.payload.length, 60 * 1024);
+
+    const ctrlClosed = waitClose(ctrlClient.ws);
+    ctrlClient.ws.send("\u0007".repeat(60 * 1024));
+    assert.equal((await ctrlClosed).code, 1009);
+    okClient.ws.close();
+    daemon.ws.close();
+  } finally {
+    await r2NodeRelay.stop();
+  }
+
+  // Round 2 CF Worker lone-surrogate & control-char pre-check
+  const r2CfPairs: Array<{ client: ThrowCapableCfSocket; server: ThrowCapableCfSocket }> = [];
+  const r2CfRoom = new KiteonRelayRoom(
+    {},
+    {},
+    {
+      maxClientPayloadBytes: 64 * 1024,
+      createWebSocketPair: () => {
+        const a = new ThrowCapableCfSocket();
+        const b = new ThrowCapableCfSocket();
+        a.peer = b;
+        b.peer = a;
+        r2CfPairs.push({ client: a, server: b });
+        return { 0: a, 1: b };
+      },
+      createUpgradeResponse: () => new Response(null, { status: 200 }),
+    },
+  );
+  try {
+    const id = generateIdentityKeyPair();
+    const chId = computeRelayChannelId(id.publicKey);
+    await r2CfRoom.fetch(new Request(`https://relay.example.com/d/${chId}`, { headers: { upgrade: "websocket" } }));
+    const dPair = r2CfPairs[0]!;
+    const ch = JSON.parse(dPair.client.sent.shift()!) as { challenge: string };
+    const sig = signRelayDaemonAuth(chId, fromBase64Url(ch.challenge, 32), id.privateKey);
+    dPair.client.send(
+      JSON.stringify({
+        type: "relay_auth",
+        v: 1,
+        daemonIdentityPub: toBase64Url(id.publicKey),
+        sig: toBase64Url(sig),
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(JSON.parse(dPair.client.sent.shift()!).type, "relay_ready");
+
+    // 60 KiB ASCII passes
+    await r2CfRoom.fetch(new Request(`https://relay.example.com/c/${chId}`, { headers: { upgrade: "websocket" } }));
+    const okCfClient = r2CfPairs[r2CfPairs.length - 1]!.client;
+    assert.equal(JSON.parse(dPair.client.sent.shift()!).type, "open");
+    okCfClient.send("z".repeat(60 * 1024));
+    const okData = JSON.parse(dPair.client.sent.shift()!) as { type: string; payload: string };
+    assert.equal(okData.type, "data");
+    assert.equal(okData.payload.length, 60 * 1024);
+
+    // Lone high surrogate (60 KiB UTF-16 -> 60K * 6 = 360 KiB JSON-escaped) rejected with 1009 before stringify
+    okCfClient.send("\ud800".repeat(60 * 1024));
+    assert.equal(okCfClient.closeCode, 1009);
+  } finally {
+    r2CfRoom.dispose();
+  }
 });

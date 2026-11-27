@@ -58,6 +58,7 @@ interface ManagedZCodeSession {
   toolTracker: SessionToolTracker;
   activeTurn: ActiveTurnState | null;
   needsResume: boolean;
+  boundClient: ZCodeAppServerClient | null;
 }
 
 const ADAPTER_VERSION = "0.1.0";
@@ -112,6 +113,10 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
         `zcode app-server exited unexpectedly (code=${String(info.code)}, signal=${String(info.signal)}${info.error ? `, ${info.error}` : ""})`,
       );
       for (const session of this.sessions.values()) {
+        // Ignore delayed pipe-close "exit" from an older replaced client so we
+        // never clobber sessions or turns already running on the replacement client.
+        if (session.boundClient !== client) continue;
+        session.boundClient = null;
         session.needsResume = true;
         if (session.activeTurn) {
           const turn = session.activeTurn;
@@ -154,11 +159,12 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
     ctx: AcpServerContext,
   ): Promise<ZCodeAppServerClient> {
     const client = this.ensureClient(session.cwdHost, ctx);
-    if (session.needsResume) {
+    if (session.needsResume || session.boundClient !== client) {
       const snapshot = await client.resumeSession(session.sessionId);
       await client.subscribeSession(session.sessionId, "desktop-continuous");
       session.config = buildAcpConfigFromSnapshot(snapshot, session.config);
       session.needsResume = false;
+      session.boundClient = client;
     }
     return client;
   }
@@ -289,6 +295,7 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
       toolTracker: { titleById: new Map(), kindById: new Map() },
       activeTurn: null,
       needsResume: false,
+      boundClient: client,
     };
     this.sessions.set(sessionId, managed);
 
@@ -351,6 +358,7 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
       toolTracker: { titleById: new Map(), kindById: new Map() },
       activeTurn: null,
       needsResume: false,
+      boundClient: client,
     };
     this.sessions.set(params.sessionId, managed);
 

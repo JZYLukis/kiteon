@@ -18,7 +18,7 @@
 
 ### Deliverables
 1. **`packages/protocol`**:
-   - [x] Define v1 JSON wire schema: `Thread`, `EngineSegment` (`1 Thread : N ACP Sessions`), monotonic `seq` event envelope (`thought_chunk`, `message_chunk`, `tool_call`, `tool_call_update`, `permission_request`, `permission_resolved`, `usage_update`, `commands_update`, `status_change`, `turn_finished`), client commands (`send_prompt`, `cancel_turn`, `permission_reply`, `set_mode`, `set_config_option`), and application-layer E2EE envelope (pinned Ed25519 + ephemeral X25519 + HKDF-SHA256 + AES-256-GCM).
+   - [x] Define v1 JSON wire schema: `Thread`, `EngineSegment` (`1 Thread : N ACP Sessions`), monotonic `seq` event envelope (`thought_chunk`, `message_chunk`, `tool_call`, `tool_call_update`, `permission_request`, `permission_resolved`, `usage_update`, `commands_update`, `turn_completed`) and thread status updates (`thread_updated`), client commands (`send_prompt`, `cancel_turn`, `reply_permission`, `set_mode`, `set_config_option`), and application-layer E2EE envelope (pinned Ed25519 + ephemeral X25519 + HKDF-SHA256 + AES-256-GCM).
    - [x] Provide parity test vectors shared between TypeScript and Dart (`packages/protocol/test-vectors/e2ee-v1.json`).
 2. **`packages/daemon` (Minimal)**:
    - [x] Spawn & supervise standard stdio ACP servers (`agy acp --stdio --disable-telemetry` first), including Windows path normalization (`C:\...`, `/C:/...`, URL-encoded drive letters).

@@ -77,10 +77,17 @@ FORBIDDEN_BASENAMES = frozenset(
         "local.properties",
         "google-services.json",
         "googleservice-info.plist",
+        "agconnect-services.json",
+        ".publish-plan.json",
+        ".publish-permit.json",
         ".env",
     }
 )
-BINARY_SKIP_TEXT_EXTS = IMAGE_EXTS + FORBIDDEN_EXTS + (".zip", ".ico", ".pdf", ".ttf", ".otf", ".woff2")
+BINARY_SKIP_TEXT_EXTS = (
+    IMAGE_EXTS
+    + FORBIDDEN_EXTS
+    + (".zip", ".ico", ".pdf", ".ttf", ".otf", ".woff2", ".jar", ".aar", ".so", ".dylib", ".wasm", ".bin")
+)
 
 
 def _is_forbidden_path(rel: str) -> bool:
@@ -88,7 +95,15 @@ def _is_forbidden_path(rel: str) -> bool:
     if low.endswith(FORBIDDEN_EXTS):
         return True
     name = low.rsplit("/", 1)[-1]
-    return name in FORBIDDEN_BASENAMES
+    if name in FORBIDDEN_BASENAMES:
+        return True
+    if name.startswith(".env.") and name != ".env.example":
+        return True
+    return False
+
+
+def _looks_binary_text(text: str) -> bool:
+    return "\x00" in text[:8192]
 
 IMAGE_SILENT_PREFIXES = (
     "apps/mobile/assets/",
@@ -244,7 +259,10 @@ def scan_staged(
             continue
 
         if rel in added:
-            lines = run_git(["show", f":{rel}"], cwd=root).splitlines()
+            blob_text = run_git(["show", f":{rel}"], cwd=root)
+            if _looks_binary_text(blob_text):
+                continue
+            lines = blob_text.splitlines()
         else:
             lines = [
                 ln[1:]
@@ -274,15 +292,35 @@ def scan_commits(
             hit = check_line(f"{short_sha}:commit-meta:{idx}", line, exact_terms, regex_rules)
             if hit:
                 fails.append(hit)
+        # Also verify author/committer emails adhere to privacy-preserving noreply policy.
+        emails = run_git(["log", "-1", "--format=%ae%n%ce", sha], cwd=root).splitlines()
+        for email in emails:
+            clean_email = email.strip().lower()
+            if clean_email and not clean_email.endswith("@users.noreply.github.com"):
+                fails.append(
+                    f"{short_sha}:commit-meta: commit email ({email.strip()}) must use @users.noreply.github.com"
+                )
 
+        # Use `-m --first-parent` so merge commits resolving conflicts are never skipped!
         diff_stat = run_git(
-            ["diff-tree", "--root", "--no-commit-id", "--no-renames", "-r", "--numstat", sha],
+            ["diff-tree", "-m", "--first-parent", "--root", "--no-commit-id", "--no-renames", "-r", "--numstat", sha],
             cwd=root,
         )
         files = [row.split("\t")[2] for row in diff_stat.splitlines() if len(row.split("\t")) == 3]
         deleted = set(
             run_git(
-                ["diff-tree", "--root", "--no-commit-id", "--no-renames", "-r", "--diff-filter=D", "--name-only", sha],
+                [
+                    "diff-tree",
+                    "-m",
+                    "--first-parent",
+                    "--root",
+                    "--no-commit-id",
+                    "--no-renames",
+                    "-r",
+                    "--diff-filter=D",
+                    "--name-only",
+                    sha,
+                ],
                 cwd=root,
             ).splitlines()
         )
@@ -305,9 +343,12 @@ def scan_commits(
                 pass
             if low.endswith(BINARY_SKIP_TEXT_EXTS):
                 continue
+            patch_text = run_git(["show", "-m", "--first-parent", "--format=", "-U0", sha, "--", rel], cwd=root)
+            if _looks_binary_text(patch_text):
+                continue
             lines = [
                 ln[1:]
-                for ln in run_git(["show", "--format=", "-U0", sha, "--", rel], cwd=root).splitlines()
+                for ln in patch_text.splitlines()
                 if ln.startswith("+") and not ln.startswith("+++")
             ]
             for idx, line in enumerate(lines, 1):
@@ -342,13 +383,35 @@ def scan_new_ref(
     local_sha: str,
     exact_terms: Sequence[str],
     regex_rules: Sequence[Tuple[re.Pattern[str], str]],
+    remote_name: Optional[str] = None,
 ) -> List[str]:
+    fails: List[str] = []
+    # Inspect annotated tag objects (tagger email & tag message) before peeling to commits.
+    try:
+        obj_type = run_git(["cat-file", "-t", local_sha], cwd=root).strip()
+    except RuntimeError:
+        obj_type = ""
+    if obj_type == "tag":
+        tag_lines = run_git(["cat-file", "-p", local_sha], cwd=root).splitlines()
+        for idx, line in enumerate(tag_lines, 1):
+            hit = check_line(f"{local_sha[:8]}:tag:{idx}", line, exact_terms, regex_rules)
+            if hit:
+                fails.append(hit)
+            if line.startswith("tagger "):
+                m = re.search(r"<([^>]+)>", line)
+                if m and not m.group(1).strip().lower().endswith("@users.noreply.github.com"):
+                    fails.append(
+                        f"{local_sha[:8]}:tag: tagger email ({m.group(1).strip()}) must use @users.noreply.github.com"
+                    )
+
+    exclude_arg = f"--remotes={remote_name}" if remote_name else "--remotes"
     commits = [
         sha.strip()
-        for sha in run_git(["rev-list", "--reverse", local_sha, "--not", "--remotes"], cwd=root).splitlines()
+        for sha in run_git(["rev-list", "--reverse", local_sha, "--not", exclude_arg], cwd=root).splitlines()
         if sha.strip()
     ]
-    return scan_commits(root, commits, exact_terms, regex_rules)
+    fails.extend(scan_commits(root, commits, exact_terms, regex_rules))
+    return fails
 
 
 def scan_full(
@@ -397,6 +460,8 @@ def scan_full(
             if not full_path.is_file():
                 continue
             text = full_path.read_text(encoding="utf-8", errors="replace")
+        if _looks_binary_text(text):
+            continue
         for idx, line in enumerate(text.splitlines(), 1):
             hit = check_line(f"{rel}:{idx}", line, exact_terms, regex_rules)
             if hit:
@@ -409,8 +474,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--staged", action="store_true", help="Scan staged git diff (default)")
     mode.add_argument("--range", metavar="BASE", help="Scan commits from BASE..HEAD")
-    mode.add_argument("--new-ref", metavar="SHA", help="Scan all commits reachable from SHA not on any remote")
+    mode.add_argument("--new-ref", metavar="SHA", help="Scan all commits reachable from SHA not on the target remote")
     mode.add_argument("--full", action="store_true", help="Scan all tracked files in HEAD")
+    parser.add_argument("--remote", metavar="NAME", default=None, help="Target remote name when using --new-ref")
     parser.add_argument("--check-git-identity", action="store_true", help="Verify git user.email is not personal")
     parser.add_argument("--local-patterns", action="append", default=[], help="Extra local pattern file path")
     args = parser.parse_args(argv)
@@ -430,7 +496,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     elif args.range:
         fails.extend(scan_range(root, args.range, exact_terms, regex_rules))
     elif args.new_ref:
-        fails.extend(scan_new_ref(root, args.new_ref, exact_terms, regex_rules))
+        fails.extend(scan_new_ref(root, args.new_ref, exact_terms, regex_rules, remote_name=args.remote))
     elif args.staged or not args.check_git_identity:
         s_fails, s_warns = scan_staged(root, exact_terms, regex_rules)
         fails.extend(s_fails)

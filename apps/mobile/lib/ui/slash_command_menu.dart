@@ -99,39 +99,42 @@ class SlashCommandMenu extends StatelessWidget {
                 return InkWell(
                   key: Key('slash_cmd_$cleanName'),
                   onTap: () => onSelect(cmd),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    child: Row(
-                      children: [
-                        Flexible(
-                          flex: desc.isEmpty ? 1 : 0,
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(maxWidth: desc.isEmpty ? double.infinity : 150),
-                            child: Text(
-                              '/$cleanName',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: AppType.uiCaption,
-                                fontFamily: 'monospace',
-                                fontWeight: FontWeight.w700,
-                                color: c.brandAccentBright,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 36),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      child: Row(
+                        children: [
+                          Flexible(
+                            flex: desc.isEmpty ? 1 : 0,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(maxWidth: desc.isEmpty ? double.infinity : 150),
+                              child: Text(
+                                '/$cleanName',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: AppType.uiCaption,
+                                  fontFamily: 'monospace',
+                                  fontWeight: FontWeight.w700,
+                                  color: c.brandAccentBright,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                        if (desc.isNotEmpty) ...[
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              desc,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                          if (desc.isNotEmpty) ...[
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                desc,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                              ),
                             ),
-                          ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
                 );

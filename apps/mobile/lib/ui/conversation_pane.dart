@@ -830,7 +830,6 @@ class _ConversationPaneState extends State<ConversationPane> {
     final controlsPillLabel = (modeId != null && modeId.isNotEmpty)
         ? modeId
         : (timeline?.config.currentModelId?.split('/').last ?? s.sessionControlsTitle);
-    final isNarrowHeader = MediaQuery.sizeOf(context).width < 440;
 
     final headerTitle = (timeline?.title.trim().isNotEmpty == true)
         ? timeline!.title.trim()
@@ -866,32 +865,48 @@ class _ConversationPaneState extends State<ConversationPane> {
 
     return LayoutBuilder(
       builder: (context, paneConstraints) {
+        final paneWidth = paneConstraints.maxWidth.isFinite
+            ? paneConstraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
         final paneHeight = paneConstraints.maxHeight.isFinite
             ? paneConstraints.maxHeight
             : MediaQuery.sizeOf(context).height;
-        final headerReserve = (widget.showBackButton || thread != null ? 56.0 : 0.0) +
-            (_searchOpen ? 50.0 : 0.0);
+        // Derive narrow header mode from actual pane width (not full screen
+        // width) so 600dp dual-pane (~279dp right pane) never overflows.
+        final isNarrowHeader = paneWidth < 440;
+        final isUltraNarrowHeader = paneWidth < 320;
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0);
+        final headerScale = math.min(1.4, textScale);
+        final isCachedPreview = timeline != null && timeline.isCachedPreview;
+        final headerReserve = (widget.showBackButton || thread != null
+                ? (56.0 + (isCachedPreview ? 18.0 : 0.0) + (hasContextMeter ? 4.0 : 0.0)) * headerScale
+                : 0.0) +
+            (_searchOpen ? (52.0 + (searchResult.errorCode != null ? 24.0 : 0.0)) * headerScale : 0.0);
         final queuedNow = (ctrl.sendQueueStore != null &&
                 ctrl.activeHostKey != null &&
                 ctrl.selectedThreadId != null)
             ? ctrl.sendQueueStore!.itemsFor(ctrl.activeHostKey!, ctrl.selectedThreadId!)
             : const <QueuedPrompt>[];
         final hasQueue = queuedNow.isNotEmpty;
-        final bodyBudget = math.max(80.0, paneHeight - headerReserve);
-        // Reserve at least 24dp for the scrollable timeline viewport and divide
-        // remaining space strictly across QueueStrip, PermissionBanner, and Composer
-        // (including its 20dp vertical container padding) so small screens with an
-        // open IME keyboard never trigger a bottom RenderFlex overflow.
-        final nonTimelineBudget = math.max(60.0, bodyBudget - 24.0);
-        final maxQueueHeight = hasQueue
-            ? math.min(148.0, math.max(56.0, nonTimelineBudget * 0.28))
+        // Divide remaining vertical height strictly across QueueStrip,
+        // PermissionBanner, and Composer (including its 21dp vertical chrome)
+        // with proportional down-scaling so tight viewports + IME + 1.4x text
+        // scale never overflow the root Column.
+        final availableBottom = math.max(0.0, paneHeight - headerReserve - 20.0);
+        final prefQueue = hasQueue ? math.min(148.0, math.max(56.0, availableBottom * 0.28)) : 0.0;
+        final prefPerm = hasPerms
+            ? math.min(280.0, math.max(64.0, (availableBottom - prefQueue) * (hasQueue ? 0.44 : 0.52)))
             : 0.0;
-        final maxPermHeight = hasPerms
-            ? math.min(280.0, math.max(64.0, (nonTimelineBudget - maxQueueHeight) * (hasQueue ? 0.44 : 0.52)))
-            : 0.0;
-        final composerOuterBudget = math.max(48.0, nonTimelineBudget - maxPermHeight - maxQueueHeight);
-        final maxComposerHeight = math.min(280.0, math.max(36.0, composerOuterBudget - 20.0));
-        final maxSlashHeight = math.min(180.0, math.max(60.0, maxComposerHeight - 96.0));
+        final prefComposerOuter = math.min(301.0, math.max(57.0, availableBottom - prefQueue - prefPerm));
+        final totalPref = prefQueue + prefPerm + prefComposerOuter;
+        final scale = (totalPref > availableBottom && totalPref > 0) ? (availableBottom / totalPref) : 1.0;
+
+        final maxQueueHeight = prefQueue * scale;
+        final maxPermHeight = prefPerm * scale;
+        final composerOuterBudget = prefComposerOuter * scale;
+        final maxComposerHeight = math.max(0.0, composerOuterBudget - 21.0);
+        final maxSlashHeight = math.min(180.0, math.max(48.0, maxComposerHeight - 96.0));
+        final nonTimelineBudget = availableBottom;
         return Column(
       children: [
         if (widget.showBackButton || thread != null)
@@ -992,7 +1007,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                             connected: ctrl.isConnected,
                             busy: isRunning,
                             switching: ctrl.isSwitchingEngine,
-                            maxLabelWidth: isNarrowHeader ? 54 : 74,
+                            maxLabelWidth: isUltraNarrowHeader ? 42 : (isNarrowHeader ? 54 : 74),
                             tooltip: ctrl.availableEngines.length >= 2 ? s.switchEngineTitle : s.engineLabel,
                             onTap: () {
                               if (!ctrl.isConnected || ctrl.isSwitchingEngine || ctrl.availableEngines.length < 2) {
@@ -1030,7 +1045,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       ConstrainedBox(
-                                        constraints: BoxConstraints(maxWidth: isNarrowHeader ? 62 : 84),
+                                        constraints: BoxConstraints(
+                                          maxWidth: isUltraNarrowHeader ? 44 : (isNarrowHeader ? 62 : 84),
+                                        ),
                                         child: Text(
                                           controlsPillLabel,
                                           maxLines: 1,
@@ -1174,22 +1191,25 @@ class _ConversationPaneState extends State<ConversationPane> {
                         setState(() => _pinnedToBottom = true);
                         _scrollToBottom(animate: true);
                       },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.arrow_downward, size: 14, color: c.brandAccentBright),
-                            const SizedBox(width: 4),
-                            Text(
-                              s.jumpToLatest,
-                              style: TextStyle(
-                                fontSize: AppType.uiXs,
-                                fontWeight: FontWeight.w600,
-                                color: c.foreground,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 36),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.arrow_downward, size: 14, color: c.brandAccentBright),
+                              const SizedBox(width: 4),
+                              Text(
+                                s.jumpToLatest,
+                                style: TextStyle(
+                                  fontSize: AppType.uiXs,
+                                  fontWeight: FontWeight.w600,
+                                  color: c.foreground,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -1721,7 +1741,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                 )
               : null,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1745,53 +1765,59 @@ class _ConversationPaneState extends State<ConversationPane> {
                       }
                     });
                   },
-                  child: Row(
-                    children: [
-                      Icon(
-                        expanded ? Icons.expand_more : Icons.chevron_right,
-                        size: 16,
-                        color: c.foregroundSubtlest,
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        hasDiffs ? Icons.edit_note_outlined : Icons.build_outlined,
-                        size: 15,
-                        color: c.foregroundSubtle,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          entry.title ?? s.toolFallback,
-                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiCaption),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (diffTotals != null) ...[
-                        const SizedBox(width: 6),
-                        Text(
-                          '+${diffTotals.add}/-${diffTotals.del}',
-                          style: TextStyle(
-                            fontSize: AppType.uiXs,
-                            fontFamily: 'monospace',
-                            color: c.diffAdded,
-                            fontWeight: FontWeight.w600,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 36),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Row(
+                        children: [
+                          Icon(
+                            expanded ? Icons.expand_more : Icons.chevron_right,
+                            size: 16,
+                            color: c.foregroundSubtlest,
                           ),
-                        ),
-                      ],
-                      if (entry.status != null) ...[
-                        const SizedBox(width: 6),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 96),
-                          child: Text(
-                            s.localizeToolStatus(entry.status!),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                          const SizedBox(width: 4),
+                          Icon(
+                            hasDiffs ? Icons.edit_note_outlined : Icons.build_outlined,
+                            size: 15,
+                            color: c.foregroundSubtle,
                           ),
-                        ),
-                      ],
-                    ],
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              entry.title ?? s.toolFallback,
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiCaption),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (diffTotals != null) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              '+${diffTotals.add}/-${diffTotals.del}',
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                fontFamily: 'monospace',
+                                color: c.diffAdded,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                          if (entry.status != null) ...[
+                            const SizedBox(width: 6),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 96),
+                              child: Text(
+                                s.localizeToolStatus(entry.status!),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
                 ),
                 if (expanded) ...[
@@ -1897,31 +1923,34 @@ class _ReasoningBlock extends StatelessWidget {
             key: Key('reasoning_toggle_$entryId'),
             borderRadius: BorderRadius.circular(AppRadius.sm),
             onTap: onToggle,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              child: Row(
-                children: [
-                  Icon(
-                    expanded ? Icons.expand_more : Icons.chevron_right,
-                    size: 15,
-                    color: c.foregroundSubtlest,
-                  ),
-                  const SizedBox(width: 4),
-                  Icon(Icons.psychology_outlined, size: 14, color: c.foregroundSubtle),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      expanded ? strings.thinkingLabel : '${strings.thinkingLabel} · $preview',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: AppType.uiSm,
-                        fontWeight: FontWeight.w500,
-                        color: c.foregroundSubtle,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 36),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                child: Row(
+                  children: [
+                    Icon(
+                      expanded ? Icons.expand_more : Icons.chevron_right,
+                      size: 15,
+                      color: c.foregroundSubtlest,
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(Icons.psychology_outlined, size: 14, color: c.foregroundSubtle),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        expanded ? strings.thinkingLabel : '${strings.thinkingLabel} · $preview',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: AppType.uiSm,
+                          fontWeight: FontWeight.w500,
+                          color: c.foregroundSubtle,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

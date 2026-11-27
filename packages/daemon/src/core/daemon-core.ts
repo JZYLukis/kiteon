@@ -82,6 +82,7 @@ export class DaemonCore {
   private readonly ensuringRuntimes = new Map<string, Promise<ThreadRuntime>>();
   private readonly startingClients = new Set<AcpClient>();
   private readonly configQueues = new Map<string, Promise<void>>();
+  private readonly pendingPromptTokens = new Map<string, { cancelled: boolean }>();
   private readonly deletingThreads = new Set<string>();
   private shuttingDown = false;
   private readonly subscribers = new Map<string, Set<ClientSubscriber>>();
@@ -599,10 +600,8 @@ export class DaemonCore {
       }),
       "utf8",
     );
-    const events = boundSyncBatchEvents(
-      rawEvents,
-      Math.max(256 * 1024, MAX_SYNC_BATCH_JSON_BYTES - baseOverheadBytes),
-    );
+    const eventBudgetBytes = Math.max(0, MAX_SYNC_BATCH_JSON_BYTES - baseOverheadBytes);
+    const events = boundSyncBatchEvents(rawEvents, eventBudgetBytes);
 
     return {
       type: "sync_batch",
@@ -631,32 +630,47 @@ export class DaemonCore {
     clientMessageId?: string,
     attachments?: PromptImageAttachment[],
   ): Promise<{ accepted: true }> {
-    while (this.configQueues.has(threadId)) {
-      await this.configQueues.get(threadId);
-    }
-    if (this.shuttingDown || this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
-      const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
-      err.code = "THREAD_NOT_FOUND";
-      throw err;
-    }
-    const runtime = await this.ensureRuntime(threadId);
-    if (
-      runtime.detached ||
-      this.shuttingDown ||
-      this.deletingThreads.has(threadId) ||
-      !this.journal.getThread(threadId)
-    ) {
-      const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
-      err.code = "THREAD_NOT_FOUND";
-      throw err;
-    }
-    if (runtime.inFlightTurn) {
-      const err = new Error("A turn is already in progress on this thread") as Error & { code?: string };
-      err.code = "TURN_IN_PROGRESS";
-      throw err;
+    const preToken = { cancelled: false };
+    this.pendingPromptTokens.set(threadId, preToken);
+    let runtime: ThreadRuntime;
+    try {
+      while (this.configQueues.has(threadId)) {
+        await this.configQueues.get(threadId);
+      }
+      if (this.shuttingDown || this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
+        const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+        err.code = "THREAD_NOT_FOUND";
+        throw err;
+      }
+      if (preToken.cancelled) {
+        return { accepted: true };
+      }
+      runtime = await this.ensureRuntime(threadId);
+      if (
+        runtime.detached ||
+        this.shuttingDown ||
+        this.deletingThreads.has(threadId) ||
+        !this.journal.getThread(threadId)
+      ) {
+        const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+        err.code = "THREAD_NOT_FOUND";
+        throw err;
+      }
+      if (preToken.cancelled) {
+        return { accepted: true };
+      }
+      if (runtime.inFlightTurn) {
+        const err = new Error("A turn is already in progress on this thread") as Error & { code?: string };
+        err.code = "TURN_IN_PROGRESS";
+        throw err;
+      }
+      runtime.inFlightTurn = true;
+    } finally {
+      if (this.pendingPromptTokens.get(threadId) === preToken) {
+        this.pendingPromptTokens.delete(threadId);
+      }
     }
 
-    runtime.inFlightTurn = true;
     const runningThread = this.journal.updateThread(threadId, { status: "running" });
     this.broadcastThreadUpdated(runningThread);
 
@@ -729,6 +743,11 @@ export class DaemonCore {
   }
 
   cancelTurn(threadId: string): { cancelled: boolean } {
+    const preToken = this.pendingPromptTokens.get(threadId);
+    if (preToken && !preToken.cancelled) {
+      preToken.cancelled = true;
+      return { cancelled: true };
+    }
     const runtime = this.runtimes.get(threadId);
     if (!runtime || !runtime.inFlightTurn) {
       return { cancelled: false };
@@ -1078,6 +1097,10 @@ export class DaemonCore {
 
         const locations = extractNormalizedLocations(toolCall.locations);
         const diffs = extractNormalizedDiffs(toolCall.content);
+        const boundedRawInput =
+          toolCall.rawInput && typeof toolCall.rawInput === "object" && !Array.isArray(toolCall.rawInput)
+            ? (boundToolIoValue(toolCall.rawInput) as Record<string, unknown> | undefined)
+            : undefined;
 
         const info: PendingPermission = {
           requestId,
@@ -1088,9 +1111,7 @@ export class DaemonCore {
           ...(typeof toolCall.kind === "string" ? { kind: toolCall.kind } : {}),
           ...(locations.length > 0 ? { locations } : {}),
           ...(diffs.length > 0 ? { diffs } : {}),
-          ...(toolCall.rawInput && typeof toolCall.rawInput === "object"
-            ? { rawInput: toolCall.rawInput as Record<string, unknown> }
-            : {}),
+          ...(boundedRawInput ? { rawInput: boundedRawInput } : {}),
           options,
           createdAt: Date.now(),
         };
@@ -1132,14 +1153,18 @@ export class DaemonCore {
       case "agent_thought_chunk": {
         const text = extractChunkText(update.content);
         if (text) {
-          this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "thought_chunk", { text });
+          for (const piece of splitTextByUtf8Bytes(text, MAX_LIVE_CHUNK_UTF8_BYTES)) {
+            this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "thought_chunk", { text: piece });
+          }
         }
         break;
       }
       case "agent_message_chunk": {
         const text = extractChunkText(update.content);
         if (text) {
-          this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "message_chunk", { text });
+          for (const piece of splitTextByUtf8Bytes(text, MAX_LIVE_CHUNK_UTF8_BYTES)) {
+            this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "message_chunk", { text: piece });
+          }
         }
         break;
       }
@@ -1312,18 +1337,67 @@ function extractNormalizedLocations(rawLocations: unknown): string[] {
 }
 
 const MAX_TOOL_IO_JSON_BYTES = 128 * 1024;
-const MAX_DIFF_TEXT_CHARS = 512 * 1024;
-const MAX_TOTAL_DIFFS_CHARS = 1536 * 1024;
+const MAX_LIVE_CHUNK_UTF8_BYTES = 512 * 1024;
+const MAX_DIFF_TEXT_UTF8_BYTES = 512 * 1024;
+const MAX_TOTAL_DIFFS_UTF8_BYTES = 1536 * 1024;
 // Keep sync_batch plaintext well below the 12 MiB LAN/Relay ciphertext frame cap
 // (base64 AES-256-GCM expansion is ~1.34x plaintext size).
 const MAX_SYNC_BATCH_JSON_BYTES = 6 * 1024 * 1024;
 
-function truncateWithNotice(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  let end = maxChars;
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+function truncateByUtf8Bytes(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  // Binary search UTF-16 index whose UTF-8 byte length <= maxBytes without splitting surrogates.
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    let sliceEnd = mid;
+    if (sliceEnd > 0) {
+      const c = text.charCodeAt(sliceEnd - 1);
+      if (c >= 0xd800 && c <= 0xdbff) sliceEnd -= 1;
+    }
+    if (Buffer.byteLength(text.slice(0, sliceEnd), "utf8") <= maxBytes) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  let end = lo;
+  if (end > 0) {
+    const c = text.charCodeAt(end - 1);
+    if (c >= 0xd800 && c <= 0xdbff) end -= 1;
+  }
   return `${text.slice(0, end)}\n... [truncated by Kiteon daemon]`;
+}
+
+function splitTextByUtf8Bytes(text: string, maxBytes: number): string[] {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return [text];
+  const chunks: string[] = [];
+  let offset = 0;
+  while (offset < text.length) {
+    let lo = offset + 1;
+    let hi = Math.min(text.length, offset + maxBytes);
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      let candidate = mid;
+      const prev = text.charCodeAt(candidate - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff && candidate > offset + 1) candidate -= 1;
+      if (Buffer.byteLength(text.slice(offset, candidate), "utf8") <= maxBytes) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    let end = lo;
+    if (end > offset + 1) {
+      const prev = text.charCodeAt(end - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff) end -= 1;
+    }
+    if (end <= offset) end = Math.min(text.length, offset + 1);
+    chunks.push(text.slice(offset, end));
+    offset = end;
+  }
+  return chunks;
 }
 
 function boundToolIoValue(value: unknown): unknown {
@@ -1343,37 +1417,53 @@ function boundToolIoValue(value: unknown): unknown {
   };
 }
 
-function compactOversizedEventForSync(ev: EventRecord): EventRecord {
+function compactOversizedEventForSync(ev: EventRecord, maxBytes: number): EventRecord {
   const payload: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(ev.payload)) {
     if (k === "rawInput" || k === "rawOutput") {
       payload[k] = { truncated: true, reason: "omitted_oversized_sync_payload" };
-    } else if (typeof v === "string" && v.length > 64 * 1024) {
-      payload[k] = truncateWithNotice(v, 64 * 1024);
+    } else if (typeof v === "string" && Buffer.byteLength(v, "utf8") > 32 * 1024) {
+      payload[k] = truncateByUtf8Bytes(v, 32 * 1024);
+    } else if (k === "locations" && Array.isArray(v)) {
+      payload[k] = v.slice(0, 32);
+    } else if (k === "commands" && Array.isArray(v)) {
+      payload[k] = v.slice(0, 64);
+    } else if (k === "options" && Array.isArray(v)) {
+      payload[k] = v.slice(0, 16);
     } else if (k === "diffs" && Array.isArray(v)) {
-      payload[k] = extractNormalizedDiffs(
-        v.map((d) =>
-          d && typeof d === "object"
-            ? {
-                type: "diff",
-                path: (d as Record<string, unknown>).path,
-                oldText:
-                  typeof (d as Record<string, unknown>).oldText === "string"
-                    ? truncateWithNotice((d as Record<string, unknown>).oldText as string, 64 * 1024)
-                    : undefined,
-                newText:
-                  typeof (d as Record<string, unknown>).newText === "string"
-                    ? truncateWithNotice((d as Record<string, unknown>).newText as string, 64 * 1024)
-                    : "",
-              }
-            : null,
-        ),
-      );
+      payload[k] = v.slice(0, 4).map((d) =>
+        d && typeof d === "object"
+          ? {
+              path: typeof (d as Record<string, unknown>).path === "string" ? (d as Record<string, unknown>).path : "",
+              ...(typeof (d as Record<string, unknown>).oldText === "string"
+                ? { oldText: truncateByUtf8Bytes((d as Record<string, unknown>).oldText as string, 16 * 1024) }
+                : {}),
+              newText:
+                typeof (d as Record<string, unknown>).newText === "string"
+                  ? truncateByUtf8Bytes((d as Record<string, unknown>).newText as string, 16 * 1024)
+                  : "",
+            }
+          : null,
+      ).filter((x): x is NonNullable<typeof x> => x !== null);
     } else {
       payload[k] = v;
     }
   }
-  return { ...ev, payload };
+  const compacted: EventRecord = { ...ev, payload };
+  if (Buffer.byteLength(JSON.stringify(compacted), "utf8") + 1 <= maxBytes) {
+    return compacted;
+  }
+  // Last-resort guaranteed-small shell so sync_batch never silently drops the latest event.
+  return {
+    ...ev,
+    payload: {
+      truncated: true,
+      ...(typeof ev.payload.toolCallId === "string" ? { toolCallId: ev.payload.toolCallId } : {}),
+      ...(typeof ev.payload.title === "string" ? { title: truncateByUtf8Bytes(ev.payload.title, 512) } : {}),
+      ...(typeof ev.payload.status === "string" ? { status: ev.payload.status } : {}),
+      ...(typeof ev.payload.text === "string" ? { text: truncateByUtf8Bytes(ev.payload.text, 2048) } : {}),
+    },
+  };
 }
 
 function boundSyncBatchEvents(events: EventRecord[], maxBytes: number): EventRecord[] {
@@ -1385,12 +1475,13 @@ function boundSyncBatchEvents(events: EventRecord[], maxBytes: number): EventRec
     let ev = events[i]!;
     let evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8") + 1;
     if (evBytes > maxBytes) {
-      ev = compactOversizedEventForSync(ev);
+      ev = compactOversizedEventForSync(ev, Math.max(4096, maxBytes));
       evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8") + 1;
     }
     if (usedBytes + evBytes > maxBytes) {
-      if (selectedReversed.length === 0 && evBytes <= maxBytes) {
-        selectedReversed.push(ev);
+      if (selectedReversed.length === 0) {
+        // Always include at least the compacted latest event rather than dropping it while advancing latestSeq.
+        selectedReversed.push(compactOversizedEventForSync(ev, 4096));
       }
       break;
     }
@@ -1405,18 +1496,20 @@ function boundSyncBatchEvents(events: EventRecord[], maxBytes: number): EventRec
 function extractNormalizedDiffs(rawContent: unknown): DiffContent[] {
   if (!Array.isArray(rawContent)) return [];
   const diffs: DiffContent[] = [];
-  let totalChars = 0;
+  let totalBytes = 0;
   for (const item of rawContent) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
     if (obj.type === "diff" && typeof obj.path === "string" && typeof obj.newText === "string") {
-      const oldText = typeof obj.oldText === "string" ? truncateWithNotice(obj.oldText, MAX_DIFF_TEXT_CHARS) : undefined;
-      const newText = truncateWithNotice(obj.newText, MAX_DIFF_TEXT_CHARS);
-      const addedChars = (oldText?.length ?? 0) + newText.length;
-      if (diffs.length > 0 && totalChars + addedChars > MAX_TOTAL_DIFFS_CHARS) {
+      const oldText =
+        typeof obj.oldText === "string" ? truncateByUtf8Bytes(obj.oldText, MAX_DIFF_TEXT_UTF8_BYTES) : undefined;
+      const newText = truncateByUtf8Bytes(obj.newText, MAX_DIFF_TEXT_UTF8_BYTES);
+      const addedBytes =
+        (oldText !== undefined ? Buffer.byteLength(oldText, "utf8") : 0) + Buffer.byteLength(newText, "utf8");
+      if (diffs.length > 0 && totalBytes + addedBytes > MAX_TOTAL_DIFFS_UTF8_BYTES) {
         break;
       }
-      totalChars += addedChars;
+      totalBytes += addedBytes;
       diffs.push({
         path: normalizeAgentPath(obj.path),
         ...(oldText !== undefined ? { oldText } : {}),

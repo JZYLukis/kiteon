@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'core/app_lock.dart';
@@ -12,8 +13,36 @@ import 'state/session_controller.dart';
 import 'state/ui_prefs.dart';
 import 'ui/kiteon_app.dart';
 
+void _registerNativeOpenSourceLicenses() {
+  LicenseRegistry.addLicense(() async* {
+    yield const LicenseEntryWithLineBreaks(
+      ['AndroidX CameraX (camera-core, camera-camera2, camera-lifecycle, camera-view)'],
+      'Licensed under the Apache License, Version 2.0.\n'
+      'Copyright The Android Open Source Project.\n'
+      'http://www.apache.org/licenses/LICENSE-2.0',
+    );
+    yield const LicenseEntryWithLineBreaks(
+      ['ZXing Core (com.google.zxing:core)'],
+      'Licensed under the Apache License, Version 2.0.\n'
+      'Copyright 2007-2024 ZXing authors.\n'
+      'http://www.apache.org/licenses/LICENSE-2.0',
+    );
+    yield const LicenseEntryWithLineBreaks(
+      ['Google Tink Android (com.google.crypto.tink:tink-android)'],
+      'Licensed under the Apache License, Version 2.0.\n'
+      'http://www.apache.org/licenses/LICENSE-2.0',
+    );
+    yield const LicenseEntryWithLineBreaks(
+      ['Gson (com.google.code.gson:gson)'],
+      'Licensed under the Apache License, Version 2.0.\n'
+      'http://www.apache.org/licenses/LICENSE-2.0',
+    );
+  });
+}
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  _registerNativeOpenSourceLicenses();
   final secureStore = FlutterSecureKeyValueStore();
   final blobStore = DirectoryBlobStore();
   final localCache = LocalCache(blobStore);

@@ -38,59 +38,59 @@ class QueueStrip extends StatelessWidget {
         color: c.surface,
         border: Border(top: BorderSide(color: c.border)),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.schedule, size: 14, color: c.foregroundSubtle),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  strings.queuedBannerTitle(items.length),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: AppType.uiXs,
-                    fontWeight: FontWeight.w600,
-                    color: c.foregroundSubtle,
-                  ),
-                ),
-              ),
-              InkWell(
-                key: const Key('queue_auto_drain_toggle'),
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-                onTap: onToggleAutoDrain,
-                child: Container(
-                  constraints: const BoxConstraints(minHeight: 36),
-                  alignment: Alignment.center,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: autoDrainEnabled
-                        ? c.brandAccent.withValues(alpha: AppAlpha.faint)
-                        : c.card,
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                    border: Border.all(
-                      color: autoDrainEnabled ? c.brandAccent : c.border,
-                    ),
-                  ),
+      padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.schedule, size: 14, color: c.foregroundSubtle),
+                const SizedBox(width: 6),
+                Expanded(
                   child: Text(
-                    strings.autoSendQueueLabel,
+                    strings.queuedBannerTitle(items.length),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: AppType.uiXs,
                       fontWeight: FontWeight.w600,
-                      color: autoDrainEnabled ? c.brandAccentBright : c.foregroundSubtlest,
+                      color: c.foregroundSubtle,
                     ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 2),
-          Flexible(
-            child: ConstrainedBox(
+                InkWell(
+                  key: const Key('queue_auto_drain_toggle'),
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  onTap: onToggleAutoDrain,
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 36),
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: autoDrainEnabled
+                          ? c.brandAccent.withValues(alpha: AppAlpha.faint)
+                          : c.card,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                      border: Border.all(
+                        color: autoDrainEnabled ? c.brandAccent : c.border,
+                      ),
+                    ),
+                    child: Text(
+                      strings.autoSendQueueLabel,
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        fontWeight: FontWeight.w600,
+                        color: autoDrainEnabled ? c.brandAccentBright : c.foregroundSubtlest,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 2),
+            ConstrainedBox(
               constraints: BoxConstraints(maxHeight: maxListHeight),
               child: ListView.builder(
                 shrinkWrap: true,
@@ -142,8 +142,8 @@ class QueueStrip extends StatelessWidget {
                 },
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

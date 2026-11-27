@@ -440,4 +440,47 @@ test("Adversarial review regressions: symlink escape blocked, split oversized li
   assert.equal(receivedPromptText, "你好世界🚀端到端加密");
   assert.equal(utf8Frames.length, 1);
   assert.equal(utf8Frames[0]!.id, 99);
+
+  // Round 2 audit: Trailing unterminated JSON-RPC frame (EOF without final '\n') must be flushed before stop()
+  const eofIn = new PassThrough();
+  const eofOut = new PassThrough();
+  const eofServer = new StdioAcpServer(
+    {
+      async initialize() {
+        return {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          agentInfo: { name: "eof-flush", version: "0.1.0" },
+          agentCapabilities: {},
+        };
+      },
+      async newSession() {
+        return { sessionId: "s_eof" };
+      },
+      async prompt() {
+        return { stopReason: "end_turn" };
+      },
+      cancel() {},
+    },
+    { input: eofIn, output: eofOut },
+  );
+  eofServer.start();
+  const eofFrames: Record<string, unknown>[] = [];
+  let eofAcc = "";
+  eofOut.setEncoding("utf8");
+  eofOut.on("data", (c: string) => {
+    eofAcc += c;
+    let nl = eofAcc.indexOf("\n");
+    while (nl !== -1) {
+      const line = eofAcc.slice(0, nl).trim();
+      eofAcc = eofAcc.slice(nl + 1);
+      if (line) eofFrames.push(JSON.parse(line) as Record<string, unknown>);
+      nl = eofAcc.indexOf("\n");
+    }
+  });
+  eofIn.write(JSON.stringify({ jsonrpc: "2.0", id: 101, method: "initialize", params: { protocolVersion: 1 } }), "utf8");
+  eofIn.end();
+  await new Promise((r) => setImmediate(r));
+  await eofServer.stop({ drainInFlight: true });
+  assert.equal(eofFrames.length, 1);
+  assert.equal(eofFrames[0]!.id, 101);
 });

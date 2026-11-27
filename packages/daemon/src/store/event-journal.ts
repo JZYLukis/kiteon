@@ -469,7 +469,7 @@ export class EventJournal {
     const offset = Math.max(0, size - maxTailBytes);
     const content = this.readFileSliceUtf8(filePath, offset, size - offset);
     let lines = content.split("\n");
-    if (offset > 0 && lines.length > 1) {
+    if (offset > 0) {
       lines = lines.slice(1);
     }
     const result: EventRecord[] = [];

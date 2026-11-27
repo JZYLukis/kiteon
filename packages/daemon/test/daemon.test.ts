@@ -1508,3 +1508,232 @@ test("Round 1 audit: EventJournal repairs truncated/unterminated JSONL, sync_bat
     fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
+
+test("Round 2 audit: bounded PendingPermission.rawInput, UTF-8 live chunk splitting, oversized latest sync_batch compaction, readRecentEvents partial drop, and cold-start cancelTurn", async () => {
+  const dataDir = makeTempDir("kiteon-r2-data-");
+  const wsDir = makeTempDir("kiteon-r2-ws-");
+
+  // Inline ACP agent supporting:
+  // - [BIG_PERM]: emits session/request_permission with a 300 KiB toolCall.rawInput
+  // - [BIG_CHUNK]: emits a single >650 KiB multi-byte UTF-8 (CJK + emoji) agent_message_chunk
+  // - SLOW_INIT=1 env: delays initialize by 160ms so cancelTurn can arrive during cold ensureRuntime
+  const r2AgentScript = `
+    let buf = "";
+    let promptReceived = 0;
+    process.stdin.setEncoding("utf8");
+    const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+    const handle = async (msg) => {
+      if (msg.method === "initialize") {
+        if (process.env.SLOW_INIT === "1") {
+          await new Promise((r) => setTimeout(r, 160));
+        }
+        send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+      } else if (msg.method === "session/new") {
+        send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "r2_sess_1" } });
+      } else if (msg.method === "session/load") {
+        send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params.sessionId } });
+      } else if (msg.method === "session/prompt") {
+        promptReceived += 1;
+        const text = (msg.params.prompt && msg.params.prompt[0] && msg.params.prompt[0].text) || "";
+        if (text.includes("[BIG_PERM]")) {
+          send({
+            jsonrpc: "2.0",
+            id: "perm_big_1",
+            method: "session/request_permission",
+            params: {
+              sessionId: msg.params.sessionId,
+              toolCall: {
+                toolCallId: "tc_big_perm",
+                title: "Write huge blob",
+                rawInput: { blob: "B".repeat(300 * 1024) },
+              },
+              options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+            },
+          });
+          globalThis._pendingPromptId = msg.id;
+        } else if (text.includes("[BIG_CHUNK]")) {
+          // 180,000 * 4 bytes = 720,000 UTF-8 bytes (> 512 KiB single-chunk cap) with astral emoji surrogate pairs
+          const bigText = "🚀中".repeat(100000);
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: msg.params.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: bigText } },
+            },
+          });
+          send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        } else {
+          send({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: msg.params.sessionId,
+              update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "PROMPT_COUNT=" + promptReceived } },
+            },
+          });
+          send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        }
+      } else if (msg.id === "perm_big_1" && globalThis._pendingPromptId !== undefined) {
+        const pid = globalThis._pendingPromptId;
+        globalThis._pendingPromptId = undefined;
+        send({ jsonrpc: "2.0", id: pid, result: { stopReason: "end_turn" } });
+      }
+    };
+    process.stdin.on("data", (chunk) => {
+      buf += chunk;
+      let nl;
+      while ((nl = buf.indexOf("\\n")) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        void handle(JSON.parse(line));
+      }
+    });
+  `;
+
+  const core = new DaemonCore({
+    dataDir,
+    daemonName: "R2 Audit Host",
+    engines: [
+      { id: "r2", name: "R2 Agent", command: process.execPath, args: ["-e", r2AgentScript] },
+      {
+        id: "r2slow",
+        name: "R2 Slow Agent",
+        command: process.execPath,
+        args: ["-e", r2AgentScript],
+        env: { SLOW_INIT: "1" },
+      },
+    ],
+    defaultEngineId: "r2",
+  });
+
+  try {
+    // 1. Giant PendingPermission.rawInput is bounded before storage/broadcast/sync_batch
+    const created = await core.createThread(wsDir, "r2");
+    const tid = created.threadId;
+    const liveMsgs: DaemonMessage[] = [];
+    core.subscribeThread(tid, 0, { clientId: "obs", send: (m) => liveMsgs.push(m) });
+
+    await core.sendPrompt(tid, "[BIG_PERM]");
+    const permDeadline = Date.now() + 3000;
+    while (
+      !liveMsgs.some((m) => m.type === "event" && m.event.kind === "permission_request") &&
+      Date.now() < permDeadline
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const syncWithPerm = core.subscribeThread(tid, 0, { clientId: "obs2", send() {} });
+    assert.equal(syncWithPerm.type, "sync_batch");
+    if (syncWithPerm.type === "sync_batch") {
+      assert.equal(syncWithPerm.pendingPermissions.length, 1);
+      const rawIn = syncWithPerm.pendingPermissions[0]!.rawInput as Record<string, unknown>;
+      assert.equal(rawIn.truncated, true);
+      assert.ok(Number(rawIn.originalBytes) > 250 * 1024);
+      assert.ok(Buffer.byteLength(JSON.stringify(syncWithPerm.pendingPermissions), "utf8") < 16 * 1024);
+      core.replyPermission(tid, syncWithPerm.pendingPermissions[0]!.requestId, "selected", "allow", "obs2");
+    }
+    const done1Deadline = Date.now() + 3000;
+    while (
+      !liveMsgs.some((m) => m.type === "event" && m.event.kind === "turn_completed") &&
+      Date.now() < done1Deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    // 2. Giant multi-byte UTF-8 agent_message_chunk is split into <= 512 KiB UTF-8 chunks with lossless reassembly
+    liveMsgs.length = 0;
+    await core.sendPrompt(tid, "[BIG_CHUNK]");
+    const done2Deadline = Date.now() + 3000;
+    while (
+      !liveMsgs.some((m) => m.type === "event" && m.event.kind === "turn_completed") &&
+      Date.now() < done2Deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const chunks = liveMsgs
+      .filter(
+        (m): m is Extract<DaemonMessage, { type: "event" }> =>
+          m.type === "event" && m.event.kind === "message_chunk",
+      )
+      .map((m) => String(m.event.payload.text));
+    assert.ok(chunks.length >= 2, `Expected >=2 split UTF-8 chunks, got ${chunks.length}`);
+    for (const c of chunks) {
+      assert.ok(Buffer.byteLength(c, "utf8") <= 512 * 1024, "Each split chunk must stay <= 512 KiB UTF-8");
+      // Ensure no lone high/low surrogates at chunk boundaries
+      const lastCode = c.charCodeAt(c.length - 1);
+      assert.equal(lastCode >= 0xd800 && lastCode <= 0xdbff, false, "Chunk must not end with split high surrogate");
+    }
+    assert.equal(chunks.join(""), "🚀中".repeat(100000));
+
+    // 3. Oversized latest event (7 MiB locations array) is compacted instead of silently dropped from sync_batch
+    const hugeLocations = Array.from({ length: 120_000 }, (_, i) => `/workspace/dir/file_${i}_padding_segment.ts`);
+    const hugeEv = core.journal.appendEvent(tid, created.activeSegmentId, "tool_call", {
+      toolCallId: "tc_huge_latest",
+      title: "Massive grep",
+      locations: hugeLocations,
+    });
+    const syncHuge = core.subscribeThread(tid, hugeEv.seq - 1, { clientId: "obs3", send() {} });
+    assert.equal(syncHuge.type, "sync_batch");
+    if (syncHuge.type === "sync_batch") {
+      assert.equal(syncHuge.events.length, 1, "Latest oversized event must be compacted, never dropped to []");
+      assert.equal(syncHuge.events[0]!.seq, hugeEv.seq);
+      assert.ok(Buffer.byteLength(JSON.stringify(syncHuge), "utf8") < 6.5 * 1024 * 1024);
+    }
+
+    // 4. EventJournal.readRecentEvents unconditionally drops leading partial line when offset > 0
+    const recentSlice = core.journal.readRecentEvents(tid, 256);
+    for (const ev of recentSlice) {
+      assert.equal(typeof ev.seq, "number");
+      assert.equal(ev.threadId, tid);
+    }
+
+    // 5. cancelTurn() arriving during cold-start ensureRuntime() cancels pending prompt before agent receives it
+    const slowCreated = await core.createThread(wsDir, "r2slow");
+    const slowTid = slowCreated.threadId;
+    await core.shutdown();
+
+    // Reopen fresh DaemonCore so slowTid has NO active runtime (forces cold ensureRuntime with 160ms initialize delay)
+    const core2 = new DaemonCore({
+      dataDir,
+      daemonName: "R2 Audit Host",
+      engines: [
+        {
+          id: "r2slow",
+          name: "R2 Slow Agent",
+          command: process.execPath,
+          args: ["-e", r2AgentScript],
+          env: { SLOW_INIT: "1" },
+        },
+      ],
+      defaultEngineId: "r2slow",
+    });
+    try {
+      const slowMsgs: DaemonMessage[] = [];
+      core2.subscribeThread(slowTid, 0, { clientId: "obsSlow", send: (m) => slowMsgs.push(m) });
+      const seqBefore = core2.journal.getThread(slowTid)!.latestSeq;
+
+      const sendP = core2.sendPrompt(slowTid, "must be cancelled before spawn finishes");
+      await new Promise((r) => setTimeout(r, 25));
+      const cancelRes = core2.cancelTurn(slowTid);
+      assert.equal(cancelRes.cancelled, true);
+      await sendP;
+      await new Promise((r) => setTimeout(r, 220));
+      assert.equal(
+        core2.journal.getThread(slowTid)!.latestSeq,
+        seqBefore,
+        "Cancelled pre-runtime prompt must NOT append user_message or reach ACP agent",
+      );
+      assert.equal(
+        slowMsgs.some((m) => m.type === "event" && m.event.kind === "user_message"),
+        false,
+      );
+    } finally {
+      await core2.shutdown();
+    }
+  } finally {
+    await core.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
+});

@@ -22,7 +22,7 @@ We need a stack and cryptographic wire protocol that:
 ### 1. Programming Language Stack
 - **Host, protocol, adapters & relay (`packages/*`)**: **TypeScript on Node.js 22+ (ESM, npm workspaces)**.
   - Uses Node 22 built-in `node:crypto` (Ed25519, X25519, HKDF-SHA256, HMAC-SHA256, AES-256-GCM) and `node:test`.
-  - Runtime dependencies are kept minimal and permissive (`packages/protocol`: **zero** runtime dependencies; `packages/daemon` & `packages/relay` Node entrypoints: `ws` [MIT] + `qrcode-terminal` [Apache-2.0] for terminal pairing QR; Cloudflare Workers relay entrypoint: **zero** runtime dependencies).
+  - Runtime dependencies are kept minimal and permissive (`packages/protocol`: **zero** runtime dependencies; `packages/daemon`: `ws` [MIT] + `uqr` [MIT] for terminal pairing QR; `packages/relay` Node entrypoint: `ws` [MIT] only; Cloudflare Workers relay entrypoint: **zero** runtime dependencies).
 - **Mobile client (`apps/mobile` & `apps/mobile/packages/kiteon_client`)**: **Dart / Flutter**, using `cryptography` (Apache-2.0) for byte-identical cryptographic parity.
 - **Repository governance tooling (`tools/`)**: **Python 3**.
 

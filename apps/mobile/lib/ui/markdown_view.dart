@@ -435,7 +435,8 @@ class _CollapsibleCodeBlockState extends State<_CollapsibleCodeBlock> {
               bottomRight: Radius.circular(AppRadius.block),
             ),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              constraints: const BoxConstraints(minHeight: 36),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 border: Border(top: BorderSide(color: c.border.withValues(alpha: AppAlpha.strong))),
               ),

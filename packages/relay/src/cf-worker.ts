@@ -18,6 +18,69 @@ const MAX_PRE_AUTH_FRAME_BYTES = 16 * 1024;
 
 const textEncoder = new TextEncoder();
 
+/**
+ * Computes exact UTF-8 byte length of `str` (and its JSON-escaped byte length
+ * without outer quotes) in O(1) memory, aborting early once either exceeds
+ * its respective ceiling. Prevents OOM amplification on Cloudflare Workers
+ * Durable Objects when abusive clients send escape-heavy payloads (`\u0000`).
+ */
+function measurePayloadBytes(
+  str: string,
+  maxRawBytes: number,
+  maxJsonEscapedBytes: number,
+): { ok: true } | { ok: false; reason: "raw" | "escaped" } {
+  let rawBytes = 0;
+  let escapedBytes = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (
+      code === 0x22 ||
+      code === 0x5c ||
+      code === 0x08 ||
+      code === 0x0c ||
+      code === 0x0a ||
+      code === 0x0d ||
+      code === 0x09
+    ) {
+      rawBytes += 1;
+      escapedBytes += 2;
+    } else if (code < 0x20) {
+      rawBytes += 1;
+      escapedBytes += 6;
+    } else if (code < 0x80) {
+      rawBytes += 1;
+      escapedBytes += 1;
+    } else if (code < 0x800) {
+      rawBytes += 2;
+      escapedBytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          rawBytes += 4;
+          escapedBytes += 4;
+          i += 1;
+        } else {
+          rawBytes += 3;
+          escapedBytes += 6;
+        }
+      } else {
+        rawBytes += 3;
+        escapedBytes += 6;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      rawBytes += 3;
+      escapedBytes += 6;
+    } else {
+      rawBytes += 3;
+      escapedBytes += 3;
+    }
+    if (rawBytes > maxRawBytes) return { ok: false, reason: "raw" };
+    if (escapedBytes > maxJsonEscapedBytes) return { ok: false, reason: "escaped" };
+  }
+  return { ok: true };
+}
+
 export interface CfWebSocket {
   accept(): void;
   send(data: string): void;
@@ -673,7 +736,36 @@ export class KiteonRelayRoom {
         }
         return;
       }
-      if (textEncoder.encode(ev.data).byteLength > this.maxClientPayloadBytes) {
+      // Pre-check BOTH raw UTF-8 length and JSON-escaped length in O(1) memory
+      // BEFORE allocating JSON.stringify / Uint8Array copies.
+      const envelopeOverhead = 40 + connId.length;
+      const measured = measurePayloadBytes(
+        ev.data,
+        this.maxClientPayloadBytes,
+        Math.max(0, this.maxDaemonPayloadBytes - envelopeOverhead),
+      );
+      if (!measured.ok) {
+        if (measured.reason === "escaped" && this.daemonWs === daemonWs && this.clients.has(connId)) {
+          this.clients.delete(connId);
+          try {
+            ws.close(1009, "Serialized payload exceeds relay frame limit");
+          } catch {
+            // ignore
+          }
+          try {
+            daemonWs.send(
+              JSON.stringify({
+                type: "close",
+                connId,
+                code: 1009,
+                reason: "payload_too_large",
+              }),
+            );
+          } catch {
+            // ignore
+          }
+          return;
+        }
         try {
           ws.close(1009, "Payload exceeds relay size limit");
         } catch {
@@ -690,29 +782,7 @@ export class KiteonRelayRoom {
         return;
       }
       // Strictly blind forwarding: never inspect or parse client E2EE payloads.
-      // Check serialized JSON wire size to prevent escape-inflation DoS against daemon uplink.
       const serialized = JSON.stringify({ type: "data", connId, payload: ev.data });
-      if (textEncoder.encode(serialized).byteLength > this.maxDaemonPayloadBytes) {
-        this.clients.delete(connId);
-        try {
-          ws.close(1009, "Serialized payload exceeds relay frame limit");
-        } catch {
-          // ignore
-        }
-        try {
-          daemonWs.send(
-            JSON.stringify({
-              type: "close",
-              connId,
-              code: 1009,
-              reason: "payload_too_large",
-            }),
-          );
-        } catch {
-          // ignore
-        }
-        return;
-      }
       try {
         daemonWs.send(serialized);
       } catch {

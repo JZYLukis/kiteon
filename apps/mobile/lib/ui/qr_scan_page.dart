@@ -151,6 +151,24 @@ class _QrScanPageState extends State<QrScanPage> {
                       strings: s,
                       onRetry: () => unawaited(_launchNativeScanner()),
                     )
+                  else if (_invalidHint != null)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.qr_code_2_outlined, size: 42, color: c.destructive),
+                            const SizedBox(height: 12),
+                            TextButton.icon(
+                              onPressed: () => unawaited(_launchNativeScanner()),
+                              icon: const Icon(Icons.refresh, size: 17),
+                              label: Text(s.retry),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
                   else
                     Center(
                       child: _nativeLaunching
