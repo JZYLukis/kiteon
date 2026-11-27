@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline";
 import { DaemonCore, DEFAULT_AGY_ENGINE } from "./core/daemon-core.js";
+import { renderPairingQr } from "./server/lan-network.js";
 import { KiteonWsServer } from "./server/ws-server.js";
 
 function parseArgs(argv: string[]) {
@@ -11,6 +13,10 @@ function parseArgs(argv: string[]) {
     dataDir: path.join(os.homedir(), ".kiteon", "daemon"),
     daemonName: "Kiteon Host",
     engineCmd: DEFAULT_AGY_ENGINE.command,
+    explicitUrl: undefined as string | undefined,
+    ttlSeconds: 300,
+    showQr: true,
+    invertQr: true,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
@@ -34,6 +40,20 @@ function parseArgs(argv: string[]) {
     } else if (flag === "--agy-bin" && next) {
       args.engineCmd = next;
       i += 1;
+    } else if (flag === "--url" && next) {
+      args.explicitUrl = next;
+      i += 1;
+    } else if (flag === "--ttl-seconds" && next) {
+      const parsedTtl = Number(next);
+      if (!Number.isInteger(parsedTtl) || parsedTtl < 30 || parsedTtl > 3600) {
+        throw new Error(`Invalid --ttl-seconds value: ${next} (expected integer 30..3600)`);
+      }
+      args.ttlSeconds = parsedTtl;
+      i += 1;
+    } else if (flag === "--no-qr") {
+      args.showQr = false;
+    } else if (flag === "--light-terminal") {
+      args.invertQr = false;
     }
   }
   return args;
@@ -55,22 +75,61 @@ async function main(): Promise<void> {
 
   const server = new KiteonWsServer(core, { host: opts.host, port: opts.port });
   const addr = await server.start();
-  const urls = server.getLanWsUrls();
-  const pairing = core.issuePairingToken(5 * 60_000);
+  const endpoints = opts.explicitUrl
+    ? [{ url: opts.explicitUrl, interfaceName: "custom", isVirtual: false }]
+    : server.getLanWsEndpoints();
+
+  const printPairing = () => {
+    const pairing = core.issuePairingToken(opts.ttlSeconds * 1000);
+    const primary = endpoints[0]!;
+    const primaryUri = pairing.buildUri(primary.url);
+    console.log("");
+    console.log(
+      `[kiteon-daemon] Pairing code ready (single-use, valid ${opts.ttlSeconds}s, iface=${primary.interfaceName}):`,
+    );
+    if (opts.showQr) {
+      console.log(renderPairingQr(primaryUri, { invert: opts.invertQr }));
+    }
+    console.log(`  Primary URI: ${primaryUri}`);
+    if (endpoints.length > 1) {
+      console.log("  Other detected interfaces:");
+      for (const ep of endpoints.slice(1)) {
+        const tag = ep.isVirtual ? "virtual" : "lan";
+        console.log(`    [${tag} | ${ep.interfaceName}] ${pairing.buildUri(ep.url)}`);
+      }
+    }
+    if (process.stdin.isTTY) {
+      console.log("[kiteon-daemon] Type 'r' + Enter to issue a fresh pairing code, or 'q' + Enter to stop.");
+    }
+  };
 
   console.log(`[kiteon-daemon] Listening on ${addr.host}:${addr.port}${addr.wsPath}`);
   console.log(`[kiteon-daemon] Daemon ID: ${core.identityStore.daemonId}`);
-  console.log(`[kiteon-daemon] Pairing URI (valid 5 min, single-use):`);
-  for (const url of urls) {
-    console.log(`  ${pairing.buildUri(url)}`);
-  }
+  printPairing();
 
+  let rl: readline.Interface | null = null;
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log("\n[kiteon-daemon] Shutting down...");
+    rl?.close();
     await server.close();
     await core.shutdown();
     process.exit(0);
   };
+
+  if (process.stdin.isTTY) {
+    rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.on("line", (line) => {
+      const cmd = line.trim().toLowerCase();
+      if (cmd === "r" || cmd === "refresh") {
+        printPairing();
+      } else if (cmd === "q" || cmd === "quit" || cmd === "exit") {
+        void shutdown();
+      }
+    });
+  }
 
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());

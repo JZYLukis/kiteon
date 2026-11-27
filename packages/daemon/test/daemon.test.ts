@@ -20,7 +20,15 @@ import {
   signHandshake,
   toBase64Url,
 } from "@kiteon/protocol";
-import { AcpClient, DaemonCore, EventJournal, KiteonNodeClient, KiteonWsServer } from "../src/index.js";
+import {
+  AcpClient,
+  DaemonCore,
+  EventJournal,
+  KiteonNodeClient,
+  KiteonWsServer,
+  rankLanAddresses,
+  renderPairingQr,
+} from "../src/index.js";
 
 const FAKE_AGENT_PATH = path.resolve(import.meta.dirname, "../../test/fake-acp-agent.mjs");
 
@@ -668,4 +676,36 @@ test("Cross-phase audit regressions: shutdown leaves threads idle, per-IP pendin
     fs.rmSync(dataDir, { recursive: true, force: true });
     fs.rmSync(wsDir, { recursive: true, force: true });
   }
+});
+
+test("LAN interface ranking prioritizes physical LAN over virtual/tunnel adapters and renders terminal pairing QR", () => {
+  const mk = (address: string, internal = false) => ({
+    address,
+    netmask: "255.255.255.0",
+    family: "IPv4" as const,
+    mac: "00:00:00:00:00:00",
+    internal,
+    cidr: `${address}/24`,
+  });
+
+  const ranked = rankLanAddresses({
+    Loopback: [mk("127.0.0.1", true)],
+    "vEthernet (WSL)": [mk("172.24.0.1")],
+    "VMware Network Adapter VMnet8": [mk("192.168.184.1")],
+    Tailscale: [mk("100.88.12.34")],
+    APIPA: [mk("169.254.10.20")],
+    "Wi-Fi": [mk("192.168.1.50")],
+  });
+
+  assert.equal(ranked[0]?.address, "192.168.1.50");
+  assert.equal(ranked[0]?.isVirtual, false);
+  assert.ok(ranked.slice(1).every((item) => item.isVirtual));
+
+  const sampleUri =
+    "kiteon://pair?v=1&url=ws%3A%2F%2F192.168.1.50%3A8765%2Fws&dpk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&tok=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&name=Kiteon+Host";
+  const qr = renderPairingQr(sampleUri);
+  const lines = qr.split("\n").filter((l) => l.length > 0);
+  assert.ok(lines.length >= 15, `Expected multi-line compact QR, got ${lines.length} lines`);
+  assert.ok(lines.every((l) => l.length === lines[0]!.length), "All QR rows must have identical width");
+  assert.ok(/[█▀▄]/.test(qr), "QR must contain Unicode block glyphs");
 });

@@ -27,6 +27,7 @@ import {
   verifyHandshake,
 } from "@kiteon/protocol";
 import { ClientSubscriber, DaemonCore } from "../core/daemon-core.js";
+import { rankLanAddresses } from "./lan-network.js";
 
 export interface KiteonWsServerOptions {
   host?: string;
@@ -136,22 +137,21 @@ export class KiteonWsServer {
     return { host: addr.address, port: addr.port, wsPath: "/ws" };
   }
 
-  getLanWsUrls(): string[] {
+  getLanWsEndpoints(): { url: string; interfaceName: string; isVirtual: boolean }[] {
     const { port, wsPath } = this.addressInfo();
-    const urls: string[] = [];
-    const ifaces = os.networkInterfaces();
-    for (const entries of Object.values(ifaces)) {
-      if (!entries) continue;
-      for (const info of entries) {
-        if (info.family === "IPv4" && !info.internal) {
-          urls.push(`ws://${info.address}:${port}${wsPath}`);
-        }
-      }
+    const ranked = rankLanAddresses(os.networkInterfaces());
+    if (ranked.length === 0) {
+      return [{ url: `ws://127.0.0.1:${port}${wsPath}`, interfaceName: "loopback", isVirtual: false }];
     }
-    if (urls.length === 0) {
-      urls.push(`ws://127.0.0.1:${port}${wsPath}`);
-    }
-    return urls;
+    return ranked.map((item) => ({
+      url: `ws://${item.address}:${port}${wsPath}`,
+      interfaceName: item.interfaceName,
+      isVirtual: item.isVirtual,
+    }));
+  }
+
+  getLanWsUrls(): string[] {
+    return this.getLanWsEndpoints().map((e) => e.url);
   }
 
   async close(): Promise<void> {
