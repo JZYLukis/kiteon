@@ -14,15 +14,22 @@ class DemoKiteonClient extends KiteonClient {
   int _threadCounter = 3;
   int _segmentCounter = 10;
 
-  static const List<EngineDescriptor> _demoEngines = [
-    EngineDescriptor(id: 'agy', name: 'Antigravity (agy)', isDefault: true),
-    EngineDescriptor(id: 'zcode', name: 'ZCode (zcode-acp)'),
+  static const List<ConfigOptionValue> _agyDemoModels = [
+    ConfigOptionValue(value: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro'),
+    ConfigOptionValue(value: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash'),
   ];
 
+  static const List<ConfigOptionValue> _zcodeDemoModels = [
+    ConfigOptionValue(value: 'bigmodel/glm-5.4', name: 'GLM-5.4 (Zhipu)'),
+    ConfigOptionValue(value: 'moonshot-kimi/kimi-k3', name: 'Kimi K3 (1M)'),
+  ];
+
+  final Map<String, String> _lastModelByEngine = {};
   final StreamController<EventRecord> _eventsCtrl = StreamController<EventRecord>.broadcast();
   final StreamController<SyncBatch> _syncCtrl = StreamController<SyncBatch>.broadcast();
   final StreamController<ThreadSummary> _threadUpdatedCtrl = StreamController<ThreadSummary>.broadcast();
   final StreamController<String> _threadDeletedCtrl = StreamController<String>.broadcast();
+  final StreamController<EngineCatalog> _enginesUpdatedCtrl = StreamController<EngineCatalog>.broadcast();
   final StreamController<KiteonConnectionState> _stateCtrl = StreamController<KiteonConnectionState>.broadcast();
 
   final Map<String, ThreadSummary> _threads = {};
@@ -39,6 +46,8 @@ class DemoKiteonClient extends KiteonClient {
   Stream<ThreadSummary> get threadUpdates => _threadUpdatedCtrl.stream;
   @override
   Stream<String> get threadDeletes => _threadDeletedCtrl.stream;
+  @override
+  Stream<EngineCatalog> get engineUpdates => _enginesUpdatedCtrl.stream;
   @override
   Stream<KiteonConnectionState> get connectionStates => _stateCtrl.stream;
   @override
@@ -294,22 +303,69 @@ class DemoKiteonClient extends KiteonClient {
     }
   }
 
+  EngineCatalog _buildDemoCatalog() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return EngineCatalog(
+      defaultEngineId: 'agy',
+      engines: [
+        EngineDescriptor(
+          id: 'agy',
+          name: 'Antigravity (agy)',
+          isDefault: true,
+          models: _agyDemoModels,
+          defaultModelId: 'gemini-2.5-pro',
+          lastModelId: _lastModelByEngine['agy'],
+          modelsUpdatedAt: now,
+        ),
+        EngineDescriptor(
+          id: 'zcode',
+          name: 'ZCode (zcode-acp)',
+          models: _zcodeDemoModels,
+          defaultModelId: 'bigmodel/glm-5.4',
+          lastModelId: _lastModelByEngine['zcode'],
+          modelsUpdatedAt: now,
+        ),
+      ],
+    );
+  }
+
+  void _emitEngineCatalog() {
+    if (!_enginesUpdatedCtrl.isClosed) {
+      _enginesUpdatedCtrl.add(_buildDemoCatalog());
+    }
+  }
+
   @override
   Future<EngineCatalog> listEngines() async {
     _requireConnected();
-    return const EngineCatalog(engines: _demoEngines, defaultEngineId: 'agy');
+    return _buildDemoCatalog();
+  }
+
+  @override
+  Future<EngineCatalog> probeEngineModels({String? engineId, bool force = false}) async {
+    _requireConnected();
+    if (engineId != null && engineId != 'agy' && engineId != 'zcode') {
+      throw KiteonClientException('Unknown demo engine: $engineId', code: 'UNKNOWN_ENGINE');
+    }
+    final catalog = _buildDemoCatalog();
+    _emitEngineCatalog();
+    return catalog;
   }
 
   SessionConfigSnapshot _defaultConfigForEngine(
     String engineId, {
     String? modeId,
+    String? modelId,
     int? contextUsed,
   }) {
     if (engineId == 'zcode') {
       final mode = modeId ?? 'guarded';
+      final validModel = (modelId != null && _zcodeDemoModels.any((m) => m.value == modelId))
+          ? modelId
+          : 'bigmodel/glm-5.4';
       return SessionConfigSnapshot(
         currentModeId: mode,
-        currentModelId: 'bigmodel/glm-5.4',
+        currentModelId: validModel,
         contextUsed: contextUsed ?? 3200,
         contextSize: 200000,
         availableCommands: const [
@@ -329,15 +385,12 @@ class DemoKiteonClient extends KiteonClient {
               ConfigOptionValue(value: 'plan', name: 'Plan'),
             ],
           ),
-          const ConfigOption(
+          ConfigOption(
             id: 'model',
             name: 'Model',
             category: 'model',
-            currentValue: 'bigmodel/glm-5.4',
-            options: [
-              ConfigOptionValue(value: 'bigmodel/glm-5.4', name: 'GLM-5.4 (Zhipu)'),
-              ConfigOptionValue(value: 'moonshot-kimi/kimi-k3', name: 'Kimi K3 (1M)'),
-            ],
+            currentValue: validModel,
+            options: _zcodeDemoModels,
           ),
           const ConfigOption(
             id: 'thought_level',
@@ -353,9 +406,12 @@ class DemoKiteonClient extends KiteonClient {
       );
     }
     final mode = modeId ?? 'code';
+    final validModel = (modelId != null && _agyDemoModels.any((m) => m.value == modelId))
+        ? modelId
+        : 'gemini-2.5-pro';
     return SessionConfigSnapshot(
       currentModeId: mode,
-      currentModelId: 'gemini-2.5-pro',
+      currentModelId: validModel,
       contextUsed: contextUsed ?? 2400,
       contextSize: 200000,
       availableCommands: const [
@@ -375,15 +431,12 @@ class DemoKiteonClient extends KiteonClient {
             ConfigOptionValue(value: 'ask', name: 'Ask'),
           ],
         ),
-        const ConfigOption(
+        ConfigOption(
           id: 'model',
           name: 'Model',
           category: 'model',
-          currentValue: 'gemini-2.5-pro',
-          options: [
-            ConfigOptionValue(value: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro'),
-            ConfigOptionValue(value: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash'),
-          ],
+          currentValue: validModel,
+          options: _agyDemoModels,
         ),
         const ConfigOption(
           id: 'thought_level',
@@ -408,11 +461,21 @@ class DemoKiteonClient extends KiteonClient {
   }
 
   @override
-  Future<ThreadSummary> createThread({required String cwd, String? engineId, String? title}) async {
+  Future<ThreadSummary> createThread({
+    required String cwd,
+    String? engineId,
+    String? modelId,
+    String? title,
+  }) async {
     _requireConnected();
     final now = DateTime.now().millisecondsSinceEpoch;
     final id = 'demo_thr_${++_threadCounter}';
-    final chosenEngine = (engineId != null && _demoEngines.any((e) => e.id == engineId)) ? engineId : 'agy';
+    final chosenEngine = (engineId == 'agy' || engineId == 'zcode') ? engineId! : 'agy';
+    final initialConfig = _defaultConfigForEngine(chosenEngine, modelId: modelId);
+    if (modelId != null && initialConfig.currentModelId != null) {
+      _lastModelByEngine[chosenEngine] = initialConfig.currentModelId!;
+      _emitEngineCatalog();
+    }
     final summary = ThreadSummary(
       threadId: id,
       title: (title != null && title.trim().isNotEmpty) ? title.trim() : '',
@@ -425,7 +488,7 @@ class DemoKiteonClient extends KiteonClient {
       updatedAt: now,
     );
     _threads[id] = summary;
-    _configs[id] = _defaultConfigForEngine(chosenEngine);
+    _configs[id] = initialConfig;
     _pendingPermissions[id] = [];
     _journals[id] = [
       EventRecord(
@@ -434,7 +497,10 @@ class DemoKiteonClient extends KiteonClient {
         threadId: id,
         segmentId: 'seg_$id',
         kind: 'segment_started',
-        payload: {'engineId': summary.activeEngineId},
+        payload: {
+          'engineId': summary.activeEngineId,
+          if (initialConfig.currentModelId != null) 'modelId': initialConfig.currentModelId,
+        },
       ),
     ];
     if (!_threadUpdatedCtrl.isClosed) _threadUpdatedCtrl.add(summary);
@@ -445,6 +511,7 @@ class DemoKiteonClient extends KiteonClient {
   Future<EngineSwitchResult> switchEngine({
     required String threadId,
     required String engineId,
+    String? modelId,
     bool includeHandoffContext = true,
     String? handoffNote,
   }) async {
@@ -453,7 +520,7 @@ class DemoKiteonClient extends KiteonClient {
     if (thread == null) {
       throw KiteonClientException('Demo thread not found', code: 'THREAD_NOT_FOUND');
     }
-    if (!_demoEngines.any((e) => e.id == engineId)) {
+    if (engineId != 'agy' && engineId != 'zcode') {
       throw KiteonClientException('Unknown demo engine: $engineId', code: 'UNKNOWN_ENGINE');
     }
     if (thread.activeEngineId == engineId) {
@@ -466,7 +533,11 @@ class DemoKiteonClient extends KiteonClient {
     final prevEngine = thread.activeEngineId;
     final newSegId = 'seg_demo_handoff_${++_segmentCounter}';
     final now = DateTime.now().millisecondsSinceEpoch;
-    final nextConfig = _defaultConfigForEngine(engineId);
+    final nextConfig = _defaultConfigForEngine(engineId, modelId: modelId);
+    if (modelId != null && nextConfig.currentModelId != null) {
+      _lastModelByEngine[engineId] = nextConfig.currentModelId!;
+      _emitEngineCatalog();
+    }
     final trimmedNote = handoffNote?.trim() ?? '';
     final preview = includeHandoffContext
         ? 'Handoff $prevEngine -> $engineId${trimmedNote.isNotEmpty ? ' · $trimmedNote' : ''}'
@@ -721,15 +792,25 @@ class DemoKiteonClient extends KiteonClient {
               : o,
         )
         .toList(growable: false);
+    final matched = updatedOptions.where((o) => o.id == configId).firstOrNull;
+    final isModel = configId == 'model' || matched?.category == 'model';
+    final isMode = configId == 'mode' || matched?.category == 'mode';
     final next = SessionConfigSnapshot(
-      currentModeId: configId == 'mode' ? value : prev.currentModeId,
-      currentModelId: configId == 'model' ? value : prev.currentModelId,
+      currentModeId: isMode ? value : prev.currentModeId,
+      currentModelId: isModel ? value : prev.currentModelId,
       configOptions: updatedOptions,
       availableCommands: prev.availableCommands,
       contextUsed: prev.contextUsed,
       contextSize: prev.contextSize,
     );
     _configs[threadId] = next;
+    if (isModel) {
+      final engId = _threads[threadId]?.activeEngineId;
+      if (engId != null) {
+        _lastModelByEngine[engId] = value;
+        _emitEngineCatalog();
+      }
+    }
     _append(threadId, 'config_update', next.toJson());
     return next;
   }
@@ -831,6 +912,7 @@ class DemoKiteonClient extends KiteonClient {
     await _syncCtrl.close();
     await _threadUpdatedCtrl.close();
     await _threadDeletedCtrl.close();
+    await _enginesUpdatedCtrl.close();
     await _stateCtrl.close();
     await super.dispose();
   }

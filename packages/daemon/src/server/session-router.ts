@@ -523,6 +523,19 @@ export class KiteonSessionRouter {
             result: this.core.listEngines(),
           });
           return;
+        case "probe_engine": {
+          const result = await this.core.probeEngineModels({
+            engineId: msg.engineId,
+            force: msg.force,
+          });
+          sub.send({
+            type: "response",
+            reqId: msg.reqId,
+            ok: true,
+            result,
+          });
+          return;
+        }
         case "list_threads":
           sub.send({
             type: "response",
@@ -532,7 +545,7 @@ export class KiteonSessionRouter {
           });
           return;
         case "create_thread": {
-          const thread = await this.core.createThread(msg.cwd, msg.engineId, msg.title);
+          const thread = await this.core.createThread(msg.cwd, msg.engineId, msg.title, msg.modelId);
           sub.send({
             type: "response",
             reqId: msg.reqId,
@@ -563,6 +576,7 @@ export class KiteonSessionRouter {
         }
         case "switch_engine": {
           const switched = await this.core.switchEngine(msg.threadId, msg.engineId, {
+            modelId: msg.modelId,
             includeHandoffContext: msg.includeHandoffContext,
             handoffNote: msg.handoffNote,
           });

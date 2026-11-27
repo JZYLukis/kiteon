@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  ConfigOptionValue,
   EngineSegment,
   EventRecord,
   fromBase64Url,
@@ -75,6 +76,13 @@ function writeJsonAtomic(filePath: string, data: unknown, mode = 0o600): void {
 // Thread Metadata & Strictly Monotonic Seq Event Journal
 // ---------------------------------------------------------------------------
 
+export interface StoredEngineCatalog {
+  models: ConfigOptionValue[];
+  defaultModelId?: string;
+  lastModelId?: string;
+  updatedAt: number;
+}
+
 interface StoredThreadRecord {
   summary: ThreadSummary;
   segments: EngineSegment[];
@@ -86,6 +94,7 @@ interface StoredThreadRecord {
 interface ThreadsIndexFile {
   version: 1;
   threads: Record<string, StoredThreadRecord>;
+  engineCatalogs?: Record<string, StoredEngineCatalog>;
 }
 
 export class EventJournal {
@@ -93,6 +102,7 @@ export class EventJournal {
   private readonly indexPath: string;
   private readonly threadsDir: string;
   private readonly records = new Map<string, StoredThreadRecord>();
+  private readonly engineCatalogs = new Map<string, StoredEngineCatalog>();
   // Per-thread in-memory seq -> byteOffset index for O(delta) tail reads on reconnect
   private readonly seqOffsets = new Map<string, Map<number, number>>();
 
@@ -131,6 +141,40 @@ export class EventJournal {
         rec.summary.status = "idle";
       }
       this.records.set(threadId, rec);
+    }
+
+    if (parsed.engineCatalogs && typeof parsed.engineCatalogs === "object") {
+      for (const [engineId, rawCat] of Object.entries(parsed.engineCatalogs)) {
+        if (!engineId || !rawCat || typeof rawCat !== "object") continue;
+        const rawModels = Array.isArray(rawCat.models) ? rawCat.models : [];
+        const models: ConfigOptionValue[] = [];
+        for (const m of rawModels) {
+          if (
+            m &&
+            typeof m === "object" &&
+            typeof m.value === "string" &&
+            m.value.length > 0 &&
+            typeof m.name === "string"
+          ) {
+            models.push({
+              value: m.value,
+              name: m.name,
+              ...(typeof m.description === "string" ? { description: m.description } : {}),
+            });
+          }
+          if (models.length >= 256) break;
+        }
+        this.engineCatalogs.set(engineId, {
+          models,
+          ...(typeof rawCat.defaultModelId === "string" && rawCat.defaultModelId.length > 0
+            ? { defaultModelId: rawCat.defaultModelId }
+            : {}),
+          ...(typeof rawCat.lastModelId === "string" && rawCat.lastModelId.length > 0
+            ? { lastModelId: rawCat.lastModelId }
+            : {}),
+          updatedAt: typeof rawCat.updatedAt === "number" && Number.isFinite(rawCat.updatedAt) ? rawCat.updatedAt : 0,
+        });
+      }
     }
   }
 
@@ -245,8 +289,79 @@ export class EventJournal {
     const out: ThreadsIndexFile = {
       version: 1,
       threads: Object.fromEntries(this.records.entries()),
+      ...(this.engineCatalogs.size > 0
+        ? { engineCatalogs: Object.fromEntries(this.engineCatalogs.entries()) }
+        : {}),
     };
     writeJsonAtomic(this.indexPath, out, 0o600);
+  }
+
+  getEngineCatalog(engineId: string): StoredEngineCatalog | undefined {
+    const cat = this.engineCatalogs.get(engineId);
+    return cat ? structuredClone(cat) : undefined;
+  }
+
+  upsertEngineModels(engineId: string, models: ConfigOptionValue[], defaultModelId?: string): boolean {
+    if (!engineId) return false;
+    const cleaned: ConfigOptionValue[] = [];
+    const seen = new Set<string>();
+    for (const m of models) {
+      const val = typeof m.value === "string" ? m.value.trim() : "";
+      if (!val || seen.has(val)) continue;
+      seen.add(val);
+      cleaned.push({
+        value: val,
+        name: typeof m.name === "string" && m.name.trim().length > 0 ? m.name.trim() : val,
+        ...(typeof m.description === "string" && m.description.trim().length > 0
+          ? { description: m.description.trim() }
+          : {}),
+      });
+      if (cleaned.length >= 256) break;
+    }
+    const cleanDefault =
+      typeof defaultModelId === "string" && defaultModelId.trim().length > 0 ? defaultModelId.trim() : undefined;
+    if (cleaned.length === 0 && !cleanDefault) return false;
+
+    const existing = this.engineCatalogs.get(engineId);
+    const nextModels = cleaned.length > 0 ? cleaned : (existing?.models ?? []);
+    const nextDefault = cleanDefault ?? existing?.defaultModelId;
+    const sameModels =
+      existing !== undefined &&
+      existing.models.length === nextModels.length &&
+      existing.models.every(
+        (m, idx) =>
+          m.value === nextModels[idx]!.value &&
+          m.name === nextModels[idx]!.name &&
+          m.description === nextModels[idx]!.description,
+      );
+    const sameDefault = existing?.defaultModelId === nextDefault;
+    if (existing && sameModels && sameDefault && existing.updatedAt > 0) {
+      return false;
+    }
+
+    this.engineCatalogs.set(engineId, {
+      models: nextModels,
+      ...(nextDefault ? { defaultModelId: nextDefault } : {}),
+      ...(existing?.lastModelId ? { lastModelId: existing.lastModelId } : {}),
+      updatedAt: Date.now(),
+    });
+    this.flush();
+    return true;
+  }
+
+  setEngineLastModel(engineId: string, modelId: string): boolean {
+    const cleanModel = modelId.trim();
+    if (!engineId || !cleanModel) return false;
+    const existing = this.engineCatalogs.get(engineId);
+    if (existing?.lastModelId === cleanModel) return false;
+    this.engineCatalogs.set(engineId, {
+      models: existing?.models ? structuredClone(existing.models) : [],
+      ...(existing?.defaultModelId ? { defaultModelId: existing.defaultModelId } : {}),
+      lastModelId: cleanModel,
+      updatedAt: existing?.updatedAt && existing.updatedAt > 0 ? existing.updatedAt : Date.now(),
+    });
+    this.flush();
+    return true;
   }
 
   createThread(

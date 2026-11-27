@@ -96,6 +96,10 @@ export interface EngineDescriptor {
   id: string;
   name: string;
   isDefault?: boolean;
+  models?: ConfigOptionValue[];
+  defaultModelId?: string;
+  lastModelId?: string;
+  modelsUpdatedAt?: number;
 }
 
 export interface EngineSegment {
@@ -208,8 +212,9 @@ export interface EventRecord {
 export type ClientMessage =
   | { type: "ping"; reqId?: string; ts: number }
   | { type: "list_engines"; reqId: string }
+  | { type: "probe_engine"; reqId: string; engineId?: string; force?: boolean }
   | { type: "list_threads"; reqId: string }
-  | { type: "create_thread"; reqId: string; cwd: string; engineId?: string; title?: string }
+  | { type: "create_thread"; reqId: string; cwd: string; engineId?: string; modelId?: string; title?: string }
   | { type: "rename_thread"; reqId: string; threadId: string; title: string }
   | { type: "delete_thread"; reqId: string; threadId: string }
   | {
@@ -217,6 +222,7 @@ export type ClientMessage =
       reqId: string;
       threadId: string;
       engineId: string;
+      modelId?: string;
       includeHandoffContext?: boolean;
       handoffNote?: string;
     }
@@ -263,7 +269,8 @@ export type DaemonMessage =
     }
   | { type: "event"; event: EventRecord }
   | { type: "thread_updated"; thread: ThreadSummary }
-  | { type: "thread_deleted"; threadId: string };
+  | { type: "thread_deleted"; threadId: string }
+  | { type: "engines_updated"; engines: EngineDescriptor[]; defaultEngineId: string };
 
 // ---------------------------------------------------------------------------
 // Pairing URI Payload

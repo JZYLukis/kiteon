@@ -81,6 +81,7 @@ class KiteonClient {
   final StreamController<SyncBatch> _syncController = StreamController<SyncBatch>.broadcast();
   final StreamController<ThreadSummary> _threadUpdatedController = StreamController<ThreadSummary>.broadcast();
   final StreamController<String> _threadDeletedController = StreamController<String>.broadcast();
+  final StreamController<EngineCatalog> _enginesUpdatedController = StreamController<EngineCatalog>.broadcast();
   final StreamController<KiteonConnectionState> _stateController =
       StreamController<KiteonConnectionState>.broadcast();
 
@@ -88,6 +89,7 @@ class KiteonClient {
   Stream<SyncBatch> get syncBatches => _syncController.stream;
   Stream<ThreadSummary> get threadUpdates => _threadUpdatedController.stream;
   Stream<String> get threadDeletes => _threadDeletedController.stream;
+  Stream<EngineCatalog> get engineUpdates => _enginesUpdatedController.stream;
   Stream<KiteonConnectionState> get connectionStates => _stateController.stream;
   KiteonConnectionState get connectionState => _connectionState;
   bool get isConnected => _phase == _HandshakePhase.established;
@@ -438,6 +440,13 @@ class KiteonClient {
       if (tid is String && tid.isNotEmpty && !_threadDeletedController.isClosed) {
         _threadDeletedController.add(tid);
       }
+      return;
+    }
+    if (type == 'engines_updated') {
+      final catalog = EngineCatalog.fromJson(msg);
+      if (!_enginesUpdatedController.isClosed) {
+        _enginesUpdatedController.add(catalog);
+      }
     }
   }
 
@@ -521,18 +530,16 @@ class KiteonClient {
 
   Future<EngineCatalog> listEngines() async {
     final resp = await _request({'type': 'list_engines'});
-    final rawEngines = resp.result?['engines'];
-    final engines = rawEngines is List
-        ? rawEngines
-            .whereType<Map<Object?, Object?>>()
-            .map((m) => EngineDescriptor.fromJson(m.map((k, v) => MapEntry(k.toString(), v))))
-            .toList(growable: false)
-        : const <EngineDescriptor>[];
-    final rawDefault = resp.result?['defaultEngineId'];
-    final defaultId = rawDefault is String && rawDefault.isNotEmpty
-        ? rawDefault
-        : (engines.isNotEmpty ? engines.first.id : '');
-    return EngineCatalog(engines: engines, defaultEngineId: defaultId);
+    return EngineCatalog.fromJson(resp.result ?? const <String, Object?>{});
+  }
+
+  Future<EngineCatalog> probeEngineModels({String? engineId, bool force = false}) async {
+    final resp = await _request({
+      'type': 'probe_engine',
+      if (engineId != null && engineId.trim().isNotEmpty) 'engineId': engineId.trim(),
+      if (force) 'force': true,
+    });
+    return EngineCatalog.fromJson(resp.result ?? const <String, Object?>{});
   }
 
   Future<List<ThreadSummary>> listThreads() async {
@@ -548,12 +555,15 @@ class KiteonClient {
   Future<ThreadSummary> createThread({
     required String cwd,
     String? engineId,
+    String? modelId,
     String? title,
   }) async {
+    final trimmedModel = modelId?.trim();
     final resp = await _request({
       'type': 'create_thread',
       'cwd': cwd,
       if (engineId != null) 'engineId': engineId,
+      if (trimmedModel != null && trimmedModel.isNotEmpty) 'modelId': trimmedModel,
       if (title != null) 'title': title,
     });
     final rawThread = resp.result?['thread'];
@@ -589,14 +599,17 @@ class KiteonClient {
   Future<EngineSwitchResult> switchEngine({
     required String threadId,
     required String engineId,
+    String? modelId,
     bool includeHandoffContext = true,
     String? handoffNote,
   }) async {
     final trimmedNote = handoffNote?.trim();
+    final trimmedModel = modelId?.trim();
     final resp = await _request({
       'type': 'switch_engine',
       'threadId': threadId,
       'engineId': engineId,
+      if (trimmedModel != null && trimmedModel.isNotEmpty) 'modelId': trimmedModel,
       'includeHandoffContext': includeHandoffContext,
       if (trimmedNote != null && trimmedNote.isNotEmpty) 'handoffNote': trimmedNote,
     });
@@ -798,6 +811,7 @@ class KiteonClient {
     await _syncController.close();
     await _threadUpdatedController.close();
     await _threadDeletedController.close();
+    await _enginesUpdatedController.close();
     await _stateController.close();
   }
 }

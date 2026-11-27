@@ -5,6 +5,7 @@ import {
   buildPairingUri,
   computePairingTokenId,
   ConfigOption,
+  ConfigOptionValue,
   DaemonMessage,
   DiffContent,
   EngineDescriptor,
@@ -76,10 +77,12 @@ export const DEFAULT_AGY_ENGINE: AcpEngineConfig = {
 export class DaemonCore {
   readonly identityStore: IdentityAndTrustStore;
   readonly journal: EventJournal;
+  private readonly dataDir: string;
   private readonly engines = new Map<string, AcpEngineConfig>();
   private readonly defaultEngineId: string;
   private readonly runtimes = new Map<string, ThreadRuntime>();
   private readonly ensuringRuntimes = new Map<string, Promise<ThreadRuntime>>();
+  private readonly probingEngines = new Map<string, Promise<void>>();
   private readonly startingClients = new Set<AcpClient>();
   private readonly configQueues = new Map<string, Promise<void>>();
   private readonly pendingPromptTokens = new Map<string, { cancelled: boolean }>();
@@ -91,6 +94,7 @@ export class DaemonCore {
   private readonly pairingTokens = new Map<string, { rawToken: Uint8Array; expiresAt: number }>();
 
   constructor(options: DaemonCoreOptions) {
+    this.dataDir = options.dataDir;
     this.identityStore = new IdentityAndTrustStore(options.dataDir, options.daemonName ?? "Kiteon Host");
     this.journal = new EventJournal(options.dataDir);
     const engineList = options.engines && options.engines.length > 0 ? options.engines : [DEFAULT_AGY_ENGINE];
@@ -195,19 +199,182 @@ export class DaemonCore {
   // -------------------------------------------------------------------------
 
   listEngines(): { engines: EngineDescriptor[]; defaultEngineId: string } {
-    const engines: EngineDescriptor[] = Array.from(this.engines.values()).map((eng) => ({
-      id: eng.id,
-      name: eng.name ?? eng.id,
-      isDefault: eng.id === this.defaultEngineId,
-    }));
+    const engines: EngineDescriptor[] = Array.from(this.engines.values()).map((eng) => {
+      const cat = this.journal.getEngineCatalog(eng.id);
+      return {
+        id: eng.id,
+        name: eng.name ?? eng.id,
+        isDefault: eng.id === this.defaultEngineId,
+        ...(cat && cat.models.length > 0 ? { models: cat.models } : {}),
+        ...(cat?.defaultModelId ? { defaultModelId: cat.defaultModelId } : {}),
+        ...(cat?.lastModelId ? { lastModelId: cat.lastModelId } : {}),
+        ...(cat && cat.updatedAt > 0 ? { modelsUpdatedAt: cat.updatedAt } : {}),
+      };
+    });
     return { engines, defaultEngineId: this.defaultEngineId };
+  }
+
+  /**
+   * Probes configured ACP engines once on setup (or on explicit `force: true`
+   * refresh) to discover available model lists and default models, persisting
+   * the catalog in `EventJournal` for instant subsequent engine switches.
+   */
+  async probeEngineModels(
+    options: { engineId?: string; force?: boolean; cwd?: string } = {},
+  ): Promise<{ engines: EngineDescriptor[]; defaultEngineId: string }> {
+    if (this.shuttingDown) {
+      const err = new Error("Daemon is shutting down") as Error & { code?: string };
+      err.code = "SHUTTING_DOWN";
+      throw err;
+    }
+    const explicitSingle = options.engineId !== undefined;
+    if (explicitSingle && !this.engines.has(options.engineId!)) {
+      const err = new Error(`Unknown ACP engine: ${options.engineId}`) as Error & { code?: string };
+      err.code = "UNKNOWN_ENGINE";
+      throw err;
+    }
+
+    const targetIds = explicitSingle ? [options.engineId!] : Array.from(this.engines.keys());
+    const probeCwd = options.cwd ? path.resolve(toHostOsPath(options.cwd)) : path.join(this.dataDir, "probe-workspace");
+    fs.mkdirSync(probeCwd, { recursive: true, mode: 0o700 });
+
+    const tasks = targetIds.map(async (id) => {
+      const cached = this.journal.getEngineCatalog(id);
+      if (!options.force && cached && cached.models.length > 0) {
+        return;
+      }
+      const inflight = this.probingEngines.get(id);
+      if (inflight) {
+        await inflight;
+        return;
+      }
+      const engineConfig = this.engines.get(id)!;
+      const run = this.probeSingleEngine(engineConfig, probeCwd).finally(() => {
+        if (this.probingEngines.get(id) === run) {
+          this.probingEngines.delete(id);
+        }
+      });
+      this.probingEngines.set(id, run);
+      if (explicitSingle) {
+        await run;
+      } else {
+        await run.catch(() => {
+          // Non-fatal during bulk startup probe: unavailable engines refresh on first real use
+        });
+      }
+    });
+
+    await Promise.all(tasks);
+    return this.listEngines();
+  }
+
+  private async probeSingleEngine(engineConfig: AcpEngineConfig, probeCwd: string): Promise<void> {
+    if (this.shuttingDown) return;
+    const acp = new AcpClient(engineConfig, probeCwd);
+    this.startingClients.add(acp);
+    const earlyNotifications: JsonRpcNotification[] = [];
+    const onEarlyNotif = (notif: JsonRpcNotification) => {
+      earlyNotifications.push(notif);
+    };
+    acp.on("notification", onEarlyNotif);
+    try {
+      await acp.initialize();
+      if (this.shuttingDown) return;
+      const newRes = await acp.newSession(probeCwd);
+      if (this.shuttingDown) return;
+      const config = extractInitialConfig(newRes);
+      mergeEarlyConfigNotifications(config, earlyNotifications);
+      this.recordEngineCatalog(engineConfig.id, config, newRes, { updateDefault: true });
+    } finally {
+      acp.off("notification", onEarlyNotif);
+      this.startingClients.delete(acp);
+      await acp.close();
+    }
+  }
+
+  private recordEngineCatalog(
+    engineId: string,
+    config: SessionConfigSnapshot,
+    rawSessionRes?: Record<string, unknown>,
+    opts: { updateDefault?: boolean; explicitLastModelId?: string } = {},
+  ): void {
+    const extracted = extractEngineModelCatalog(config, rawSessionRes);
+    let changed = false;
+    if (extracted.models.length > 0 || (opts.updateDefault && extracted.defaultModelId)) {
+      if (
+        this.journal.upsertEngineModels(
+          engineId,
+          extracted.models,
+          opts.updateDefault ? extracted.defaultModelId : undefined,
+        )
+      ) {
+        changed = true;
+      }
+    }
+    if (opts.explicitLastModelId) {
+      if (this.journal.setEngineLastModel(engineId, opts.explicitLastModelId)) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.broadcastEnginesUpdated();
+    }
+  }
+
+  private async applyInitialRequestedModel(
+    acp: AcpClient,
+    engineSessionId: string,
+    engineId: string,
+    config: SessionConfigSnapshot,
+    rawSessionRes: Record<string, unknown> | undefined,
+    requestedModelId: string | undefined,
+  ): Promise<void> {
+    // Always refresh cached models + true engine default BEFORE overriding the active model.
+    this.recordEngineCatalog(engineId, config, rawSessionRes, { updateDefault: true });
+    const cleanModel = requestedModelId?.trim();
+    if (!cleanModel) return;
+
+    if (config.currentModelId === cleanModel) {
+      this.recordEngineCatalog(engineId, config, undefined, { explicitLastModelId: cleanModel });
+      return;
+    }
+
+    const modelOptionId =
+      config.configOptions.find((o) => o.id === "model" || o.category === "model")?.id ?? "model";
+
+    try {
+      const res = await acp.setConfigOption(engineSessionId, modelOptionId, cleanModel);
+      if (this.shuttingDown) return;
+      if (Array.isArray(res.configOptions)) {
+        config.configOptions = mergeConfigOptions(config.configOptions, parseConfigOptions(res.configOptions));
+      } else {
+        for (const opt of config.configOptions) {
+          if (opt.id === modelOptionId || opt.id === "model" || opt.category === "model") {
+            opt.currentValue = cleanModel;
+          }
+        }
+      }
+      const modelOpt = config.configOptions.find(
+        (o) => o.id === modelOptionId || o.id === "model" || o.category === "model",
+      );
+      config.currentModelId = modelOpt?.currentValue || cleanModel;
+      this.recordEngineCatalog(engineId, config, undefined, { explicitLastModelId: config.currentModelId });
+    } catch {
+      // Stale or unsupported cached model: gracefully keep the engine's live default
+      // (fresh model catalog from newSession has already replaced stale cached entries).
+    }
   }
 
   listThreads(): ThreadSummary[] {
     return this.journal.listThreads();
   }
 
-  async createThread(cwdInput: string, engineId?: string, title?: string): Promise<ThreadSummary> {
+  async createThread(
+    cwdInput: string,
+    engineId?: string,
+    title?: string,
+    modelId?: string,
+  ): Promise<ThreadSummary> {
     const chosenEngineId = engineId ?? this.defaultEngineId;
     const engineConfig = this.engines.get(chosenEngineId);
     if (!engineConfig) {
@@ -258,6 +425,15 @@ export class DaemonCore {
 
     const now = Date.now();
     const initialConfig = extractInitialConfig(newRes);
+    mergeEarlyConfigNotifications(initialConfig, earlyNotifications);
+    await this.applyInitialRequestedModel(acp, engineSessionId, chosenEngineId, initialConfig, newRes, modelId);
+    if (this.shuttingDown) {
+      acp.off("notification", onEarlyNotif);
+      this.startingClients.delete(acp);
+      await acp.close();
+      throw new Error("Daemon is shutting down");
+    }
+
     const segment: EngineSegment = {
       segmentId,
       engineId: chosenEngineId,
@@ -311,8 +487,10 @@ export class DaemonCore {
       });
     }
 
-    // Replay any early notifications emitted during session/new (e.g. available_commands_update)
+    // Replay non-config early notifications emitted during session/new (e.g. available_commands_update)
     for (const notif of earlyNotifications) {
+      const su = (notif.params?.update as Record<string, unknown> | undefined)?.sessionUpdate;
+      if (su === "config_option_update" || su === "current_mode_update") continue;
       this.dispatchNotification(runtime, notif);
     }
 
@@ -490,6 +668,15 @@ export class DaemonCore {
         }
         segmentId = `seg_${crypto.randomBytes(6).toString("hex")}`;
         runtimeConfig = extractInitialConfig(newRes);
+        mergeEarlyConfigNotifications(runtimeConfig, earlyNotifications);
+        await this.applyInitialRequestedModel(
+          acp,
+          engineSessionId,
+          thread.activeEngineId,
+          runtimeConfig,
+          newRes,
+          lastSeg?.modelId ?? savedConfig.currentModelId,
+        );
         openedNewSegment = true;
       }
     } catch (err) {
@@ -557,6 +744,7 @@ export class DaemonCore {
     for (const notif of loadConfigNotifications) {
       this.dispatchNotification(runtime, notif);
     }
+    this.recordEngineCatalog(thread.activeEngineId, runtime.config);
 
     if (thread.status === "error") {
       const recovered = this.journal.updateThread(threadId, { status: "idle" });
@@ -712,6 +900,8 @@ export class DaemonCore {
           stopReason: typeof res.stopReason === "string" ? res.stopReason : "end_turn",
           ...(res.usage && typeof res.usage === "object" ? { usage: res.usage } : {}),
         });
+        // Refresh cached engine model catalog after an actual conversation turn completes.
+        this.recordEngineCatalog(runtime.engineId, runtime.config);
         const idleThread = this.journal.updateThread(threadId, { status: "idle" });
         this.broadcastThreadUpdated(idleThread);
       })
@@ -831,7 +1021,7 @@ export class DaemonCore {
   async switchEngine(
     threadId: string,
     targetEngineId: string,
-    options: { includeHandoffContext?: boolean; handoffNote?: string } = {},
+    options: { modelId?: string; includeHandoffContext?: boolean; handoffNote?: string } = {},
   ): Promise<{ thread: ThreadSummary; segment: EngineSegment; config: SessionConfigSnapshot }> {
     return this.runSerializedConfig(threadId, async () => {
       if (this.shuttingDown) {
@@ -923,6 +1113,25 @@ export class DaemonCore {
         throw new Error(`ACP session/new for ${targetEngineId} did not return a sessionId`);
       }
 
+      const newConfig = extractInitialConfig(newRes);
+      mergeEarlyConfigNotifications(newConfig, earlyNotifications);
+      await this.applyInitialRequestedModel(
+        newAcp,
+        engineSessionId,
+        targetEngineId,
+        newConfig,
+        newRes,
+        options.modelId,
+      );
+      if (this.shuttingDown) {
+        newAcp.off("notification", onEarlyNotif);
+        this.startingClients.delete(newAcp);
+        await newAcp.close();
+        const err = new Error("Daemon is shutting down") as Error & { code?: string };
+        err.code = "SHUTTING_DOWN";
+        throw err;
+      }
+
       // Now commit switch atomically: detach & close old runtime FIRST, then re-verify shutdown
       if (oldRuntime) {
         this.runtimes.delete(threadId);
@@ -944,7 +1153,6 @@ export class DaemonCore {
         throw err;
       }
 
-      const newConfig = extractInitialConfig(newRes);
       const segmentId = `seg_${crypto.randomBytes(6).toString("hex")}`;
       const newSegment: EngineSegment = {
         segmentId,
@@ -993,6 +1201,8 @@ export class DaemonCore {
       });
 
       for (const notif of earlyNotifications) {
+        const su = (notif.params?.update as Record<string, unknown> | undefined)?.sessionUpdate;
+        if (su === "config_option_update" || su === "current_mode_update") continue;
         this.dispatchNotification(newRuntime, notif);
       }
 
@@ -1029,18 +1239,29 @@ export class DaemonCore {
       const runtime = await this.ensureRuntime(threadId);
       const res = await runtime.client.setConfigOption(runtime.engineSessionId, configId, value);
       if (Array.isArray(res.configOptions)) {
-        runtime.config.configOptions = parseConfigOptions(res.configOptions);
+        runtime.config.configOptions = mergeConfigOptions(
+          runtime.config.configOptions,
+          parseConfigOptions(res.configOptions),
+        );
       } else {
         for (const opt of runtime.config.configOptions) {
           if (opt.id === configId) opt.currentValue = value;
         }
       }
-      if (configId === "model") {
-        runtime.config.currentModelId = value;
-        this.journal.updateActiveSegment(threadId, runtime.segmentId, { modelId: value });
-      } else if (configId === "mode") {
-        runtime.config.currentModeId = value;
-        this.journal.updateActiveSegment(threadId, runtime.segmentId, { modeId: value });
+      const matchedOpt = runtime.config.configOptions.find((o) => o.id === configId);
+      const isModelOpt = configId === "model" || matchedOpt?.category === "model";
+      const isModeOpt = configId === "mode" || matchedOpt?.category === "mode";
+      if (isModelOpt) {
+        runtime.config.currentModelId = matchedOpt?.currentValue || value;
+        this.journal.updateActiveSegment(threadId, runtime.segmentId, { modelId: runtime.config.currentModelId });
+        this.recordEngineCatalog(runtime.engineId, runtime.config, undefined, {
+          explicitLastModelId: runtime.config.currentModelId,
+        });
+      } else if (isModeOpt) {
+        runtime.config.currentModeId = matchedOpt?.currentValue || value;
+        this.journal.updateActiveSegment(threadId, runtime.segmentId, { modeId: runtime.config.currentModeId });
+      } else {
+        this.recordEngineCatalog(runtime.engineId, runtime.config);
       }
       this.journal.updateConfig(threadId, runtime.config);
       this.appendAndBroadcast(threadId, runtime.segmentId, "config_update", { ...runtime.config });
@@ -1253,7 +1474,10 @@ export class DaemonCore {
       }
       case "config_option_update": {
         if (Array.isArray(update.configOptions)) {
-          runtime.config.configOptions = parseConfigOptions(update.configOptions);
+          runtime.config.configOptions = mergeConfigOptions(
+            runtime.config.configOptions,
+            parseConfigOptions(update.configOptions),
+          );
           const modelOpt = runtime.config.configOptions.find((o) => o.id === "model" || o.category === "model");
           if (modelOpt?.currentValue) {
             runtime.config.currentModelId = modelOpt.currentValue;
@@ -1263,6 +1487,7 @@ export class DaemonCore {
             runtime.config.currentModeId = modeOpt.currentValue;
           }
           this.journal.updateConfig(runtime.threadId, runtime.config);
+          this.recordEngineCatalog(runtime.engineId, runtime.config);
           this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "config_update", { ...runtime.config });
         }
         break;
@@ -1311,6 +1536,14 @@ export class DaemonCore {
 
   private broadcastThreadDeleted(threadId: string): void {
     const msg: DaemonMessage = { type: "thread_deleted", threadId };
+    for (const sub of this.allSubscribers) {
+      sub.send(msg);
+    }
+  }
+
+  private broadcastEnginesUpdated(): void {
+    const { engines, defaultEngineId } = this.listEngines();
+    const msg: DaemonMessage = { type: "engines_updated", engines, defaultEngineId };
     for (const sub of this.allSubscribers) {
       sub.send(msg);
     }
@@ -1550,12 +1783,142 @@ function parseConfigOptions(raw: unknown[]): ConfigOption[] {
   return out;
 }
 
+function mergeConfigOptions(existing: ConfigOption[], incoming: ConfigOption[]): ConfigOption[] {
+  if (existing.length === 0) return incoming;
+  if (incoming.length === 0) return existing;
+  const byId = new Map<string, ConfigOption>();
+  for (const opt of existing) {
+    byId.set(opt.id, opt);
+  }
+  for (const opt of incoming) {
+    const prev = byId.get(opt.id);
+    if (!prev) {
+      byId.set(opt.id, opt);
+    } else {
+      byId.set(opt.id, {
+        id: opt.id,
+        name: opt.name || prev.name,
+        ...((opt.category ?? prev.category) ? { category: opt.category ?? prev.category } : {}),
+        currentValue: opt.currentValue || prev.currentValue,
+        options: opt.options.length > 0 ? opt.options : prev.options,
+      });
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function mergeEarlyConfigNotifications(
+  config: SessionConfigSnapshot,
+  notifications: JsonRpcNotification[],
+): void {
+  for (const notif of notifications) {
+    if (notif.method !== "session/update") continue;
+    const update = notif.params?.update as Record<string, unknown> | undefined;
+    if (!update || typeof update !== "object") continue;
+    if (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
+      config.configOptions = mergeConfigOptions(config.configOptions, parseConfigOptions(update.configOptions));
+      const modelOpt = config.configOptions.find((o) => o.id === "model" || o.category === "model");
+      if (modelOpt?.currentValue) config.currentModelId = modelOpt.currentValue;
+      const modeOpt = config.configOptions.find((o) => o.id === "mode" || o.category === "mode");
+      if (modeOpt?.currentValue) config.currentModeId = modeOpt.currentValue;
+    } else if (update.sessionUpdate === "current_mode_update" && typeof update.currentModeId === "string") {
+      config.currentModeId = update.currentModeId;
+    }
+  }
+}
+
+function extractEngineModelCatalog(
+  config: SessionConfigSnapshot,
+  rawSessionRes?: Record<string, unknown>,
+): { models: ConfigOptionValue[]; defaultModelId?: string } {
+  const models: ConfigOptionValue[] = [];
+  const seen = new Set<string>();
+  const add = (value: string, name?: string, description?: string) => {
+    const cleanVal = value.trim();
+    if (!cleanVal || seen.has(cleanVal)) return;
+    seen.add(cleanVal);
+    models.push({
+      value: cleanVal,
+      name: name && name.trim().length > 0 ? name.trim() : cleanVal,
+      ...(description && description.trim().length > 0 ? { description: description.trim() } : {}),
+    });
+  };
+
+  const modelOpt = config.configOptions.find((o) => o.id === "model" || o.category === "model");
+  if (modelOpt) {
+    for (const o of modelOpt.options) {
+      add(o.value, o.name, o.description);
+    }
+  }
+
+  const rawModelsObj = rawSessionRes?.models as Record<string, unknown> | undefined;
+  if (rawModelsObj && typeof rawModelsObj === "object" && Array.isArray(rawModelsObj.availableModels)) {
+    for (const item of rawModelsObj.availableModels) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const id = typeof obj.modelId === "string" ? obj.modelId : typeof obj.id === "string" ? obj.id : "";
+      if (id) {
+        add(
+          id,
+          typeof obj.name === "string" ? obj.name : id,
+          typeof obj.description === "string" ? obj.description : undefined,
+        );
+      }
+    }
+  }
+
+  const defaultModelId =
+    modelOpt?.currentValue ||
+    (typeof rawModelsObj?.currentModelId === "string" ? rawModelsObj.currentModelId : undefined) ||
+    config.currentModelId;
+  if (defaultModelId && !seen.has(defaultModelId)) {
+    add(defaultModelId, defaultModelId);
+  }
+  return {
+    models,
+    ...(defaultModelId ? { defaultModelId } : {}),
+  };
+}
+
 function extractInitialConfig(newSessionRes: Record<string, unknown>): SessionConfigSnapshot {
   const modelsObj = newSessionRes.models as Record<string, unknown> | undefined;
   const modesObj = newSessionRes.modes as Record<string, unknown> | undefined;
   const configOptions = Array.isArray(newSessionRes.configOptions)
     ? parseConfigOptions(newSessionRes.configOptions)
     : [];
+  // Synthesize a `model` configOption when an ACP agent reports `models.availableModels` without duplicating it in `configOptions`.
+  if (
+    !configOptions.some((o) => o.id === "model" || o.category === "model") &&
+    modelsObj &&
+    typeof modelsObj === "object" &&
+    Array.isArray(modelsObj.availableModels) &&
+    modelsObj.availableModels.length > 0
+  ) {
+    const synthesizedOpts: ConfigOptionValue[] = [];
+    for (const item of modelsObj.availableModels) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const id = typeof obj.modelId === "string" ? obj.modelId : typeof obj.id === "string" ? obj.id : "";
+      if (!id) continue;
+      synthesizedOpts.push({
+        value: id,
+        name: typeof obj.name === "string" ? obj.name : id,
+        ...(typeof obj.description === "string" ? { description: obj.description } : {}),
+      });
+    }
+    if (synthesizedOpts.length > 0) {
+      configOptions.push({
+        id: "model",
+        name: "Model",
+        category: "model",
+        currentValue:
+          typeof modelsObj.currentModelId === "string" && modelsObj.currentModelId
+            ? modelsObj.currentModelId
+            : synthesizedOpts[0]!.value,
+        options: synthesizedOpts,
+      });
+    }
+  }
   const modelOpt = configOptions.find((o) => o.id === "model" || o.category === "model");
   const modeOpt = configOptions.find((o) => o.id === "mode" || o.category === "mode");
   const currentModelId =

@@ -257,6 +257,29 @@ export function parseClientMessage(raw: unknown): ClientMessage {
     case "list_engines":
       if (!isNonEmptyString(raw.reqId, 128)) throw new Error("list_engines requires reqId");
       return { type: "list_engines", reqId: raw.reqId };
+    case "probe_engine": {
+      if (!isNonEmptyString(raw.reqId, 128)) throw new Error("probe_engine requires reqId");
+      let engineId: string | undefined;
+      if (raw.engineId !== undefined) {
+        if (
+          !isNonEmptyString(raw.engineId, 128) ||
+          raw.engineId.trim().length === 0 ||
+          CONTROL_CHARS_RE.test(raw.engineId)
+        ) {
+          throw new Error("probe_engine engineId must be a valid non-empty string");
+        }
+        engineId = raw.engineId.trim();
+      }
+      if (raw.force !== undefined && typeof raw.force !== "boolean") {
+        throw new Error("probe_engine force must be a boolean");
+      }
+      return {
+        type: "probe_engine",
+        reqId: raw.reqId,
+        ...(engineId !== undefined ? { engineId } : {}),
+        ...(raw.force !== undefined ? { force: raw.force } : {}),
+      };
+    }
     case "list_threads":
       if (!isNonEmptyString(raw.reqId, 128)) throw new Error("list_threads requires reqId");
       return { type: "list_threads", reqId: raw.reqId };
@@ -268,6 +291,16 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         CONTROL_CHARS_RE.test(raw.cwd)
       ) {
         throw new Error("create_thread requires reqId and valid cwd");
+      }
+      let modelId: string | undefined;
+      if (raw.modelId !== undefined) {
+        if (typeof raw.modelId !== "string" || raw.modelId.length > 256 || CONTROL_CHARS_RE.test(raw.modelId)) {
+          throw new Error("create_thread modelId must be a string <= 256 chars without control characters");
+        }
+        const trimmedModel = raw.modelId.trim();
+        if (trimmedModel.length > 0) {
+          modelId = trimmedModel;
+        }
       }
       let title: string | undefined;
       if (raw.title !== undefined) {
@@ -284,6 +317,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         reqId: raw.reqId,
         cwd: raw.cwd,
         ...(isNonEmptyString(raw.engineId, 128) ? { engineId: raw.engineId } : {}),
+        ...(modelId !== undefined ? { modelId } : {}),
         ...(title !== undefined ? { title } : {}),
       };
     }
@@ -327,6 +361,16 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       if (raw.includeHandoffContext !== undefined && typeof raw.includeHandoffContext !== "boolean") {
         throw new Error("switch_engine includeHandoffContext must be a boolean");
       }
+      let modelId: string | undefined;
+      if (raw.modelId !== undefined) {
+        if (typeof raw.modelId !== "string" || raw.modelId.length > 256 || CONTROL_CHARS_RE.test(raw.modelId)) {
+          throw new Error("switch_engine modelId must be a string <= 256 chars without control characters");
+        }
+        const trimmedModel = raw.modelId.trim();
+        if (trimmedModel.length > 0) {
+          modelId = trimmedModel;
+        }
+      }
       if (raw.handoffNote !== undefined) {
         if (
           typeof raw.handoffNote !== "string" ||
@@ -342,6 +386,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         reqId: raw.reqId,
         threadId: raw.threadId,
         engineId: raw.engineId.trim(),
+        ...(modelId !== undefined ? { modelId } : {}),
         ...(raw.includeHandoffContext !== undefined ? { includeHandoffContext: raw.includeHandoffContext } : {}),
         ...(trimmedNote.length > 0 ? { handoffNote: trimmedNote } : {}),
       };

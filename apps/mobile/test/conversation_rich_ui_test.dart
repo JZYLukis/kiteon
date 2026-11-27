@@ -270,6 +270,11 @@ void main() {
     expect(find.byKey(const Key('reasoning_body_asst_3')), findsOneWidget);
 
     // Tool with diff shows inline diff + Full Diff button -> opens DiffViewerPage
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('open_full_diff_lib/core/theme.dart')),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.byKey(const Key('open_full_diff_lib/core/theme.dart')), findsOneWidget);
     await tester.tap(find.byKey(const Key('open_thread_diffs_btn')));
     await tester.pumpAndSettle();

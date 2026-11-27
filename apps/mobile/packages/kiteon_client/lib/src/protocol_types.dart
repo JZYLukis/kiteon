@@ -195,24 +195,64 @@ class EngineDescriptor {
     required this.id,
     required this.name,
     this.isDefault = false,
+    this.models = const [],
+    this.defaultModelId,
+    this.lastModelId,
+    this.modelsUpdatedAt,
   });
 
   final String id;
   final String name;
   final bool isDefault;
+  final List<ConfigOptionValue> models;
+  final String? defaultModelId;
+  final String? lastModelId;
+  final int? modelsUpdatedAt;
+
+  /// Best initial model to pre-select for this engine:
+  /// 1. User's last selected model on this engine (if still available)
+  /// 2. Engine's advertised default model (if still available)
+  /// 3. First cached model, or null if none cached yet.
+  String? get preferredModelId {
+    bool isKnown(String? id) {
+      if (id == null || id.isEmpty) return false;
+      if (models.isEmpty) return true;
+      return models.any((m) => m.value == id);
+    }
+
+    if (isKnown(lastModelId)) return lastModelId;
+    if (isKnown(defaultModelId)) return defaultModelId;
+    return models.isNotEmpty ? models.first.value : null;
+  }
 
   Map<String, Object?> toJson() => {
         'id': id,
         'name': name,
         if (isDefault) 'isDefault': true,
+        if (models.isNotEmpty) 'models': models.map((m) => m.toJson()).toList(growable: false),
+        if (defaultModelId != null) 'defaultModelId': defaultModelId,
+        if (lastModelId != null) 'lastModelId': lastModelId,
+        if (modelsUpdatedAt != null) 'modelsUpdatedAt': modelsUpdatedAt,
       };
 
   factory EngineDescriptor.fromJson(Map<String, Object?> json) {
     final id = _reqString(json, 'id');
+    final rawModels = json['models'];
+    final models = rawModels is List
+        ? rawModels
+            .whereType<Map<Object?, Object?>>()
+            .map((m) => ConfigOptionValue.fromJson(_castMap(m)))
+            .where((m) => m.value.isNotEmpty)
+            .toList(growable: false)
+        : const <ConfigOptionValue>[];
     return EngineDescriptor(
       id: id,
       name: _optString(json, 'name') ?? id,
       isDefault: json['isDefault'] == true,
+      models: models,
+      defaultModelId: _optString(json, 'defaultModelId'),
+      lastModelId: _optString(json, 'lastModelId'),
+      modelsUpdatedAt: _optInt(json, 'modelsUpdatedAt'),
     );
   }
 }
@@ -226,6 +266,21 @@ class EngineCatalog {
 
   final List<EngineDescriptor> engines;
   final String defaultEngineId;
+
+  factory EngineCatalog.fromJson(Map<String, Object?> json) {
+    final rawEngines = json['engines'];
+    final engines = rawEngines is List
+        ? rawEngines
+            .whereType<Map<Object?, Object?>>()
+            .map((m) => EngineDescriptor.fromJson(_castMap(m)))
+            .toList(growable: false)
+        : const <EngineDescriptor>[];
+    final rawDefault = json['defaultEngineId'];
+    final defaultId = rawDefault is String && rawDefault.isNotEmpty
+        ? rawDefault
+        : (engines.isNotEmpty ? engines.first.id : '');
+    return EngineCatalog(engines: engines, defaultEngineId: defaultId);
+  }
 }
 
 @immutable

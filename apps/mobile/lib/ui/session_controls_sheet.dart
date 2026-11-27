@@ -5,6 +5,26 @@ import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
 
+/// Formats a compact, readable model short name for the composer chip and badges
+/// (e.g. `bigmodel/glm-5.4` with `"GLM-5.4 (Zhipu)"` -> `"GLM-5.4"`,
+/// `anthropic/claude-sonnet-4-5` -> `"claude-sonnet-4-5"`).
+String formatShortModelName(String? modelId, [List<ConfigOption> options = const []]) {
+  final modelOpt = options.where((o) => o.id == 'model' || o.category == 'model').firstOrNull;
+  final effectiveId = (modelId != null && modelId.trim().isNotEmpty)
+      ? modelId.trim()
+      : (modelOpt?.currentValue.trim() ?? '');
+  if (effectiveId.isEmpty) return '';
+  if (modelOpt != null) {
+    final matched = modelOpt.options.where((o) => o.value == effectiveId).firstOrNull;
+    if (matched != null && matched.name.trim().isNotEmpty) {
+      final cleanName = matched.name.trim().replaceFirst(RegExp(r'\s*\([^)]*\)\s*$'), '').trim();
+      if (cleanName.isNotEmpty) return cleanName;
+    }
+  }
+  final slash = effectiveId.lastIndexOf('/');
+  return slash >= 0 && slash + 1 < effectiveId.length ? effectiveId.substring(slash + 1) : effectiveId;
+}
+
 /// Formats token counts compactly (`950`, `18.4k`, `1.25M`).
 String formatCompactTokens(int tokens) {
   if (tokens < 0) return '0';

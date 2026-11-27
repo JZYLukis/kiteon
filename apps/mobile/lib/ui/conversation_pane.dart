@@ -398,12 +398,13 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (!ctrl.isConnected || ctrl.availableEngines.length < 2) return;
     final origHostKey = ctrl.activeHostKey;
     final origThreadId = thread.threadId;
-    final res = await showModalBottomSheet<({String engineId, bool includeHandoffContext, String handoffNote})>(
+    final res = await showModalBottomSheet<
+        ({String engineId, String? modelId, bool includeHandoffContext, String handoffNote})>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (_) => _EngineHandoffSheet(
-        engines: ctrl.availableEngines,
+        controller: ctrl,
         currentEngineId: thread.activeEngineId,
         strings: widget.strings,
       ),
@@ -416,6 +417,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
     final ok = await ctrl.switchEngine(
       res.engineId,
+      modelId: res.modelId,
       includeHandoffContext: res.includeHandoffContext,
       handoffNote: res.handoffNote.isEmpty ? null : res.handoffNote,
     );
@@ -830,6 +832,9 @@ class _ConversationPaneState extends State<ConversationPane> {
     final controlsPillLabel = (modeId != null && modeId.isNotEmpty)
         ? modeId
         : (timeline?.config.currentModelId?.split('/').last ?? s.sessionControlsTitle);
+    final composerModelShortName = timeline != null
+        ? formatShortModelName(timeline.config.currentModelId, timeline.config.configOptions)
+        : '';
 
     final headerTitle = (timeline?.title.trim().isNotEmpty == true)
         ? timeline!.title.trim()
@@ -897,7 +902,7 @@ class _ConversationPaneState extends State<ConversationPane> {
         final prefPerm = hasPerms
             ? math.min(280.0, math.max(64.0, (availableBottom - prefQueue) * (hasQueue ? 0.44 : 0.52)))
             : 0.0;
-        final prefComposerOuter = math.min(301.0, math.max(57.0, availableBottom - prefQueue - prefPerm));
+        final prefComposerOuter = math.min(301.0, math.max(92.0, availableBottom - prefQueue - prefPerm));
         final totalPref = prefQueue + prefPerm + prefComposerOuter;
         final scale = (totalPref > availableBottom && totalPref > 0) ? (availableBottom / totalPref) : 1.0;
 
@@ -1281,7 +1286,7 @@ class _ConversationPaneState extends State<ConversationPane> {
             },
           ),
         Container(
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
           decoration: BoxDecoration(
             color: c.header,
             border: Border(top: BorderSide(color: c.border)),
@@ -1403,33 +1408,81 @@ class _ConversationPaneState extends State<ConversationPane> {
                               );
                             },
                           ),
+                TextField(
+                  key: const Key('prompt_input_field'),
+                  controller: widget.promptController,
+                  focusNode: _promptFocusNode,
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.newline,
+                  minLines: 1,
+                  maxLines: 5,
+                  style: const TextStyle(fontSize: AppType.mobileInputSafe),
+                  decoration: InputDecoration(hintText: s.promptHint),
+                ),
+                const SizedBox(height: 4),
                 Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     IconButton(
                       key: const Key('attach_image_btn'),
                       visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(minWidth: 34, minHeight: 38),
+                      constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                       padding: EdgeInsets.zero,
                       tooltip: s.attachImageTooltip,
                       icon: Icon(Icons.add_photo_alternate_outlined, size: 20, color: c.foregroundSubtle),
                       onPressed: _sending ? null : _pickImage,
                     ),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: TextField(
-                        key: const Key('prompt_input_field'),
-                        controller: widget.promptController,
-                        focusNode: _promptFocusNode,
-                        keyboardType: TextInputType.multiline,
-                        textInputAction: TextInputAction.newline,
-                        minLines: 1,
-                        maxLines: 5,
-                        style: const TextStyle(fontSize: AppType.mobileInputSafe),
-                        decoration: InputDecoration(hintText: s.promptHint),
+                    if (composerModelShortName.isNotEmpty && thread != null) ...[
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Tooltip(
+                            message: '${s.modelLabel}: ${timeline?.config.currentModelId ?? composerModelShortName}',
+                            child: InkWell(
+                              key: const Key('composer_model_chip'),
+                              borderRadius: BorderRadius.circular(AppRadius.pill),
+                              onTap: ctrl.isConnected ? () => _openSessionControls(thread) : null,
+                              child: Opacity(
+                                opacity: ctrl.isConnected ? 1.0 : 0.55,
+                                child: Container(
+                                  constraints: const BoxConstraints(minHeight: 32, maxWidth: 190),
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: c.surface,
+                                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                                    border: Border.all(color: c.border),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.auto_awesome_outlined, size: 13, color: c.foregroundSubtle),
+                                      const SizedBox(width: 5),
+                                      Flexible(
+                                        child: Text(
+                                          composerModelShortName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: AppType.uiXs,
+                                            fontFamily: 'monospace',
+                                            fontWeight: FontWeight.w600,
+                                            color: c.foreground,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 2),
+                                      Icon(Icons.expand_more, size: 14, color: c.foregroundSubtlest),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
+                    ] else
+                      const Spacer(),
+                    const SizedBox(width: 6),
                     if (isRunning) ...[
                       if (ctrl.sendQueueStore != null) ...[
                         IconButton.outlined(
@@ -1448,7 +1501,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                           key: const Key('cancel_turn_btn'),
                           style: FilledButton.styleFrom(
                             padding: const EdgeInsets.symmetric(horizontal: 12),
-                            minimumSize: const Size(0, 38),
+                            minimumSize: const Size(0, 36),
                           ),
                           onPressed: () => ctrl.cancelTurn(),
                           child: Text(s.stopTurn),
@@ -1460,7 +1513,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                           key: const Key('queue_prompt_btn'),
                           style: FilledButton.styleFrom(
                             padding: const EdgeInsets.symmetric(horizontal: 12),
-                            minimumSize: const Size(0, 38),
+                            minimumSize: const Size(0, 36),
                           ),
                           onPressed: () => _queueCurrentPrompt(widget.promptController.text),
                           child: Text(s.queuePrompt),
@@ -1472,7 +1525,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                           key: const Key('send_prompt_btn'),
                           style: FilledButton.styleFrom(
                             padding: const EdgeInsets.symmetric(horizontal: 14),
-                            minimumSize: const Size(0, 38),
+                            minimumSize: const Size(0, 36),
                           ),
                           onPressed: _sending ? null : () => _submitPrompt(widget.promptController.text),
                           child: Text(s.send),
@@ -2276,12 +2329,12 @@ class _EmptyThreadStarter extends StatelessWidget {
 
 class _EngineHandoffSheet extends StatefulWidget {
   const _EngineHandoffSheet({
-    required this.engines,
+    required this.controller,
     required this.currentEngineId,
     required this.strings,
   });
 
-  final List<EngineDescriptor> engines;
+  final SessionController controller;
   final String currentEngineId;
   final KiteonStrings strings;
 
@@ -2292,15 +2345,17 @@ class _EngineHandoffSheet extends StatefulWidget {
 class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
   final TextEditingController _noteController = TextEditingController();
   String? _selectedEngineId;
+  final Map<String, String?> _selectedModelByEngine = {};
   bool _includeContext = true;
+  bool _refreshingModels = false;
 
   @override
   void initState() {
     super.initState();
-    for (final eng in widget.engines) {
-      if (eng.id != widget.currentEngineId) {
+    for (final eng in widget.controller.availableEngines) {
+      _selectedModelByEngine[eng.id] = eng.preferredModelId;
+      if (_selectedEngineId == null && eng.id != widget.currentEngineId) {
         _selectedEngineId = eng.id;
-        break;
       }
     }
   }
@@ -2311,6 +2366,33 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
     super.dispose();
   }
 
+  String? _effectiveModelFor(EngineDescriptor? eng) {
+    if (eng == null) return null;
+    final chosen = _selectedModelByEngine[eng.id];
+    if (chosen != null && (eng.models.isEmpty || eng.models.any((m) => m.value == chosen))) {
+      return chosen;
+    }
+    return eng.preferredModelId;
+  }
+
+  Future<void> _refreshModelsFor(String engineId) async {
+    if (_refreshingModels) return;
+    setState(() => _refreshingModels = true);
+    try {
+      await widget.controller.probeEngineModels(engineId: engineId, force: true);
+      if (!mounted) return;
+      final refreshed = widget.controller.availableEngines.where((e) => e.id == engineId).firstOrNull;
+      if (refreshed != null) {
+        final cur = _selectedModelByEngine[engineId];
+        if (cur == null || (refreshed.models.isNotEmpty && !refreshed.models.any((m) => m.value == cur))) {
+          _selectedModelByEngine[engineId] = refreshed.preferredModelId;
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _refreshingModels = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.strings;
@@ -2318,184 +2400,401 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.85;
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: bottomInset),
-      child: SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: maxSheetHeight),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          s.switchEngineTitle,
-                          style: const TextStyle(fontSize: AppType.uiLg, fontWeight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          s.switchEngineSubtitle,
-                          style: TextStyle(fontSize: AppType.uiSm, color: c.foregroundSubtle),
-                        ),
-                        const SizedBox(height: 12),
-                        for (final eng in widget.engines) ...[
-                          Builder(
-                            builder: (context) {
-                              final isCurrent = eng.id == widget.currentEngineId;
-                              final isSelected = _selectedEngineId == eng.id;
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 6),
-                                child: Material(
-                                  color: isSelected ? c.selected : c.surface,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(AppRadius.sm),
-                                    side: BorderSide(color: isSelected ? c.brandAccent : c.borderFaint),
-                                  ),
-                                  child: InkWell(
-                                    key: Key('handoff_engine_${eng.id}'),
-                                    borderRadius: BorderRadius.circular(AppRadius.sm),
-                                    onTap: isCurrent ? null : () => setState(() => _selectedEngineId = eng.id),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            isCurrent
-                                                ? Icons.check_circle_outline
-                                                : (isSelected ? Icons.radio_button_checked : Icons.radio_button_off),
-                                            size: 18,
-                                            color: isCurrent
-                                                ? c.foregroundSubtlest
-                                                : (isSelected ? c.brandAccentBright : c.foregroundSubtle),
-                                          ),
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  eng.name,
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    fontSize: AppType.uiBase,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: isCurrent ? c.foregroundSubtle : c.foreground,
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final engines = widget.controller.availableEngines;
+        final targetEng = _selectedEngineId != null
+            ? engines.where((e) => e.id == _selectedEngineId).firstOrNull
+            : null;
+        final effectiveModelId = _effectiveModelFor(targetEng);
+
+        return Padding(
+          padding: EdgeInsets.only(bottom: bottomInset),
+          child: SafeArea(
+            top: false,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxSheetHeight),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              s.switchEngineTitle,
+                              style: const TextStyle(fontSize: AppType.uiLg, fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              s.switchEngineSubtitle,
+                              style: TextStyle(fontSize: AppType.uiSm, color: c.foregroundSubtle),
+                            ),
+                            const SizedBox(height: 12),
+                            for (final eng in engines) ...[
+                              Builder(
+                                builder: (context) {
+                                  final isCurrent = eng.id == widget.currentEngineId;
+                                  final isSelected = _selectedEngineId == eng.id;
+                                  return Padding(
+                                    padding: const EdgeInsets.only(bottom: 6),
+                                    child: Material(
+                                      color: isSelected ? c.selected : c.surface,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                                        side: BorderSide(color: isSelected ? c.brandAccent : c.borderFaint),
+                                      ),
+                                      child: InkWell(
+                                        key: Key('handoff_engine_${eng.id}'),
+                                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                                        onTap: isCurrent
+                                            ? null
+                                            : () {
+                                                setState(() {
+                                                  _selectedEngineId = eng.id;
+                                                  _selectedModelByEngine.putIfAbsent(
+                                                    eng.id,
+                                                    () => eng.preferredModelId,
+                                                  );
+                                                });
+                                              },
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                isCurrent
+                                                    ? Icons.check_circle_outline
+                                                    : (isSelected
+                                                        ? Icons.radio_button_checked
+                                                        : Icons.radio_button_off),
+                                                size: 18,
+                                                color: isCurrent
+                                                    ? c.foregroundSubtlest
+                                                    : (isSelected ? c.brandAccentBright : c.foregroundSubtle),
+                                              ),
+                                              const SizedBox(width: 10),
+                                              Expanded(
+                                                child: Column(
+                                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                                  children: [
+                                                    Text(
+                                                      eng.name,
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: AppType.uiBase,
+                                                        fontWeight: FontWeight.w600,
+                                                        color: isCurrent ? c.foregroundSubtle : c.foreground,
+                                                      ),
+                                                    ),
+                                                    Text(
+                                                      eng.id,
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: AppType.uiXs,
+                                                        fontFamily: 'monospace',
+                                                        color: c.foregroundSubtlest,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                              if (isCurrent)
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                                  decoration: BoxDecoration(
+                                                    color: c.card,
+                                                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                                                    border: Border.all(color: c.border),
+                                                  ),
+                                                  child: Text(
+                                                    s.activeHostBadge,
+                                                    style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
                                                   ),
                                                 ),
-                                                Text(
-                                                  eng.id,
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    fontSize: AppType.uiXs,
-                                                    fontFamily: 'monospace',
-                                                    color: c.foregroundSubtlest,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
+                                            ],
                                           ),
-                                          if (isCurrent)
-                                            Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                              decoration: BoxDecoration(
-                                                color: c.card,
-                                                borderRadius: BorderRadius.circular(AppRadius.pill),
-                                                border: Border.all(color: c.border),
-                                              ),
-                                              child: Text(
-                                                s.activeHostBadge,
-                                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
-                                              ),
-                                            ),
-                                        ],
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                            if (targetEng != null) ...[
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      s.targetModelLabel,
+                                      style: TextStyle(
+                                        fontSize: AppType.uiXs,
+                                        fontWeight: FontWeight.w600,
+                                        color: c.foregroundSubtle,
                                       ),
                                     ),
                                   ),
-                                ),
-                              );
-                            },
-                          ),
-                        ],
-                        const SizedBox(height: 4),
-                        SwitchListTile.adaptive(
-                          key: const Key('handoff_context_switch'),
-                          contentPadding: EdgeInsets.zero,
-                          dense: true,
-                          title: Text(
-                            s.includeHandoffContextLabel,
-                            style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600),
-                          ),
-                          subtitle: Text(
-                            s.includeHandoffContextSub,
-                            style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
-                          ),
-                          value: _includeContext,
-                          onChanged: (v) => setState(() => _includeContext = v),
-                        ),
-                        if (_includeContext) ...[
-                          const SizedBox(height: 6),
-                          TextField(
-                            key: const Key('handoff_note_field'),
-                            controller: _noteController,
-                            maxLength: 500,
-                            minLines: 1,
-                            maxLines: 2,
-                            style: const TextStyle(fontSize: AppType.mobileInputSafe),
-                            decoration: InputDecoration(
-                              labelText: s.handoffNoteLabel,
-                              hintText: s.handoffNoteHint,
-                              counterText: '',
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: Wrap(
-                    alignment: WrapAlignment.end,
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      TextButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: Text(s.cancel),
-                      ),
-                      FilledButton.icon(
-                        key: const Key('confirm_handoff_btn'),
-                        onPressed: _selectedEngineId == null
-                            ? null
-                            : () => Navigator.of(context).pop(
-                                  (
-                                    engineId: _selectedEngineId!,
-                                    includeHandoffContext: _includeContext,
-                                    handoffNote: _includeContext ? _noteController.text.trim() : '',
+                                  if (widget.controller.isConnected)
+                                    SizedBox(
+                                      width: 32,
+                                      height: 32,
+                                      child: _refreshingModels
+                                          ? Padding(
+                                              padding: const EdgeInsets.all(7),
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 1.5,
+                                                color: c.brandAccentBright,
+                                              ),
+                                            )
+                                          : IconButton(
+                                              key: const Key('handoff_refresh_models_btn'),
+                                              padding: EdgeInsets.zero,
+                                              visualDensity: VisualDensity.compact,
+                                              tooltip: s.refreshModelsTooltip,
+                                              icon: Icon(Icons.refresh, size: 16, color: c.foregroundSubtle),
+                                              onPressed: () => unawaited(_refreshModelsFor(targetEng.id)),
+                                            ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              if (targetEng.models.isNotEmpty)
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(maxHeight: 168),
+                                  child: SingleChildScrollView(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        for (final m in targetEng.models)
+                                          Padding(
+                                            padding: const EdgeInsets.only(bottom: 5),
+                                            child: Material(
+                                              color: effectiveModelId == m.value ? c.selected : c.surface,
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius: BorderRadius.circular(AppRadius.sm),
+                                                side: BorderSide(
+                                                  color: effectiveModelId == m.value ? c.brandAccent : c.borderFaint,
+                                                ),
+                                              ),
+                                              child: InkWell(
+                                                key: Key('handoff_model_${m.value}'),
+                                                borderRadius: BorderRadius.circular(AppRadius.sm),
+                                                onTap: () => setState(
+                                                  () => _selectedModelByEngine[targetEng.id] = m.value,
+                                                ),
+                                                child: Padding(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                                  child: Row(
+                                                    children: [
+                                                      Icon(
+                                                        effectiveModelId == m.value
+                                                            ? Icons.radio_button_checked
+                                                            : Icons.radio_button_off,
+                                                        size: 16,
+                                                        color: effectiveModelId == m.value
+                                                            ? c.brandAccentBright
+                                                            : c.foregroundSubtle,
+                                                      ),
+                                                      const SizedBox(width: 8),
+                                                      Expanded(
+                                                        child: Column(
+                                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                                          children: [
+                                                            Text(
+                                                              m.name,
+                                                              maxLines: 1,
+                                                              overflow: TextOverflow.ellipsis,
+                                                              style: TextStyle(
+                                                                fontSize: AppType.uiSm,
+                                                                fontWeight: effectiveModelId == m.value
+                                                                    ? FontWeight.w600
+                                                                    : FontWeight.w500,
+                                                                color: c.foreground,
+                                                              ),
+                                                            ),
+                                                            if (m.name != m.value)
+                                                              Text(
+                                                                m.value,
+                                                                maxLines: 1,
+                                                                overflow: TextOverflow.ellipsis,
+                                                                style: TextStyle(
+                                                                  fontSize: AppType.uiXs,
+                                                                  fontFamily: 'monospace',
+                                                                  color: c.foregroundSubtlest,
+                                                                ),
+                                                              ),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                      if (targetEng.lastModelId == m.value)
+                                                        Container(
+                                                          padding: const EdgeInsets.symmetric(
+                                                            horizontal: 6,
+                                                            vertical: 2,
+                                                          ),
+                                                          decoration: BoxDecoration(
+                                                            color: c.card,
+                                                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                                                            border: Border.all(color: c.border),
+                                                          ),
+                                                          child: Text(
+                                                            s.lastUsedModelTag,
+                                                            style: TextStyle(
+                                                              fontSize: AppType.uiXs,
+                                                              color: c.foregroundSubtle,
+                                                            ),
+                                                          ),
+                                                        )
+                                                      else if (targetEng.defaultModelId == m.value)
+                                                        Container(
+                                                          padding: const EdgeInsets.symmetric(
+                                                            horizontal: 6,
+                                                            vertical: 2,
+                                                          ),
+                                                          decoration: BoxDecoration(
+                                                            color: c.card,
+                                                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                                                            border: Border.all(color: c.border),
+                                                          ),
+                                                          child: Text(
+                                                            s.defaultEngineTag,
+                                                            style: TextStyle(
+                                                              fontSize: AppType.uiXs,
+                                                              color: c.foregroundSubtlest,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                )
+                              else
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: c.surface,
+                                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                                    border: Border.all(color: c.borderFaint),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          s.engineDefaultModelFallback,
+                                          style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      TextButton(
+                                        key: const Key('handoff_fetch_models_btn'),
+                                        style: TextButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                                          minimumSize: const Size(0, 32),
+                                        ),
+                                        onPressed: (_refreshingModels || !widget.controller.isConnected)
+                                            ? null
+                                            : () => unawaited(_refreshModelsFor(targetEng.id)),
+                                        child: Text(
+                                          s.fetchModelsAction,
+                                          style: TextStyle(fontSize: AppType.uiXs, color: c.brandAccentBright),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                        icon: const Icon(Icons.swap_horiz, size: 17),
-                        label: Text(s.switchEngineAction),
+                            ],
+                            const SizedBox(height: 6),
+                            SwitchListTile.adaptive(
+                              key: const Key('handoff_context_switch'),
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              title: Text(
+                                s.includeHandoffContextLabel,
+                                style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: Text(
+                                s.includeHandoffContextSub,
+                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                              ),
+                              value: _includeContext,
+                              onChanged: (v) => setState(() => _includeContext = v),
+                            ),
+                            if (_includeContext) ...[
+                              const SizedBox(height: 6),
+                              TextField(
+                                key: const Key('handoff_note_field'),
+                                controller: _noteController,
+                                maxLength: 500,
+                                minLines: 1,
+                                maxLines: 2,
+                                style: const TextStyle(fontSize: AppType.mobileInputSafe),
+                                decoration: InputDecoration(
+                                  labelText: s.handoffNoteLabel,
+                                  hintText: s.handoffNoteHint,
+                                  counterText: '',
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          TextButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            child: Text(s.cancel),
+                          ),
+                          FilledButton.icon(
+                            key: const Key('confirm_handoff_btn'),
+                            onPressed: (!widget.controller.isConnected ||
+                                    targetEng == null ||
+                                    targetEng.id == widget.currentEngineId)
+                                ? null
+                                : () => Navigator.of(context).pop(
+                                      (
+                                        engineId: targetEng.id,
+                                        modelId: effectiveModelId,
+                                        includeHandoffContext: _includeContext,
+                                        handoffNote: _includeContext ? _noteController.text.trim() : '',
+                                      ),
+                                    ),
+                            icon: const Icon(Icons.swap_horiz, size: 17),
+                            label: Text(s.switchEngineAction),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

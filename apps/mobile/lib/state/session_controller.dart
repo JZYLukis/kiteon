@@ -747,6 +747,14 @@ class SessionController extends ChangeNotifier {
         if (_disposed || epoch != _connectEpoch) return;
         _onThreadDeleted(threadId);
       }),
+      client.engineUpdates.listen((catalog) {
+        if (_disposed || epoch != _connectEpoch) return;
+        _availableEngines = catalog.engines;
+        _defaultEngineId = catalog.defaultEngineId.isNotEmpty
+            ? catalog.defaultEngineId
+            : (catalog.engines.isNotEmpty ? catalog.engines.first.id : null);
+        _safeNotify();
+      }),
     ]);
   }
 
@@ -1107,7 +1115,27 @@ class SessionController extends ChangeNotifier {
     }
   }
 
-  Future<void> createThread(String cwd, {String? engineId}) async {
+  Future<bool> probeEngineModels({String? engineId, bool force = false}) async {
+    final client = _client;
+    if (_disposed || client == null || !client.isConnected) return false;
+    try {
+      final catalog = await client.probeEngineModels(engineId: engineId, force: force);
+      if (_disposed || !identical(_client, client)) return false;
+      _availableEngines = catalog.engines;
+      _defaultEngineId = catalog.defaultEngineId.isNotEmpty
+          ? catalog.defaultEngineId
+          : (catalog.engines.isNotEmpty ? catalog.engines.first.id : null);
+      _safeNotify();
+      return true;
+    } catch (err) {
+      if (_disposed || !identical(_client, client)) return false;
+      _lastError = err.toString();
+      _safeNotify();
+      return false;
+    }
+  }
+
+  Future<void> createThread(String cwd, {String? engineId, String? modelId}) async {
     final client = _client;
     if (_disposed || _busy) return;
     if (client == null || !client.isConnected) {
@@ -1119,7 +1147,11 @@ class SessionController extends ChangeNotifier {
     _busy = true;
     _safeNotify();
     try {
-      final created = await client.createThread(cwd: cwd.trim(), engineId: engineId);
+      final created = await client.createThread(
+        cwd: cwd.trim(),
+        engineId: engineId,
+        modelId: modelId,
+      );
       if (_disposed || !identical(_client, client)) return;
       final previous = _selectedThreadId;
       _upsertThread(created);
@@ -1143,6 +1175,7 @@ class SessionController extends ChangeNotifier {
 
   Future<bool> switchEngine(
     String targetEngineId, {
+    String? modelId,
     bool includeHandoffContext = true,
     String? handoffNote,
   }) async {
@@ -1177,6 +1210,7 @@ class SessionController extends ChangeNotifier {
       final switched = await client.switchEngine(
         threadId: threadId,
         engineId: targetEngineId,
+        modelId: modelId,
         includeHandoffContext: includeHandoffContext,
         handoffNote: handoffNote,
       );

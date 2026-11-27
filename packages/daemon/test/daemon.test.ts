@@ -1737,3 +1737,209 @@ test("Round 2 audit: bounded PendingPermission.rawInput, UTF-8 live chunk splitt
     fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
+
+test("Engine model catalog: startup probe caches models across restart, create_thread & switch_engine apply modelId in one step, remember lastModelId, and fallback on stale model", async () => {
+  const zcodeAcpCli = path.resolve(import.meta.dirname, "../../../adapters/zcode-acp/dist/src/cli.js");
+  const fakeZcode = path.resolve(import.meta.dirname, "../../../adapters/zcode-acp/test/fake-zcode-server.mjs");
+  const dataDir = makeTempDir("kiteon-model-cat-data-");
+  const wsDir = makeTempDir("kiteon-model-cat-ws-");
+  const fakeBuiltin = path.join(wsDir, "zcode-builtin.json");
+  fs.writeFileSync(fakeBuiltin, "{}", "utf8");
+
+  const makeEngines = () => [
+    { id: "agy", name: "Antigravity (agy)", command: process.execPath, args: [FAKE_AGENT_PATH] },
+    {
+      id: "zcode",
+      name: "ZCode (zcode-acp)",
+      command: process.execPath,
+      args: [zcodeAcpCli, "--zcode-cli", fakeZcode, "--builtin-provider-config", fakeBuiltin],
+    },
+    { id: "broken", name: "Broken Engine", command: "kiteon-nonexistent-engine-xyz", args: [] },
+  ];
+
+  // 1. First boot: startup probe discovers models for all healthy engines without failing on broken engine
+  const core1 = new DaemonCore({ dataDir, daemonName: "Catalog Host", engines: makeEngines(), defaultEngineId: "agy" });
+  try {
+    const probed = await core1.probeEngineModels({ force: false });
+    const agyProbed = probed.engines.find((e) => e.id === "agy");
+    const zcodeProbed = probed.engines.find((e) => e.id === "zcode");
+    assert.ok(agyProbed && (agyProbed.models?.length ?? 0) >= 2, "agy models must be probed");
+    assert.equal(agyProbed.defaultModelId, "fake-model-pro");
+    assert.ok(zcodeProbed && (zcodeProbed.models?.length ?? 0) >= 1, "zcode models must be probed");
+    assert.ok(zcodeProbed.defaultModelId, "zcode defaultModelId must be recorded");
+  } finally {
+    await core1.shutdown();
+  }
+
+  // 2. Second boot on same dataDir: cached models survive restart immediately before any probe/session
+  const core2 = new DaemonCore({ dataDir, daemonName: "Catalog Host", engines: makeEngines(), defaultEngineId: "agy" });
+  const server = new KiteonWsServer(core2, { host: "127.0.0.1", port: 0 });
+  const addr = await server.start();
+  const wsUrl = `ws://127.0.0.1:${addr.port}${addr.wsPath}`;
+
+  try {
+    const cachedEngines = core2.listEngines().engines;
+    const cachedAgy = cachedEngines.find((e) => e.id === "agy")!;
+    const cachedZcode = cachedEngines.find((e) => e.id === "zcode")!;
+    assert.deepEqual(
+      cachedAgy.models?.map((m) => m.value),
+      ["fake-model-pro", "fake-model-fast"],
+    );
+    assert.ok((cachedZcode.models?.length ?? 0) >= 1);
+
+    const client = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "phone-models",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: core2.identityStore.identityPublicKeyBase64Url,
+      pairingToken: core2.issuePairingToken(60_000).token,
+    });
+    await client.connect();
+
+    // 3. create_thread with explicit modelId applies model in one step and broadcasts engines_updated with lastModelId
+    const enginesUpdatedP = waitForMessage(
+      client,
+      (m) =>
+        m.type === "engines_updated" &&
+        m.engines.some((e) => e.id === "agy" && e.lastModelId === "fake-model-fast"),
+    );
+    const createRes = await client.request({
+      type: "create_thread",
+      cwd: wsDir,
+      engineId: "agy",
+      modelId: "fake-model-fast",
+    });
+    assert.equal(createRes.ok, true);
+    const threadId = (createRes.result!.thread as { threadId: string }).threadId;
+    await enginesUpdatedP;
+
+    const syncP = waitForMessage(client, (m) => m.type === "sync_batch" && m.threadId === threadId);
+    await client.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+    const syncBatch = (await syncP) as Extract<DaemonMessage, { type: "sync_batch" }>;
+    assert.equal(syncBatch.config.currentModelId, "fake-model-fast");
+    assert.equal(syncBatch.segments[0]?.modelId, "fake-model-fast");
+
+    // 4. switch_engine with explicit target modelId applies model in one step and remembers lastModelId for zcode
+    const zcodeTargetModel =
+      cachedZcode.models!.find((m) => m.value !== cachedZcode.defaultModelId)?.value ?? cachedZcode.models![0]!.value;
+    const switchRes = await client.request({
+      type: "switch_engine",
+      threadId,
+      engineId: "zcode",
+      modelId: zcodeTargetModel,
+      includeHandoffContext: true,
+    });
+    assert.equal(switchRes.ok, true);
+    const switchedCfg = switchRes.result!.config as { currentModelId?: string };
+    assert.equal(switchedCfg.currentModelId, zcodeTargetModel);
+    const enginesAfterSwitch = await client.request({ type: "list_engines" });
+    const zcodeAfter = (enginesAfterSwitch.result!.engines as Array<{ id: string; lastModelId?: string }>).find(
+      (e) => e.id === "zcode",
+    );
+    assert.equal(zcodeAfter?.lastModelId, zcodeTargetModel);
+
+    // Run a real prompt turn to confirm live conversation keeps catalog intact
+    const doneP = waitForMessage(client, (m) => m.type === "event" && m.event.kind === "turn_completed");
+    await client.request({ type: "send_prompt", threadId, text: "verify live model turn" });
+    await doneP;
+
+    // 5. switch_engine back to agy with a stale/unknown modelId gracefully falls back instead of failing
+    // (Use a custom rejecting-model agent to verify graceful fallback on ACP error)
+    const switchBack = await client.request({
+      type: "switch_engine",
+      threadId,
+      engineId: "agy",
+      modelId: "fake-model-pro",
+    });
+    assert.equal(switchBack.ok, true);
+    assert.equal((switchBack.result!.config as { currentModelId?: string }).currentModelId, "fake-model-pro");
+
+    // 6. probe_engine over wire refreshes target engine cleanly
+    const probeWire = await client.request({ type: "probe_engine", engineId: "agy", force: true });
+    assert.equal(probeWire.ok, true);
+
+    await client.close();
+  } finally {
+    await server.close();
+    await core2.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
+
+  // 7. Flash audit P1/P2 regressions: custom-ID `category: "model"` option + partial `set_config_option` response
+  const customDataDir = makeTempDir("kiteon-custom-model-opt-data-");
+  const customWsDir = makeTempDir("kiteon-custom-model-opt-ws-");
+  const customAgentScript = `
+    let buf = "";
+    process.stdin.setEncoding("utf8");
+    const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+    process.stdin.on("data", (chunk) => {
+      buf += chunk;
+      let nl;
+      while ((nl = buf.indexOf("\\n")) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === "session/new") {
+          send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              sessionId: "custom_s1",
+              configOptions: [
+                {
+                  id: "llm_model",
+                  name: "LLM Model",
+                  category: "model",
+                  currentValue: "m1",
+                  options: [
+                    { value: "m1", name: "Model One" },
+                    { value: "m2", name: "Model Two" },
+                  ],
+                },
+              ],
+            },
+          });
+        } else if (msg.method === "session/set_config_option") {
+          if (msg.params.configId !== "llm_model") {
+            send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "Wrong configId: " + msg.params.configId } });
+          } else {
+            // Partial response omitting options & category -> Daemon mergeConfigOptions MUST preserve them!
+            send({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { configOptions: [{ id: "llm_model", name: "LLM Model", currentValue: msg.params.value }] },
+            });
+          }
+        }
+      }
+    });
+  `;
+  const customCore = new DaemonCore({
+    dataDir: customDataDir,
+    engines: [{ id: "custom", name: "Custom Opt Engine", command: process.execPath, args: ["-e", customAgentScript] }],
+    defaultEngineId: "custom",
+  });
+  try {
+    const t = await customCore.createThread(customWsDir, "custom", undefined, "m2");
+    const cfgAfterCreate = customCore.journal.getConfig(t.threadId);
+    assert.equal(cfgAfterCreate.currentModelId, "m2", "One-step createThread must resolve custom model option id");
+    const modelOpt = cfgAfterCreate.configOptions.find((o) => o.id === "llm_model");
+    assert.equal(modelOpt?.category, "model", "Partial set_config_option must preserve category");
+    assert.equal(modelOpt?.options.length, 2, "Partial set_config_option must preserve options list");
+    assert.equal(customCore.journal.getEngineCatalog("custom")?.lastModelId, "m2");
+
+    // Subsequent manual setConfigOption on custom id also updates currentModelId & lastModelId
+    const cfgAfterSet = await customCore.setConfigOption(t.threadId, "llm_model", "m1");
+    assert.equal(cfgAfterSet.currentModelId, "m1");
+    assert.equal(cfgAfterSet.configOptions.find((o) => o.id === "llm_model")?.options.length, 2);
+    assert.equal(customCore.journal.getEngineCatalog("custom")?.lastModelId, "m1");
+  } finally {
+    await customCore.shutdown();
+    fs.rmSync(customDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(customWsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
+});

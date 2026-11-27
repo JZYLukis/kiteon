@@ -170,4 +170,86 @@ void main() {
     expect(lastAssistant.text, contains('Drain me on zcode'));
     expect(lastAssistant.text, contains('Continued from `agy`'));
   });
+
+  testWidgets('Engine + model one-step selection: New Thread, Switch Engine, last-used memory, and composer model short-name chip',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final controller = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    await tester.pumpWidget(KiteonApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('enter_demo_btn')));
+    await tester.pumpAndSettle();
+
+    // 1. New Thread dialog: pick zcode + non-default model (moonshot-kimi/kimi-k3) in one step
+    await tester.tap(find.byKey(const Key('create_thread_btn')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('new_thread_cwd_field')), '/workspace/model-test');
+    await tester.tap(find.byKey(const Key('new_thread_engine_zcode')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('new_thread_model_bigmodel/glm-5.4')), findsOneWidget);
+    expect(find.byKey(const Key('new_thread_model_moonshot-kimi/kimi-k3')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('new_thread_model_moonshot-kimi/kimi-k3')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm_create_thread_btn')));
+    await tester.pumpAndSettle();
+
+    expect(controller.activeThread?.activeEngineId, equals('zcode'));
+    expect(controller.activeTimeline?.config.currentModelId, equals('moonshot-kimi/kimi-k3'));
+    // Composer area displays short model name ("Kimi K3") and opens Session Controls when tapped
+    expect(find.byKey(const Key('composer_model_chip')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const Key('composer_model_chip')), matching: find.text('Kimi K3')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('composer_model_chip')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('session_context_usage_card')), findsOneWidget);
+    Navigator.of(tester.element(find.byKey(const Key('session_context_usage_card')))).pop();
+    await tester.pumpAndSettle();
+
+    // 2. Navigate back to an agy thread and open Switch Engine sheet -> zcode remembers last-used Kimi K3!
+    await tester.tap(find.byKey(const Key('back_to_threads_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: find.byKey(const Key('composer_model_chip')), matching: find.text('Gemini 2.5 Pro')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const Key('engine_picker_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('handoff_model_moonshot-kimi/kimi-k3')), findsOneWidget);
+    expect(find.text('Last used'), findsOneWidget);
+
+    // Switch in one step to zcode + bigmodel/glm-5.4
+    await tester.tap(find.byKey(const Key('handoff_model_bigmodel/glm-5.4')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm_handoff_btn')));
+    await tester.pumpAndSettle();
+
+    expect(controller.activeThread?.activeEngineId, equals('zcode'));
+    expect(controller.activeTimeline?.config.currentModelId, equals('bigmodel/glm-5.4'));
+    expect(
+      find.descendant(of: find.byKey(const Key('composer_model_chip')), matching: find.text('GLM-5.4')),
+      findsOneWidget,
+    );
+
+    // 3. Flash audit P3 regression: disconnecting while Switch Engine sheet is open disables confirm & hides refresh
+    await tester.tap(find.byKey(const Key('engine_picker_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('handoff_refresh_models_btn')), findsOneWidget);
+    await controller.disconnect();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('handoff_refresh_models_btn')), findsNothing);
+    final confirmBtn = tester.widget<FilledButton>(find.byKey(const Key('confirm_handoff_btn')));
+    expect(confirmBtn.onPressed, isNull);
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -218,6 +218,20 @@ async function main(): Promise<void> {
   }
   printPairing();
 
+  // Warm up model catalog once for any newly configured ACP engine without cached models
+  // (non-blocking: cached engines are skipped immediately and refreshed after real conversations).
+  void core
+    .probeEngineModels({ force: false })
+    .then(({ engines: catalog }) => {
+      const summary = catalog
+        .map((e) => `${e.id}:${e.models?.length ?? 0}`)
+        .join(", ");
+      console.log(`[kiteon-daemon] Engine model catalog ready (${summary})`);
+    })
+    .catch(() => {
+      // Non-fatal: individual engines may be unavailable at boot and will refresh on use.
+    });
+
   let rl: readline.Interface | null = null;
   let shuttingDown = false;
   const shutdown = async () => {

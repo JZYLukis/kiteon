@@ -41,7 +41,12 @@ class _FakeKiteonClient extends KiteonClient {
   Future<List<ThreadSummary>> listThreads() async => List.unmodifiable(harness.threads);
 
   @override
-  Future<ThreadSummary> createThread({required String cwd, String? engineId, String? title}) async {
+  Future<ThreadSummary> createThread({
+    required String cwd,
+    String? engineId,
+    String? modelId,
+    String? title,
+  }) async {
     final t = ThreadSummary(
       threadId: 'thr_1',
       title: 'Workspace',
@@ -241,7 +246,12 @@ class _FailableFakeClient extends _FakeKiteonClient {
   final bool Function() shouldFailSend;
 
   @override
-  Future<ThreadSummary> createThread({required String cwd, String? engineId, String? title}) async {
+  Future<ThreadSummary> createThread({
+    required String cwd,
+    String? engineId,
+    String? modelId,
+    String? title,
+  }) async {
     if (shouldFailCreate()) {
       throw KiteonClientException('Workspace path does not exist', code: 'INVALID_CWD');
     }

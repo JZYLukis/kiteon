@@ -101,7 +101,12 @@ class _RealDaemonOrderFakeClient extends KiteonClient {
       );
 
   @override
-  Future<ThreadSummary> createThread({required String cwd, String? engineId, String? title}) async {
+  Future<ThreadSummary> createThread({
+    required String cwd,
+    String? engineId,
+    String? modelId,
+    String? title,
+  }) async {
     final tid = 'thr_${_nextId++}';
     final created = ThreadSummary(
       threadId: tid,

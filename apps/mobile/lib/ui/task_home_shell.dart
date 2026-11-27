@@ -68,18 +68,21 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
   }
 
   Future<void> _showCreateThreadDialog() async {
-    final result = await showDialog<({String cwd, String? engineId})>(
+    final result = await showDialog<({String cwd, String? engineId, String? modelId})>(
       context: context,
       builder: (_) => _CreateThreadDialog(
+        controller: widget.controller,
         strings: widget.strings,
-        engines: widget.controller.availableEngines,
-        defaultEngineId: widget.controller.defaultEngineId,
         recentWorkspaces: widget.controller.recentWorkspaces,
       ),
     );
     if (!mounted) return;
     if (result != null && result.cwd.isNotEmpty) {
-      await widget.controller.createThread(result.cwd, engineId: result.engineId);
+      await widget.controller.createThread(
+        result.cwd,
+        engineId: result.engineId,
+        modelId: result.modelId,
+      );
     }
   }
 
@@ -1134,15 +1137,13 @@ class _RenameThreadDialogState extends State<_RenameThreadDialog> {
 
 class _CreateThreadDialog extends StatefulWidget {
   const _CreateThreadDialog({
+    required this.controller,
     required this.strings,
-    this.engines = const [],
-    this.defaultEngineId,
     this.recentWorkspaces = const [],
   });
 
+  final SessionController controller;
   final KiteonStrings strings;
-  final List<EngineDescriptor> engines;
-  final String? defaultEngineId;
   final List<String> recentWorkspaces;
 
   @override
@@ -1152,14 +1153,20 @@ class _CreateThreadDialog extends StatefulWidget {
 class _CreateThreadDialogState extends State<_CreateThreadDialog> {
   final TextEditingController _cwdController = TextEditingController();
   String? _selectedEngineId;
+  final Map<String, String?> _selectedModelByEngine = {};
+  bool _refreshingModels = false;
 
   @override
   void initState() {
     super.initState();
-    if (widget.engines.isNotEmpty) {
-      _selectedEngineId = widget.defaultEngineId ??
-          widget.engines.where((e) => e.isDefault).firstOrNull?.id ??
-          widget.engines.first.id;
+    final engines = widget.controller.availableEngines;
+    if (engines.isNotEmpty) {
+      _selectedEngineId = widget.controller.defaultEngineId ??
+          engines.where((e) => e.isDefault).firstOrNull?.id ??
+          engines.first.id;
+      for (final eng in engines) {
+        _selectedModelByEngine[eng.id] = eng.preferredModelId;
+      }
     }
   }
 
@@ -1169,10 +1176,56 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
     super.dispose();
   }
 
+  EngineDescriptor? _resolveActiveEngine(List<EngineDescriptor> engines) {
+    if (engines.isEmpty) return null;
+    if (_selectedEngineId != null) {
+      final exact = engines.where((e) => e.id == _selectedEngineId).firstOrNull;
+      if (exact != null) return exact;
+    }
+    final defaultId = widget.controller.defaultEngineId;
+    if (defaultId != null) {
+      final byDefault = engines.where((e) => e.id == defaultId).firstOrNull;
+      if (byDefault != null) return byDefault;
+    }
+    return engines.where((e) => e.isDefault).firstOrNull ?? engines.first;
+  }
+
+  String? _effectiveModelFor(EngineDescriptor? eng) {
+    if (eng == null) return null;
+    final chosen = _selectedModelByEngine[eng.id];
+    if (chosen != null && (eng.models.isEmpty || eng.models.any((m) => m.value == chosen))) {
+      return chosen;
+    }
+    return eng.preferredModelId;
+  }
+
+  Future<void> _refreshModelsFor(String engineId) async {
+    if (_refreshingModels) return;
+    setState(() => _refreshingModels = true);
+    try {
+      await widget.controller.probeEngineModels(engineId: engineId, force: true);
+      if (!mounted) return;
+      final refreshed = widget.controller.availableEngines.where((e) => e.id == engineId).firstOrNull;
+      if (refreshed != null) {
+        final cur = _selectedModelByEngine[engineId];
+        if (cur == null || (refreshed.models.isNotEmpty && !refreshed.models.any((m) => m.value == cur))) {
+          _selectedModelByEngine[engineId] = refreshed.preferredModelId;
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _refreshingModels = false);
+    }
+  }
+
   void _submit() {
-    Navigator.pop<({String cwd, String? engineId})>(
+    final activeEng = _resolveActiveEngine(widget.controller.availableEngines);
+    Navigator.pop<({String cwd, String? engineId, String? modelId})>(
       context,
-      (cwd: _cwdController.text.trim(), engineId: _selectedEngineId),
+      (
+        cwd: _cwdController.text.trim(),
+        engineId: activeEng?.id ?? _selectedEngineId,
+        modelId: _effectiveModelFor(activeEng),
+      ),
     );
   }
 
@@ -1180,112 +1233,206 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
   Widget build(BuildContext context) {
     final s = widget.strings;
     final c = context.colors;
-    return AlertDialog(
-      title: Text(s.newThread),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              key: const Key('new_thread_cwd_field'),
-              controller: _cwdController,
-              decoration: InputDecoration(
-                labelText: s.workspacePathLabel,
-                hintText: s.workspacePathHint,
-              ),
-              autofocus: true,
-              onSubmitted: (_) => _submit(),
-            ),
-            if (widget.recentWorkspaces.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text(
-                s.recentWorkspacesLabel,
-                style: TextStyle(
-                  fontSize: AppType.uiXs,
-                  fontWeight: FontWeight.w600,
-                  color: c.foregroundSubtle,
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final engines = widget.controller.availableEngines;
+        final activeEng = _resolveActiveEngine(engines);
+        final effectiveModelId = _effectiveModelFor(activeEng);
+
+        return AlertDialog(
+          title: Text(s.newThread),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  key: const Key('new_thread_cwd_field'),
+                  controller: _cwdController,
+                  decoration: InputDecoration(
+                    labelText: s.workspacePathLabel,
+                    hintText: s.workspacePathHint,
+                  ),
+                  autofocus: true,
+                  onSubmitted: (_) => _submit(),
                 ),
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (var i = 0; i < widget.recentWorkspaces.length; i++)
-                    Tooltip(
-                      message: widget.recentWorkspaces[i],
-                      child: ActionChip(
-                        key: Key('recent_ws_chip_$i'),
-                        visualDensity: VisualDensity.compact,
-                        avatar: Icon(Icons.folder_outlined, size: 14, color: c.foregroundSubtle),
-                        label: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 160),
-                          child: Text(
-                            workspaceLabelForCwd(
-                              widget.recentWorkspaces[i],
-                              fallback: widget.recentWorkspaces[i],
+                if (widget.recentWorkspaces.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    s.recentWorkspacesLabel,
+                    style: TextStyle(
+                      fontSize: AppType.uiXs,
+                      fontWeight: FontWeight.w600,
+                      color: c.foregroundSubtle,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (var i = 0; i < widget.recentWorkspaces.length; i++)
+                        Tooltip(
+                          message: widget.recentWorkspaces[i],
+                          child: ActionChip(
+                            key: Key('recent_ws_chip_$i'),
+                            visualDensity: VisualDensity.compact,
+                            avatar: Icon(Icons.folder_outlined, size: 14, color: c.foregroundSubtle),
+                            label: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 160),
+                              child: Text(
+                                workspaceLabelForCwd(
+                                  widget.recentWorkspaces[i],
+                                  fallback: widget.recentWorkspaces[i],
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: AppType.uiXs),
+                              ),
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: AppType.uiXs),
+                            onPressed: () {
+                              final ws = widget.recentWorkspaces[i];
+                              _cwdController.value = TextEditingValue(
+                                text: ws,
+                                selection: TextSelection.collapsed(offset: ws.length),
+                              );
+                            },
                           ),
                         ),
-                        onPressed: () {
-                          final ws = widget.recentWorkspaces[i];
-                          _cwdController.value = TextEditingValue(
-                            text: ws,
-                            selection: TextSelection.collapsed(offset: ws.length),
-                          );
+                    ],
+                  ),
+                ],
+                if (engines.length >= 2) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    s.engineLabel,
+                    style: TextStyle(
+                      fontSize: AppType.uiXs,
+                      fontWeight: FontWeight.w600,
+                      color: c.foregroundSubtle,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: engines.map((eng) {
+                      final selected = activeEng?.id == eng.id;
+                      return ChoiceChip(
+                        key: Key('new_thread_engine_${eng.id}'),
+                        label: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 210),
+                          child: Text(
+                            eng.isDefault ? '${eng.id} (${s.defaultEngineTag})' : eng.id,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: AppType.uiXs,
+                              fontFamily: 'monospace',
+                              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        selected: selected,
+                        onSelected: (_) {
+                          setState(() {
+                            _selectedEngineId = eng.id;
+                            _selectedModelByEngine.putIfAbsent(eng.id, () => eng.preferredModelId);
+                          });
                         },
+                      );
+                    }).toList(growable: false),
+                  ),
+                ],
+                if (activeEng != null && (activeEng.models.isNotEmpty || engines.length >= 2)) ...[
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          s.modelLabel,
+                          style: TextStyle(
+                            fontSize: AppType.uiXs,
+                            fontWeight: FontWeight.w600,
+                            color: c.foregroundSubtle,
+                          ),
+                        ),
                       ),
+                      if (widget.controller.isConnected)
+                        SizedBox(
+                          width: 28,
+                          height: 28,
+                          child: _refreshingModels
+                              ? Padding(
+                                  padding: const EdgeInsets.all(6),
+                                  child: CircularProgressIndicator(strokeWidth: 1.5, color: c.brandAccentBright),
+                                )
+                              : IconButton(
+                                  key: const Key('new_thread_refresh_models_btn'),
+                                  padding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: s.refreshModelsTooltip,
+                                  icon: Icon(Icons.refresh, size: 15, color: c.foregroundSubtle),
+                                  onPressed: () => unawaited(_refreshModelsFor(activeEng.id)),
+                                ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  if (activeEng.models.isNotEmpty)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 140),
+                      child: SingleChildScrollView(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: activeEng.models.map((m) {
+                            final selected = effectiveModelId == m.value;
+                            final isLast = activeEng.lastModelId == m.value;
+                            return ChoiceChip(
+                              key: Key('new_thread_model_${m.value}'),
+                              visualDensity: VisualDensity.compact,
+                              label: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 210),
+                                child: Text(
+                                  isLast ? '${m.name} · ${s.lastUsedModelTag}' : m.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              selected: selected,
+                              onSelected: (_) {
+                                setState(() => _selectedModelByEngine[activeEng.id] = m.value);
+                              },
+                            );
+                          }).toList(growable: false),
+                        ),
+                      ),
+                    )
+                  else
+                    Text(
+                      s.engineDefaultModelFallback,
+                      style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
                     ),
                 ],
-              ),
-            ],
-            if (widget.engines.length >= 2) ...[
-              const SizedBox(height: 14),
-              Text(
-                s.engineLabel,
-                style: TextStyle(
-                  fontSize: AppType.uiXs,
-                  fontWeight: FontWeight.w600,
-                  color: c.foregroundSubtle,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: widget.engines.map((eng) {
-                  final selected = _selectedEngineId == eng.id;
-                  return ChoiceChip(
-                    key: Key('new_thread_engine_${eng.id}'),
-                    label: Text(
-                      eng.isDefault ? '${eng.id} (${s.defaultEngineTag})' : eng.id,
-                      style: TextStyle(
-                        fontSize: AppType.uiXs,
-                        fontFamily: 'monospace',
-                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                      ),
-                    ),
-                    selected: selected,
-                    onSelected: (_) => setState(() => _selectedEngineId = eng.id),
-                  );
-                }).toList(growable: false),
-              ),
-            ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: Text(s.cancel)),
+            FilledButton(
+              key: const Key('confirm_create_thread_btn'),
+              onPressed: _submit,
+              child: Text(s.create),
+            ),
           ],
-        ),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: Text(s.cancel)),
-        FilledButton(
-          key: const Key('confirm_create_thread_btn'),
-          onPressed: _submit,
-          child: Text(s.create),
-        ),
-      ],
+        );
+      },
     );
   }
 }

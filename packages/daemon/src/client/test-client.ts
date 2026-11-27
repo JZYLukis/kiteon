@@ -248,14 +248,16 @@ export class KiteonNodeClient extends EventEmitter {
   async request(
     msgWithoutReqId:
       | { type: "list_engines" }
+      | { type: "probe_engine"; engineId?: string; force?: boolean }
       | { type: "list_threads" }
-      | { type: "create_thread"; cwd: string; engineId?: string; title?: string }
+      | { type: "create_thread"; cwd: string; engineId?: string; modelId?: string; title?: string }
       | { type: "rename_thread"; threadId: string; title: string }
       | { type: "delete_thread"; threadId: string }
       | {
           type: "switch_engine";
           threadId: string;
           engineId: string;
+          modelId?: string;
           includeHandoffContext?: boolean;
           handoffNote?: string;
         }

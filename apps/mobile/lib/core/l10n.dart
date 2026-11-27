@@ -136,6 +136,13 @@ class KiteonStrings {
   String get sessionControlsTitle => isZh ? '会话配置' : 'Session Controls';
   String get modeLabel => isZh ? '运行模式' : 'Mode';
   String get modelLabel => isZh ? '模型' : 'Model';
+  String get targetModelLabel => isZh ? '目标模型' : 'Target Model';
+  String get lastUsedModelTag => isZh ? '上次使用' : 'Last used';
+  String get refreshModelsTooltip => isZh ? '刷新模型列表' : 'Refresh models';
+  String get fetchModelsAction => isZh ? '获取模型列表' : 'Fetch models';
+  String get engineDefaultModelFallback => isZh
+      ? '将沿用该引擎默认模型；首次对话后自动更新缓存列表。'
+      : 'Uses the engine default model; available models cache automatically once started.';
   String get reasoningLevelLabel => isZh ? '思考强度' : 'Reasoning Level';
   String get contextUsageLabel => isZh ? '上下文占用' : 'Context Window';
   String get recentWorkspacesLabel => isZh ? '近期工作区' : 'Recent Workspaces';

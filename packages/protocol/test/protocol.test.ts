@@ -474,4 +474,42 @@ test("ClientMessage strict runtime validation", () => {
   );
   assert.ok(sanitizedUri.daemonName && sanitizedUri.daemonName.length <= 80);
   assert.equal(/[\x00-\x1f\x7f]/.test(sanitizedUri.daemonName!), false);
+
+  // Engine model selection & probe_engine validation
+  assert.deepEqual(parseClientMessage({ type: "probe_engine", reqId: "r15", engineId: " zcode ", force: true }), {
+    type: "probe_engine",
+    reqId: "r15",
+    engineId: "zcode",
+    force: true,
+  });
+  assert.throws(() => parseClientMessage({ type: "probe_engine", reqId: "r16", engineId: "bad\x00eng" }));
+  assert.throws(() => parseClientMessage({ type: "probe_engine", reqId: "r17", force: "yes" }));
+  const createWithModel = parseClientMessage({
+    type: "create_thread",
+    reqId: "r18",
+    cwd: "/tmp/app",
+    engineId: "zcode",
+    modelId: " bigmodel/glm-5.4 ",
+  });
+  assert.equal(createWithModel.type === "create_thread" && createWithModel.modelId, "bigmodel/glm-5.4");
+  assert.throws(() =>
+    parseClientMessage({ type: "create_thread", reqId: "r19", cwd: "/tmp/app", modelId: "m\x00bad" }),
+  );
+  const switchWithModel = parseClientMessage({
+    type: "switch_engine",
+    reqId: "r20",
+    threadId: "t1",
+    engineId: "zcode",
+    modelId: " moonshot-kimi/kimi-k3 ",
+  });
+  assert.equal(switchWithModel.type === "switch_engine" && switchWithModel.modelId, "moonshot-kimi/kimi-k3");
+  assert.throws(() =>
+    parseClientMessage({
+      type: "switch_engine",
+      reqId: "r21",
+      threadId: "t1",
+      engineId: "zcode",
+      modelId: "x".repeat(257),
+    }),
+  );
 });
