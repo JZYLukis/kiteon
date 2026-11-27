@@ -73,6 +73,7 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
   private client: ZCodeAppServerClient | null = null;
   private ctx: AcpServerContext | null = null;
   private readonly sessions = new Map<string, ManagedZCodeSession>();
+  private readonly loadReplayBuffers = new Map<string, Array<{ method: string; params: Record<string, unknown> }>>();
   private shuttingDown = false;
 
   constructor(options: ZCodeAcpAdapterOptions = {}) {
@@ -179,6 +180,12 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
   private handleZCodeNotification(method: string, params: Record<string, unknown>): void {
     const ctx = this.ctx;
     if (!ctx) return;
+
+    const rawSid = typeof params.sessionId === "string" && params.sessionId.length > 0 ? params.sessionId : undefined;
+    if (rawSid && this.loadReplayBuffers.has(rawSid)) {
+      this.loadReplayBuffers.get(rawSid)!.push({ method, params });
+      return;
+    }
 
     if (method === "session/event") {
       const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
@@ -342,12 +349,6 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
     const client = this.ensureClient(cwdHost, ctx);
 
     const existing = this.sessions.get(params.sessionId);
-    if (existing?.activeTurn) {
-      const prevTurn = existing.activeTurn;
-      existing.activeTurn = null;
-      prevTurn.resolve({ stopReason: "cancelled" });
-    }
-
     const snapshot = await client.resumeSession(params.sessionId);
     const config = buildAcpConfigFromSnapshot(snapshot);
     const managed: ManagedZCodeSession = {
@@ -360,15 +361,31 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
       needsResume: false,
       boundClient: client,
     };
-    this.sessions.set(params.sessionId, managed);
 
+    // Buffer any live notifications arriving during subscribeSession so historical
+    // replay always precedes live stream events, and preserve any prior session on error.
+    const buffered: Array<{ method: string; params: Record<string, unknown> }> = [];
+    this.loadReplayBuffers.set(params.sessionId, buffered);
     try {
       await client.subscribeSession(params.sessionId, "desktop-continuous");
     } catch (err) {
-      this.sessions.delete(params.sessionId);
+      this.loadReplayBuffers.delete(params.sessionId);
       throw err;
     }
 
+    if (existing?.activeTurn) {
+      const prevTurn = existing.activeTurn;
+      existing.activeTurn = null;
+      prevTurn.resolve({ stopReason: "cancelled" });
+    }
+    this.sessions.set(params.sessionId, managed);
+
+    if (typeof snapshot.session?.title === "string" && snapshot.session.title.trim().length > 0) {
+      ctx.sendSessionUpdate(params.sessionId, {
+        sessionUpdate: "session_info_update",
+        title: snapshot.session.title.trim(),
+      });
+    }
     const replayUpdates = translateZCodeHistoryMessages(snapshot.messages, cwdNormalized);
     for (const update of replayUpdates) {
       ctx.sendSessionUpdate(params.sessionId, update);
@@ -385,6 +402,11 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
         used: config.contextUsed,
         size: config.contextWindow,
       });
+    }
+
+    this.loadReplayBuffers.delete(params.sessionId);
+    for (const pendingNotif of buffered) {
+      this.handleZCodeNotification(pendingNotif.method, pendingNotif.params);
     }
 
     const modelOpt = config.configOptions.find((o) => o.id === "model");

@@ -453,6 +453,155 @@ test("Live E2E regressions: singleton setModel snapshot preserves full available
   }
 });
 
+test("translateZCodeHistoryMessages replays nested ZCode desktop message records and filters synthetic/model-only entries", () => {
+  const longOut = "x".repeat(9000);
+  const updates = translateZCodeHistoryMessages(
+    [
+      {
+        info: { role: "user", synthetic: true, visibility: "model-only" },
+        parts: [{ type: "text", text: "Internal system injection must be hidden" }],
+      },
+      {
+        info: { role: "user" },
+        parts: [{ type: "text", text: "Inspect parser.ts and run tests" }],
+      },
+      {
+        info: { role: "assistant" },
+        parts: [
+          { type: "step-start" },
+          { type: "reasoning", text: "Checking parser implementation first." },
+          {
+            type: "tool",
+            callId: "call_read_1",
+            tool: "read",
+            state: {
+              status: "completed",
+              title: "Read src/parser.ts",
+              input: { filePath: "G:\\workspace\\app\\src\\parser.ts" },
+              output: longOut,
+            },
+          },
+          {
+            type: "tool",
+            callId: "call_bash_2",
+            tool: "bash",
+            state: {
+              status: "error",
+              input: { command: "npm test" },
+              output: "Assertion failed",
+            },
+          },
+          { type: "text", text: "Found a failing test in parser.ts." },
+          { type: "step-finish" },
+        ],
+      },
+    ],
+    "G:/workspace/app",
+  );
+
+  assert.equal(updates.length, 5);
+  assert.deepEqual(updates[0], {
+    sessionUpdate: "user_message_chunk",
+    content: { type: "text", text: "Inspect parser.ts and run tests" },
+  });
+  assert.deepEqual(updates[1], {
+    sessionUpdate: "agent_thought_chunk",
+    content: { type: "text", text: "Checking parser implementation first." },
+  });
+  assert.equal(updates[2]!.sessionUpdate, "tool_call");
+  if (updates[2]!.sessionUpdate === "tool_call") {
+    assert.equal(updates[2]!.toolCallId, "call_read_1");
+    assert.equal(updates[2]!.title, "Read src/parser.ts");
+    assert.equal(updates[2]!.kind, "read");
+    assert.equal(updates[2]!.status, "completed");
+    assert.deepEqual(updates[2]!.locations, [{ path: "G:/workspace/app/src/parser.ts" }]);
+    const textItem = updates[2]!.content?.find((c) => c.type === "content");
+    assert.ok(
+      textItem &&
+        textItem.type === "content" &&
+        textItem.content.type === "text" &&
+        typeof textItem.content.text === "string" &&
+        textItem.content.text.endsWith("...[truncated]"),
+    );
+  }
+  assert.equal(updates[3]!.sessionUpdate, "tool_call");
+  if (updates[3]!.sessionUpdate === "tool_call") {
+    assert.equal(updates[3]!.toolCallId, "call_bash_2");
+    assert.equal(updates[3]!.kind, "execute");
+    assert.equal(updates[3]!.status, "failed");
+  }
+  assert.deepEqual(updates[4], {
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "Found a failing test in parser.ts." },
+  });
+
+  // Flash review P1/P2/P3 regressions: malformed elements, duplicate toolCallId disambiguation,
+  // part-level & flat synthetic/ignored filtering, input_text, state.error, title path norm, bounded rawInput.
+  const edgeUpdates = translateZCodeHistoryMessages(
+    [
+      null as unknown as Record<string, unknown>,
+      "primitive" as unknown as Record<string, unknown>,
+      { role: "user", synthetic: true, parts: [{ type: "text", text: "flat synthetic hidden" }] },
+      {
+        info: { role: "user" },
+        parts: [
+          { type: "text", text: "hidden part", synthetic: true },
+          { type: "text", text: "ignored part", ignored: true },
+          { type: "input_text", text: "Real user input_text" },
+          { type: "text", text: 12345 },
+        ],
+      },
+      {
+        info: { role: "assistant" },
+        parts: [
+          {
+            type: "tool",
+            callId: "dup_call",
+            tool: "read",
+            state: {
+              status: "completed",
+              title: "Read C:\\workspace\\app\\a.ts",
+              input: { filePath: "C:\\workspace\\app\\a.ts", hugeField: "z".repeat(6000) },
+            },
+          },
+          {
+            type: "tool",
+            callId: "dup_call",
+            tool: "bash",
+            state: {
+              status: "error",
+              error: { message: "Command exited with code 1" },
+            },
+          },
+        ],
+      },
+    ],
+    "C:/workspace/app",
+  );
+  assert.equal(edgeUpdates.length, 3);
+  assert.deepEqual(edgeUpdates[0], {
+    sessionUpdate: "user_message_chunk",
+    content: { type: "text", text: "Real user input_text" },
+  });
+  assert.equal(edgeUpdates[1]!.sessionUpdate, "tool_call");
+  assert.equal(edgeUpdates[2]!.sessionUpdate, "tool_call");
+  if (edgeUpdates[1]!.sessionUpdate === "tool_call" && edgeUpdates[2]!.sessionUpdate === "tool_call") {
+    assert.equal(edgeUpdates[1]!.toolCallId, "dup_call");
+    assert.equal(edgeUpdates[2]!.toolCallId, "dup_call#2");
+    assert.equal(edgeUpdates[1]!.title, "Read C:/workspace/app/a.ts");
+    const rawIn = edgeUpdates[1]!.rawInput as Record<string, unknown> | undefined;
+    assert.ok(rawIn && typeof rawIn.hugeField === "string" && rawIn.hugeField.endsWith("...[truncated]"));
+    assert.equal(edgeUpdates[2]!.status, "failed");
+    const errItem = edgeUpdates[2]!.content?.find((c) => c.type === "content");
+    assert.ok(
+      errItem &&
+        errItem.type === "content" &&
+        errItem.content.type === "text" &&
+        errItem.content.text === "Command exited with code 1",
+    );
+  }
+});
+
 test(
   "Live integration: standalone zcode-acp against real local zcode app-server (set KITEON_LIVE_ZCODE=1)",
   { skip: process.env.KITEON_LIVE_ZCODE !== "1" },

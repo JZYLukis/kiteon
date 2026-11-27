@@ -10,6 +10,7 @@ import {
   AcpStopReason,
   AcpToolContentItem,
   extractToolMetadata,
+  normalizeAgentPath,
   resolveWorkspacePath,
 } from "@kiteon/adapter-sdk";
 import {
@@ -503,9 +504,94 @@ export function translateZCodeSessionEvent(
   }
 }
 
+const MAX_HISTORY_TOOL_OUTPUT_CHARS = 8_000;
+const MAX_HISTORY_TEXT_CHARS = 64_000;
+const MAX_HISTORY_RAWINPUT_FIELD_CHARS = 4_000;
+const MAX_HISTORY_RAWINPUT_JSON_CHARS = 12_000;
+
+function isHiddenHistoryRecord(record: Record<string, unknown> | undefined): boolean {
+  if (!record) return false;
+  if (record.synthetic === true || record.ignored === true) return true;
+  const vis = typeof record.visibility === "string" ? record.visibility.trim().toLowerCase() : "";
+  return vis === "model-only" || vis === "hidden" || vis === "internal";
+}
+
+function truncateHistoryText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n...[truncated]`;
+}
+
+function boundHistoryRawInput(input: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!input) return undefined;
+  const bounded: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(input)) {
+    if (typeof val === "string") {
+      bounded[key] = truncateHistoryText(val, MAX_HISTORY_RAWINPUT_FIELD_CHARS);
+    } else if (typeof val === "number" || typeof val === "boolean" || val === null) {
+      bounded[key] = val;
+    } else if (Array.isArray(val)) {
+      bounded[key] = val.slice(0, 20).map((item) =>
+        typeof item === "string" ? truncateHistoryText(item, 500) : item,
+      );
+    }
+  }
+  try {
+    if (JSON.stringify(bounded).length > MAX_HISTORY_RAWINPUT_JSON_CHARS) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return Object.keys(bounded).length > 0 ? bounded : undefined;
+}
+
+function extractHistoryToolOutput(
+  state: Record<string, unknown> | undefined,
+  part: Record<string, unknown>,
+): string | undefined {
+  if (typeof state?.output === "string" && state.output.length > 0) return state.output;
+  if (typeof part.output === "string" && part.output.length > 0) return part.output;
+  const errVal = state?.error ?? part.error;
+  if (typeof errVal === "string" && errVal.length > 0) return errVal;
+  if (typeof errVal === "object" && errVal !== null && !Array.isArray(errVal)) {
+    const msg = (errVal as Record<string, unknown>).message;
+    if (typeof msg === "string" && msg.length > 0) return msg;
+  }
+  return undefined;
+}
+
+function normalizeHistoryTitlePaths(rawTitle: string): string {
+  // Normalize embedded Windows drive paths (e.g. `Read C:\proj\a.ts` or `/C:/proj/a.ts`)
+  return rawTitle
+    .replace(/\/([A-Za-z]):\//g, "$1:/")
+    .replace(/([A-Za-z]:\\[^\s"'`]+)/g, (match) => normalizeAgentPath(match));
+}
+
+function mapHistoryToolStatus(rawStatus: unknown): "pending" | "in_progress" | "completed" | "failed" {
+  if (typeof rawStatus !== "string") return "completed";
+  const lower = rawStatus.trim().toLowerCase();
+  if (
+    lower === "error" ||
+    lower === "failed" ||
+    lower === "denied" ||
+    lower === "rejected" ||
+    lower === "cancelled" ||
+    lower === "canceled"
+  ) {
+    return "failed";
+  }
+  if (lower === "running" || lower === "in_progress") return "in_progress";
+  if (lower === "pending") return "pending";
+  return "completed";
+}
+
 /**
  * Translates persisted ZCode `messages` returned by `session/resume` into
  * standard ACP `session/update` replay chunks for `session/load`.
+ *
+ * Supports both nested ZCode persisted entries (`{ info: { role, synthetic, visibility }, parts }`)
+ * and flat message records (`{ role, parts | content }`). Internal synthetic and
+ * model-only/hidden messages and parts are excluded from user-facing timeline replay.
  */
 export function translateZCodeHistoryMessages(
   messages: Array<Record<string, unknown>> | undefined,
@@ -513,9 +599,39 @@ export function translateZCodeHistoryMessages(
 ): AcpSessionUpdate[] {
   if (!Array.isArray(messages) || messages.length === 0) return [];
   const updates: AcpSessionUpdate[] = [];
+  const seenToolCallIds = new Set<string>();
 
-  for (const msg of messages) {
-    const role = typeof msg.role === "string" ? msg.role : "";
+  const claimUniqueToolCallId = (rawId: string): string => {
+    if (!seenToolCallIds.has(rawId)) {
+      seenToolCallIds.add(rawId);
+      return rawId;
+    }
+    let suffix = 2;
+    while (seenToolCallIds.has(`${rawId}#${suffix}`)) {
+      suffix += 1;
+    }
+    const unique = `${rawId}#${suffix}`;
+    seenToolCallIds.add(unique);
+    return unique;
+  };
+
+  for (const rawMsg of messages) {
+    if (typeof rawMsg !== "object" || rawMsg === null || Array.isArray(rawMsg)) continue;
+    const msg = rawMsg as Record<string, unknown>;
+    const info =
+      typeof msg.info === "object" && msg.info !== null && !Array.isArray(msg.info)
+        ? (msg.info as Record<string, unknown>)
+        : undefined;
+    if (isHiddenHistoryRecord(info) || isHiddenHistoryRecord(msg)) continue;
+
+    const role =
+      typeof info?.role === "string"
+        ? info.role
+        : typeof msg.role === "string"
+          ? msg.role
+          : "";
+    if (role !== "user" && role !== "assistant") continue;
+
     const parts = Array.isArray(msg.parts)
       ? msg.parts
       : Array.isArray(msg.content)
@@ -527,58 +643,99 @@ export function translateZCodeHistoryMessages(
     for (const rawPart of parts) {
       if (typeof rawPart !== "object" || rawPart === null || Array.isArray(rawPart)) continue;
       const part = rawPart as Record<string, unknown>;
+      if (isHiddenHistoryRecord(part)) continue;
       const partType = typeof part.type === "string" ? part.type : "";
-      const text =
+      if (
+        partType === "step-start" ||
+        partType === "step-finish" ||
+        partType === "timeline" ||
+        partType === "compaction"
+      ) {
+        continue;
+      }
+
+      const rawText =
         typeof part.text === "string"
           ? part.text
           : typeof part.content === "string"
             ? part.content
             : "";
+      const text = rawText.length > 0 ? truncateHistoryText(rawText, MAX_HISTORY_TEXT_CHARS) : "";
 
-      if (role === "user" && text.length > 0) {
-        updates.push({
-          sessionUpdate: "user_message_chunk",
-          content: { type: "text", text },
-        });
-      } else if (role === "assistant") {
-        if ((partType === "reasoning" || partType === "thinking") && text.length > 0) {
+      if (role === "user") {
+        if ((partType === "text" || partType === "input_text" || partType === "") && text.length > 0) {
           updates.push({
-            sessionUpdate: "agent_thought_chunk",
+            sessionUpdate: "user_message_chunk",
             content: { type: "text", text },
-          });
-        } else if ((partType === "text" || partType === "") && text.length > 0) {
-          updates.push({
-            sessionUpdate: "agent_message_chunk",
-            content: { type: "text", text },
-          });
-        } else if (partType === "tool_call" || partType === "tool-call") {
-          const toolCallId =
-            typeof part.toolCallId === "string"
-              ? part.toolCallId
-              : typeof part.id === "string"
-                ? part.id
-                : `hist_tool_${updates.length}`;
-          const toolName =
-            typeof part.toolName === "string"
-              ? part.toolName
-              : typeof part.name === "string"
-                ? part.name
-                : "Tool";
-          const input =
-            typeof part.input === "object" && part.input !== null && !Array.isArray(part.input)
-              ? (part.input as Record<string, unknown>)
-              : undefined;
-          const meta = extractToolMetadata(toolName, input, workspaceCwd);
-          updates.push({
-            sessionUpdate: "tool_call",
-            toolCallId,
-            title: buildToolTitle(toolName, input, meta.locations),
-            kind: inferToolKind(toolName),
-            status: "completed",
-            ...(meta.locations.length > 0 ? { locations: meta.locations } : {}),
-            ...(meta.diffs.length > 0 ? { content: meta.diffs } : {}),
           });
         }
+        continue;
+      }
+
+      if ((partType === "reasoning" || partType === "thinking") && text.length > 0) {
+        updates.push({
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text },
+        });
+      } else if ((partType === "text" || partType === "") && text.length > 0) {
+        updates.push({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text },
+        });
+      } else if (partType === "tool" || partType === "tool_call" || partType === "tool-call") {
+        const state =
+          typeof part.state === "object" && part.state !== null && !Array.isArray(part.state)
+            ? (part.state as Record<string, unknown>)
+            : undefined;
+        const baseToolCallId =
+          typeof part.callId === "string" && part.callId.length > 0
+            ? part.callId
+            : typeof part.toolCallId === "string" && part.toolCallId.length > 0
+              ? part.toolCallId
+              : typeof part.id === "string" && part.id.length > 0
+                ? part.id
+                : `hist_tool_${updates.length}`;
+        const toolCallId = claimUniqueToolCallId(baseToolCallId);
+        const toolName =
+          typeof part.tool === "string" && part.tool.length > 0
+            ? part.tool
+            : typeof part.toolName === "string" && part.toolName.length > 0
+              ? part.toolName
+              : typeof part.name === "string" && part.name.length > 0
+                ? part.name
+                : "Tool";
+        const rawInputVal = state?.input ?? part.input;
+        const input =
+          typeof rawInputVal === "object" && rawInputVal !== null && !Array.isArray(rawInputVal)
+            ? (rawInputVal as Record<string, unknown>)
+            : undefined;
+        const meta = extractToolMetadata(toolName, input, workspaceCwd);
+        const explicitTitle = typeof state?.title === "string" ? state.title.trim() : "";
+        const title =
+          explicitTitle.length > 0
+            ? normalizeHistoryTitlePaths(explicitTitle)
+            : buildToolTitle(toolName, input, meta.locations);
+        const status = mapHistoryToolStatus(state?.status ?? part.status);
+        const content: AcpToolContentItem[] = [...meta.diffs];
+        const rawOutput = extractHistoryToolOutput(state, part);
+        if (rawOutput) {
+          content.push({
+            type: "content",
+            content: { type: "text", text: truncateHistoryText(rawOutput, MAX_HISTORY_TOOL_OUTPUT_CHARS) },
+          });
+        }
+        // Omit redundant full rawInput when file diffs already carry the edit payload.
+        const boundedInput = meta.diffs.length > 0 ? undefined : boundHistoryRawInput(input);
+        updates.push({
+          sessionUpdate: "tool_call",
+          toolCallId,
+          title,
+          kind: inferToolKind(toolName),
+          status,
+          ...(meta.locations.length > 0 ? { locations: meta.locations } : {}),
+          ...(content.length > 0 ? { content } : {}),
+          ...(boundedInput ? { rawInput: boundedInput } : {}),
+        });
       }
     }
   }
