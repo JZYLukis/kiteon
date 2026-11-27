@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -68,6 +69,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
   }
 
   Future<void> _showCreateThreadDialog() async {
+    FocusManager.instance.primaryFocus?.unfocus();
     final result = await showDialog<({String cwd, String? engineId, String? modelId})>(
       context: context,
       builder: (_) => _CreateThreadDialog(
@@ -87,6 +89,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
   }
 
   void _openHostSwitcher() {
+    FocusManager.instance.primaryFocus?.unfocus();
     showHostSwitcherSheet(
       context: context,
       controller: widget.controller,
@@ -107,6 +110,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     ThreadSummary thread,
     KiteonStrings s,
   ) async {
+    FocusManager.instance.primaryFocus?.unfocus();
     unawaited(HapticFeedback.selectionClick().catchError((Object _) {}));
     final displayTitle = threadDisplayTitle(thread, fallback: s.otherWorkspace);
     final action = await showModalBottomSheet<String>(
@@ -258,17 +262,23 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
           child: Scaffold(
             appBar: AppBar(
               titleSpacing: 10,
-              title: _HostSwitcherPill(
-                label: hostLabel,
-                semanticsLabel: s.hostSwitcherSemantics,
-                state: ctrl.connectionState,
-                isDemo: ctrl.isDemoMode,
-                transport: ctrl.activeTransport,
-                hasRelayConfigured: ctrl.activeHost?.relayUrl != null && ctrl.activeHost!.relayUrl!.isNotEmpty,
-                lanLabel: s.transportLan,
-                relayLabel: s.transportRelay,
-                seq: ctrl.activeTimeline?.lastSeq,
-                onTap: _openHostSwitcher,
+              title: Align(
+                alignment: Alignment.centerLeft,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 360),
+                  child: _HostSwitcherPill(
+                    label: hostLabel,
+                    semanticsLabel: s.hostSwitcherSemantics,
+                    state: ctrl.connectionState,
+                    isDemo: ctrl.isDemoMode,
+                    transport: ctrl.activeTransport,
+                    hasRelayConfigured: ctrl.activeHost?.relayUrl != null && ctrl.activeHost!.relayUrl!.isNotEmpty,
+                    lanLabel: s.transportLan,
+                    relayLabel: s.transportRelay,
+                    seq: ctrl.activeTimeline?.lastSeq,
+                    onTap: _openHostSwitcher,
+                  ),
+                ),
               ),
               actions: [
                 IconButton(
@@ -727,52 +737,55 @@ class _HostSwitcherPill extends StatelessWidget {
         onTap: onTap,
         child: Container(
           constraints: const BoxConstraints(minHeight: 36),
-          alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
             color: c.surface,
             borderRadius: BorderRadius.circular(AppRadius.pill),
             border: Border.all(color: c.border),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  seq != null ? '$label · #$seq' : label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: AppType.uiCaption,
-                    fontWeight: FontWeight.w600,
-                    color: c.foreground,
-                  ),
-                ),
-              ),
-              if (showRelayBadge || showLanBadge) ...[
-                const SizedBox(width: 5),
-                Container(
-                  key: Key(showRelayBadge ? 'transport_badge_relay' : 'transport_badge_lan'),
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                  decoration: BoxDecoration(
-                    color: showRelayBadge ? c.brandAccent.withValues(alpha: AppAlpha.light) : c.accent,
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                  ),
+          child: Center(
+            widthFactor: 1.0,
+            heightFactor: 1.0,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+                const SizedBox(width: 6),
+                Flexible(
                   child: Text(
-                    showRelayBadge ? relayLabel : lanLabel,
+                    seq != null ? '$label · #$seq' : label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 10,
+                      fontSize: AppType.uiCaption,
                       fontWeight: FontWeight.w600,
-                      color: showRelayBadge ? c.brandAccentBright : c.foregroundSubtle,
+                      color: c.foreground,
                     ),
                   ),
                 ),
+                if (showRelayBadge || showLanBadge) ...[
+                  const SizedBox(width: 5),
+                  Container(
+                    key: Key(showRelayBadge ? 'transport_badge_relay' : 'transport_badge_lan'),
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: showRelayBadge ? c.brandAccent.withValues(alpha: AppAlpha.light) : c.accent,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                    ),
+                    child: Text(
+                      showRelayBadge ? relayLabel : lanLabel,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: showRelayBadge ? c.brandAccentBright : c.foregroundSubtle,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 2),
+                Icon(Icons.expand_more, size: 16, color: c.foregroundSubtle),
               ],
-              const SizedBox(width: 2),
-              Icon(Icons.expand_more, size: 16, color: c.foregroundSubtle),
-            ],
+            ),
           ),
         ),
       ),
@@ -1152,6 +1165,8 @@ class _CreateThreadDialog extends StatefulWidget {
 
 class _CreateThreadDialogState extends State<_CreateThreadDialog> {
   final TextEditingController _cwdController = TextEditingController();
+  final TextEditingController _modelFilterController = TextEditingController();
+  String _modelFilter = '';
   String? _selectedEngineId;
   final Map<String, String?> _selectedModelByEngine = {};
   bool _refreshingModels = false;
@@ -1173,6 +1188,7 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
   @override
   void dispose() {
     _cwdController.dispose();
+    _modelFilterController.dispose();
     super.dispose();
   }
 
@@ -1239,24 +1255,40 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
         final engines = widget.controller.availableEngines;
         final activeEng = _resolveActiveEngine(engines);
         final effectiveModelId = _effectiveModelFor(activeEng);
+        final dialogWidth = math.min(480.0, math.max(240.0, MediaQuery.sizeOf(context).width - 80.0));
+        final activeModels = activeEng?.models ?? const <ConfigOptionValue>[];
+        final showModelFilter = activeModels.length > 8;
+        final filterNeedle = showModelFilter ? _modelFilter.trim().toLowerCase() : '';
+        final filteredModels = filterNeedle.isEmpty
+            ? activeModels
+            : activeModels
+                .where(
+                  (m) =>
+                      m.name.toLowerCase().contains(filterNeedle) ||
+                      m.value.toLowerCase().contains(filterNeedle),
+                )
+                .toList(growable: false);
 
         return AlertDialog(
           title: Text(s.newThread),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  key: const Key('new_thread_cwd_field'),
-                  controller: _cwdController,
-                  decoration: InputDecoration(
-                    labelText: s.workspacePathLabel,
-                    hintText: s.workspacePathHint,
+          content: SizedBox(
+            width: dialogWidth,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(top: 6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    key: const Key('new_thread_cwd_field'),
+                    controller: _cwdController,
+                    decoration: InputDecoration(
+                      labelText: s.workspacePathLabel,
+                      hintText: s.workspacePathHint,
+                    ),
+                    autofocus: false,
+                    onSubmitted: (_) => _submit(),
                   ),
-                  autofocus: true,
-                  onSubmitted: (_) => _submit(),
-                ),
                 if (widget.recentWorkspaces.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Text(
@@ -1336,8 +1368,10 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
                         ),
                         selected: selected,
                         onSelected: (_) {
+                          _modelFilterController.clear();
                           setState(() {
                             _selectedEngineId = eng.id;
+                            _modelFilter = '';
                             _selectedModelByEngine.putIfAbsent(eng.id, () => eng.preferredModelId);
                           });
                         },
@@ -1345,7 +1379,7 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
                     }).toList(growable: false),
                   ),
                 ],
-                if (activeEng != null && (activeEng.models.isNotEmpty || engines.length >= 2)) ...[
+                if (activeEng != null && (activeModels.isNotEmpty || engines.length >= 2)) ...[
                   const SizedBox(height: 14),
                   Row(
                     children: [
@@ -1380,47 +1414,84 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
                     ],
                   ),
                   const SizedBox(height: 6),
-                  if (activeEng.models.isNotEmpty)
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 140),
-                      child: SingleChildScrollView(
-                        child: Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: activeEng.models.map((m) {
-                            final selected = effectiveModelId == m.value;
-                            final isLast = activeEng.lastModelId == m.value;
-                            return ChoiceChip(
-                              key: Key('new_thread_model_${m.value}'),
-                              visualDensity: VisualDensity.compact,
-                              label: ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 210),
-                                child: Text(
-                                  isLast ? '${m.name} · ${s.lastUsedModelTag}' : m.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: AppType.uiXs,
-                                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                              selected: selected,
-                              onSelected: (_) {
-                                setState(() => _selectedModelByEngine[activeEng.id] = m.value);
-                              },
-                            );
-                          }).toList(growable: false),
-                        ),
+                  if (showModelFilter) ...[
+                    TextField(
+                      key: const Key('new_thread_model_filter_field'),
+                      controller: _modelFilterController,
+                      onChanged: (v) => setState(() => _modelFilter = v),
+                      style: const TextStyle(fontSize: AppType.uiCaption),
+                      decoration: InputDecoration(
+                        hintText: s.filterModelsHint,
+                        isDense: true,
+                        prefixIcon: Icon(Icons.search, size: 16, color: c.foregroundSubtlest),
+                        prefixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        suffixIcon: _modelFilter.isNotEmpty
+                            ? IconButton(
+                                padding: EdgeInsets.zero,
+                                visualDensity: VisualDensity.compact,
+                                tooltip: s.close,
+                                icon: Icon(Icons.close, size: 15, color: c.foregroundSubtlest),
+                                onPressed: () {
+                                  _modelFilterController.clear();
+                                  setState(() => _modelFilter = '');
+                                },
+                              )
+                            : null,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                       ),
-                    )
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  if (activeModels.isNotEmpty)
+                    filteredModels.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Text(
+                              s.noMatchingModels,
+                              style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                            ),
+                          )
+                        : ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 180),
+                            child: SingleChildScrollView(
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: filteredModels.map((m) {
+                                  final selected = effectiveModelId == m.value;
+                                  final isLast = activeEng.lastModelId == m.value;
+                                  return ChoiceChip(
+                                    key: Key('new_thread_model_${m.value}'),
+                                    visualDensity: VisualDensity.compact,
+                                    label: ConstrainedBox(
+                                      constraints: const BoxConstraints(maxWidth: 220),
+                                      child: Text(
+                                        isLast ? '${m.name} · ${s.lastUsedModelTag}' : m.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: AppType.uiXs,
+                                          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                    selected: selected,
+                                    onSelected: (_) {
+                                      setState(() => _selectedModelByEngine[activeEng.id] = m.value);
+                                    },
+                                  );
+                                }).toList(growable: false),
+                              ),
+                            ),
+                          )
                   else
                     Text(
                       s.engineDefaultModelFallback,
                       style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
                     ),
                 ],
-              ],
+                ],
+              ),
             ),
           ),
           actions: [

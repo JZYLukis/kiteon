@@ -140,6 +140,8 @@ class KiteonStrings {
   String get lastUsedModelTag => isZh ? '上次使用' : 'Last used';
   String get refreshModelsTooltip => isZh ? '刷新模型列表' : 'Refresh models';
   String get fetchModelsAction => isZh ? '获取模型列表' : 'Fetch models';
+  String get filterModelsHint => isZh ? '筛选模型名称…' : 'Filter models…';
+  String get noMatchingModels => isZh ? '没有匹配的模型' : 'No matching models';
   String get engineDefaultModelFallback => isZh
       ? '将沿用该引擎默认模型；首次对话后自动更新缓存列表。'
       : 'Uses the engine default model; available models cache automatically once started.';

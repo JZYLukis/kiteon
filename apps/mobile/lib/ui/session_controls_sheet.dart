@@ -5,9 +5,58 @@ import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
 
+const Set<String> _modelTierParenTokens = {
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'fast',
+  'pro',
+  'mini',
+  'flash',
+  'nano',
+  'lite',
+  'neon',
+  'carbon',
+  'argon',
+  'hydrogen',
+};
+
+/// Strips a single trailing balanced `(...)` qualifier (including nested parens
+/// such as `deepseek-v4.1-flash (OpenCode Go (Chat))`) unless the parenthesized
+/// text represents a model variant/reasoning tier.
+String _stripTrailingProviderParens(String name) {
+  final trimmed = name.trim();
+  if (!trimmed.endsWith(')')) return trimmed;
+  var depth = 0;
+  var openIdx = -1;
+  for (var i = trimmed.length - 1; i >= 0; i--) {
+    final ch = trimmed.codeUnitAt(i);
+    if (ch == 0x29 /* ) */) {
+      depth++;
+    } else if (ch == 0x28 /* ( */) {
+      depth--;
+      if (depth == 0) {
+        openIdx = i;
+        break;
+      }
+    }
+  }
+  if (openIdx <= 0) return trimmed;
+  final inner = trimmed.substring(openIdx + 1, trimmed.length - 1).trim();
+  if (inner.isEmpty || _modelTierParenTokens.contains(inner.toLowerCase())) {
+    return trimmed;
+  }
+  final prefix = trimmed.substring(0, openIdx).trim();
+  return prefix.isNotEmpty ? prefix : trimmed;
+}
+
 /// Formats a compact, readable model short name for the composer chip and badges
 /// (e.g. `bigmodel/glm-5.4` with `"GLM-5.4 (Zhipu)"` -> `"GLM-5.4"`,
-/// `anthropic/claude-sonnet-4-5` -> `"claude-sonnet-4-5"`).
+/// `opencode/deepseek-v4.1-flash` with `"deepseek-v4.1-flash (OpenCode Go (Chat))"`
+/// -> `"deepseek-v4.1-flash"`, while preserving variant/tier names such as
+/// `"Orchestrator (Neon)"` or `"GPT-OSS 120B (Medium)"`).
 String formatShortModelName(String? modelId, [List<ConfigOption> options = const []]) {
   final modelOpt = options.where((o) => o.id == 'model' || o.category == 'model').firstOrNull;
   final effectiveId = (modelId != null && modelId.trim().isNotEmpty)
@@ -17,7 +66,8 @@ String formatShortModelName(String? modelId, [List<ConfigOption> options = const
   if (modelOpt != null) {
     final matched = modelOpt.options.where((o) => o.value == effectiveId).firstOrNull;
     if (matched != null && matched.name.trim().isNotEmpty) {
-      final cleanName = matched.name.trim().replaceFirst(RegExp(r'\s*\([^)]*\)\s*$'), '').trim();
+      final rawName = matched.name.trim();
+      final cleanName = effectiveId.contains('/') ? _stripTrailingProviderParens(rawName) : rawName;
       if (cleanName.isNotEmpty) return cleanName;
     }
   }
@@ -86,6 +136,7 @@ Future<void> showSessionControlsSheet({
   required KiteonStrings strings,
   VoidCallback? onOpenEngineHandoff,
 }) {
+  FocusManager.instance.primaryFocus?.unfocus();
   final origHostKey = controller.activeHostKey;
   final origThreadId = thread.threadId;
 
@@ -129,11 +180,15 @@ Future<void> showSessionControlsSheet({
           final ratio = hasUsage ? (used / size).clamp(0.0, 1.0) : 0.0;
           final pct = (ratio * 100).round();
 
-          return SafeArea(
-            top: false,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: maxH),
-              child: SingleChildScrollView(
+          final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
+
+          return Padding(
+            padding: EdgeInsets.only(bottom: bottomInset),
+            child: SafeArea(
+              top: false,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxH),
+                child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -237,70 +292,15 @@ Future<void> showSessionControlsSheet({
                       _GroupHeader(_localizedOptionLabel(opt, strings)),
                       const SizedBox(height: 6),
                       if (opt.id == 'model' || opt.category == 'model')
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            for (final val in opt.options)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 6),
-                                child: Material(
-                                  color: opt.currentValue == val.value ? c.selected : c.surface,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(AppRadius.sm),
-                                    side: BorderSide(
-                                      color:
-                                          opt.currentValue == val.value ? c.brandAccent : c.borderFaint,
-                                    ),
-                                  ),
-                                  child: InkWell(
-                                    key: Key('config_choice_${opt.id}_${val.value}'),
-                                    borderRadius: BorderRadius.circular(AppRadius.sm),
-                                    onTap: !canMutate
-                                        ? null
-                                        : () {
-                                            Navigator.of(sheetCtx).pop();
-                                            controller.setConfigOption(opt.id, val.value);
-                                          },
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                                      child: Row(
-                                        children: [
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  val.name,
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: const TextStyle(
-                                                    fontSize: AppType.uiCaption,
-                                                    fontWeight: FontWeight.w600,
-                                                  ),
-                                                ),
-                                                if (val.name != val.value)
-                                                  Text(
-                                                    val.value,
-                                                    maxLines: 1,
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      fontSize: AppType.uiXs,
-                                                      fontFamily: 'monospace',
-                                                      color: c.foregroundSubtlest,
-                                                    ),
-                                                  ),
-                                              ],
-                                            ),
-                                          ),
-                                          if (opt.currentValue == val.value)
-                                            Icon(Icons.check, size: 17, color: c.brandAccentBright),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
+                        _SessionModelOptionList(
+                          key: ValueKey('session_model_list_${opt.id}'),
+                          option: opt,
+                          strings: strings,
+                          canMutate: canMutate,
+                          onSelect: (val) {
+                            Navigator.of(sheetCtx).pop();
+                            controller.setConfigOption(opt.id, val);
+                          },
                         )
                       else
                         Wrap(
@@ -364,7 +364,8 @@ Future<void> showSessionControlsSheet({
                 ),
               ),
             ),
-          );
+          ),
+        );
         },
       );
     },
@@ -376,6 +377,148 @@ String _localizedOptionLabel(ConfigOption opt, KiteonStrings s) {
   if (opt.id == 'thought_level' || opt.category == 'thought_level') return s.reasoningLevelLabel;
   if (opt.id == 'mode' || opt.category == 'mode') return s.modeLabel;
   return opt.name;
+}
+
+class _SessionModelOptionList extends StatefulWidget {
+  const _SessionModelOptionList({
+    super.key,
+    required this.option,
+    required this.strings,
+    required this.canMutate,
+    required this.onSelect,
+  });
+
+  final ConfigOption option;
+  final KiteonStrings strings;
+  final bool canMutate;
+  final ValueChanged<String> onSelect;
+
+  @override
+  State<_SessionModelOptionList> createState() => _SessionModelOptionListState();
+}
+
+class _SessionModelOptionListState extends State<_SessionModelOptionList> {
+  final TextEditingController _filterCtrl = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _filterCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final opt = widget.option;
+    final showFilter = opt.options.length > 8;
+    final needle = showFilter ? _query.trim().toLowerCase() : '';
+    final filtered = needle.isEmpty
+        ? opt.options
+        : opt.options
+            .where(
+              (v) => v.name.toLowerCase().contains(needle) || v.value.toLowerCase().contains(needle),
+            )
+            .toList(growable: false);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showFilter) ...[
+          TextField(
+            key: const Key('session_controls_model_filter_field'),
+            controller: _filterCtrl,
+            onChanged: (v) => setState(() => _query = v),
+            style: const TextStyle(fontSize: AppType.uiCaption),
+            decoration: InputDecoration(
+              hintText: widget.strings.filterModelsHint,
+              isDense: true,
+              prefixIcon: Icon(Icons.search, size: 16, color: c.foregroundSubtlest),
+              prefixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              suffixIcon: _query.isNotEmpty
+                  ? IconButton(
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.compact,
+                      tooltip: widget.strings.close,
+                      icon: Icon(Icons.close, size: 15, color: c.foregroundSubtlest),
+                      onPressed: () {
+                        _filterCtrl.clear();
+                        setState(() => _query = '');
+                      },
+                    )
+                  : null,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (filtered.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              widget.strings.noMatchingModels,
+              style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+            ),
+          )
+        else
+          for (final val in filtered)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Material(
+                color: opt.currentValue == val.value ? c.selected : c.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                  side: BorderSide(
+                    color: opt.currentValue == val.value ? c.brandAccent : c.borderFaint,
+                  ),
+                ),
+                child: InkWell(
+                  key: Key('config_choice_${opt.id}_${val.value}'),
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                  onTap: !widget.canMutate ? null : () => widget.onSelect(val.value),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                val.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: AppType.uiCaption,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (val.name != val.value)
+                                Text(
+                                  val.value,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    fontFamily: 'monospace',
+                                    color: c.foregroundSubtlest,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        if (opt.currentValue == val.value)
+                          Icon(Icons.check, size: 17, color: c.brandAccentBright),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+      ],
+    );
+  }
 }
 
 class _GroupHeader extends StatelessWidget {

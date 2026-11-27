@@ -8,6 +8,7 @@ import { runAcpConformanceSuite } from "@kiteon/adapter-sdk";
 import {
   buildAcpConfigFromSnapshot,
   parseModelConfigValue,
+  parseWindowsUninstallRegistryOutput,
   resolveZCodeLaunchSpec,
   translateAcpOutcomeToZCode,
   translateAcpPromptBlocks,
@@ -318,6 +319,137 @@ test("Adversarial review regressions: partial state.updated preserves models/com
   } finally {
     await adapter.shutdown();
     fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("Live E2E regressions: singleton setModel snapshot preserves full availableModels & Windows Uninstall registry discovery resolves custom drives", () => {
+  // Bug #1: zcode app-server returning a 1-item settings.model.available array on setModel
+  // MUST preserve all previously discovered models while refreshing metadata for the selected one.
+  const initialCfg = buildAcpConfigFromSnapshot({
+    session: {
+      sessionId: "s_models",
+      mode: "build",
+      model: { providerId: "moonshot-kimi", modelId: "kimi-k3" },
+    },
+    settings: {
+      mode: { current: "build" },
+      model: {
+        current: { providerId: "moonshot-kimi", modelId: "kimi-k3" },
+        available: [
+          {
+            ref: { providerId: "moonshot-kimi", modelId: "kimi-k3" },
+            label: "kimi-k3",
+            providerLabel: "Kimi",
+            reasoning: { levels: [{ value: "low" }, { value: "max" }], defaultLevel: "max" },
+          },
+          {
+            ref: { providerId: "moonshot-kimi", modelId: "kimi-k3-fast" },
+            label: "kimi-k3-fast",
+            providerLabel: "Kimi",
+            reasoning: { levels: [{ value: "low" }, { value: "high" }], defaultLevel: "high" },
+          },
+          {
+            ref: { providerId: "opencode", modelId: "deepseek-v4" },
+            label: "deepseek-v4",
+            providerLabel: "OpenCode Go (Chat)",
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(initialCfg.availableModels.length, 3);
+
+  const afterCollapsedSetModel = buildAcpConfigFromSnapshot(
+    {
+      settings: {
+        model: {
+          current: { providerId: "moonshot-kimi", modelId: "kimi-k3-fast" },
+          available: [
+            {
+              ref: { providerId: "moonshot-kimi", modelId: "kimi-k3-fast" },
+              label: "kimi-k3-fast",
+              providerLabel: "Kimi",
+              reasoning: { levels: [{ value: "low" }, { value: "high" }, { value: "max" }], defaultLevel: "max" },
+            },
+          ],
+        },
+      },
+    },
+    initialCfg,
+  );
+  assert.equal(afterCollapsedSetModel.availableModels.length, 3, "Singleton setModel snapshot must NOT collapse catalog");
+  const modelOpt = afterCollapsedSetModel.configOptions.find((o) => o.id === "model");
+  assert.equal(modelOpt?.currentValue, "moonshot-kimi/kimi-k3-fast");
+  assert.equal(modelOpt?.options.length, 3);
+  assert.equal(afterCollapsedSetModel.configOptions.find((o) => o.id === "thought_level")?.currentValue, "max");
+
+  // Flash review P2-4: mode-only patch without thoughtLevel preserves non-default reasoning level
+  const withLowThought = buildAcpConfigFromSnapshot(
+    { settings: { thoughtLevel: { current: "low" } } },
+    afterCollapsedSetModel,
+  );
+  assert.equal(withLowThought.configOptions.find((o) => o.id === "thought_level")?.currentValue, "low");
+  const afterModeOnlyPatch = buildAcpConfigFromSnapshot(
+    { settings: { mode: { current: "plan" } } },
+    withLowThought,
+  );
+  assert.equal(
+    afterModeOnlyPatch.configOptions.find((o) => o.id === "thought_level")?.currentValue,
+    "low",
+    "Mode-only update must preserve active non-default thought_level instead of reverting to model default",
+  );
+
+  // Full multi-model refresh (>= 2 items) still replaces cleanly
+  const afterFullRefresh = buildAcpConfigFromSnapshot(
+    {
+      settings: {
+        model: {
+          current: { providerId: "provider-a", modelId: "m1" },
+          available: [
+            { ref: { providerId: "provider-a", modelId: "m1" }, label: "m1" },
+            { ref: { providerId: "provider-a", modelId: "m2" }, label: "m2" },
+          ],
+        },
+      },
+    },
+    afterCollapsedSetModel,
+  );
+  assert.equal(afterFullRefresh.availableModels.length, 2);
+
+  // Bug #3 + Flash review P2-2/P2-3/P3-3: parseWindowsUninstallRegistryOutput handles spaces+dash,
+  // REG_EXPAND_SZ env expansion, drive roots, and ignores directory collisions.
+  const sampleReg = [
+    "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\zcode-app",
+    "    DisplayName    REG_SZ    ZCode 4.0.0",
+    "    InstallLocation    REG_EXPAND_SZ    %CUSTOM_APP_ROOT%\\ZCode\\",
+    '    UninstallString    REG_SZ    D:\\Apps - Dev\\ZCode\\Uninstall ZCode.exe /currentuser',
+    "    DisplayIcon    REG_SZ    E:\\Alt - Dir\\ZCode\\icon.ico,0",
+    "    InstallLocation    REG_SZ    F:\\",
+  ].join("\r\n");
+  assert.deepEqual(
+    parseWindowsUninstallRegistryOutput(sampleReg, { CUSTOM_APP_ROOT: "D:\\CustomRoot" }),
+    ["D:\\CustomRoot\\ZCode", "D:\\Apps - Dev\\ZCode", "E:\\Alt - Dir\\ZCode", "F:\\"],
+  );
+
+  const customRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-zcode-winreg-"));
+  try {
+    const cliFile = path.join(customRoot, "resources", "glm", "zcode.cjs");
+    const builtinFile = path.join(customRoot, "resources", "config", "provider", "zcode-builtin.json");
+    fs.mkdirSync(path.dirname(cliFile), { recursive: true });
+    fs.mkdirSync(path.dirname(builtinFile), { recursive: true });
+    fs.writeFileSync(cliFile, "// stub", "utf8");
+    fs.writeFileSync(builtinFile, "{}", "utf8");
+
+    const spec = resolveZCodeLaunchSpec({
+      platform: "win32",
+      env: { LOCALAPPDATA: path.join(customRoot, "empty-local"), ProgramFiles: path.join(customRoot, "empty-pf") },
+      windowsUninstallDirs: () => [customRoot],
+    });
+    assert.equal(spec.resolvedCliPath, cliFile);
+    assert.equal(spec.builtinProviderConfigFile, builtinFile);
+    assert.equal(spec.command, process.execPath);
+  } finally {
+    fs.rmSync(customRoot, { recursive: true, force: true });
   }
 });
 

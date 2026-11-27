@@ -301,7 +301,12 @@ export class EventJournal {
     return cat ? structuredClone(cat) : undefined;
   }
 
-  upsertEngineModels(engineId: string, models: ConfigOptionValue[], defaultModelId?: string): boolean {
+  upsertEngineModels(
+    engineId: string,
+    models: ConfigOptionValue[],
+    defaultModelId?: string,
+    options: { preserveRicherList?: boolean } = {},
+  ): boolean {
     if (!engineId) return false;
     const cleaned: ConfigOptionValue[] = [];
     const seen = new Set<string>();
@@ -323,7 +328,27 @@ export class EventJournal {
     if (cleaned.length === 0 && !cleanDefault) return false;
 
     const existing = this.engineCatalogs.get(engineId);
-    const nextModels = cleaned.length > 0 ? cleaned : (existing?.models ?? []);
+    let nextModels: ConfigOptionValue[];
+    if (cleaned.length === 0) {
+      nextModels = existing?.models ?? [];
+    } else if (
+      options.preserveRicherList &&
+      existing &&
+      existing.models.length > 1 &&
+      cleaned.length === 1
+    ) {
+      // Mid-session partial updates can collapse a model option to `[current]`.
+      // Merge the single item into the richer catalog instead of shrinking it.
+      const single = cleaned[0]!;
+      const idx = existing.models.findIndex((m) => m.value === single.value);
+      if (idx >= 0) {
+        nextModels = existing.models.map((m, i) => (i === idx ? { ...m, ...single } : m));
+      } else {
+        nextModels = [...existing.models, single].slice(0, 256);
+      }
+    } else {
+      nextModels = cleaned;
+    }
     const nextDefault = cleanDefault ?? existing?.defaultModelId;
     const sameModels =
       existing !== undefined &&

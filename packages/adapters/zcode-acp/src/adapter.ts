@@ -282,11 +282,11 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
       throw new AcpRpcError(JSONRPC_INTERNAL_ERROR, "zcode session/create did not return session.sessionId");
     }
 
-    if (this.options.defaultMode && snapshot.session?.mode !== this.options.defaultMode) {
-      snapshot = await client.setMode(sessionId, this.options.defaultMode);
-    }
-
-    const config = buildAcpConfigFromSnapshot(snapshot);
+    const createdConfig = buildAcpConfigFromSnapshot(snapshot);
+    const config =
+      this.options.defaultMode && snapshot.session?.mode !== this.options.defaultMode
+        ? buildAcpConfigFromSnapshot(await client.setMode(sessionId, this.options.defaultMode), createdConfig)
+        : createdConfig;
     const managed: ManagedZCodeSession = {
       sessionId,
       cwdNormalized,

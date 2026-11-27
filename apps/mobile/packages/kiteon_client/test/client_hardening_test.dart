@@ -716,4 +716,45 @@ void main() {
     expect(sanitized.daemonName!.length, lessThanOrEqualTo(kiteonMaxDaemonNameLength));
     expect(RegExp(r'[\x00-\x1F\x7F]').hasMatch(sanitized.daemonName!), isFalse);
   });
+
+  test('Live E2E Bug #2 regression: thought -> tool_call -> message_chunk stays strictly chronological', () {
+    final timeline = ThreadTimelineState(threadId: 'thr_order');
+    EventRecord ev(int seq, String kind, Map<String, Object?> payload) => EventRecord(
+          seq: seq,
+          ts: seq * 1000,
+          threadId: 'thr_order',
+          segmentId: 'seg_1',
+          kind: kind,
+          payload: payload,
+        );
+
+    timeline.applyEvent(ev(1, 'user_message', {'text': 'Add multiply to math.js'}));
+    timeline.applyEvent(ev(2, 'thought_chunk', {'text': 'Locating math.js...'}));
+    timeline.applyEvent(ev(3, 'tool_call', {'toolCallId': 'tc_1', 'title': 'Read math.js', 'status': 'in_progress'}));
+    timeline.applyEvent(ev(4, 'tool_call_update', {'toolCallId': 'tc_1', 'status': 'completed'}));
+    timeline.applyEvent(ev(5, 'tool_call', {'toolCallId': 'tc_2', 'title': 'Edit math.js', 'status': 'completed'}));
+    timeline.applyEvent(ev(6, 'message_chunk', {'text': 'Added '}));
+    // Updating an already-existing tool in-place MUST NOT split the trailing assistant reply!
+    timeline.applyEvent(ev(7, 'tool_call_update', {'toolCallId': 'tc_2', 'title': 'Edited math.js'}));
+    timeline.applyEvent(ev(8, 'message_chunk', {'text': 'multiply(a, b).'}));
+    timeline.applyEvent(ev(9, 'turn_completed', {'stopReason': 'end_turn'}));
+
+    final entries = timeline.entries;
+    expect(
+      entries.map((e) => e.kind).toList(),
+      equals([
+        TimelineEntryKind.userMessage,
+        TimelineEntryKind.assistantTurn, // pre-tool reasoning
+        TimelineEntryKind.toolCall, // tc_1
+        TimelineEntryKind.toolCall, // tc_2
+        TimelineEntryKind.assistantTurn, // post-tool final reply
+      ]),
+    );
+    expect(entries[1].thought, equals('Locating math.js...'));
+    expect(entries[1].text, isEmpty);
+    expect(entries[1].stopReason, equals('end_turn'));
+    expect(entries[3].title, equals('Edited math.js'));
+    expect(entries[4].text, equals('Added multiply(a, b).'));
+    expect(entries[4].stopReason, equals('end_turn'));
+  });
 }

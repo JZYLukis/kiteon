@@ -381,6 +381,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   void _openFullDiff(List<DiffContent> diffs, {String? initialPath}) {
+    FocusManager.instance.primaryFocus?.unfocus();
     Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => DiffViewerPage(
@@ -394,6 +395,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   Future<void> _openEngineHandoffSheet(ThreadSummary thread) async {
+    FocusManager.instance.primaryFocus?.unfocus();
     final ctrl = widget.controller;
     if (!ctrl.isConnected || ctrl.availableEngines.length < 2) return;
     final origHostKey = ctrl.activeHostKey;
@@ -427,6 +429,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   void _openSessionControls(ThreadSummary thread) {
+    FocusManager.instance.primaryFocus?.unfocus();
     if (!widget.controller.isConnected) return;
     unawaited(
       showSessionControlsSheet(
@@ -518,6 +521,7 @@ class _ConversationPaneState extends State<ConversationPane> {
 
   void _showUserMessageActions(String promptText) {
     if (promptText.trim().isEmpty) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final s = widget.strings;
     unawaited(HapticFeedback.selectionClick());
     showModalBottomSheet<void>(
@@ -899,8 +903,9 @@ class _ConversationPaneState extends State<ConversationPane> {
         // scale never overflow the root Column.
         final availableBottom = math.max(0.0, paneHeight - headerReserve - 20.0);
         final prefQueue = hasQueue ? math.min(148.0, math.max(56.0, availableBottom * 0.28)) : 0.0;
+        final permCap = paneHeight >= 700 ? 360.0 : 280.0;
         final prefPerm = hasPerms
-            ? math.min(280.0, math.max(64.0, (availableBottom - prefQueue) * (hasQueue ? 0.44 : 0.52)))
+            ? math.min(permCap, math.max(64.0, (availableBottom - prefQueue) * (hasQueue ? 0.44 : 0.52)))
             : 0.0;
         final prefComposerOuter = math.min(301.0, math.max(92.0, availableBottom - prefQueue - prefPerm));
         final totalPref = prefQueue + prefPerm + prefComposerOuter;
@@ -1239,6 +1244,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                           strings: s,
                           busy: _replyingRequestIds.contains(perm.requestId),
                           codeHighlightEnabled: widget.codeHighlightEnabled,
+                          maxDiffHeight: (maxPermHeight - 108.0).clamp(110.0, 240.0),
                           onOpenFullDiff: (path) => _openFullDiff(allDiffs, initialPath: path),
                           onSelect: (optId) => _replyPermission(
                             requestId: perm.requestId,
@@ -1445,7 +1451,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                               child: Opacity(
                                 opacity: ctrl.isConnected ? 1.0 : 0.55,
                                 child: Container(
-                                  constraints: const BoxConstraints(minHeight: 32, maxWidth: 190),
+                                  constraints: const BoxConstraints(minHeight: 32, maxWidth: 340),
                                   padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                                   decoration: BoxDecoration(
                                     color: c.surface,
@@ -2028,6 +2034,7 @@ class _PermissionBanner extends StatelessWidget {
     required this.strings,
     required this.busy,
     required this.codeHighlightEnabled,
+    required this.maxDiffHeight,
     required this.onOpenFullDiff,
     required this.onSelect,
     required this.onCancel,
@@ -2037,13 +2044,39 @@ class _PermissionBanner extends StatelessWidget {
   final KiteonStrings strings;
   final bool busy;
   final bool codeHighlightEnabled;
+  final double maxDiffHeight;
   final void Function(String filePath) onOpenFullDiff;
   final void Function(String optionId) onSelect;
   final VoidCallback onCancel;
 
+  static String _normPath(String raw) => raw.trim().replaceAll('\\', '/').toLowerCase();
+
+  static bool _isRooted(String norm) => norm.startsWith('/') || RegExp(r'^[a-z]:/').hasMatch(norm);
+
+  List<String> _extraLocations() {
+    if (permission.locations.isEmpty) return const [];
+    if (permission.diffs.isEmpty) return permission.locations;
+    final diffPaths = permission.diffs.map((d) => _normPath(d.path)).where((p) => p.isNotEmpty).toList(growable: false);
+    if (diffPaths.isEmpty) return permission.locations;
+    return permission.locations.where((loc) {
+      final normLoc = _normPath(loc);
+      final locRooted = _isRooted(normLoc);
+      for (final dp in diffPaths) {
+        if (normLoc == dp) return false;
+        final dpRooted = _isRooted(dp);
+        // Only treat suffix matches as the same file when one path is absolute
+        // and the other is a relative path within the workspace.
+        if (locRooted && !dpRooted && normLoc.endsWith('/$dp')) return false;
+        if (!locRooted && dpRooted && dp.endsWith('/$normLoc')) return false;
+      }
+      return true;
+    }).toList(growable: false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final extraLocations = _extraLocations();
     return Container(
       key: Key('permission_banner_${permission.requestId}'),
       width: double.infinity,
@@ -2060,10 +2093,11 @@ class _PermissionBanner extends StatelessWidget {
             '${strings.permissionRequired}: ${permission.title}',
             style: const TextStyle(fontWeight: FontWeight.w700, fontSize: AppType.uiCaption),
           ),
-          if (permission.locations.isNotEmpty) ...[
+          if (extraLocations.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(
-              permission.locations.join(', '),
+              extraLocations.join(', '),
+              key: Key('permission_locations_${permission.requestId}'),
               style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle, fontFamily: 'monospace'),
             ),
           ],
@@ -2073,7 +2107,7 @@ class _PermissionBanner extends StatelessWidget {
               strings: strings,
               collapsible: true,
               codeHighlightEnabled: codeHighlightEnabled,
-              maxHeight: 130,
+              maxHeight: maxDiffHeight,
               onOpenFullDiff: onOpenFullDiff,
             ),
           const SizedBox(height: 8),
@@ -2344,6 +2378,8 @@ class _EngineHandoffSheet extends StatefulWidget {
 
 class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
   final TextEditingController _noteController = TextEditingController();
+  final TextEditingController _modelFilterController = TextEditingController();
+  String _modelFilter = '';
   String? _selectedEngineId;
   final Map<String, String?> _selectedModelByEngine = {};
   bool _includeContext = true;
@@ -2363,6 +2399,7 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
   @override
   void dispose() {
     _noteController.dispose();
+    _modelFilterController.dispose();
     super.dispose();
   }
 
@@ -2456,8 +2493,10 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                                         onTap: isCurrent
                                             ? null
                                             : () {
+                                                _modelFilterController.clear();
                                                 setState(() {
                                                   _selectedEngineId = eng.id;
+                                                  _modelFilter = '';
                                                   _selectedModelByEngine.putIfAbsent(
                                                     eng.id,
                                                     () => eng.preferredModelId,
@@ -2567,121 +2606,172 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                                 ],
                               ),
                               const SizedBox(height: 6),
+                              if (targetEng.models.length > 8) ...[
+                                TextField(
+                                  key: const Key('handoff_model_filter_field'),
+                                  controller: _modelFilterController,
+                                  onChanged: (v) => setState(() => _modelFilter = v),
+                                  style: const TextStyle(fontSize: AppType.uiCaption),
+                                  decoration: InputDecoration(
+                                    hintText: s.filterModelsHint,
+                                    isDense: true,
+                                    prefixIcon: Icon(Icons.search, size: 16, color: c.foregroundSubtlest),
+                                    prefixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                    suffixIcon: _modelFilter.isNotEmpty
+                                        ? IconButton(
+                                            padding: EdgeInsets.zero,
+                                            visualDensity: VisualDensity.compact,
+                                            tooltip: s.close,
+                                            icon: Icon(Icons.close, size: 15, color: c.foregroundSubtlest),
+                                            onPressed: () {
+                                              _modelFilterController.clear();
+                                              setState(() => _modelFilter = '');
+                                            },
+                                          )
+                                        : null,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                              ],
                               if (targetEng.models.isNotEmpty)
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(maxHeight: 168),
-                                  child: SingleChildScrollView(
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        for (final m in targetEng.models)
-                                          Padding(
-                                            padding: const EdgeInsets.only(bottom: 5),
-                                            child: Material(
-                                              color: effectiveModelId == m.value ? c.selected : c.surface,
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius: BorderRadius.circular(AppRadius.sm),
-                                                side: BorderSide(
-                                                  color: effectiveModelId == m.value ? c.brandAccent : c.borderFaint,
-                                                ),
-                                              ),
-                                              child: InkWell(
-                                                key: Key('handoff_model_${m.value}'),
-                                                borderRadius: BorderRadius.circular(AppRadius.sm),
-                                                onTap: () => setState(
-                                                  () => _selectedModelByEngine[targetEng.id] = m.value,
-                                                ),
-                                                child: Padding(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(
-                                                        effectiveModelId == m.value
-                                                            ? Icons.radio_button_checked
-                                                            : Icons.radio_button_off,
-                                                        size: 16,
-                                                        color: effectiveModelId == m.value
-                                                            ? c.brandAccentBright
-                                                            : c.foregroundSubtle,
-                                                      ),
-                                                      const SizedBox(width: 8),
-                                                      Expanded(
-                                                        child: Column(
-                                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                                          children: [
-                                                            Text(
-                                                              m.name,
-                                                              maxLines: 1,
-                                                              overflow: TextOverflow.ellipsis,
-                                                              style: TextStyle(
-                                                                fontSize: AppType.uiSm,
-                                                                fontWeight: effectiveModelId == m.value
-                                                                    ? FontWeight.w600
-                                                                    : FontWeight.w500,
-                                                                color: c.foreground,
-                                                              ),
+                                Builder(
+                                  builder: (context) {
+                                    final needle = targetEng.models.length > 8 ? _modelFilter.trim().toLowerCase() : '';
+                                    final visibleModels = needle.isEmpty
+                                        ? targetEng.models
+                                        : targetEng.models
+                                            .where(
+                                              (m) =>
+                                                  m.name.toLowerCase().contains(needle) ||
+                                                  m.value.toLowerCase().contains(needle),
+                                            )
+                                            .toList(growable: false);
+                                    if (visibleModels.isEmpty) {
+                                      return Padding(
+                                        padding: const EdgeInsets.symmetric(vertical: 6),
+                                        child: Text(
+                                          s.noMatchingModels,
+                                          style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                                        ),
+                                      );
+                                    }
+                                    return ConstrainedBox(
+                                      constraints: const BoxConstraints(maxHeight: 210),
+                                      child: SingleChildScrollView(
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            for (final m in visibleModels)
+                                              Padding(
+                                                padding: const EdgeInsets.only(bottom: 5),
+                                                child: Material(
+                                                  color: effectiveModelId == m.value ? c.selected : c.surface,
+                                                  shape: RoundedRectangleBorder(
+                                                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                                                    side: BorderSide(
+                                                      color: effectiveModelId == m.value ? c.brandAccent : c.borderFaint,
+                                                    ),
+                                                  ),
+                                                  child: InkWell(
+                                                    key: Key('handoff_model_${m.value}'),
+                                                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                                                    onTap: () => setState(
+                                                      () => _selectedModelByEngine[targetEng.id] = m.value,
+                                                    ),
+                                                    child: Padding(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                                      child: Row(
+                                                        children: [
+                                                          Icon(
+                                                            effectiveModelId == m.value
+                                                                ? Icons.radio_button_checked
+                                                                : Icons.radio_button_off,
+                                                            size: 16,
+                                                            color: effectiveModelId == m.value
+                                                                ? c.brandAccentBright
+                                                                : c.foregroundSubtle,
+                                                          ),
+                                                          const SizedBox(width: 8),
+                                                          Expanded(
+                                                            child: Column(
+                                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                                              children: [
+                                                                Text(
+                                                                  m.name,
+                                                                  maxLines: 1,
+                                                                  overflow: TextOverflow.ellipsis,
+                                                                  style: TextStyle(
+                                                                    fontSize: AppType.uiSm,
+                                                                    fontWeight: effectiveModelId == m.value
+                                                                        ? FontWeight.w600
+                                                                        : FontWeight.w500,
+                                                                    color: c.foreground,
+                                                                  ),
+                                                                ),
+                                                                if (m.name != m.value)
+                                                                  Text(
+                                                                    m.value,
+                                                                    maxLines: 1,
+                                                                    overflow: TextOverflow.ellipsis,
+                                                                    style: TextStyle(
+                                                                      fontSize: AppType.uiXs,
+                                                                      fontFamily: 'monospace',
+                                                                      color: c.foregroundSubtlest,
+                                                                    ),
+                                                                  ),
+                                                              ],
                                                             ),
-                                                            if (m.name != m.value)
-                                                              Text(
-                                                                m.value,
-                                                                maxLines: 1,
-                                                                overflow: TextOverflow.ellipsis,
+                                                          ),
+                                                          if (targetEng.lastModelId == m.value)
+                                                            Container(
+                                                              padding: const EdgeInsets.symmetric(
+                                                                horizontal: 6,
+                                                                vertical: 2,
+                                                              ),
+                                                              decoration: BoxDecoration(
+                                                                color: c.card,
+                                                                borderRadius: BorderRadius.circular(AppRadius.pill),
+                                                                border: Border.all(color: c.border),
+                                                              ),
+                                                              child: Text(
+                                                                s.lastUsedModelTag,
                                                                 style: TextStyle(
                                                                   fontSize: AppType.uiXs,
-                                                                  fontFamily: 'monospace',
+                                                                  color: c.foregroundSubtle,
+                                                                ),
+                                                              ),
+                                                            )
+                                                          else if (targetEng.defaultModelId == m.value)
+                                                            Container(
+                                                              padding: const EdgeInsets.symmetric(
+                                                                horizontal: 6,
+                                                                vertical: 2,
+                                                              ),
+                                                              decoration: BoxDecoration(
+                                                                color: c.card,
+                                                                borderRadius: BorderRadius.circular(AppRadius.pill),
+                                                                border: Border.all(color: c.border),
+                                                              ),
+                                                              child: Text(
+                                                                s.defaultEngineTag,
+                                                                style: TextStyle(
+                                                                  fontSize: AppType.uiXs,
                                                                   color: c.foregroundSubtlest,
                                                                 ),
                                                               ),
-                                                          ],
-                                                        ),
+                                                            ),
+                                                        ],
                                                       ),
-                                                      if (targetEng.lastModelId == m.value)
-                                                        Container(
-                                                          padding: const EdgeInsets.symmetric(
-                                                            horizontal: 6,
-                                                            vertical: 2,
-                                                          ),
-                                                          decoration: BoxDecoration(
-                                                            color: c.card,
-                                                            borderRadius: BorderRadius.circular(AppRadius.pill),
-                                                            border: Border.all(color: c.border),
-                                                          ),
-                                                          child: Text(
-                                                            s.lastUsedModelTag,
-                                                            style: TextStyle(
-                                                              fontSize: AppType.uiXs,
-                                                              color: c.foregroundSubtle,
-                                                            ),
-                                                          ),
-                                                        )
-                                                      else if (targetEng.defaultModelId == m.value)
-                                                        Container(
-                                                          padding: const EdgeInsets.symmetric(
-                                                            horizontal: 6,
-                                                            vertical: 2,
-                                                          ),
-                                                          decoration: BoxDecoration(
-                                                            color: c.card,
-                                                            borderRadius: BorderRadius.circular(AppRadius.pill),
-                                                            border: Border.all(color: c.border),
-                                                          ),
-                                                          child: Text(
-                                                            s.defaultEngineTag,
-                                                            style: TextStyle(
-                                                              fontSize: AppType.uiXs,
-                                                              color: c.foregroundSubtlest,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                    ],
+                                                    ),
                                                   ),
                                                 ),
                                               ),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 )
                               else
                                 Container(

@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kiteon_client/kiteon_client.dart';
 import 'package:kiteon_mobile/state/file_kv_store.dart';
 import 'package:kiteon_mobile/state/host_store.dart';
 import 'package:kiteon_mobile/state/send_queue_store.dart';
 import 'package:kiteon_mobile/state/session_controller.dart';
 import 'package:kiteon_mobile/ui/kiteon_app.dart';
+import 'package:kiteon_mobile/ui/session_controls_sheet.dart';
 
 void main() {
   testWidgets('Phase 3 Batch 2: create thread on chosen engine and hand off agy -> zcode mid-thread', (tester) async {
@@ -250,6 +252,101 @@ void main() {
     expect(find.byKey(const Key('handoff_refresh_models_btn')), findsNothing);
     final confirmBtn = tester.widget<FilledButton>(find.byKey(const Key('confirm_handoff_btn')));
     expect(confirmBtn.onPressed, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('Live E2E Polish #4 regression: formatShortModelName handles nested parens and preserves variant/tier suffixes', () {
+    const modelOpt = ConfigOption(
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      currentValue: 'opencode/deepseek-v4.1-flash',
+      options: [
+        ConfigOptionValue(
+          value: 'opencode/deepseek-v4.1-flash',
+          name: 'deepseek-v4.1-flash (OpenCode Go (Chat))',
+        ),
+        ConfigOptionValue(
+          value: 'moonshot-kimi/kimi-k3.1-pro-highspeed',
+          name: 'kimi-k3.1-pro-highspeed (Kimi)',
+        ),
+        ConfigOptionValue(
+          value: 'gemini-pro-orchestrator-neon',
+          name: 'Orchestrator (Neon)',
+        ),
+        ConfigOptionValue(
+          value: 'gpt-oss-120b-medium',
+          name: 'GPT-OSS 120B (Medium)',
+        ),
+        ConfigOptionValue(
+          value: 'provider/reasoning-m1',
+          name: 'Reasoning M1 (High)',
+        ),
+      ],
+    );
+
+    expect(formatShortModelName('opencode/deepseek-v4.1-flash', [modelOpt]), equals('deepseek-v4.1-flash'));
+    expect(
+      formatShortModelName('moonshot-kimi/kimi-k3.1-pro-highspeed', [modelOpt]),
+      equals('kimi-k3.1-pro-highspeed'),
+    );
+    expect(formatShortModelName('gemini-pro-orchestrator-neon', [modelOpt]), equals('Orchestrator (Neon)'));
+    expect(formatShortModelName('gpt-oss-120b-medium', [modelOpt]), equals('GPT-OSS 120B (Medium)'));
+    expect(formatShortModelName('provider/reasoning-m1', [modelOpt]), equals('Reasoning M1 (High)'));
+  });
+
+  testWidgets(
+      'Live E2E Polish #1/#2/#5/#6 regressions: compact tablet host pill & dialog, deduplicated diff locations, and sheet unfocus',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final controller = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    await tester.pumpWidget(KiteonApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('enter_demo_btn')));
+    await tester.pumpAndSettle();
+
+    // Polish #2: Top AppBar Host Switcher Pill must stay compact on wide tablet (never stretch full AppBar width)
+    final pillSize = tester.getSize(find.byKey(const Key('host_switcher_btn')));
+    expect(pillSize.width, lessThanOrEqualTo(360));
+    expect(pillSize.width, lessThan(400));
+
+    // Polish #1: New Thread dialog must stay compact on wide tablet and NOT auto-focus cwd field
+    await tester.tap(find.byKey(const Key('create_thread_btn')));
+    await tester.pumpAndSettle();
+    final dialogWidth = tester.getSize(find.byKey(const Key('new_thread_cwd_field'))).width;
+    expect(dialogWidth, lessThanOrEqualTo(520));
+    final cwdField = tester.widget<TextField>(find.byKey(const Key('new_thread_cwd_field')));
+    expect(cwdField.autofocus, isFalse);
+    Navigator.of(tester.element(find.byKey(const Key('new_thread_cwd_field')))).pop();
+    await tester.pumpAndSettle();
+
+    // Polish #5: Permission banner deduplicates location paths already rendered inside InlineDiffPreview
+    await tester.tap(find.byKey(const Key('thread_row_demo_thr_auth')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('permission_banner_demo_perm_1')), findsOneWidget);
+    expect(find.byKey(const Key('permission_locations_demo_perm_1')), findsNothing);
+    expect(find.byKey(const Key('open_full_diff_src/auth/pkce.ts')), findsOneWidget);
+
+    // Polish #6: Opening Engine Handoff sheet unfocuses prompt_input_field so closing does not re-focus it
+    await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('prompt_input_field')));
+    await tester.pumpAndSettle();
+    final promptField = tester.widget<TextField>(find.byKey(const Key('prompt_input_field')));
+    expect(promptField.focusNode?.hasFocus, isTrue);
+
+    await tester.tap(find.byKey(const Key('engine_picker_btn')));
+    await tester.pumpAndSettle();
+    Navigator.of(tester.element(find.byKey(const Key('confirm_handoff_btn')))).pop();
+    await tester.pumpAndSettle();
+    expect(promptField.focusNode?.hasFocus, isFalse);
     expect(tester.takeException(), isNull);
   });
 }

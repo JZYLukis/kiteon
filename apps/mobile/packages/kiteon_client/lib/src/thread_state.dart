@@ -356,6 +356,9 @@ class ThreadTimelineState {
             diffs: diffs.isNotEmpty ? diffs : prev.diffs,
           );
         } else {
+          // A new tool call breaks the preceding assistant block so subsequent
+          // assistant text/thought renders chronologically AFTER the tool calls.
+          _activeAssistantIndex = null;
           _toolIndexById[scopedToolKey] = _entries.length;
           _entries.add(TimelineEntry(
             id: toolId,
@@ -461,9 +464,16 @@ class ThreadTimelineState {
       case 'turn_completed':
         _lastSeq = event.seq;
         final stopReason = p['stopReason'] is String ? p['stopReason']! as String : 'end_turn';
-        if (_activeAssistantIndex != null) {
-          final cur = _entries[_activeAssistantIndex!];
-          _entries[_activeAssistantIndex!] = cur.copyWith(stopReason: stopReason);
+        // Finalize every open assistant entry in this turn (including pre-tool
+        // reasoning/message blocks split by intervening tool_call entries).
+        for (var i = _entries.length - 1; i >= 0; i--) {
+          final entry = _entries[i];
+          if (entry.kind == TimelineEntryKind.userMessage || entry.kind == TimelineEntryKind.segmentDivider) {
+            break;
+          }
+          if (entry.kind == TimelineEntryKind.assistantTurn && entry.stopReason == null) {
+            _entries[i] = entry.copyWith(stopReason: stopReason);
+          }
         }
         _activeAssistantIndex = null;
         _pendingPermissions.clear();

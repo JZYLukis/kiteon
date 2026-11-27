@@ -306,6 +306,7 @@ export class DaemonCore {
           engineId,
           extracted.models,
           opts.updateDefault ? extracted.defaultModelId : undefined,
+          { preserveRicherList: !opts.updateDefault },
         )
       ) {
         changed = true;
@@ -1795,12 +1796,29 @@ function mergeConfigOptions(existing: ConfigOption[], incoming: ConfigOption[]):
     if (!prev) {
       byId.set(opt.id, opt);
     } else {
+      const mergedCategory = opt.category ?? prev.category;
+      const isModelOpt = opt.id === "model" || mergedCategory === "model";
+      let mergedOptions: ConfigOptionValue[];
+      if (opt.options.length === 0) {
+        mergedOptions = prev.options;
+      } else if (isModelOpt && prev.options.length > 1 && opt.options.length === 1) {
+        // Guard against ACP adapters returning only `[currentModel]` on set_config_option.
+        const single = opt.options[0]!;
+        const idx = prev.options.findIndex((o) => o.value === single.value);
+        if (idx >= 0) {
+          mergedOptions = prev.options.map((o, i) => (i === idx ? { ...o, ...single } : o));
+        } else {
+          mergedOptions = [...prev.options, single];
+        }
+      } else {
+        mergedOptions = opt.options;
+      }
       byId.set(opt.id, {
         id: opt.id,
         name: opt.name || prev.name,
-        ...((opt.category ?? prev.category) ? { category: opt.category ?? prev.category } : {}),
+        ...(mergedCategory ? { category: mergedCategory } : {}),
         currentValue: opt.currentValue || prev.currentValue,
-        options: opt.options.length > 0 ? opt.options : prev.options,
+        options: mergedOptions,
       });
     }
   }
@@ -1845,14 +1863,21 @@ function extractEngineModelCatalog(
   };
 
   const modelOpt = config.configOptions.find((o) => o.id === "model" || o.category === "model");
-  if (modelOpt) {
+  if (modelOpt && modelOpt.options.length > 0) {
+    // Prefer the canonical `configOptions` model list accepted by `session/set_config_option`
+    // rather than merging legacy/duplicate `models.availableModels` tier variants.
     for (const o of modelOpt.options) {
       add(o.value, o.name, o.description);
     }
   }
 
   const rawModelsObj = rawSessionRes?.models as Record<string, unknown> | undefined;
-  if (rawModelsObj && typeof rawModelsObj === "object" && Array.isArray(rawModelsObj.availableModels)) {
+  if (
+    models.length === 0 &&
+    rawModelsObj &&
+    typeof rawModelsObj === "object" &&
+    Array.isArray(rawModelsObj.availableModels)
+  ) {
     for (const item of rawModelsObj.availableModels) {
       if (!item || typeof item !== "object") continue;
       const obj = item as Record<string, unknown>;

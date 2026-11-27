@@ -1942,4 +1942,110 @@ test("Engine model catalog: startup probe caches models across restart, create_t
     fs.rmSync(customDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
     fs.rmSync(customWsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
+
+  // 8. Live E2E Bug #1 regressions:
+  //    (a) Canonical configOptions[model] takes precedence over legacy models.availableModels variants
+  //    (b) Collapsed singleton `[selected]` returned by set_config_option MUST NOT shrink runtime or cached catalog
+  const shrinkDataDir = makeTempDir("kiteon-shrink-guard-data-");
+  const shrinkWsDir = makeTempDir("kiteon-shrink-guard-ws-");
+  const shrinkAgentScript = `
+    let buf = "";
+    process.stdin.setEncoding("utf8");
+    const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+    process.stdin.on("data", (chunk) => {
+      buf += chunk;
+      let nl;
+      while ((nl = buf.indexOf("\\n")) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === "session/new") {
+          send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              sessionId: "shrink_s1",
+              models: {
+                currentModelId: "base-a",
+                availableModels: [
+                  { modelId: "base-a", name: "Base A" },
+                  { modelId: "base-a/high", name: "Base A (High)" },
+                  { modelId: "base-b", name: "Base B" },
+                  { modelId: "base-b/high", name: "Base B (High)" },
+                ],
+              },
+              configOptions: [
+                {
+                  id: "model",
+                  name: "Model",
+                  category: "model",
+                  currentValue: "base-a",
+                  options: [
+                    { value: "base-a", name: "Base A", description: "Primary model" },
+                    { value: "base-b", name: "Base B", description: "Fast model" },
+                    { value: "base-c", name: "Base C" },
+                  ],
+                },
+              ],
+            },
+          });
+        } else if (msg.method === "session/set_config_option") {
+          // Simulate collapsed singleton response containing ONLY the newly selected model
+          send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              configOptions: [
+                {
+                  id: "model",
+                  name: "Model",
+                  category: "model",
+                  currentValue: msg.params.value,
+                  options: [{ value: msg.params.value, name: "Selected " + msg.params.value }],
+                },
+              ],
+            },
+          });
+        }
+      }
+    });
+  `;
+  const shrinkCore = new DaemonCore({
+    dataDir: shrinkDataDir,
+    engines: [{ id: "guarded", name: "Guarded Engine", command: process.execPath, args: ["-e", shrinkAgentScript] }],
+    defaultEngineId: "guarded",
+  });
+  try {
+    const probed = await shrinkCore.probeEngineModels({ engineId: "guarded", force: true });
+    const gProbed = probed.engines.find((e) => e.id === "guarded")!;
+    assert.deepEqual(
+      gProbed.models?.map((m) => m.value),
+      ["base-a", "base-b", "base-c"],
+      "Must prefer canonical configOptions[model] without polluting catalog with legacy models.availableModels variants",
+    );
+
+    const thread = await shrinkCore.createThread(shrinkWsDir, "guarded", undefined, "base-b");
+    const cfgAfterCreate = shrinkCore.journal.getConfig(thread.threadId);
+    const modelOpt = cfgAfterCreate.configOptions.find((o) => o.id === "model");
+    assert.equal(cfgAfterCreate.currentModelId, "base-b");
+    assert.equal(modelOpt?.options.length, 3, "Collapsed singleton set_config_option must NOT shrink runtime options");
+    assert.equal(
+      shrinkCore.journal.getEngineCatalog("guarded")?.models.length,
+      3,
+      "Collapsed singleton set_config_option must NOT shrink persisted engineCatalogs",
+    );
+    assert.equal(
+      shrinkCore.journal.getEngineCatalog("guarded")?.models.find((m) => m.value === "base-b")?.description,
+      "Fast model",
+      "Flash P3-4: singleton refresh must preserve existing model description",
+    );
+    assert.equal(shrinkCore.journal.getEngineCatalog("guarded")?.lastModelId, "base-b");
+  } finally {
+    await shrinkCore.shutdown();
+    fs.rmSync(shrinkDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(shrinkWsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
 });

@@ -66,6 +66,30 @@ function findMatchingModel(
   );
 }
 
+function mergeAvailableModels(
+  incoming: ZCodeAvailableModel[] | undefined,
+  fallback: ZCodeAvailableModel[] | undefined,
+): ZCodeAvailableModel[] {
+  const prev = fallback ?? [];
+  if (!incoming || incoming.length === 0) return prev;
+  // `zcode app-server` may return a collapsed singleton `[currentModel]` array
+  // on `session/setModel` or `state.updated`. Preserve the full catalog while
+  // refreshing metadata for that model instead of discarding the other models.
+  if (prev.length > 1 && incoming.length === 1) {
+    const single = incoming[0]!;
+    const idx = prev.findIndex(
+      (m) => m.ref.providerId === single.ref.providerId && m.ref.modelId === single.ref.modelId,
+    );
+    if (idx >= 0) {
+      const merged = [...prev];
+      merged[idx] = { ...prev[idx]!, ...single };
+      return merged;
+    }
+    return [...prev, single];
+  }
+  return incoming;
+}
+
 /**
  * Translates a ZCode session snapshot (`session/create`, `session/resume`,
  * `session/setMode`, `session/setModel`, or `state.updated` patch) into
@@ -82,10 +106,10 @@ export function buildAcpConfigFromSnapshot(
     fallback?.modes?.currentModeId ??
     "build";
 
-  const availableModels =
-    snapshot.settings?.model?.available && snapshot.settings.model.available.length > 0
-      ? snapshot.settings.model.available
-      : (fallback?.availableModels ?? []);
+  const availableModels = mergeAvailableModels(
+    snapshot.settings?.model?.available,
+    fallback?.availableModels,
+  );
   const currentModel =
     snapshot.settings?.model?.current ??
     snapshot.session?.model ??
@@ -100,11 +124,18 @@ export function buildAcpConfigFromSnapshot(
           ? snapshot.settings.thoughtLevel.available
           : (matchedModel?.reasoning?.levels ?? []));
 
+  const sameModelAsFallback =
+    currentModel !== undefined &&
+    fallback?.currentModel !== undefined &&
+    currentModel.providerId === fallback.currentModel.providerId &&
+    currentModel.modelId === fallback.currentModel.modelId;
+
   const candidateReasoningLevel =
     snapshot.settings?.thoughtLevel?.current ??
     currentModel?.options?.reasoningLevel ??
-    matchedModel?.reasoning?.defaultLevel ??
-    fallback?.currentReasoningLevel;
+    (sameModelAsFallback
+      ? (fallback?.currentReasoningLevel ?? matchedModel?.reasoning?.defaultLevel)
+      : (matchedModel?.reasoning?.defaultLevel ?? fallback?.currentReasoningLevel));
 
   const currentReasoningLevel =
     rawReasoningLevels.length === 0
