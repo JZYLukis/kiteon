@@ -311,4 +311,67 @@ test("ClientMessage strict runtime validation", () => {
   assert.throws(() => parseClientMessage({ type: "ping", ts: Number.POSITIVE_INFINITY }));
   assert.throws(() => parseClientMessage({ type: "create_thread", reqId: "r3", cwd: "   " }));
   assert.throws(() => parseClientMessage({ type: "create_thread", reqId: "r4", cwd: "/tmp/\x00evil" }));
+
+  // Phase 3 Batch 2: list_engines & switch_engine validation
+  assert.deepEqual(parseClientMessage({ type: "list_engines", reqId: "r5" }), {
+    type: "list_engines",
+    reqId: "r5",
+  });
+  assert.deepEqual(
+    parseClientMessage({
+      type: "switch_engine",
+      reqId: "r6",
+      threadId: "t1",
+      engineId: "zcode",
+      includeHandoffContext: true,
+      handoffNote: "Continue implementing tests",
+    }),
+    {
+      type: "switch_engine",
+      reqId: "r6",
+      threadId: "t1",
+      engineId: "zcode",
+      includeHandoffContext: true,
+      handoffNote: "Continue implementing tests",
+    },
+  );
+  assert.throws(() => parseClientMessage({ type: "switch_engine", reqId: "r7", threadId: "t1", engineId: "  " }));
+  assert.throws(() =>
+    parseClientMessage({
+      type: "switch_engine",
+      reqId: "r8",
+      threadId: "t1",
+      engineId: "zcode",
+      includeHandoffContext: "yes",
+    }),
+  );
+  assert.throws(() =>
+    parseClientMessage({
+      type: "switch_engine",
+      reqId: "r9",
+      threadId: "t1",
+      engineId: "zcode",
+      handoffNote: "x".repeat(2001),
+    }),
+  );
+  // P1-1 regression: control characters in handoffNote are rejected while newlines/tabs remain allowed
+  assert.throws(() =>
+    parseClientMessage({
+      type: "switch_engine",
+      reqId: "r10",
+      threadId: "t1",
+      engineId: "zcode",
+      handoffNote: "ok\x00injected",
+    }),
+  );
+  assert.equal(
+    parseClientMessage({
+      type: "switch_engine",
+      reqId: "r11",
+      threadId: "t1",
+      engineId: "zcode",
+      handoffNote: "line 1\n\tline 2",
+    }).type,
+    "switch_engine",
+  );
 });

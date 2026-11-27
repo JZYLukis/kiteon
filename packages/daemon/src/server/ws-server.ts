@@ -543,6 +543,14 @@ export class KiteonWsServer {
         case "ping":
           sub.send({ type: "pong", ...(msg.reqId ? { reqId: msg.reqId } : {}), ts: msg.ts, serverTs: Date.now() });
           return;
+        case "list_engines":
+          sub.send({
+            type: "response",
+            reqId: msg.reqId,
+            ok: true,
+            result: this.core.listEngines(),
+          });
+          return;
         case "list_threads":
           sub.send({
             type: "response",
@@ -558,6 +566,19 @@ export class KiteonWsServer {
             reqId: msg.reqId,
             ok: true,
             result: { thread },
+          });
+          return;
+        }
+        case "switch_engine": {
+          const switched = await this.core.switchEngine(msg.threadId, msg.engineId, {
+            includeHandoffContext: msg.includeHandoffContext,
+            handoffNote: msg.handoffNote,
+          });
+          sub.send({
+            type: "response",
+            reqId: msg.reqId,
+            ok: true,
+            result: switched,
           });
           return;
         }

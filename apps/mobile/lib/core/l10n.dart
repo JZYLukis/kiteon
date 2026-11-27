@@ -113,6 +113,25 @@ class KiteonStrings {
   String get jumpToLatest => isZh ? '回到底部' : 'Jump to latest';
   String get switchModeTitle => isZh ? '切换运行模式' : 'Switch Mode';
 
+  // Phase 3 Batch 2: Multi-engine selection & same-thread handoff
+  String get engineLabel => isZh ? '执行引擎' : 'Engine';
+  String get defaultEngineTag => isZh ? '默认' : 'Default';
+  String get switchEngineTitle => isZh ? '切换当前会话引擎' : 'Switch Thread Engine';
+  String get switchEngineSubtitle => isZh
+      ? '在同一会话内无缝切换到另一款 ACP 引擎，时间线完整保留。'
+      : 'Hand off this thread to another ACP engine while keeping one continuous timeline.';
+  String get includeHandoffContextLabel => isZh ? '携带精简上下文交接包' : 'Carry compact handoff context';
+  String get includeHandoffContextSub => isZh
+      ? '新引擎收到你的下一条消息时自动附带近期对话与文件变更摘要（仅注入一次）。'
+      : 'Injected once with your next prompt (recent turns + workspace diff summary; zero extra switch turn).';
+  String get handoffNoteLabel => isZh ? '交接备注（可选）' : 'Handoff note (optional)';
+  String get handoffNoteHint => isZh ? '例如：继续补齐回归测试并验证构建' : 'e.g. Continue by adding regression tests';
+  String get switchEngineAction => isZh ? '切换引擎' : 'Switch Engine';
+  String get switchingEngine => isZh ? '正在切换引擎…' : 'Switching engine…';
+  String get engineBusyHint => isZh ? '当前轮次运行中，完成后可切换引擎' : 'Wait for the current turn to finish before switching engines';
+  String handoffDividerLabel(String from, String to) => isZh ? '已交接 $from → $to' : 'Switched $from → $to';
+  String get handoffContextBadge => isZh ? '含上下文摘要' : 'Context carried';
+
   // Phase 2 Batch 3: Cache, Drafts, Queue, Attachments, Annotation, Settings & PIN Lock
   String get cachedPreviewBadge => isZh ? '离线预览' : 'Cached preview';
   String get queuePrompt => isZh ? '加入队列' : 'Queue';

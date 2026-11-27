@@ -4,6 +4,7 @@ import { PromptImageAttachment, PROTOCOL_VERSION } from "@kiteon/protocol";
 
 export interface AcpEngineConfig {
   id: string;
+  name?: string;
   command: string;
   args: string[];
   env?: Record<string, string>;

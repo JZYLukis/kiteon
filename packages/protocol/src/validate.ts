@@ -254,6 +254,9 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         ts: raw.ts,
         ...(isNonEmptyString(raw.reqId, 128) ? { reqId: raw.reqId } : {}),
       };
+    case "list_engines":
+      if (!isNonEmptyString(raw.reqId, 128)) throw new Error("list_engines requires reqId");
+      return { type: "list_engines", reqId: raw.reqId };
     case "list_threads":
       if (!isNonEmptyString(raw.reqId, 128)) throw new Error("list_threads requires reqId");
       return { type: "list_threads", reqId: raw.reqId };
@@ -273,6 +276,38 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         ...(isNonEmptyString(raw.engineId, 128) ? { engineId: raw.engineId } : {}),
         ...(isNonEmptyString(raw.title, 256) ? { title: raw.title } : {}),
       };
+    case "switch_engine": {
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        !isNonEmptyString(raw.threadId, 128) ||
+        !isNonEmptyString(raw.engineId, 128) ||
+        raw.engineId.trim().length === 0 ||
+        CONTROL_CHARS_RE.test(raw.engineId)
+      ) {
+        throw new Error("switch_engine requires reqId, threadId, and valid engineId");
+      }
+      if (raw.includeHandoffContext !== undefined && typeof raw.includeHandoffContext !== "boolean") {
+        throw new Error("switch_engine includeHandoffContext must be a boolean");
+      }
+      if (raw.handoffNote !== undefined) {
+        if (
+          typeof raw.handoffNote !== "string" ||
+          raw.handoffNote.length > 2000 ||
+          /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(raw.handoffNote)
+        ) {
+          throw new Error("switch_engine handoffNote must be a string <= 2000 chars without control characters");
+        }
+      }
+      const trimmedNote = typeof raw.handoffNote === "string" ? raw.handoffNote.trim() : "";
+      return {
+        type: "switch_engine",
+        reqId: raw.reqId,
+        threadId: raw.threadId,
+        engineId: raw.engineId.trim(),
+        ...(raw.includeHandoffContext !== undefined ? { includeHandoffContext: raw.includeHandoffContext } : {}),
+        ...(trimmedNote.length > 0 ? { handoffNote: trimmedNote } : {}),
+      };
+    }
     case "subscribe_thread":
       if (
         !isNonEmptyString(raw.reqId, 128) ||

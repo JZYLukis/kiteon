@@ -12,6 +12,12 @@ class DemoKiteonClient extends KiteonClient {
   bool _connected = false;
   bool _disposed = false;
   int _threadCounter = 3;
+  int _segmentCounter = 10;
+
+  static const List<EngineDescriptor> _demoEngines = [
+    EngineDescriptor(id: 'agy', name: 'Antigravity (agy)', isDefault: true),
+    EngineDescriptor(id: 'zcode', name: 'ZCode (zcode-acp)'),
+  ];
 
   final StreamController<EventRecord> _eventsCtrl = StreamController<EventRecord>.broadcast();
   final StreamController<SyncBatch> _syncCtrl = StreamController<SyncBatch>.broadcast();
@@ -22,6 +28,7 @@ class DemoKiteonClient extends KiteonClient {
   final Map<String, List<EventRecord>> _journals = {};
   final Map<String, List<PendingPermission>> _pendingPermissions = {};
   final Map<String, SessionConfigSnapshot> _configs = {};
+  final Map<String, String> _pendingHandoffNotes = {};
 
   @override
   Stream<EventRecord> get events => _eventsCtrl.stream;
@@ -301,6 +308,51 @@ class DemoKiteonClient extends KiteonClient {
   }
 
   @override
+  Future<EngineCatalog> listEngines() async {
+    _requireConnected();
+    return const EngineCatalog(engines: _demoEngines, defaultEngineId: 'agy');
+  }
+
+  SessionConfigSnapshot _defaultConfigForEngine(String engineId) {
+    if (engineId == 'zcode') {
+      return const SessionConfigSnapshot(
+        currentModeId: 'guarded',
+        currentModelId: 'bigmodel/glm-5.4',
+        configOptions: [
+          ConfigOption(
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            currentValue: 'guarded',
+            options: [
+              ConfigOptionValue(value: 'guarded', name: 'Guarded'),
+              ConfigOptionValue(value: 'auto', name: 'Auto'),
+              ConfigOptionValue(value: 'plan', name: 'Plan'),
+            ],
+          ),
+        ],
+      );
+    }
+    return const SessionConfigSnapshot(
+      currentModeId: 'code',
+      currentModelId: 'gemini-2.5-pro',
+      configOptions: [
+        ConfigOption(
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          currentValue: 'code',
+          options: [
+            ConfigOptionValue(value: 'code', name: 'Code'),
+            ConfigOptionValue(value: 'architect', name: 'Architect'),
+            ConfigOptionValue(value: 'ask', name: 'Ask'),
+          ],
+        ),
+      ],
+    );
+  }
+
+  @override
   Future<List<ThreadSummary>> listThreads() async {
     _requireConnected();
     final list = _threads.values.toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -312,19 +364,20 @@ class DemoKiteonClient extends KiteonClient {
     _requireConnected();
     final now = DateTime.now().millisecondsSinceEpoch;
     final id = 'demo_thr_${++_threadCounter}';
+    final chosenEngine = (engineId != null && _demoEngines.any((e) => e.id == engineId)) ? engineId : 'agy';
     final summary = ThreadSummary(
       threadId: id,
       title: (title != null && title.trim().isNotEmpty) ? title.trim() : '',
       cwd: cwd.trim().isNotEmpty ? cwd.trim() : '/workspace/demo',
       activeSegmentId: 'seg_$id',
-      activeEngineId: engineId ?? 'agy',
+      activeEngineId: chosenEngine,
       status: 'idle',
       latestSeq: 1,
       createdAt: now,
       updatedAt: now,
     );
     _threads[id] = summary;
-    _configs[id] = const SessionConfigSnapshot(currentModeId: 'code');
+    _configs[id] = _defaultConfigForEngine(chosenEngine);
     _pendingPermissions[id] = [];
     _journals[id] = [
       EventRecord(
@@ -338,6 +391,90 @@ class DemoKiteonClient extends KiteonClient {
     ];
     if (!_threadUpdatedCtrl.isClosed) _threadUpdatedCtrl.add(summary);
     return summary;
+  }
+
+  @override
+  Future<EngineSwitchResult> switchEngine({
+    required String threadId,
+    required String engineId,
+    bool includeHandoffContext = true,
+    String? handoffNote,
+  }) async {
+    _requireConnected();
+    final thread = _threads[threadId];
+    if (thread == null) {
+      throw KiteonClientException('Demo thread not found', code: 'THREAD_NOT_FOUND');
+    }
+    if (!_demoEngines.any((e) => e.id == engineId)) {
+      throw KiteonClientException('Unknown demo engine: $engineId', code: 'UNKNOWN_ENGINE');
+    }
+    if (thread.activeEngineId == engineId) {
+      throw KiteonClientException('Thread is already using engine: $engineId', code: 'SAME_ENGINE');
+    }
+    if (thread.status == 'running' || thread.status == 'waiting_permission') {
+      throw KiteonClientException('Cannot switch engine while a turn is in progress', code: 'TURN_IN_PROGRESS');
+    }
+
+    final prevEngine = thread.activeEngineId;
+    final newSegId = 'seg_demo_handoff_${++_segmentCounter}';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final nextConfig = _defaultConfigForEngine(engineId);
+    final trimmedNote = handoffNote?.trim() ?? '';
+    final preview = includeHandoffContext
+        ? 'Handoff $prevEngine -> $engineId${trimmedNote.isNotEmpty ? ' · $trimmedNote' : ''}'
+        : null;
+
+    _configs[threadId] = nextConfig;
+    if (includeHandoffContext) {
+      _pendingHandoffNotes[threadId] =
+          'Continued from `$prevEngine`${trimmedNote.isNotEmpty ? ' (note: $trimmedNote)' : ''}';
+    } else {
+      _pendingHandoffNotes.remove(threadId);
+    }
+
+    _threads[threadId] = ThreadSummary(
+      threadId: thread.threadId,
+      title: thread.title,
+      cwd: thread.cwd,
+      activeSegmentId: newSegId,
+      activeEngineId: engineId,
+      status: 'idle',
+      latestSeq: thread.latestSeq,
+      createdAt: thread.createdAt,
+      updatedAt: now,
+    );
+
+    _append(
+      threadId,
+      'segment_started',
+      {
+        'engineId': engineId,
+        'previousEngineId': prevEngine,
+        'handoff': true,
+        'handoffContextIncluded': includeHandoffContext,
+        if (preview != null) 'handoffPreview': preview,
+      },
+      status: 'idle',
+    );
+    _append(
+      threadId,
+      'config_update',
+      nextConfig.toJson(),
+      status: 'idle',
+    );
+
+    final updated = _threads[threadId]!;
+    final segment = EngineSegment(
+      segmentId: newSegId,
+      engineId: engineId,
+      engineSessionId: 'sess_$newSegId',
+      cwd: updated.cwd,
+      startedAt: now,
+      modelId: nextConfig.currentModelId,
+      modeId: nextConfig.currentModeId,
+      handoffFromEngineId: prevEngine,
+    );
+    return EngineSwitchResult(thread: updated, segment: segment, config: nextConfig);
   }
 
   @override
@@ -396,13 +533,15 @@ class DemoKiteonClient extends KiteonClient {
       },
       status: 'running',
     );
-    _append(threadId, 'thought_chunk', {'text': 'Analyzing request in ${thread.cwd}…'}, status: 'running');
+    _append(threadId, 'thought_chunk', {'text': 'Analyzing request in ${thread.cwd} with ${thread.activeEngineId}…'}, status: 'running');
+    final handoffContext = _pendingHandoffNotes.remove(threadId);
+    final handoffPrefix = handoffContext != null ? '[$handoffContext]\n\n' : '';
     final attNote = attachments.isEmpty
         ? ''
         : '\n\nReceived **${attachments.length}** image attachment(s): ${attachments.map((a) => '`${a.fileName ?? a.mimeType}`').join(', ')}.';
     final reply = text.trim().isEmpty
-        ? 'Demo reply: received your annotated image.$attNote'
-        : 'Demo reply for: "$text"$attNote\n\nEverything stays local in Demo mode.';
+        ? '$handoffPrefix[${thread.activeEngineId}] Demo reply: received your annotated image.$attNote'
+        : '$handoffPrefix[${thread.activeEngineId}] Demo reply for: "$text"$attNote\n\nEverything stays local in Demo mode.';
     _append(
       threadId,
       'message_chunk',

@@ -56,6 +56,9 @@ class SessionController extends ChangeNotifier {
   int _connectEpoch = 0;
   int _selectEpoch = 0;
   List<ThreadSummary> _threads = const [];
+  List<EngineDescriptor> _availableEngines = const [];
+  String? _defaultEngineId;
+  bool _switchingEngine = false;
   String? _selectedThreadId;
   final Map<String, ThreadTimelineState> _timelines = {};
 
@@ -68,6 +71,7 @@ class SessionController extends ChangeNotifier {
   KiteonConnectionState get connectionState => _connectionState;
   bool get isConnected => _connectionState == KiteonConnectionState.connected;
   bool get isBusy => _busy;
+  bool get isSwitchingEngine => _switchingEngine;
   bool get isInitialized => _initialized;
   bool get isDemoMode => _isDemoMode;
 
@@ -77,6 +81,8 @@ class SessionController extends ChangeNotifier {
 
   String? get lastError => _lastError;
   List<ThreadSummary> get threads => _threads;
+  List<EngineDescriptor> get availableEngines => _availableEngines;
+  String? get defaultEngineId => _defaultEngineId;
   String? get selectedThreadId => _selectedThreadId;
 
   ThreadTimelineState? get activeTimeline =>
@@ -232,6 +238,8 @@ class SessionController extends ChangeNotifier {
       _connectionState = KiteonConnectionState.connected;
       _threads = await client.listThreads();
       if (_disposed || epoch != _connectEpoch) return false;
+      await _refreshEnginesBestEffort(client, epoch);
+      if (_disposed || epoch != _connectEpoch) return false;
 
       _busy = false;
       _scheduleCacheSave();
@@ -329,6 +337,8 @@ class SessionController extends ChangeNotifier {
       _connectionState = KiteonConnectionState.connected;
       _threads = await client.listThreads();
       if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return false;
+      await _refreshEnginesBestEffort(client, epoch);
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return false;
       final selected = _selectedThreadId;
       if (selected != null && _threads.any((t) => t.threadId == selected)) {
         await _subscribeCurrentThread(selected, selectEpoch: _selectEpoch);
@@ -351,9 +361,23 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  Future<void> _refreshEnginesBestEffort(KiteonClient client, int epoch) async {
+    try {
+      final catalog = await client.listEngines();
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return;
+      _availableEngines = catalog.engines;
+      _defaultEngineId = catalog.defaultEngineId.isNotEmpty ? catalog.defaultEngineId : null;
+    } catch (_) {
+      // Backwards-compatible fallback for older daemons or minimal unit test fakes.
+    }
+  }
+
   void _resetHostWorkspaceState() {
     _activeHost = null;
     _threads = const [];
+    _availableEngines = const [];
+    _defaultEngineId = null;
+    _switchingEngine = false;
     _selectedThreadId = null;
     _timelines.clear();
   }
@@ -454,6 +478,8 @@ class SessionController extends ChangeNotifier {
       _connectionState = KiteonConnectionState.connected;
       _threads = await client.listThreads();
       if (_disposed || epoch != _connectEpoch) return false;
+      await _refreshEnginesBestEffort(client, epoch);
+      if (_disposed || epoch != _connectEpoch) return false;
 
       final selected = _selectedThreadId;
       if (selected != null) {
@@ -548,7 +574,7 @@ class SessionController extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<void> createThread(String cwd) async {
+  Future<void> createThread(String cwd, {String? engineId}) async {
     final client = _client;
     if (_disposed || _busy) return;
     if (client == null || !client.isConnected) {
@@ -560,7 +586,7 @@ class SessionController extends ChangeNotifier {
     _busy = true;
     _safeNotify();
     try {
-      final created = await client.createThread(cwd: cwd.trim());
+      final created = await client.createThread(cwd: cwd.trim(), engineId: engineId);
       if (_disposed || !identical(_client, client)) return;
       _upsertThread(created);
       final epoch = ++_selectEpoch;
@@ -573,6 +599,70 @@ class SessionController extends ChangeNotifier {
       if (!_disposed && identical(_client, client)) {
         _busy = false;
         _safeNotify();
+      }
+    }
+  }
+
+  Future<bool> switchEngine(
+    String targetEngineId, {
+    bool includeHandoffContext = true,
+    String? handoffNote,
+  }) async {
+    final client = _client;
+    final threadId = _selectedThreadId;
+    if (_disposed || _busy || _switchingEngine || threadId == null) return false;
+    if (client == null || !client.isConnected) {
+      _lastError = 'Not connected to host';
+      _safeNotify();
+      return false;
+    }
+    final current = activeThread;
+    if (current != null && current.activeEngineId == targetEngineId) {
+      return false;
+    }
+    final timeline = _timelines[threadId];
+    final effectiveStatus =
+        (timeline != null && !timeline.isCachedPreview) ? timeline.status : current?.status;
+    if (_drainingThreads.contains(threadId) ||
+        effectiveStatus == 'running' ||
+        effectiveStatus == 'waiting_permission') {
+      _lastError = 'Cannot switch engine while a turn is in progress';
+      _safeNotify();
+      return false;
+    }
+
+    _switchingEngine = true;
+    _lastError = null;
+    _safeNotify();
+    var switchedOk = false;
+    try {
+      final switched = await client.switchEngine(
+        threadId: threadId,
+        engineId: targetEngineId,
+        includeHandoffContext: includeHandoffContext,
+        handoffNote: handoffNote,
+      );
+      if (_disposed || !identical(_client, client)) return false;
+      _upsertThread(switched.thread);
+      _scheduleCacheSave();
+      switchedOk = true;
+      return true;
+    } catch (err) {
+      if (_disposed || !identical(_client, client)) return false;
+      _lastError = err.toString();
+      return false;
+    } finally {
+      if (!_disposed && identical(_client, client)) {
+        _switchingEngine = false;
+        _safeNotify();
+        if (switchedOk) {
+          final tl = _timelines[threadId];
+          if (tl != null && tl.isCachedPreview && _selectedThreadId == threadId) {
+            unawaited(_subscribeCurrentThread(threadId, selectEpoch: _selectEpoch));
+          } else {
+            unawaited(_maybeDrainQueue(threadId));
+          }
+        }
       }
     }
   }
@@ -683,7 +773,7 @@ class SessionController extends ChangeNotifier {
       return;
     }
     if (!(_isAutoDrainEnabled?.call() ?? true)) return;
-    if (_drainingThreads.contains(threadId)) return;
+    if (_switchingEngine || _drainingThreads.contains(threadId)) return;
 
     final timeline = _timelines[threadId];
     // Require a live-synced timeline and idle thread summary so we never drain

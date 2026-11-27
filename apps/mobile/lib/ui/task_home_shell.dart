@@ -61,13 +61,17 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
   }
 
   Future<void> _showCreateThreadDialog() async {
-    final cwd = await showDialog<String>(
+    final result = await showDialog<({String cwd, String? engineId})>(
       context: context,
-      builder: (_) => _CreateThreadDialog(strings: widget.strings),
+      builder: (_) => _CreateThreadDialog(
+        strings: widget.strings,
+        engines: widget.controller.availableEngines,
+        defaultEngineId: widget.controller.defaultEngineId,
+      ),
     );
     if (!mounted) return;
-    if (cwd != null && cwd.isNotEmpty) {
-      await widget.controller.createThread(cwd);
+    if (result != null && result.cwd.isNotEmpty) {
+      await widget.controller.createThread(result.cwd, engineId: result.engineId);
     }
   }
 
@@ -763,9 +767,15 @@ class _ThreadRowCard extends StatelessWidget {
 }
 
 class _CreateThreadDialog extends StatefulWidget {
-  const _CreateThreadDialog({required this.strings});
+  const _CreateThreadDialog({
+    required this.strings,
+    this.engines = const [],
+    this.defaultEngineId,
+  });
 
   final KiteonStrings strings;
+  final List<EngineDescriptor> engines;
+  final String? defaultEngineId;
 
   @override
   State<_CreateThreadDialog> createState() => _CreateThreadDialogState();
@@ -773,6 +783,17 @@ class _CreateThreadDialog extends StatefulWidget {
 
 class _CreateThreadDialogState extends State<_CreateThreadDialog> {
   final TextEditingController _cwdController = TextEditingController();
+  String? _selectedEngineId;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.engines.isNotEmpty) {
+      _selectedEngineId = widget.defaultEngineId ??
+          widget.engines.where((e) => e.isDefault).firstOrNull?.id ??
+          widget.engines.first.id;
+    }
+  }
 
   @override
   void dispose() {
@@ -780,25 +801,74 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
     super.dispose();
   }
 
+  void _submit() {
+    Navigator.pop<({String cwd, String? engineId})>(
+      context,
+      (cwd: _cwdController.text.trim(), engineId: _selectedEngineId),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.strings;
+    final c = context.colors;
     return AlertDialog(
       title: Text(s.newThread),
-      content: TextField(
-        key: const Key('new_thread_cwd_field'),
-        controller: _cwdController,
-        decoration: InputDecoration(
-          labelText: s.workspacePathLabel,
-          hintText: s.workspacePathHint,
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              key: const Key('new_thread_cwd_field'),
+              controller: _cwdController,
+              decoration: InputDecoration(
+                labelText: s.workspacePathLabel,
+                hintText: s.workspacePathHint,
+              ),
+              autofocus: true,
+              onSubmitted: (_) => _submit(),
+            ),
+            if (widget.engines.length >= 2) ...[
+              const SizedBox(height: 14),
+              Text(
+                s.engineLabel,
+                style: TextStyle(
+                  fontSize: AppType.uiXs,
+                  fontWeight: FontWeight.w600,
+                  color: c.foregroundSubtle,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: widget.engines.map((eng) {
+                  final selected = _selectedEngineId == eng.id;
+                  return ChoiceChip(
+                    key: Key('new_thread_engine_${eng.id}'),
+                    label: Text(
+                      eng.isDefault ? '${eng.id} (${s.defaultEngineTag})' : eng.id,
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        fontFamily: 'monospace',
+                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                    selected: selected,
+                    onSelected: (_) => setState(() => _selectedEngineId = eng.id),
+                  );
+                }).toList(growable: false),
+              ),
+            ],
+          ],
         ),
-        autofocus: true,
-        onSubmitted: (v) => Navigator.pop(context, v.trim()),
       ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: Text(s.cancel)),
         FilledButton(
-          onPressed: () => Navigator.pop(context, _cwdController.text.trim()),
+          key: const Key('confirm_create_thread_btn'),
+          onPressed: _submit,
           child: Text(s.create),
         ),
       ],

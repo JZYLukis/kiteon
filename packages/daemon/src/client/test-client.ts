@@ -19,7 +19,6 @@ import {
   parseEncryptedEnvelope,
   parseServerHello,
   parseServerReady,
-  PromptImageAttachment,
   PROTOCOL_VERSION,
   randomBytes,
   RawKeyPair,
@@ -248,15 +247,23 @@ export class KiteonNodeClient extends EventEmitter {
 
   async request(
     msgWithoutReqId:
+      | { type: "list_engines" }
       | { type: "list_threads" }
       | { type: "create_thread"; cwd: string; engineId?: string; title?: string }
+      | {
+          type: "switch_engine";
+          threadId: string;
+          engineId: string;
+          includeHandoffContext?: boolean;
+          handoffNote?: string;
+        }
       | { type: "subscribe_thread"; threadId: string; afterSeq: number }
       | { type: "unsubscribe_thread"; threadId: string }
       | {
           type: "send_prompt";
           threadId: string;
           text: string;
-          attachments?: PromptImageAttachment[];
+          attachments?: Extract<ClientMessage, { type: "send_prompt" }>["attachments"];
           clientMessageId?: string;
         }
       | { type: "cancel_turn"; threadId: string }

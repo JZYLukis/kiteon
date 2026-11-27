@@ -188,6 +188,72 @@ class DaemonResponse {
 }
 
 @immutable
+class EngineDescriptor {
+  const EngineDescriptor({
+    required this.id,
+    required this.name,
+    this.isDefault = false,
+  });
+
+  final String id;
+  final String name;
+  final bool isDefault;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'name': name,
+        if (isDefault) 'isDefault': true,
+      };
+
+  factory EngineDescriptor.fromJson(Map<String, Object?> json) {
+    final id = _reqString(json, 'id');
+    return EngineDescriptor(
+      id: id,
+      name: _optString(json, 'name') ?? id,
+      isDefault: json['isDefault'] == true,
+    );
+  }
+}
+
+@immutable
+class EngineCatalog {
+  const EngineCatalog({
+    required this.engines,
+    required this.defaultEngineId,
+  });
+
+  final List<EngineDescriptor> engines;
+  final String defaultEngineId;
+}
+
+@immutable
+class EngineSwitchResult {
+  const EngineSwitchResult({
+    required this.thread,
+    required this.segment,
+    required this.config,
+  });
+
+  final ThreadSummary thread;
+  final EngineSegment segment;
+  final SessionConfigSnapshot config;
+
+  factory EngineSwitchResult.fromJson(Map<String, Object?> json) {
+    final rawThread = _castMapOrNull(json['thread']);
+    final rawSegment = _castMapOrNull(json['segment']);
+    if (rawThread == null || rawSegment == null) {
+      throw const FormatException('Missing thread or segment in switch_engine result');
+    }
+    final rawConfig = _castMapOrNull(json['config']);
+    return EngineSwitchResult(
+      thread: ThreadSummary.fromJson(rawThread),
+      segment: EngineSegment.fromJson(rawSegment),
+      config: rawConfig != null ? SessionConfigSnapshot.fromJson(rawConfig) : const SessionConfigSnapshot(),
+    );
+  }
+}
+
+@immutable
 class EngineSegment {
   const EngineSegment({
     required this.segmentId,
@@ -198,6 +264,7 @@ class EngineSegment {
     this.endedAt,
     this.modelId,
     this.modeId,
+    this.handoffFromEngineId,
   });
 
   final String segmentId;
@@ -208,6 +275,7 @@ class EngineSegment {
   final int? endedAt;
   final String? modelId;
   final String? modeId;
+  final String? handoffFromEngineId;
 
   factory EngineSegment.fromJson(Map<String, Object?> json) {
     return EngineSegment(
@@ -219,6 +287,7 @@ class EngineSegment {
       endedAt: _optInt(json, 'endedAt'),
       modelId: _optString(json, 'modelId'),
       modeId: _optString(json, 'modeId'),
+      handoffFromEngineId: _optString(json, 'handoffFromEngineId'),
     );
   }
 }

@@ -7,6 +7,7 @@ import {
   ConfigOption,
   DaemonMessage,
   DiffContent,
+  EngineDescriptor,
   EngineSegment,
   EventRecord,
   normalizeAgentPath,
@@ -27,6 +28,7 @@ import {
 } from "@kiteon/protocol";
 import { AcpClient, AcpEngineConfig, AcpPermissionOutcome, JsonRpcNotification } from "../acp/acp-client.js";
 import { EventJournal, IdentityAndTrustStore } from "../store/event-journal.js";
+import { buildHandoffContext } from "./handoff.js";
 
 export interface ClientSubscriber {
   clientId: string;
@@ -45,6 +47,7 @@ interface ThreadRuntime {
   engineSessionId: string;
   client: AcpClient;
   inFlightTurn: boolean;
+  detached?: boolean;
   pendingPermissions: Map<string, PendingPermissionEntry>;
   config: SessionConfigSnapshot;
 }
@@ -65,6 +68,7 @@ export interface DaemonCoreOptions {
 
 export const DEFAULT_AGY_ENGINE: AcpEngineConfig = {
   id: "agy",
+  name: "Antigravity (agy)",
   command: "agy",
   args: ["acp", "--stdio", "--disable-telemetry"],
 };
@@ -92,6 +96,11 @@ export class DaemonCore {
       this.engines.set(eng.id, eng);
     }
     this.defaultEngineId = options.defaultEngineId ?? engineList[0]!.id;
+    if (!this.engines.has(this.defaultEngineId)) {
+      throw new Error(
+        `Default ACP engine "${this.defaultEngineId}" is not registered (available: ${Array.from(this.engines.keys()).join(", ")})`,
+      );
+    }
   }
 
   registerConnection(sub: ClientSubscriber): void {
@@ -181,6 +190,15 @@ export class DaemonCore {
   // -------------------------------------------------------------------------
   // Threads, Auto-Recovery Runtime, Subscriptions & Monotonic Seq Broadcast
   // -------------------------------------------------------------------------
+
+  listEngines(): { engines: EngineDescriptor[]; defaultEngineId: string } {
+    const engines: EngineDescriptor[] = Array.from(this.engines.values()).map((eng) => ({
+      id: eng.id,
+      name: eng.name ?? eng.id,
+      isDefault: eng.id === this.defaultEngineId,
+    }));
+    return { engines, defaultEngineId: this.defaultEngineId };
+  }
 
   listThreads(): ThreadSummary[] {
     return this.journal.listThreads();
@@ -508,6 +526,10 @@ export class DaemonCore {
     clientMessageId?: string,
     attachments?: PromptImageAttachment[],
   ): Promise<{ accepted: true }> {
+    const pendingOp = this.configQueues.get(threadId);
+    if (pendingOp) {
+      await pendingOp;
+    }
     const runtime = await this.ensureRuntime(threadId);
     if (runtime.inFlightTurn) {
       const err = new Error("A turn is already in progress on this thread") as Error & { code?: string };
@@ -535,11 +557,20 @@ export class DaemonCore {
       ...(clientMessageId ? { clientMessageId } : {}),
     });
 
+    const pendingHandoff = this.journal.getPendingHandoffContext(threadId);
+    const effectivePromptText =
+      pendingHandoff && pendingHandoff.length > 0
+        ? (text.length > 0 ? `${pendingHandoff}\n\n[User message]\n${text}` : pendingHandoff)
+        : text;
+
     void runtime.client
-      .prompt(runtime.engineSessionId, text, attachments)
+      .prompt(runtime.engineSessionId, effectivePromptText, attachments)
       .then((res) => {
         runtime.inFlightTurn = false;
         this.cancelAllPendingPermissions(runtime);
+        if (pendingHandoff) {
+          this.journal.setPendingHandoffContext(threadId, undefined);
+        }
         this.appendAndBroadcast(threadId, runtime.segmentId, "turn_completed", {
           stopReason: typeof res.stopReason === "string" ? res.stopReason : "end_turn",
           ...(res.usage && typeof res.usage === "object" ? { usage: res.usage } : {}),
@@ -651,6 +682,185 @@ export class DaemonCore {
     return run;
   }
 
+  async switchEngine(
+    threadId: string,
+    targetEngineId: string,
+    options: { includeHandoffContext?: boolean; handoffNote?: string } = {},
+  ): Promise<{ thread: ThreadSummary; segment: EngineSegment; config: SessionConfigSnapshot }> {
+    return this.runSerializedConfig(threadId, async () => {
+      if (this.shuttingDown) {
+        const err = new Error("Daemon is shutting down") as Error & { code?: string };
+        err.code = "SHUTTING_DOWN";
+        throw err;
+      }
+      const existingThread = this.journal.getThread(threadId);
+      if (!existingThread) {
+        const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+        err.code = "THREAD_NOT_FOUND";
+        throw err;
+      }
+      const targetEngine = this.engines.get(targetEngineId);
+      if (!targetEngine) {
+        const err = new Error(`Unknown ACP engine: ${targetEngineId}`) as Error & { code?: string };
+        err.code = "UNKNOWN_ENGINE";
+        throw err;
+      }
+      if (existingThread.activeEngineId === targetEngineId) {
+        const err = new Error(`Thread is already using engine: ${targetEngineId}`) as Error & { code?: string };
+        err.code = "SAME_ENGINE";
+        throw err;
+      }
+
+      // Wait for any concurrent rehydration to settle before inspecting live runtime state
+      const inflightEnsure = this.ensuringRuntimes.get(threadId);
+      if (inflightEnsure) {
+        await inflightEnsure.catch(() => {});
+      }
+
+      const oldRuntime = this.runtimes.get(threadId);
+      if (oldRuntime?.inFlightTurn) {
+        const err = new Error("Cannot switch engine while a turn is in progress") as Error & { code?: string };
+        err.code = "TURN_IN_PROGRESS";
+        throw err;
+      }
+
+      const previousEngineId = existingThread.activeEngineId;
+      const hostCwd = path.resolve(toHostOsPath(existingThread.cwd));
+      if (!fs.existsSync(hostCwd) || !fs.statSync(hostCwd).isDirectory()) {
+        throw new Error(`Workspace directory no longer exists: ${existingThread.cwd}`);
+      }
+
+      const includeHandoff = options.includeHandoffContext !== false;
+      const builtHandoff = includeHandoff
+        ? await buildHandoffContext({
+            thread: existingThread,
+            segments: this.journal.getSegments(threadId),
+            events: this.journal.readRecentEvents(threadId),
+            previousEngineId,
+            targetEngineId,
+            cwdHost: hostCwd,
+            handoffNote: options.handoffNote,
+          })
+        : null;
+
+      // Spawn & initialize target engine FIRST so spawn failures leave the current engine intact!
+      const newAcp = new AcpClient(targetEngine, hostCwd);
+      this.startingClients.add(newAcp);
+      const earlyNotifications: JsonRpcNotification[] = [];
+      const onEarlyNotif = (notif: JsonRpcNotification) => {
+        earlyNotifications.push(notif);
+      };
+      newAcp.on("notification", onEarlyNotif);
+
+      let newRes: Record<string, unknown>;
+      try {
+        await newAcp.initialize();
+        if (this.shuttingDown) {
+          throw new Error("Daemon is shutting down");
+        }
+        newRes = await newAcp.newSession(hostCwd);
+        if (this.shuttingDown) {
+          throw new Error("Daemon is shutting down");
+        }
+      } catch (err) {
+        newAcp.off("notification", onEarlyNotif);
+        this.startingClients.delete(newAcp);
+        await newAcp.close();
+        throw err;
+      }
+
+      const engineSessionId = typeof newRes.sessionId === "string" ? newRes.sessionId : "";
+      if (!engineSessionId) {
+        newAcp.off("notification", onEarlyNotif);
+        this.startingClients.delete(newAcp);
+        await newAcp.close();
+        throw new Error(`ACP session/new for ${targetEngineId} did not return a sessionId`);
+      }
+
+      // Now commit switch atomically: detach & close old runtime FIRST, then re-verify shutdown
+      if (oldRuntime) {
+        this.runtimes.delete(threadId);
+        this.detachRuntime(oldRuntime);
+        this.startingClients.add(oldRuntime.client);
+        try {
+          await oldRuntime.client.close();
+        } finally {
+          this.startingClients.delete(oldRuntime.client);
+        }
+      }
+
+      if (this.shuttingDown) {
+        newAcp.off("notification", onEarlyNotif);
+        this.startingClients.delete(newAcp);
+        await newAcp.close();
+        const err = new Error("Daemon is shutting down") as Error & { code?: string };
+        err.code = "SHUTTING_DOWN";
+        throw err;
+      }
+
+      const newConfig = extractInitialConfig(newRes);
+      const segmentId = `seg_${crypto.randomBytes(6).toString("hex")}`;
+      const newSegment: EngineSegment = {
+        segmentId,
+        engineId: targetEngineId,
+        engineSessionId,
+        cwd: existingThread.cwd,
+        startedAt: Date.now(),
+        handoffFromEngineId: previousEngineId,
+        ...(newConfig.currentModelId ? { modelId: newConfig.currentModelId } : {}),
+        ...(newConfig.currentModeId ? { modeId: newConfig.currentModeId } : {}),
+      };
+
+      this.journal.addSegment(threadId, newSegment);
+      this.journal.updateConfig(threadId, newConfig);
+      this.journal.setPendingHandoffContext(threadId, builtHandoff?.contextText);
+
+      const newRuntime: ThreadRuntime = {
+        threadId,
+        segmentId,
+        engineId: targetEngineId,
+        engineSessionId,
+        client: newAcp,
+        inFlightTurn: false,
+        pendingPermissions: new Map(),
+        config: newConfig,
+      };
+      this.startingClients.delete(newAcp);
+      this.runtimes.set(threadId, newRuntime);
+      newAcp.off("notification", onEarlyNotif);
+      this.attachAcpHandlers(newRuntime);
+
+      this.appendAndBroadcast(threadId, segmentId, "segment_started", {
+        engineId: targetEngineId,
+        previousEngineId,
+        engineSessionId,
+        cwd: existingThread.cwd,
+        handoff: true,
+        handoffContextIncluded: builtHandoff !== null,
+        ...(builtHandoff ? { handoffPreview: builtHandoff.preview } : {}),
+        ...(newConfig.currentModelId ? { modelId: newConfig.currentModelId } : {}),
+        ...(newConfig.currentModeId ? { modeId: newConfig.currentModeId } : {}),
+      });
+
+      this.appendAndBroadcast(threadId, segmentId, "config_update", {
+        ...newRuntime.config,
+      });
+
+      for (const notif of earlyNotifications) {
+        this.dispatchNotification(newRuntime, notif);
+      }
+
+      const updatedThread = this.journal.updateThread(threadId, { status: "idle" });
+      this.broadcastThreadUpdated(updatedThread);
+
+      return {
+        thread: updatedThread,
+        segment: newSegment,
+        config: structuredClone(newRuntime.config),
+      };
+    });
+  }
+
   async setMode(threadId: string, modeId: string): Promise<SessionConfigSnapshot> {
     return this.runSerializedConfig(threadId, async () => {
       const runtime = await this.ensureRuntime(threadId);
@@ -712,8 +922,18 @@ export class DaemonCore {
   // ACP Notification & Permission Translation
   // -------------------------------------------------------------------------
 
+  private detachRuntime(runtime: ThreadRuntime): void {
+    runtime.detached = true;
+    this.cancelAllPendingPermissions(runtime);
+    runtime.client.removeAllListeners("notification");
+    runtime.client.setPermissionHandler(async () => ({ outcome: "cancelled" }));
+  }
+
   private attachAcpHandlers(runtime: ThreadRuntime): void {
     runtime.client.setPermissionHandler((params) => {
+      if (runtime.detached || this.shuttingDown) {
+        return Promise.resolve<AcpPermissionOutcome>({ outcome: "cancelled" });
+      }
       return new Promise<AcpPermissionOutcome>((resolve) => {
         const requestId = `perm_${crypto.randomBytes(6).toString("hex")}`;
         const toolCall = (params.toolCall && typeof params.toolCall === "object"
@@ -758,6 +978,7 @@ export class DaemonCore {
     });
 
     runtime.client.on("notification", (notif: JsonRpcNotification) => {
+      if (runtime.detached || this.shuttingDown) return;
       this.dispatchNotification(runtime, notif);
     });
 
@@ -846,6 +1067,19 @@ export class DaemonCore {
       case "session_info_update": {
         if (typeof update.title === "string" && update.title.trim().length > 0) {
           const title = update.title.trim();
+          // Never allow an injected handoff context wrapper or a post-handoff segment
+          // to clobber an already-established thread title.
+          if (title.includes("<kiteon_handoff_context>") || title.includes("</kiteon_handoff_context>")) {
+            break;
+          }
+          const segments = this.journal.getSegments(runtime.threadId);
+          const currentThread = this.journal.getThread(runtime.threadId);
+          const defaultLeaf = currentThread ? pathLeaf(currentThread.cwd) : "";
+          const hasEstablishedTitle =
+            Boolean(currentThread?.title) && currentThread!.title !== defaultLeaf;
+          if (segments.length > 1 && hasEstablishedTitle) {
+            break;
+          }
           const updated = this.journal.updateThread(runtime.threadId, { title });
           this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "session_info", { title });
           this.broadcastThreadUpdated(updated);

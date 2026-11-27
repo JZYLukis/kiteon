@@ -389,6 +389,34 @@ class _ConversationPaneState extends State<ConversationPane> {
     );
   }
 
+  Future<void> _openEngineHandoffSheet(ThreadSummary thread) async {
+    final ctrl = widget.controller;
+    if (!ctrl.isConnected || ctrl.availableEngines.length < 2) return;
+    final origHostKey = ctrl.activeHostKey;
+    final origThreadId = thread.threadId;
+    final res = await showModalBottomSheet<({String engineId, bool includeHandoffContext, String handoffNote})>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _EngineHandoffSheet(
+        engines: ctrl.availableEngines,
+        currentEngineId: thread.activeEngineId,
+        strings: widget.strings,
+      ),
+    );
+    if (!mounted ||
+        res == null ||
+        ctrl.activeHostKey != origHostKey ||
+        ctrl.selectedThreadId != origThreadId) {
+      return;
+    }
+    await ctrl.switchEngine(
+      res.engineId,
+      includeHandoffContext: res.includeHandoffContext,
+      handoffNote: res.handoffNote.isEmpty ? null : res.handoffNote,
+    );
+  }
+
   void _openModePicker(SessionConfigSnapshot config) {
     if (!widget.controller.isConnected) return;
     final s = widget.strings;
@@ -735,7 +763,9 @@ class _ConversationPaneState extends State<ConversationPane> {
     final timeline = ctrl.activeTimeline;
     final thread = ctrl.activeThread;
     final entries = timeline?.entries ?? const <TimelineEntry>[];
-    final isRunning = timeline?.status == 'running' || timeline?.status == 'waiting_permission';
+    final effectiveStatus =
+        (timeline != null && !timeline.isCachedPreview) ? timeline.status : thread?.status;
+    final isRunning = effectiveStatus == 'running' || effectiveStatus == 'waiting_permission';
 
     final allDiffs = _collectThreadDiffs(timeline);
     final memoSearch = _memoizedSearch(entries, timeline?.lastSeq ?? 0);
@@ -837,6 +867,28 @@ class _ConversationPaneState extends State<ConversationPane> {
                     icon: Icon(Icons.difference_outlined, size: 18, color: c.foregroundSubtle),
                     onPressed: () => _openFullDiff(allDiffs),
                   ),
+                if (thread != null)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: _EngineHeaderPill(
+                      engineId: thread.activeEngineId,
+                      canSwitch: ctrl.availableEngines.length >= 2,
+                      connected: ctrl.isConnected,
+                      busy: isRunning,
+                      switching: ctrl.isSwitchingEngine,
+                      tooltip: ctrl.availableEngines.length >= 2 ? s.switchEngineTitle : s.engineLabel,
+                      onTap: () {
+                        if (!ctrl.isConnected || ctrl.isSwitchingEngine || ctrl.availableEngines.length < 2) {
+                          return;
+                        }
+                        if (isRunning) {
+                          _showNotice(s.engineBusyHint);
+                          return;
+                        }
+                        unawaited(_openEngineHandoffSheet(thread));
+                      },
+                    ),
+                  ),
                 if (timeline != null && modeId != null && modeId.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(left: 4),
@@ -847,7 +899,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                       child: Opacity(
                         opacity: ctrl.isConnected ? 1.0 : 0.55,
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                           decoration: BoxDecoration(
                             color: c.surface,
                             borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -857,7 +909,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 112),
+                                constraints: const BoxConstraints(maxWidth: 76),
                                 child: Text(
                                   modeId,
                                   maxLines: 1,
@@ -1246,6 +1298,62 @@ class _ConversationPaneState extends State<ConversationPane> {
 
     switch (entry.kind) {
       case TimelineEntryKind.segmentDivider:
+        if (entry.isHandoff) {
+          final fromEng = entry.previousEngineId ?? 'acp';
+          final toEng = entry.engineId ?? 'acp';
+          return Center(
+            child: Container(
+              key: Key('handoff_divider_${entry.seq}'),
+              constraints: const BoxConstraints(maxWidth: 420),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: c.surface,
+                borderRadius: BorderRadius.circular(AppRadius.sm),
+                border: Border.all(color: c.brandAccent.withValues(alpha: AppAlpha.strong)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 5,
+                    runSpacing: 2,
+                    children: [
+                      Icon(Icons.swap_horiz, size: 14, color: c.brandAccentBright),
+                      Text(
+                        s.handoffDividerLabel(fromEng, toEng),
+                        style: TextStyle(
+                          fontSize: AppType.uiXs,
+                          fontWeight: FontWeight.w600,
+                          color: c.foreground,
+                        ),
+                      ),
+                      if (entry.handoffContextIncluded)
+                        Text(
+                          '· ${s.handoffContextBadge}',
+                          style: TextStyle(
+                            fontSize: AppType.uiXs,
+                            color: c.brandAccentBright,
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (entry.handoffPreview != null && entry.handoffPreview!.trim().isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      entry.handoffPreview!.trim(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }
         final label = entry.title ?? (entry.recovered ? s.sessionRecovered : s.sessionStarted);
         return Center(
           child: Container(
@@ -1683,6 +1791,315 @@ class _PermissionBanner extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _EngineHeaderPill extends StatelessWidget {
+  const _EngineHeaderPill({
+    required this.engineId,
+    required this.canSwitch,
+    required this.connected,
+    required this.busy,
+    required this.switching,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final String engineId;
+  final bool canSwitch;
+  final bool connected;
+  final bool busy;
+  final bool switching;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final interactive = connected && canSwitch && !switching;
+    final dimmed = !connected || (canSwitch && busy);
+
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: interactive,
+        label: '$tooltip: $engineId',
+        child: InkWell(
+          key: const Key('engine_picker_btn'),
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          onTap: interactive ? onTap : null,
+          child: Opacity(
+            opacity: dimmed ? 0.55 : 1.0,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: c.surface,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                border: Border.all(
+                  color: canSwitch && connected && !busy ? c.brandAccent.withValues(alpha: AppAlpha.strong) : c.border,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 74),
+                    child: Text(
+                      engineId,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        fontFamily: 'monospace',
+                        fontWeight: FontWeight.w600,
+                        color: c.foreground,
+                      ),
+                    ),
+                  ),
+                  if (switching) ...[
+                    const SizedBox(width: 4),
+                    SizedBox(
+                      width: 10,
+                      height: 10,
+                      child: CircularProgressIndicator(strokeWidth: 1.5, color: c.brandAccentBright),
+                    ),
+                  ] else if (canSwitch) ...[
+                    const SizedBox(width: 2),
+                    Icon(Icons.swap_horiz, size: 12, color: c.brandAccentBright),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EngineHandoffSheet extends StatefulWidget {
+  const _EngineHandoffSheet({
+    required this.engines,
+    required this.currentEngineId,
+    required this.strings,
+  });
+
+  final List<EngineDescriptor> engines;
+  final String currentEngineId;
+  final KiteonStrings strings;
+
+  @override
+  State<_EngineHandoffSheet> createState() => _EngineHandoffSheetState();
+}
+
+class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
+  final TextEditingController _noteController = TextEditingController();
+  String? _selectedEngineId;
+  bool _includeContext = true;
+
+  @override
+  void initState() {
+    super.initState();
+    for (final eng in widget.engines) {
+      if (eng.id != widget.currentEngineId) {
+        _selectedEngineId = eng.id;
+        break;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _noteController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.strings;
+    final c = context.colors;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.85;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxSheetHeight),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.switchEngineTitle,
+                          style: const TextStyle(fontSize: AppType.uiLg, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          s.switchEngineSubtitle,
+                          style: TextStyle(fontSize: AppType.uiSm, color: c.foregroundSubtle),
+                        ),
+                        const SizedBox(height: 12),
+                        for (final eng in widget.engines) ...[
+                          Builder(
+                            builder: (context) {
+                              final isCurrent = eng.id == widget.currentEngineId;
+                              final isSelected = _selectedEngineId == eng.id;
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Material(
+                                  color: isSelected ? c.selected : c.surface,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                                    side: BorderSide(color: isSelected ? c.brandAccent : c.borderFaint),
+                                  ),
+                                  child: InkWell(
+                                    key: Key('handoff_engine_${eng.id}'),
+                                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                                    onTap: isCurrent ? null : () => setState(() => _selectedEngineId = eng.id),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            isCurrent
+                                                ? Icons.check_circle_outline
+                                                : (isSelected ? Icons.radio_button_checked : Icons.radio_button_off),
+                                            size: 18,
+                                            color: isCurrent
+                                                ? c.foregroundSubtlest
+                                                : (isSelected ? c.brandAccentBright : c.foregroundSubtle),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  eng.name,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: AppType.uiBase,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: isCurrent ? c.foregroundSubtle : c.foreground,
+                                                  ),
+                                                ),
+                                                Text(
+                                                  eng.id,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: AppType.uiXs,
+                                                    fontFamily: 'monospace',
+                                                    color: c.foregroundSubtlest,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          if (isCurrent)
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: c.card,
+                                                borderRadius: BorderRadius.circular(AppRadius.pill),
+                                                border: Border.all(color: c.border),
+                                              ),
+                                              child: Text(
+                                                s.activeHostBadge,
+                                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                        const SizedBox(height: 4),
+                        SwitchListTile.adaptive(
+                          key: const Key('handoff_context_switch'),
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          title: Text(
+                            s.includeHandoffContextLabel,
+                            style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600),
+                          ),
+                          subtitle: Text(
+                            s.includeHandoffContextSub,
+                            style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                          ),
+                          value: _includeContext,
+                          onChanged: (v) => setState(() => _includeContext = v),
+                        ),
+                        if (_includeContext) ...[
+                          const SizedBox(height: 6),
+                          TextField(
+                            key: const Key('handoff_note_field'),
+                            controller: _noteController,
+                            maxLength: 500,
+                            minLines: 1,
+                            maxLines: 2,
+                            style: const TextStyle(fontSize: AppType.mobileInputSafe),
+                            decoration: InputDecoration(
+                              labelText: s.handoffNoteLabel,
+                              hintText: s.handoffNoteHint,
+                              counterText: '',
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: Text(s.cancel),
+                      ),
+                      FilledButton.icon(
+                        key: const Key('confirm_handoff_btn'),
+                        onPressed: _selectedEngineId == null
+                            ? null
+                            : () => Navigator.of(context).pop(
+                                  (
+                                    engineId: _selectedEngineId!,
+                                    includeHandoffContext: _includeContext,
+                                    handoffNote: _includeContext ? _noteController.text.trim() : '',
+                                  ),
+                                ),
+                        icon: const Icon(Icons.swap_horiz, size: 17),
+                        label: Text(s.switchEngineAction),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

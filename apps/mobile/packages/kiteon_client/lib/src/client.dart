@@ -498,6 +498,22 @@ class KiteonClient {
     return resp;
   }
 
+  Future<EngineCatalog> listEngines() async {
+    final resp = await _request({'type': 'list_engines'});
+    final rawEngines = resp.result?['engines'];
+    final engines = rawEngines is List
+        ? rawEngines
+            .whereType<Map<Object?, Object?>>()
+            .map((m) => EngineDescriptor.fromJson(m.map((k, v) => MapEntry(k.toString(), v))))
+            .toList(growable: false)
+        : const <EngineDescriptor>[];
+    final rawDefault = resp.result?['defaultEngineId'];
+    final defaultId = rawDefault is String && rawDefault.isNotEmpty
+        ? rawDefault
+        : (engines.isNotEmpty ? engines.first.id : '');
+    return EngineCatalog(engines: engines, defaultEngineId: defaultId);
+  }
+
   Future<List<ThreadSummary>> listThreads() async {
     final resp = await _request({'type': 'list_threads'});
     final raw = resp.result?['threads'];
@@ -524,6 +540,27 @@ class KiteonClient {
       throw KiteonClientException('Daemon response missing thread');
     }
     return ThreadSummary.fromJson(rawThread.map((k, v) => MapEntry(k.toString(), v)));
+  }
+
+  Future<EngineSwitchResult> switchEngine({
+    required String threadId,
+    required String engineId,
+    bool includeHandoffContext = true,
+    String? handoffNote,
+  }) async {
+    final trimmedNote = handoffNote?.trim();
+    final resp = await _request({
+      'type': 'switch_engine',
+      'threadId': threadId,
+      'engineId': engineId,
+      'includeHandoffContext': includeHandoffContext,
+      if (trimmedNote != null && trimmedNote.isNotEmpty) 'handoffNote': trimmedNote,
+    });
+    final result = resp.result;
+    if (result == null) {
+      throw KiteonClientException('Daemon response missing switch_engine result');
+    }
+    return EngineSwitchResult.fromJson(result);
   }
 
   /// Subscribes to [threadId] serialized per thread so concurrent calls cannot steal each other's

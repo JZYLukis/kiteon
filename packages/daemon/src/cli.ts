@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { AcpEngineConfig } from "./acp/acp-client.js";
 import { DaemonCore, DEFAULT_AGY_ENGINE } from "./core/daemon-core.js";
 import { renderPairingQr } from "./server/lan-network.js";
 import { KiteonWsServer } from "./server/ws-server.js";
@@ -21,6 +23,10 @@ function parseArgs(argv: string[]) {
     dataDir: path.join(os.homedir(), ".kiteon", "daemon"),
     daemonName: "Kiteon Host",
     engineCmd: DEFAULT_AGY_ENGINE.command,
+    zcodeAcpBin: undefined as string | undefined,
+    zcodeCli: undefined as string | undefined,
+    zcodeBuiltinConfig: undefined as string | undefined,
+    defaultEngine: undefined as string | undefined,
     explicitUrl: undefined as string | undefined,
     ttlSeconds: 300,
     showQr: true,
@@ -47,6 +53,18 @@ function parseArgs(argv: string[]) {
       i += 1;
     } else if (flag === "--agy-bin") {
       args.engineCmd = requireFlagValue(argv, i, flag);
+      i += 1;
+    } else if (flag === "--zcode-acp-bin") {
+      args.zcodeAcpBin = path.resolve(requireFlagValue(argv, i, flag));
+      i += 1;
+    } else if (flag === "--zcode-cli") {
+      args.zcodeCli = path.resolve(requireFlagValue(argv, i, flag));
+      i += 1;
+    } else if (flag === "--zcode-builtin-config") {
+      args.zcodeBuiltinConfig = path.resolve(requireFlagValue(argv, i, flag));
+      i += 1;
+    } else if (flag === "--default-engine") {
+      args.defaultEngine = requireFlagValue(argv, i, flag);
       i += 1;
     } else if (flag === "--url") {
       const rawUrl = requireFlagValue(argv, i, flag);
@@ -82,16 +100,42 @@ function parseArgs(argv: string[]) {
 
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
+  const engines: AcpEngineConfig[] = [
+    {
+      id: "agy",
+      name: "Antigravity (agy)",
+      command: opts.engineCmd,
+      args: ["acp", "--stdio", "--disable-telemetry"],
+    },
+  ];
+
+  const defaultSiblingZcodeAcp = path.resolve(
+    import.meta.dirname,
+    "../../../adapters/zcode-acp/dist/src/cli.js",
+  );
+  if (opts.zcodeAcpBin && !fs.existsSync(opts.zcodeAcpBin)) {
+    throw new Error(`--zcode-acp-bin path not found: ${opts.zcodeAcpBin}`);
+  }
+  const zcodeAcpPath =
+    opts.zcodeAcpBin ?? (fs.existsSync(defaultSiblingZcodeAcp) ? defaultSiblingZcodeAcp : undefined);
+  if (zcodeAcpPath) {
+    const isJsScript = /\.(?:c|m)?js$/i.test(zcodeAcpPath);
+    const zArgs = isJsScript ? [zcodeAcpPath] : [];
+    if (opts.zcodeCli) zArgs.push("--zcode-cli", opts.zcodeCli);
+    if (opts.zcodeBuiltinConfig) zArgs.push("--builtin-provider-config", opts.zcodeBuiltinConfig);
+    engines.push({
+      id: "zcode",
+      name: "ZCode (zcode-acp)",
+      command: isJsScript ? process.execPath : zcodeAcpPath,
+      args: zArgs,
+    });
+  }
+
   const core = new DaemonCore({
     dataDir: opts.dataDir,
     daemonName: opts.daemonName,
-    engines: [
-      {
-        id: "agy",
-        command: opts.engineCmd,
-        args: ["acp", "--stdio", "--disable-telemetry"],
-      },
-    ],
+    engines,
+    ...(opts.defaultEngine ? { defaultEngineId: opts.defaultEngine } : {}),
   });
 
   const server = new KiteonWsServer(core, { host: opts.host, port: opts.port });

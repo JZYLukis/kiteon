@@ -209,4 +209,179 @@ process.stdin.on("end", async () => {
       );
     }
   });
+
+  test('Dart KiteonClient <-> TypeScript @kiteon/daemon multi-engine listEngines & same-thread handoff to zcode-acp',
+      () async {
+    final repoRoot = Directory('../../../../').resolveSymbolicLinksSync();
+    final daemonScript = r'''
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DaemonCore, KiteonWsServer } from "./packages/daemon/dist/src/index.js";
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-dart-handoff-data-"));
+const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-dart-handoff-ws-"));
+const fakeBuiltin = path.join(wsDir, "zcode-builtin.json");
+fs.writeFileSync(fakeBuiltin, "{}", "utf8");
+const fakeAgy = path.resolve("./packages/daemon/test/fake-acp-agent.mjs");
+const zcodeAcpCli = path.resolve("./packages/adapters/zcode-acp/dist/src/cli.js");
+const fakeZCode = path.resolve("./packages/adapters/zcode-acp/test/fake-zcode-server.mjs");
+
+const core = new DaemonCore({
+  dataDir,
+  daemonName: "Multi-Engine Host",
+  engines: [
+    { id: "agy", name: "Antigravity (agy)", command: process.execPath, args: [fakeAgy] },
+    {
+      id: "zcode",
+      name: "ZCode (zcode-acp)",
+      command: process.execPath,
+      args: [zcodeAcpCli, "--zcode-cli", fakeZCode, "--builtin-provider-config", fakeBuiltin],
+    },
+  ],
+  defaultEngineId: "agy",
+});
+const server = new KiteonWsServer(core, { host: "127.0.0.1", port: 0 });
+const addr = await server.start();
+const wsUrl = `ws://127.0.0.1:${addr.port}${addr.wsPath}`;
+const issued = core.issuePairingToken(60_000);
+console.log(JSON.stringify({
+  ready: true,
+  wsUrl,
+  pairingUri: issued.buildUri(wsUrl),
+  wsDir,
+}));
+
+process.stdin.resume();
+process.stdin.on("end", async () => {
+  await server.close();
+  await core.shutdown();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+  fs.rmSync(wsDir, { recursive: true, force: true });
+  process.exit(0);
+});
+''';
+
+    final proc = await Process.start(
+      'node',
+      ['--input-type=module', '-e', daemonScript],
+      workingDirectory: repoRoot,
+    );
+
+    final stderrBuf = StringBuffer();
+    proc.stderr.transform(utf8.decoder).listen(stderrBuf.write);
+
+    try {
+      final firstLine = await proc.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .first
+          .timeout(const Duration(seconds: 15));
+
+      final info = jsonDecode(firstLine) as Map<String, dynamic>;
+      expect(info['ready'], isTrue, reason: 'Daemon stderr: $stderrBuf');
+
+      final pairing = parsePairingUri(info['pairingUri'] as String);
+      final wsDir = info['wsDir'] as String;
+      final clientIdentity = await generateIdentityKeyPair();
+
+      final client = KiteonClient(KiteonClientOptions(
+        url: pairing.url,
+        clientId: 'dart-handoff-phone',
+        clientLabel: 'Dart Handoff Phone',
+        clientIdentity: clientIdentity,
+        pinnedDaemonIdentityPub: pairing.daemonIdentityPub,
+        pairingToken: pairing.pairingToken,
+      ));
+      await client.connect();
+
+      // 1. Discover engines
+      final catalog = await client.listEngines();
+      expect(catalog.defaultEngineId, equals('agy'));
+      expect(catalog.engines.map((e) => e.id).toList(), equals(['agy', 'zcode']));
+      expect(catalog.engines.first.isDefault, isTrue);
+
+      // 2. Start thread on agy and run one turn
+      final thread = await client.createThread(cwd: wsDir, engineId: 'agy');
+      expect(thread.activeEngineId, equals('agy'));
+
+      final timeline = ThreadTimelineState(threadId: thread.threadId);
+      final subEv = client.events.listen(timeline.applyEvent);
+      final initBatch = await client.subscribeThread(thread.threadId, afterSeq: 0);
+      timeline.applySyncBatch(initBatch);
+      expect(timeline.config.currentModeId, equals('default'));
+
+      final turn1Done = client.events.firstWhere((e) => e.kind == 'turn_completed');
+      await client.sendPrompt(thread.threadId, 'Analyze auth module on agy');
+      await turn1Done.timeout(const Duration(seconds: 10));
+
+      // 3. Switch same thread mid-conversation from agy -> zcode with handoff context + note
+      final switched = await client.switchEngine(
+        threadId: thread.threadId,
+        engineId: 'zcode',
+        includeHandoffContext: true,
+        handoffNote: 'Write regression tests next',
+      );
+      expect(switched.thread.activeEngineId, equals('zcode'));
+      expect(switched.segment.engineId, equals('zcode'));
+      expect(switched.segment.handoffFromEngineId, equals('agy'));
+      expect(switched.config.currentModeId, equals('build'));
+
+      // Allow queued broadcast events (segment_started + config_update) to settle
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      final handoffDivider = timeline.entries.lastWhere((e) => e.kind == TimelineEntryKind.segmentDivider);
+      expect(handoffDivider.isHandoff, isTrue);
+      expect(handoffDivider.previousEngineId, equals('agy'));
+      expect(handoffDivider.engineId, equals('zcode'));
+      expect(handoffDivider.handoffContextIncluded, isTrue);
+      expect(handoffDivider.handoffPreview, isNotNull);
+      expect(handoffDivider.handoffPreview, contains('recent msgs'));
+      expect(handoffDivider.handoffPreview, contains('note'));
+      // Stale agy config was replaced cleanly by zcode config
+      expect(timeline.config.currentModeId, equals('build'));
+
+      // Verify SWR cache roundtrip preserves handoff metadata
+      final roundtripped = TimelineEntry.tryFromJson(handoffDivider.toJson());
+      expect(roundtripped, isNotNull);
+      expect(roundtripped!.isHandoff, isTrue);
+      expect(roundtripped.previousEngineId, equals('agy'));
+      expect(roundtripped.handoffContextIncluded, isTrue);
+      expect(roundtripped.handoffPreview, equals(handoffDivider.handoffPreview));
+
+      // 4. First prompt on zcode carries handoff context + note, while timeline user_message stays clean
+      final turn2Done = client.events.firstWhere((e) => e.kind == 'turn_completed');
+      await client.sendPrompt(thread.threadId, 'Proceed with zcode');
+      await turn2Done.timeout(const Duration(seconds: 10));
+
+      final zcodeTurn1 = timeline.entries.lastWhere((e) => e.kind == TimelineEntryKind.assistantTurn);
+      expect(zcodeTurn1.text, contains('<kiteon_handoff_context>'));
+      expect(zcodeTurn1.text, contains('Write regression tests next'));
+      expect(zcodeTurn1.text, contains('Proceed with zcode'));
+
+      final lastUser = timeline.entries.lastWhere((e) => e.kind == TimelineEntryKind.userMessage);
+      expect(lastUser.text, equals('Proceed with zcode'));
+
+      // 5. Second prompt on zcode must NOT re-inject handoff context (single-shot)
+      final turn3Done = client.events.firstWhere((e) => e.kind == 'turn_completed');
+      await client.sendPrompt(thread.threadId, 'Second zcode turn');
+      await turn3Done.timeout(const Duration(seconds: 10));
+
+      final zcodeTurn2 = timeline.entries.lastWhere((e) => e.kind == TimelineEntryKind.assistantTurn);
+      expect(zcodeTurn2.text, isNot(contains('<kiteon_handoff_context>')));
+      expect(zcodeTurn2.text, contains('Second zcode turn'));
+
+      await subEv.cancel();
+      await client.dispose();
+    } finally {
+      await proc.stdin.close();
+      await proc.exitCode.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {
+          proc.kill();
+          return -1;
+        },
+      );
+    }
+  });
 }

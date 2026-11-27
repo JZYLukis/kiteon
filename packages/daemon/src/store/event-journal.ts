@@ -79,6 +79,7 @@ interface StoredThreadRecord {
   summary: ThreadSummary;
   segments: EngineSegment[];
   config?: SessionConfigSnapshot;
+  pendingHandoffContext?: string;
 }
 
 interface ThreadsIndexFile {
@@ -235,6 +236,22 @@ export class EventJournal {
     this.flush();
   }
 
+  getPendingHandoffContext(threadId: string): string | undefined {
+    const rec = this.records.get(threadId);
+    return rec?.pendingHandoffContext;
+  }
+
+  setPendingHandoffContext(threadId: string, contextText: string | undefined): void {
+    const rec = this.records.get(threadId);
+    if (!rec) return;
+    if (contextText && contextText.length > 0) {
+      rec.pendingHandoffContext = contextText;
+    } else {
+      delete rec.pendingHandoffContext;
+    }
+    this.flush();
+  }
+
   addSegment(threadId: string, segment: EngineSegment): ThreadSummary {
     const rec = this.records.get(threadId);
     if (!rec) throw new Error(`Thread not found: ${threadId}`);
@@ -353,6 +370,37 @@ export class EventJournal {
         }
       } catch {
         // Ignore truncated trailing line after power loss
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Reads a bounded trailing byte window of the JSONL event log so handoff
+   * context generation stays O(1) in memory/CPU even on very large threads.
+   */
+  readRecentEvents(threadId: string, maxTailBytes = 256 * 1024): EventRecord[] {
+    const filePath = this.eventsFilePath(threadId);
+    if (!fs.existsSync(filePath)) return [];
+    const size = fs.statSync(filePath).size;
+    if (size === 0) return [];
+    const offset = Math.max(0, size - maxTailBytes);
+    const content = this.readFileSliceUtf8(filePath, offset, size - offset);
+    let lines = content.split("\n");
+    if (offset > 0 && lines.length > 1) {
+      lines = lines.slice(1);
+    }
+    const result: EventRecord[] = [];
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      try {
+        const parsed = JSON.parse(line) as EventRecord;
+        if (typeof parsed.seq === "number") {
+          result.push(parsed);
+        }
+      } catch {
+        // Ignore truncated/corrupted lines
       }
     }
     return result;

@@ -24,6 +24,10 @@ class TimelineEntry {
     this.diffs = const [],
     this.attachments = const [],
     this.engineId,
+    this.previousEngineId,
+    this.isHandoff = false,
+    this.handoffContextIncluded = false,
+    this.handoffPreview,
     this.recovered = false,
     this.stopReason,
   });
@@ -39,6 +43,10 @@ class TimelineEntry {
   final List<DiffContent> diffs;
   final List<PromptAttachmentSummary> attachments;
   final String? engineId;
+  final String? previousEngineId;
+  final bool isHandoff;
+  final bool handoffContextIncluded;
+  final String? handoffPreview;
   final bool recovered;
   final String? stopReason;
 
@@ -65,6 +73,10 @@ class TimelineEntry {
       diffs: diffs ?? this.diffs,
       attachments: attachments ?? this.attachments,
       engineId: engineId,
+      previousEngineId: previousEngineId,
+      isHandoff: isHandoff,
+      handoffContextIncluded: handoffContextIncluded,
+      handoffPreview: handoffPreview,
       recovered: recovered ?? this.recovered,
       stopReason: stopReason ?? this.stopReason,
     );
@@ -83,6 +95,10 @@ class TimelineEntry {
         if (attachments.isNotEmpty)
           'attachments': attachments.map((a) => a.toJson()).toList(growable: false),
         if (engineId != null) 'engineId': engineId,
+        if (previousEngineId != null) 'previousEngineId': previousEngineId,
+        if (isHandoff) 'isHandoff': true,
+        if (handoffContextIncluded) 'handoffContextIncluded': true,
+        if (handoffPreview != null) 'handoffPreview': handoffPreview,
         if (recovered) 'recovered': true,
         if (stopReason != null) 'stopReason': stopReason,
       };
@@ -134,6 +150,10 @@ class TimelineEntry {
               .toList(growable: false)
           : const [],
       engineId: json['engineId'] is String ? json['engineId']! as String : null,
+      previousEngineId: json['previousEngineId'] is String ? json['previousEngineId']! as String : null,
+      isHandoff: json['isHandoff'] == true,
+      handoffContextIncluded: json['handoffContextIncluded'] == true,
+      handoffPreview: json['handoffPreview'] is String ? json['handoffPreview']! as String : null,
       recovered: json['recovered'] == true,
       stopReason: json['stopReason'] is String ? json['stopReason']! as String : null,
     );
@@ -238,12 +258,25 @@ class ThreadTimelineState {
         _lastSeq = event.seq;
         _activeAssistantIndex = null;
         _toolIndexById.clear();
+        final isHandoff = p['handoff'] == true;
+        final recovered = p['recovered'] == true;
+        if (isHandoff) {
+          _pendingPermissions.clear();
+          _config = const SessionConfigSnapshot();
+          _status = 'idle';
+        } else if (recovered && _status == 'error') {
+          _status = 'idle';
+        }
         _entries.add(TimelineEntry(
           id: 'seg_${event.seq}',
           seq: event.seq,
           kind: TimelineEntryKind.segmentDivider,
           engineId: p['engineId'] is String ? p['engineId']! as String : null,
-          recovered: p['recovered'] == true,
+          previousEngineId: p['previousEngineId'] is String ? p['previousEngineId']! as String : null,
+          isHandoff: isHandoff,
+          handoffContextIncluded: p['handoffContextIncluded'] == true,
+          handoffPreview: p['handoffPreview'] is String ? p['handoffPreview']! as String : null,
+          recovered: recovered,
         ));
         return true;
 

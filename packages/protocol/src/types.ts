@@ -91,6 +91,12 @@ export type HandshakeFrame =
 // Domain Model: Thread (1) : EngineSegments (N) & Monotonic Event Log
 // ---------------------------------------------------------------------------
 
+export interface EngineDescriptor {
+  id: string;
+  name: string;
+  isDefault?: boolean;
+}
+
 export interface EngineSegment {
   segmentId: string;
   engineId: string;
@@ -100,6 +106,7 @@ export interface EngineSegment {
   endedAt?: number;
   modelId?: string;
   modeId?: string;
+  handoffFromEngineId?: string;
 }
 
 export interface ThreadSummary {
@@ -199,8 +206,17 @@ export interface EventRecord {
 
 export type ClientMessage =
   | { type: "ping"; reqId?: string; ts: number }
+  | { type: "list_engines"; reqId: string }
   | { type: "list_threads"; reqId: string }
   | { type: "create_thread"; reqId: string; cwd: string; engineId?: string; title?: string }
+  | {
+      type: "switch_engine";
+      reqId: string;
+      threadId: string;
+      engineId: string;
+      includeHandoffContext?: boolean;
+      handoffNote?: string;
+    }
   | { type: "subscribe_thread"; reqId: string; threadId: string; afterSeq: number }
   | { type: "unsubscribe_thread"; reqId: string; threadId: string }
   | {

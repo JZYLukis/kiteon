@@ -562,5 +562,42 @@ void main() {
     expect(cached.isCachedPreview, isTrue);
     expect(cached.entries.length, equals(cachedCountBefore));
     expect(cached.lastSeq, equals(0));
+
+    // 3. Phase 3 Batch 2 P2-5 regression: handoff segment_started resets error status & stale config
+    final errState = ThreadTimelineState(threadId: 'thr_err_handoff');
+    errState.applyEvent(const EventRecord(
+      seq: 1,
+      ts: 1,
+      threadId: 'thr_err_handoff',
+      segmentId: 'seg_1',
+      kind: 'config_update',
+      payload: {'currentModeId': 'architect', 'contextUsed': 5000, 'contextSize': 32000},
+    ));
+    errState.applyEvent(const EventRecord(
+      seq: 2,
+      ts: 2,
+      threadId: 'thr_err_handoff',
+      segmentId: 'seg_1',
+      kind: 'error',
+      payload: {'message': 'Engine A failed'},
+    ));
+    expect(errState.status, equals('error'));
+    errState.applyEvent(const EventRecord(
+      seq: 3,
+      ts: 3,
+      threadId: 'thr_err_handoff',
+      segmentId: 'seg_2',
+      kind: 'segment_started',
+      payload: {
+        'engineId': 'zcode',
+        'previousEngineId': 'agy',
+        'handoff': true,
+        'handoffContextIncluded': true,
+        'handoffPreview': '1 recent msg',
+      },
+    ));
+    expect(errState.status, equals('idle'));
+    expect(errState.config.currentModeId, isNull);
+    expect(errState.config.contextUsed, isNull);
   });
 }
