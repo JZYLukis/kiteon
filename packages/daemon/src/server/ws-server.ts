@@ -138,7 +138,13 @@ export class KiteonWsServer {
   }
 
   getLanWsEndpoints(): { url: string; interfaceName: string; isVirtual: boolean }[] {
-    const { port, wsPath } = this.addressInfo();
+    const { host, port, wsPath } = this.addressInfo();
+    if (host === "127.0.0.1" || host === "::1" || host === "localhost") {
+      return [{ url: `ws://127.0.0.1:${port}${wsPath}`, interfaceName: "loopback", isVirtual: false }];
+    }
+    if (host !== "0.0.0.0" && host !== "::") {
+      return [{ url: `ws://${host}:${port}${wsPath}`, interfaceName: "bound", isVirtual: false }];
+    }
     const ranked = rankLanAddresses(os.networkInterfaces());
     if (ranked.length === 0) {
       return [{ url: `ws://127.0.0.1:${port}${wsPath}`, interfaceName: "loopback", isVirtual: false }];

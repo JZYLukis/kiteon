@@ -1,0 +1,319 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { runAcpConformanceSuite } from "@kiteon/adapter-sdk";
+import {
+  buildAcpConfigFromSnapshot,
+  parseModelConfigValue,
+  resolveZCodeLaunchSpec,
+  translateAcpOutcomeToZCode,
+  translateAcpPromptBlocks,
+  translateZCodeHistoryMessages,
+  translateZCodePermissionRequest,
+  translateZCodeSessionEvent,
+} from "../src/index.js";
+
+const CLI_PATH = path.resolve(import.meta.dirname, "../src/cli.js");
+const FAKE_ZCODE_PATH = path.resolve(import.meta.dirname, "../../test/fake-zcode-server.mjs");
+
+test("resolveZCodeLaunchSpec auto-resolves sibling zcode-builtin.json without hardcoded user paths", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-zcode-disc-"));
+  try {
+    const cliFile = path.join(root, "resources", "glm", "zcode.cjs");
+    const builtinFile = path.join(root, "resources", "config", "provider", "zcode-builtin.json");
+    fs.mkdirSync(path.dirname(cliFile), { recursive: true });
+    fs.mkdirSync(path.dirname(builtinFile), { recursive: true });
+    fs.writeFileSync(cliFile, "// stub", "utf8");
+    fs.writeFileSync(builtinFile, "{}", "utf8");
+
+    const spec = resolveZCodeLaunchSpec({ zcodeCliPath: cliFile, env: {} });
+    assert.equal(spec.command, process.execPath);
+    assert.deepEqual(spec.args, [cliFile, "app-server", "--surface", "desktop"]);
+    assert.equal(spec.builtinProviderConfigFile, builtinFile);
+    assert.equal(spec.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE, builtinFile);
+
+    // Binary executable path launches directly (not via node)
+    const binSpec = resolveZCodeLaunchSpec({ zcodeCliPath: "/usr/local/bin/zcode", env: {} });
+    assert.equal(binSpec.command, "/usr/local/bin/zcode");
+    assert.deepEqual(binSpec.args, ["app-server", "--surface", "desktop"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Translator maps ZCode models/modes/events/diffs/history/permissions to standard ACP accurately", () => {
+  const cfg = buildAcpConfigFromSnapshot({
+    session: {
+      sessionId: "s1",
+      mode: "guarded",
+      model: { providerId: "bigmodel", modelId: "glm-5.4", options: { reasoningLevel: "high" } },
+    },
+    settings: {
+      mode: { current: "guarded" },
+      model: {
+        available: [
+          {
+            ref: { providerId: "bigmodel", modelId: "glm-5.4" },
+            label: "glm-5.4",
+            providerLabel: "Zhipu",
+            contextWindow: 200000,
+            reasoning: {
+              levels: [
+                { value: "low", label: "low" },
+                { value: "high", label: "high" },
+              ],
+              defaultLevel: "high",
+            },
+          },
+        ],
+        current: { providerId: "bigmodel", modelId: "glm-5.4", options: { reasoningLevel: "high" } },
+      },
+    },
+    slashCommands: [{ name: "plan", description: "Plan mode", inputHint: "/plan" }],
+  });
+
+  assert.equal(cfg.modes.currentModeId, "guarded");
+  assert.equal(cfg.configOptions.find((o) => o.id === "model")?.currentValue, "bigmodel/glm-5.4");
+  assert.equal(cfg.configOptions.find((o) => o.id === "thought_level")?.currentValue, "high");
+  assert.equal(cfg.availableCommands[0]?.name, "plan");
+  assert.deepEqual(parseModelConfigValue("bigmodel/glm-5.4"), { providerId: "bigmodel", modelId: "glm-5.4" });
+  assert.equal(parseModelConfigValue("invalid"), null);
+
+  // Prompt blocks -> text + image attachments
+  const promptOut = translateAcpPromptBlocks([
+    { type: "text", text: "Fix this screenshot" },
+    { type: "image", mimeType: "image/png", data: "AAAA" },
+  ]);
+  assert.equal(promptOut.content, "Fix this screenshot");
+  assert.equal(promptOut.attachments.length, 1);
+  assert.equal(promptOut.attachments[0]?.mimeType, "image/png");
+
+  // Streaming Write tool -> normalized ACP diff with oldText reader guarded by workspace containment
+  const tracker = { titleById: new Map<string, string>(), kindById: new Map<string, string>() };
+  const ev = translateZCodeSessionEvent(
+    {
+      type: "model.streaming",
+      payload: {
+        kind: "tool_call",
+        toolCallId: "tc_1",
+        toolName: "Write",
+        input: { file_path: "G:\\workspace\\app\\src\\a.ts", content: "new" },
+      },
+    },
+    "G:/workspace/app",
+    200000,
+    tracker,
+    false,
+    () => "old",
+  );
+  assert.equal(ev.updates.length, 1);
+  const tc = ev.updates[0]!;
+  assert.equal(tc.sessionUpdate, "tool_call");
+  if (tc.sessionUpdate === "tool_call") {
+    assert.deepEqual(tc.locations, [{ path: "G:/workspace/app/src/a.ts" }]);
+    assert.deepEqual(tc.content, [{ type: "diff", path: "G:/workspace/app/src/a.ts", oldText: "old", newText: "new" }]);
+  }
+
+  // History replay for session/load
+  const replay = translateZCodeHistoryMessages(
+    [
+      { role: "user", parts: [{ type: "text", text: "Hi" }] },
+      { role: "assistant", parts: [{ type: "reasoning", text: "Think" }, { type: "text", text: "Hello" }] },
+    ],
+    "G:/workspace/app",
+  );
+  assert.deepEqual(
+    replay.map((u) => u.sessionUpdate),
+    ["user_message_chunk", "agent_thought_chunk", "agent_message_chunk"],
+  );
+
+  // Permission request/outcome round-trip
+  const permReq = translateZCodePermissionRequest(
+    "s1",
+    {
+      toolCallId: "p1",
+      toolName: "Edit",
+      input: { file_path: "G:\\workspace\\app\\a.ts", old_string: "a", new_string: "b" },
+    },
+    "G:/workspace/app",
+  );
+  assert.equal(permReq.toolCall.locations?.[0]?.path, "G:/workspace/app/a.ts");
+  assert.equal(translateAcpOutcomeToZCode({ outcome: "selected", optionId: "allow" }).decision, "allow");
+  assert.equal(translateAcpOutcomeToZCode({ outcome: "cancelled" }).decision, "deny");
+});
+
+test("Standalone zcode-acp binary passes full black-box ACP Conformance Suite (stdio)", async () => {
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-zcode-conf-"));
+  const fakeBuiltin = path.join(wsDir, "zcode-builtin.json");
+  fs.writeFileSync(fakeBuiltin, "{}", "utf8");
+  try {
+    const report = await runAcpConformanceSuite({
+      command: process.execPath,
+      args: [
+        CLI_PATH,
+        "--zcode-cli",
+        FAKE_ZCODE_PATH,
+        "--builtin-provider-config",
+        fakeBuiltin,
+      ],
+      cwd: wsDir,
+      promptText: "Hello ZCode",
+      permissionPromptText: "[PERMISSION] write hello.txt",
+      cancelPromptText: "[SLOW] cancel me",
+      testModeId: "plan",
+      testConfigOption: { configId: "thought_level", value: "low" },
+      testLoadSession: true,
+    });
+
+    assert.equal(report.initialize.agentInfo.name, "zcode-acp");
+    assert.equal(report.exitCode, 0);
+    assert.equal(report.permissionRequests.length, 1);
+
+    const sessionUpdates = report.updates
+      .filter((u) => u.method === "session/update")
+      .map((u) => (u.params?.update as { sessionUpdate?: string })?.sessionUpdate);
+    assert.ok(sessionUpdates.includes("available_commands_update"));
+    assert.ok(sessionUpdates.includes("agent_thought_chunk"));
+    assert.ok(sessionUpdates.includes("agent_message_chunk"));
+    assert.ok(sessionUpdates.includes("tool_call"));
+    assert.ok(sessionUpdates.includes("tool_call_update"));
+    assert.ok(sessionUpdates.includes("usage_update"));
+    assert.ok(sessionUpdates.includes("user_message_chunk"), "session/load should replay user history");
+  } finally {
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("Adversarial review regressions: partial state.updated preserves models/commands, disallow never approves, tracker cleanup, relative perm path, CLI flag validation", () => {
+  // P1-3 & P1-4: Partial patch preserves availableModels, availableCommands, and clamps reasoningLevel to target model
+  const fullCfg = buildAcpConfigFromSnapshot({
+    session: {
+      sessionId: "s1",
+      mode: "build",
+      model: { providerId: "bigmodel", modelId: "glm-5.4", options: { reasoningLevel: "high" } },
+    },
+    settings: {
+      mode: { current: "build" },
+      model: {
+        available: [
+          {
+            ref: { providerId: "bigmodel", modelId: "glm-5.4" },
+            label: "glm-5.4",
+            reasoning: { levels: [{ value: "low" }, { value: "high" }], defaultLevel: "high" },
+          },
+          {
+            ref: { providerId: "moonshot-kimi", modelId: "kimi-k3" },
+            label: "kimi-k3",
+            reasoning: { levels: [{ value: "low" }, { value: "max" }], defaultLevel: "max" },
+          },
+        ],
+        current: { providerId: "bigmodel", modelId: "glm-5.4", options: { reasoningLevel: "high" } },
+      },
+    },
+    slashCommands: [{ name: "plan", description: "Plan mode" }],
+  });
+
+  const afterModePatch = buildAcpConfigFromSnapshot(
+    { settings: { mode: { current: "plan" } } },
+    fullCfg,
+  );
+  assert.equal(afterModePatch.modes.currentModeId, "plan");
+  assert.equal(afterModePatch.availableModels.length, 2, "Must preserve availableModels on mode-only patch");
+  assert.equal(afterModePatch.configOptions.find((o) => o.id === "model")?.options.length, 2);
+  assert.equal(afterModePatch.configOptions.find((o) => o.id === "thought_level")?.currentValue, "high");
+  assert.equal(afterModePatch.availableCommands.length, 1, "Must preserve availableCommands on partial patch");
+
+  // Switching to kimi-k3 clamps unsupported "high" to kimi-k3's defaultLevel "max"
+  const afterModelSwitch = buildAcpConfigFromSnapshot(
+    { settings: { model: { current: { providerId: "moonshot-kimi", modelId: "kimi-k3", options: { reasoningLevel: "high" } } } } },
+    afterModePatch,
+  );
+  assert.equal(afterModelSwitch.configOptions.find((o) => o.id === "thought_level")?.currentValue, "max");
+
+  // thoughtLevel.enabled === false omits thought_level option cleanly
+  const afterThoughtDisabled = buildAcpConfigFromSnapshot(
+    { settings: { thoughtLevel: { enabled: false } } },
+    afterModelSwitch,
+  );
+  assert.equal(afterThoughtDisabled.configOptions.find((o) => o.id === "thought_level"), undefined);
+
+  // P1-6: "disallow" / "not_allowed" MUST be denied, while opaque allow_once option MUST be allowed!
+  assert.equal(translateAcpOutcomeToZCode({ outcome: "selected", optionId: "disallow" }).decision, "deny");
+  assert.equal(translateAcpOutcomeToZCode({ outcome: "selected", optionId: "not_allowed" }).decision, "deny");
+  assert.equal(translateAcpOutcomeToZCode({ outcome: "selected", optionId: "never_allow" }).decision, "deny");
+  assert.equal(
+    translateAcpOutcomeToZCode(
+      { outcome: "selected", optionId: "opt_proceed_1" },
+      [{ optionId: "opt_proceed_1", name: "Proceed", kind: "allow_once" }],
+    ).decision,
+    "allow",
+  );
+
+  // P3-15: Relative params.path is anchored to workspaceCwd
+  const permRel = translateZCodePermissionRequest(
+    "s1",
+    {
+      toolCallId: "p_rel",
+      toolName: "CustomTool",
+      path: "src/main.ts",
+      options: [{ id: "disallow", label: "Disallow" }],
+    },
+    "G:/workspace/app",
+  );
+  assert.equal(permRel.toolCall.locations?.[0]?.path, "G:/workspace/app/src/main.ts");
+  assert.equal(permRel.options[0]?.kind, "reject_once");
+
+  // P2-13: SessionToolTracker deletes finished toolCallId on tool.updated result
+  const tracker = { titleById: new Map<string, string>(), kindById: new Map<string, string>() };
+  translateZCodeSessionEvent(
+    { type: "model.streaming", payload: { kind: "tool_call", toolCallId: "tc_clean", toolName: "Read" } },
+    "G:/workspace/app",
+    200000,
+    tracker,
+    false,
+  );
+  assert.equal(tracker.titleById.has("tc_clean"), true);
+  translateZCodeSessionEvent(
+    { type: "tool.updated", payload: { kind: "result", toolCallId: "tc_clean", result: { success: true } } },
+    "G:/workspace/app",
+    200000,
+    tracker,
+    false,
+  );
+  assert.equal(tracker.titleById.has("tc_clean"), false);
+
+  // P2-9: Invalid --surface fails fast with non-zero exit code
+  const badCli = spawnSync(process.execPath, [CLI_PATH, "--surface", "invalid"], { encoding: "utf8" });
+  assert.equal(badCli.status, 2);
+});
+
+test(
+  "Live integration: standalone zcode-acp against real local zcode app-server (set KITEON_LIVE_ZCODE=1)",
+  { skip: process.env.KITEON_LIVE_ZCODE !== "1" },
+  async () => {
+    const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-zcode-live-"));
+    try {
+      const cliArgs = [CLI_PATH];
+      if (process.env.ZCODE_CLI_PATH) {
+        cliArgs.push("--zcode-cli", process.env.ZCODE_CLI_PATH);
+      }
+      if (process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE) {
+        cliArgs.push("--builtin-provider-config", process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE);
+      }
+      const report = await runAcpConformanceSuite({
+        command: process.execPath,
+        args: cliArgs,
+        cwd: wsDir,
+        promptText: "Reply with only the word PONG",
+        testModeId: "plan",
+      });
+      assert.equal(report.promptStopReason, "end_turn");
+      assert.equal(report.exitCode, 0);
+    } finally {
+      fs.rmSync(wsDir, { recursive: true, force: true });
+    }
+  },
+);

@@ -863,6 +863,14 @@ export class DaemonCore {
       case "config_option_update": {
         if (Array.isArray(update.configOptions)) {
           runtime.config.configOptions = parseConfigOptions(update.configOptions);
+          const modelOpt = runtime.config.configOptions.find((o) => o.id === "model" || o.category === "model");
+          if (modelOpt?.currentValue) {
+            runtime.config.currentModelId = modelOpt.currentValue;
+          }
+          const modeOpt = runtime.config.configOptions.find((o) => o.id === "mode" || o.category === "mode");
+          if (modeOpt?.currentValue) {
+            runtime.config.currentModeId = modeOpt.currentValue;
+          }
           this.journal.updateConfig(runtime.threadId, runtime.config);
           this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "config_update", { ...runtime.config });
         }
@@ -981,9 +989,19 @@ function extractInitialConfig(newSessionRes: Record<string, unknown>): SessionCo
   const configOptions = Array.isArray(newSessionRes.configOptions)
     ? parseConfigOptions(newSessionRes.configOptions)
     : [];
+  const modelOpt = configOptions.find((o) => o.id === "model" || o.category === "model");
+  const modeOpt = configOptions.find((o) => o.id === "mode" || o.category === "mode");
+  const currentModelId =
+    typeof modelsObj?.currentModelId === "string"
+      ? modelsObj.currentModelId
+      : modelOpt?.currentValue || undefined;
+  const currentModeId =
+    typeof modesObj?.currentModeId === "string"
+      ? modesObj.currentModeId
+      : modeOpt?.currentValue || undefined;
   return {
-    ...(typeof modelsObj?.currentModelId === "string" ? { currentModelId: modelsObj.currentModelId } : {}),
-    ...(typeof modesObj?.currentModeId === "string" ? { currentModeId: modesObj.currentModeId } : {}),
+    ...(currentModelId ? { currentModelId } : {}),
+    ...(currentModeId ? { currentModeId } : {}),
     configOptions,
     availableCommands: [],
   };

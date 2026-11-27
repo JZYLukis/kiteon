@@ -6,6 +6,14 @@ import { DaemonCore, DEFAULT_AGY_ENGINE } from "./core/daemon-core.js";
 import { renderPairingQr } from "./server/lan-network.js";
 import { KiteonWsServer } from "./server/ws-server.js";
 
+function requireFlagValue(argv: string[], index: number, flag: string): string {
+  const val = argv[index + 1];
+  if (!val || val.startsWith("--")) {
+    throw new Error(`Missing value for ${flag}`);
+  }
+  return val;
+}
+
 function parseArgs(argv: string[]) {
   const args = {
     host: "0.0.0.0",
@@ -19,31 +27,42 @@ function parseArgs(argv: string[]) {
     invertQr: true,
   };
   for (let i = 0; i < argv.length; i += 1) {
-    const flag = argv[i];
-    const next = argv[i + 1];
-    if (flag === "--host" && next) {
-      args.host = next;
+    const flag = argv[i]!;
+    if (flag === "--host") {
+      args.host = requireFlagValue(argv, i, flag);
       i += 1;
-    } else if (flag === "--port" && next) {
+    } else if (flag === "--port") {
+      const next = requireFlagValue(argv, i, flag);
       const parsedPort = Number(next);
       if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
         throw new Error(`Invalid --port value: ${next} (expected integer 0..65535)`);
       }
       args.port = parsedPort;
       i += 1;
-    } else if (flag === "--data-dir" && next) {
-      args.dataDir = path.resolve(next);
+    } else if (flag === "--data-dir") {
+      args.dataDir = path.resolve(requireFlagValue(argv, i, flag));
       i += 1;
-    } else if (flag === "--name" && next) {
-      args.daemonName = next;
+    } else if (flag === "--name") {
+      args.daemonName = requireFlagValue(argv, i, flag);
       i += 1;
-    } else if (flag === "--agy-bin" && next) {
-      args.engineCmd = next;
+    } else if (flag === "--agy-bin") {
+      args.engineCmd = requireFlagValue(argv, i, flag);
       i += 1;
-    } else if (flag === "--url" && next) {
-      args.explicitUrl = next;
+    } else if (flag === "--url") {
+      const rawUrl = requireFlagValue(argv, i, flag);
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(rawUrl);
+      } catch {
+        throw new Error(`Invalid --url value: ${rawUrl} (expected ws:// or wss:// URL)`);
+      }
+      if (parsedUrl.protocol !== "ws:" && parsedUrl.protocol !== "wss:") {
+        throw new Error(`Invalid --url protocol: ${parsedUrl.protocol} (expected ws: or wss:)`);
+      }
+      args.explicitUrl = parsedUrl.toString();
       i += 1;
-    } else if (flag === "--ttl-seconds" && next) {
+    } else if (flag === "--ttl-seconds") {
+      const next = requireFlagValue(argv, i, flag);
       const parsedTtl = Number(next);
       if (!Number.isInteger(parsedTtl) || parsedTtl < 30 || parsedTtl > 3600) {
         throw new Error(`Invalid --ttl-seconds value: ${next} (expected integer 30..3600)`);
@@ -54,6 +73,8 @@ function parseArgs(argv: string[]) {
       args.showQr = false;
     } else if (flag === "--light-terminal") {
       args.invertQr = false;
+    } else {
+      throw new Error(`Unknown option: ${flag}`);
     }
   }
   return args;
@@ -135,4 +156,7 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => void shutdown());
 }
 
-void main();
+main().catch((err: unknown) => {
+  console.error(`[kiteon-daemon] Fatal: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});

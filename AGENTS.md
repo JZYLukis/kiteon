@@ -8,7 +8,7 @@
 ## 1. Project Snapshot & Live Status
 
 - **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry cross-device AI coding agent controller built on the open **ACP (Agent Client Protocol)** standard.
-- **Current Stage**: **Phase 2 Complete** (`apps/mobile` native polish across Batches 1–3: dual light/dark `AppThemeSpec`, Task Home `Recent`/`Workspaces` + Host Switcher, QR pairing & Demo Mode, Markdown + AST syntax highlighting, 24-line inline & full-screen directory-grouped Diff viewer, A2 collapse, ReDoS-safe search, SWR local cache, per-thread drafts & offline/busy send queue, multimodal ACP image attachments + on-device screenshot annotator, Settings + salted iterated PIN lock, mobile lifecycle grace disconnect & local notifications; all 3 Flash adversarial reviews hardened; [docs/retro/phase-2-retro.md](docs/retro/phase-2-retro.md)) → Next: **Phase 3 (`packages/adapter-sdk`, `packages/adapters/zcode-acp`, multi-engine handoff, optional `packages/relay`, `apps/desktop`)**.
+- **Current Stage**: **Phase 3 Batch 1 Complete** (`packages/adapter-sdk` reusable stdio ACP SDK + standalone pluggable `packages/adapters/zcode-acp` passing black-box ACP Conformance Suite & live `zcode 0.18.0 app-server` verification + `packages/daemon` LAN interface ranking & terminal QR pairing; independent Flash adversarial review hardened) → Next: **Phase 3 Batch 2 (same-thread multi-engine handoff `1 Thread : N ACP Sessions` across `agy acp` & `zcode-acp`, then `apps/desktop` & optional `packages/relay`)**.
 - **Key Reference Docs**:
   - [docs/INCEPTION.md](docs/INCEPTION.md) — Founding blueprint and design rationale
   - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — Phased roadmap, milestones, and exit criteria

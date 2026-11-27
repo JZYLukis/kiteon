@@ -1,0 +1,676 @@
+import {
+  AcpAvailableCommand,
+  AcpConfigOption,
+  AcpContentBlock,
+  AcpModeInfo,
+  AcpPermissionOption,
+  AcpPermissionOutcome,
+  AcpPermissionRequestParams,
+  AcpSessionUpdate,
+  AcpStopReason,
+  AcpToolContentItem,
+  extractToolMetadata,
+  resolveWorkspacePath,
+} from "@kiteon/adapter-sdk";
+import {
+  ZCodeAvailableModel,
+  ZCodeModelRef,
+  ZCodeSessionSnapshot,
+} from "./zcode-client.js";
+
+export const ZCODE_AVAILABLE_MODES: readonly AcpModeInfo[] = [
+  { id: "build", name: "Build", description: "Balanced coding mode with file edits and commands" },
+  { id: "edit", name: "Edit", description: "Auto-approve workspace edits, prompt on sensitive commands" },
+  { id: "plan", name: "Plan", description: "Read-only planning and architecture exploration" },
+  { id: "guarded", name: "Guarded", description: "Guarded execution with safety checks" },
+  { id: "yolo", name: "YOLO", description: "Autonomous execution without interactive prompts" },
+  { id: "auto", name: "Auto", description: "Automatic mode selection" },
+] as const;
+
+export interface TranslatedSessionConfig {
+  modes: {
+    currentModeId: string;
+    availableModes: AcpModeInfo[];
+  };
+  configOptions: AcpConfigOption[];
+  availableCommands: AcpAvailableCommand[];
+  availableModels: ZCodeAvailableModel[];
+  currentModel?: ZCodeModelRef;
+  currentReasoningLevel?: string;
+  contextWindow: number;
+  contextUsed: number;
+}
+
+export function formatModelConfigValue(ref: { providerId: string; modelId: string }): string {
+  return `${ref.providerId}/${ref.modelId}`;
+}
+
+export function parseModelConfigValue(value: string): { providerId: string; modelId: string } | null {
+  const slashIdx = value.indexOf("/");
+  if (slashIdx <= 0 || slashIdx >= value.length - 1) return null;
+  const providerId = value.slice(0, slashIdx).trim();
+  const modelId = value.slice(slashIdx + 1).trim();
+  if (!providerId || !modelId) return null;
+  return { providerId, modelId };
+}
+
+function findMatchingModel(
+  available: ZCodeAvailableModel[],
+  current: ZCodeModelRef | undefined,
+): ZCodeAvailableModel | undefined {
+  if (!current) return available[0];
+  return (
+    available.find(
+      (m) => m.ref.providerId === current.providerId && m.ref.modelId === current.modelId,
+    ) ?? available[0]
+  );
+}
+
+/**
+ * Translates a ZCode session snapshot (`session/create`, `session/resume`,
+ * `session/setMode`, `session/setModel`, or `state.updated` patch) into
+ * standard ACP `modes`, `configOptions`, `availableCommands`, and context stats.
+ */
+export function buildAcpConfigFromSnapshot(
+  snapshot: ZCodeSessionSnapshot,
+  fallback?: Partial<TranslatedSessionConfig>,
+): TranslatedSessionConfig {
+  const currentModeId =
+    snapshot.settings?.mode?.current ??
+    snapshot.session?.mode ??
+    snapshot.projection?.mode ??
+    fallback?.modes?.currentModeId ??
+    "build";
+
+  const availableModels =
+    snapshot.settings?.model?.available && snapshot.settings.model.available.length > 0
+      ? snapshot.settings.model.available
+      : (fallback?.availableModels ?? []);
+  const currentModel =
+    snapshot.settings?.model?.current ??
+    snapshot.session?.model ??
+    fallback?.currentModel;
+
+  const matchedModel = findMatchingModel(availableModels, currentModel);
+
+  const rawReasoningLevels =
+    snapshot.settings?.thoughtLevel?.enabled === false
+      ? []
+      : (snapshot.settings?.thoughtLevel?.available && snapshot.settings.thoughtLevel.available.length > 0
+          ? snapshot.settings.thoughtLevel.available
+          : (matchedModel?.reasoning?.levels ?? []));
+
+  const candidateReasoningLevel =
+    snapshot.settings?.thoughtLevel?.current ??
+    currentModel?.options?.reasoningLevel ??
+    matchedModel?.reasoning?.defaultLevel ??
+    fallback?.currentReasoningLevel;
+
+  const currentReasoningLevel =
+    rawReasoningLevels.length === 0
+      ? undefined
+      : (candidateReasoningLevel && rawReasoningLevels.some((l) => l.value === candidateReasoningLevel)
+          ? candidateReasoningLevel
+          : (matchedModel?.reasoning?.defaultLevel &&
+              rawReasoningLevels.some((l) => l.value === matchedModel.reasoning?.defaultLevel)
+              ? matchedModel.reasoning.defaultLevel
+              : rawReasoningLevels[0]!.value));
+
+  const configOptions: AcpConfigOption[] = [];
+
+  if (availableModels.length > 0) {
+    const options = availableModels.map((m) => ({
+      value: formatModelConfigValue(m.ref),
+      name: m.providerLabel ? `${m.label ?? m.ref.modelId} (${m.providerLabel})` : (m.label ?? m.ref.modelId),
+    }));
+    const currentValue = currentModel
+      ? formatModelConfigValue(currentModel)
+      : options[0]!.value;
+    if (!options.some((o) => o.value === currentValue) && currentModel) {
+      options.unshift({ value: currentValue, name: currentModel.modelId });
+    }
+    configOptions.push({
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue,
+      options,
+    });
+  } else if (currentModel) {
+    const val = formatModelConfigValue(currentModel);
+    configOptions.push({
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: val,
+      options: [{ value: val, name: currentModel.modelId }],
+    });
+  }
+
+  if (rawReasoningLevels.length > 0 && currentReasoningLevel) {
+    const options = rawReasoningLevels.map((lvl) => ({
+      value: lvl.value,
+      name: lvl.label ?? lvl.value,
+    }));
+    configOptions.push({
+      id: "thought_level",
+      name: "Reasoning Level",
+      category: "thought_level",
+      type: "select",
+      currentValue: currentReasoningLevel,
+      options,
+    });
+  }
+
+  const modeList = ZCODE_AVAILABLE_MODES.some((m) => m.id === currentModeId)
+    ? [...ZCODE_AVAILABLE_MODES]
+    : [...ZCODE_AVAILABLE_MODES, { id: currentModeId, name: currentModeId }];
+
+  configOptions.push({
+    id: "mode",
+    name: "Permission Mode",
+    category: "mode",
+    type: "select",
+    currentValue: currentModeId,
+    options: modeList.map((m) => ({
+      value: m.id,
+      name: m.name,
+      ...(m.description ? { description: m.description } : {}),
+    })),
+  });
+
+  const availableCommands: AcpAvailableCommand[] =
+    snapshot.slashCommands !== undefined
+      ? snapshot.slashCommands
+          .filter((cmd) => typeof cmd.name === "string" && cmd.name.trim().length > 0)
+          .map((cmd) => ({
+            name: cmd.name.trim(),
+            description: cmd.description ?? "",
+            ...(cmd.inputHint ? { input: { hint: cmd.inputHint } } : {}),
+          }))
+      : (fallback?.availableCommands ?? []);
+
+  const contextWindow =
+    matchedModel?.contextWindow ??
+    snapshot.projection?.contextWindow ??
+    fallback?.contextWindow ??
+    200_000;
+  const contextUsed = snapshot.projection?.contextUsed ?? fallback?.contextUsed ?? 0;
+
+  return {
+    modes: {
+      currentModeId,
+      availableModes: modeList,
+    },
+    configOptions,
+    availableCommands,
+    availableModels,
+    currentModel,
+    currentReasoningLevel,
+    contextWindow,
+    contextUsed,
+  };
+}
+
+export function translateAcpPromptBlocks(blocks: AcpContentBlock[]): {
+  content: string;
+  attachments: Array<Record<string, unknown>>;
+} {
+  const textParts: string[] = [];
+  const attachments: Array<Record<string, unknown>> = [];
+
+  for (const block of blocks) {
+    if (block.type === "text" && typeof block.text === "string") {
+      textParts.push(block.text);
+    } else if (block.type === "image" && typeof block.mimeType === "string" && typeof block.data === "string") {
+      attachments.push({
+        type: "image",
+        mimeType: block.mimeType,
+        data: block.data,
+      });
+    } else if (block.type === "resource_link" && typeof block.uri === "string") {
+      textParts.push(`[Resource: ${typeof block.name === "string" ? block.name : block.uri}](${block.uri})`);
+    }
+  }
+
+  return {
+    content: textParts.join("\n").trim(),
+    attachments,
+  };
+}
+
+export interface SessionToolTracker {
+  titleById: Map<string, string>;
+  kindById: Map<string, string>;
+}
+
+function inferToolKind(toolName: string): string {
+  const lower = toolName.toLowerCase();
+  if (lower.includes("write") || lower.includes("edit") || lower.includes("replace")) return "edit";
+  if (lower.includes("read") || lower.includes("glob") || lower.includes("grep") || lower.includes("search")) {
+    return "read";
+  }
+  if (lower.includes("bash") || lower.includes("shell") || lower.includes("exec") || lower.includes("terminal")) {
+    return "execute";
+  }
+  if (lower.includes("web") || lower.includes("fetch")) return "fetch";
+  return "other";
+}
+
+function buildToolTitle(toolName: string, input: Record<string, unknown> | undefined, locations: Array<{ path: string }>): string {
+  if (locations.length > 0) {
+    return `${toolName} ${locations[0]!.path}`;
+  }
+  if (input && typeof input.command === "string" && input.command.trim().length > 0) {
+    const cmd = input.command.trim().replace(/\s+/g, " ");
+    return `${toolName}: ${cmd.length > 80 ? `${cmd.slice(0, 77)}...` : cmd}`;
+  }
+  return toolName || "Tool";
+}
+
+export function mapZCodeResultTypeToStopReason(resultType: unknown, wasCancelled: boolean): AcpStopReason {
+  if (wasCancelled) return "cancelled";
+  if (typeof resultType === "string") {
+    const lower = resultType.toLowerCase();
+    if (lower.includes("cancel") || lower.includes("abort") || lower.includes("stop")) return "cancelled";
+    if (lower.includes("max_token") || lower.includes("length")) return "max_tokens";
+    if (lower.includes("refus") || lower.includes("deny")) return "refusal";
+  }
+  return "end_turn";
+}
+
+export interface TranslatedEventResult {
+  updates: AcpSessionUpdate[];
+  turnCompleted?: {
+    stopReason: AcpStopReason;
+    errorMessage?: string;
+  };
+}
+
+/**
+ * Translates a single `session/event` notification from `zcode app-server`
+ * into zero or more standard ACP `session/update` notifications plus an
+ * optional turn completion signal.
+ */
+export function translateZCodeSessionEvent(
+  eventParams: Record<string, unknown>,
+  workspaceCwd: string,
+  contextWindow: number,
+  tracker: SessionToolTracker,
+  wasCancelled: boolean,
+  readExistingFile?: (normalizedPath: string, hostPath: string) => string | undefined,
+): TranslatedEventResult {
+  const type = typeof eventParams.type === "string" ? eventParams.type : "";
+  const payload =
+    typeof eventParams.payload === "object" && eventParams.payload !== null && !Array.isArray(eventParams.payload)
+      ? (eventParams.payload as Record<string, unknown>)
+      : {};
+
+  const updates: AcpSessionUpdate[] = [];
+
+  switch (type) {
+    case "session.titleUpdated": {
+      if (typeof payload.title === "string" && payload.title.trim().length > 0) {
+        updates.push({
+          sessionUpdate: "session_info_update",
+          title: payload.title.trim(),
+        });
+      }
+      return { updates };
+    }
+
+    case "session.updated": {
+      if (typeof payload.mode === "string" && payload.mode.length > 0) {
+        updates.push({
+          sessionUpdate: "current_mode_update",
+          currentModeId: payload.mode,
+        });
+      }
+      return { updates };
+    }
+
+    case "model.streaming": {
+      const kind = typeof payload.kind === "string" ? payload.kind : "";
+      const delta = typeof payload.delta === "string" ? payload.delta : "";
+
+      if (kind === "reasoning_delta" && delta.length > 0) {
+        updates.push({
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: delta },
+        });
+      } else if (kind === "text_delta" && delta.length > 0) {
+        updates.push({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: delta },
+        });
+      } else if (kind === "tool_call") {
+        const toolCallId = typeof payload.toolCallId === "string" ? payload.toolCallId : `tool_${Date.now()}`;
+        const toolName = typeof payload.toolName === "string" ? payload.toolName : "Tool";
+        const input =
+          typeof payload.input === "object" && payload.input !== null && !Array.isArray(payload.input)
+            ? (payload.input as Record<string, unknown>)
+            : undefined;
+        const meta = extractToolMetadata(toolName, input, workspaceCwd, readExistingFile);
+        const title = buildToolTitle(toolName, input, meta.locations);
+        const toolKind = inferToolKind(toolName);
+        if (tracker.titleById.size >= 2000) {
+          tracker.titleById.clear();
+          tracker.kindById.clear();
+        }
+        tracker.titleById.set(toolCallId, title);
+        tracker.kindById.set(toolCallId, toolKind);
+
+        const content: AcpToolContentItem[] = [...meta.diffs];
+        updates.push({
+          sessionUpdate: "tool_call",
+          toolCallId,
+          title,
+          kind: toolKind,
+          status: "pending",
+          ...(meta.locations.length > 0 ? { locations: meta.locations } : {}),
+          ...(content.length > 0 ? { content } : {}),
+          ...(input ? { rawInput: input } : {}),
+        });
+      }
+      return { updates };
+    }
+
+    case "tool.updated": {
+      const kind = typeof payload.kind === "string" ? payload.kind : "";
+      const toolCallId = typeof payload.toolCallId === "string" ? payload.toolCallId : "";
+      if (!toolCallId) return { updates };
+
+      const toolName = typeof payload.toolName === "string" ? payload.toolName : undefined;
+      const existingTitle = tracker.titleById.get(toolCallId) ?? toolName;
+      const existingKind = tracker.kindById.get(toolCallId) ?? (toolName ? inferToolKind(toolName) : undefined);
+
+      if (kind === "scheduled" || kind === "started") {
+        updates.push({
+          sessionUpdate: "tool_call_update",
+          toolCallId,
+          ...(existingTitle ? { title: existingTitle } : {}),
+          ...(existingKind ? { kind: existingKind } : {}),
+          status: "in_progress",
+        });
+      } else if (kind === "result") {
+        tracker.titleById.delete(toolCallId);
+        tracker.kindById.delete(toolCallId);
+        const resObj =
+          typeof payload.result === "object" && payload.result !== null && !Array.isArray(payload.result)
+            ? (payload.result as Record<string, unknown>)
+            : {};
+        const success = resObj.success !== false;
+        const outputText = typeof resObj.content === "string" ? resObj.content : undefined;
+        updates.push({
+          sessionUpdate: "tool_call_update",
+          toolCallId,
+          ...(existingTitle ? { title: existingTitle } : {}),
+          ...(existingKind ? { kind: existingKind } : {}),
+          status: success ? "completed" : "failed",
+          ...(outputText
+            ? { content: [{ type: "content", content: { type: "text", text: outputText } }] }
+            : {}),
+        });
+      }
+      return { updates };
+    }
+
+    case "turn.completed": {
+      const usage =
+        typeof payload.usage === "object" && payload.usage !== null && !Array.isArray(payload.usage)
+          ? (payload.usage as Record<string, unknown>)
+          : undefined;
+      const totalTokens =
+        typeof usage?.totalTokens === "number"
+          ? usage.totalTokens
+          : typeof payload.tokenCount === "number"
+            ? payload.tokenCount
+            : undefined;
+      if (totalTokens !== undefined && totalTokens >= 0) {
+        updates.push({
+          sessionUpdate: "usage_update",
+          used: totalTokens,
+          size: contextWindow,
+        });
+      }
+      return {
+        updates,
+        turnCompleted: {
+          stopReason: mapZCodeResultTypeToStopReason(payload.resultType, wasCancelled),
+        },
+      };
+    }
+
+    case "turn.cancelled":
+    case "turn.stopped":
+      return {
+        updates,
+        turnCompleted: { stopReason: "cancelled" },
+      };
+
+    case "turn.failed":
+    case "turn.error": {
+      const message =
+        typeof payload.message === "string"
+          ? payload.message
+          : typeof payload.error === "string"
+            ? payload.error
+            : "Turn failed";
+      return {
+        updates,
+        turnCompleted: {
+          stopReason: wasCancelled ? "cancelled" : "refusal",
+          errorMessage: message,
+        },
+      };
+    }
+
+    default:
+      return { updates };
+  }
+}
+
+/**
+ * Translates persisted ZCode `messages` returned by `session/resume` into
+ * standard ACP `session/update` replay chunks for `session/load`.
+ */
+export function translateZCodeHistoryMessages(
+  messages: Array<Record<string, unknown>> | undefined,
+  workspaceCwd: string,
+): AcpSessionUpdate[] {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+  const updates: AcpSessionUpdate[] = [];
+
+  for (const msg of messages) {
+    const role = typeof msg.role === "string" ? msg.role : "";
+    const parts = Array.isArray(msg.parts)
+      ? msg.parts
+      : Array.isArray(msg.content)
+        ? msg.content
+        : typeof msg.content === "string"
+          ? [{ type: "text", text: msg.content }]
+          : [];
+
+    for (const rawPart of parts) {
+      if (typeof rawPart !== "object" || rawPart === null || Array.isArray(rawPart)) continue;
+      const part = rawPart as Record<string, unknown>;
+      const partType = typeof part.type === "string" ? part.type : "";
+      const text =
+        typeof part.text === "string"
+          ? part.text
+          : typeof part.content === "string"
+            ? part.content
+            : "";
+
+      if (role === "user" && text.length > 0) {
+        updates.push({
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text },
+        });
+      } else if (role === "assistant") {
+        if ((partType === "reasoning" || partType === "thinking") && text.length > 0) {
+          updates.push({
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text },
+          });
+        } else if ((partType === "text" || partType === "") && text.length > 0) {
+          updates.push({
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text },
+          });
+        } else if (partType === "tool_call" || partType === "tool-call") {
+          const toolCallId =
+            typeof part.toolCallId === "string"
+              ? part.toolCallId
+              : typeof part.id === "string"
+                ? part.id
+                : `hist_tool_${updates.length}`;
+          const toolName =
+            typeof part.toolName === "string"
+              ? part.toolName
+              : typeof part.name === "string"
+                ? part.name
+                : "Tool";
+          const input =
+            typeof part.input === "object" && part.input !== null && !Array.isArray(part.input)
+              ? (part.input as Record<string, unknown>)
+              : undefined;
+          const meta = extractToolMetadata(toolName, input, workspaceCwd);
+          updates.push({
+            sessionUpdate: "tool_call",
+            toolCallId,
+            title: buildToolTitle(toolName, input, meta.locations),
+            kind: inferToolKind(toolName),
+            status: "completed",
+            ...(meta.locations.length > 0 ? { locations: meta.locations } : {}),
+            ...(meta.diffs.length > 0 ? { content: meta.diffs } : {}),
+          });
+        }
+      }
+    }
+  }
+
+  return updates;
+}
+
+const NEGATIVE_PERMISSION_TOKEN_RE = /(?:^|[_-])(?:deny|denied|reject|rejected|disallow|disallowed|forbid|forbidden|block|blocked|cancel|cancelled|canceled|never|not|no)(?:$|[_-])/i;
+const POSITIVE_PERMISSION_TOKEN_RE = /(?:^|[_-])(?:allow|allowed|approve|approved|accept|accepted|permit|permitted|yes)(?:$|[_-])/i;
+const ALWAYS_PERMISSION_TOKEN_RE = /(?:^|[_-])(?:always|session|forever|remember)(?:$|[_-])/i;
+
+function inferPermissionKindFromId(optionId: string): string {
+  if (NEGATIVE_PERMISSION_TOKEN_RE.test(optionId)) {
+    return ALWAYS_PERMISSION_TOKEN_RE.test(optionId) ? "reject_always" : "reject_once";
+  }
+  if (POSITIVE_PERMISSION_TOKEN_RE.test(optionId)) {
+    return ALWAYS_PERMISSION_TOKEN_RE.test(optionId) ? "allow_always" : "allow_once";
+  }
+  return "reject_once";
+}
+
+/**
+ * Translates an inbound `interaction/requestPermission` from `zcode app-server`
+ * into a standard ACP `session/request_permission` payload.
+ */
+export function translateZCodePermissionRequest(
+  sessionId: string,
+  params: Record<string, unknown>,
+  workspaceCwd: string,
+  readExistingFile?: (normalizedPath: string, hostPath: string) => string | undefined,
+): AcpPermissionRequestParams {
+  const toolCallId =
+    typeof params.toolCallId === "string"
+      ? params.toolCallId
+      : typeof params.requestId === "string"
+        ? params.requestId
+        : `zcode_perm_${Date.now()}`;
+  const toolName =
+    typeof params.toolName === "string"
+      ? params.toolName
+      : typeof params.tool === "string"
+        ? params.tool
+        : "Action";
+  const input =
+    typeof params.input === "object" && params.input !== null && !Array.isArray(params.input)
+      ? (params.input as Record<string, unknown>)
+      : typeof params.toolInput === "object" && params.toolInput !== null && !Array.isArray(params.toolInput)
+        ? (params.toolInput as Record<string, unknown>)
+        : undefined;
+
+  const meta = extractToolMetadata(toolName, input, workspaceCwd, readExistingFile);
+  const title =
+    typeof params.title === "string" && params.title.trim().length > 0
+      ? params.title.trim()
+      : buildToolTitle(toolName, input, meta.locations);
+
+  const rawOptions = Array.isArray(params.options) ? params.options : [];
+  const options: AcpPermissionOption[] = [];
+  for (const item of rawOptions) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const optionId =
+      typeof obj.optionId === "string"
+        ? obj.optionId
+        : typeof obj.id === "string"
+          ? obj.id
+          : typeof obj.value === "string"
+            ? obj.value
+            : "";
+    if (!optionId) continue;
+    const name = typeof obj.name === "string" ? obj.name : typeof obj.label === "string" ? obj.label : optionId;
+    const kind = typeof obj.kind === "string" ? obj.kind : inferPermissionKindFromId(optionId);
+    options.push({ optionId, name, kind });
+  }
+
+  if (options.length === 0) {
+    options.push(
+      { optionId: "allow", name: "Allow Once", kind: "allow_once" },
+      { optionId: "allow_always", name: "Always Allow", kind: "allow_always" },
+      { optionId: "deny", name: "Reject", kind: "reject_once" },
+    );
+  }
+
+  // Normalize any explicit file path provided directly on permission params (anchored to workspace)
+  if (meta.locations.length === 0 && typeof params.path === "string" && params.path.trim().length > 0) {
+    meta.locations.push({ path: resolveWorkspacePath(params.path, workspaceCwd).normalizedPath });
+  }
+
+  return {
+    sessionId,
+    toolCall: {
+      toolCallId,
+      title,
+      kind: inferToolKind(toolName),
+      status: "pending",
+      ...(meta.locations.length > 0 ? { locations: meta.locations } : {}),
+      ...(meta.diffs.length > 0 ? { content: meta.diffs } : {}),
+      ...(input ? { rawInput: input } : {}),
+    },
+    options,
+  };
+}
+
+/**
+ * Translates an ACP `session/request_permission` outcome back into a ZCode
+ * `interaction/requestPermission` response object.
+ * Prefers the authoritative `kind` from the matching offered option; falls back
+ * to token-boundary matching (never matching substrings like `"disallow"`).
+ */
+export function translateAcpOutcomeToZCode(
+  outcome: AcpPermissionOutcome,
+  offeredOptions?: AcpPermissionOption[],
+): Record<string, unknown> {
+  if (outcome.outcome !== "selected") {
+    return { decision: "deny", behavior: "deny", approved: false };
+  }
+  const matched = offeredOptions?.find((o) => o.optionId === outcome.optionId);
+  const effectiveKind = matched?.kind ?? inferPermissionKindFromId(outcome.optionId);
+  if (effectiveKind === "allow_always") {
+    return { decision: "allow_always", behavior: "allow", approved: true, scope: "always" };
+  }
+  if (effectiveKind === "allow_once") {
+    return { decision: "allow", behavior: "allow", approved: true, scope: "once" };
+  }
+  return { decision: "deny", behavior: "deny", approved: false };
+}

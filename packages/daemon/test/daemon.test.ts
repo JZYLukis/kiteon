@@ -692,14 +692,22 @@ test("LAN interface ranking prioritizes physical LAN over virtual/tunnel adapter
     Loopback: [mk("127.0.0.1", true)],
     "vEthernet (WSL)": [mk("172.24.0.1")],
     "VMware Network Adapter VMnet8": [mk("192.168.184.1")],
-    Tailscale: [mk("100.88.12.34")],
+    docker0: [mk("172.17.0.1")],
+    "br-a1b2c3d4": [mk("192.168.49.1")],
+    virbr0: [mk("192.168.122.1")],
+    vboxnet0: [mk("192.168.56.1")],
+    utun3: [mk("10.8.0.2")],
+    tailscale0: [mk("100.88.12.34")],
     APIPA: [mk("169.254.10.20")],
+    enp3s0: [mk("10.0.0.5")],
     "Wi-Fi": [mk("192.168.1.50")],
   });
 
   assert.equal(ranked[0]?.address, "192.168.1.50");
   assert.equal(ranked[0]?.isVirtual, false);
-  assert.ok(ranked.slice(1).every((item) => item.isVirtual));
+  assert.equal(ranked[1]?.address, "10.0.0.5");
+  assert.equal(ranked[1]?.isVirtual, false);
+  assert.ok(ranked.slice(2).every((item) => item.isVirtual));
 
   const sampleUri =
     "kiteon://pair?v=1&url=ws%3A%2F%2F192.168.1.50%3A8765%2Fws&dpk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&tok=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&name=Kiteon+Host";
@@ -708,4 +716,81 @@ test("LAN interface ranking prioritizes physical LAN over virtual/tunnel adapter
   assert.ok(lines.length >= 15, `Expected multi-line compact QR, got ${lines.length} lines`);
   assert.ok(lines.every((l) => l.length === lines[0]!.length), "All QR rows must have identical width");
   assert.ok(/[█▀▄]/.test(qr), "QR must contain Unicode block glyphs");
+});
+
+test("Kiteon Daemon seamlessly orchestrates standalone zcode-acp adapter over E2EE with zero daemon glue", async () => {
+  const zcodeAcpCli = path.resolve(import.meta.dirname, "../../../adapters/zcode-acp/dist/src/cli.js");
+  const fakeZcode = path.resolve(import.meta.dirname, "../../../adapters/zcode-acp/test/fake-zcode-server.mjs");
+  const dataDir = makeTempDir("kiteon-zcode-daemon-data-");
+  const wsDir = makeTempDir("kiteon-zcode-daemon-ws-");
+  const fakeBuiltin = path.join(wsDir, "zcode-builtin.json");
+  fs.writeFileSync(fakeBuiltin, "{}", "utf8");
+
+  const core = new DaemonCore({
+    dataDir,
+    daemonName: "ZCode E2EE Host",
+    engines: [
+      {
+        id: "zcode",
+        command: process.execPath,
+        args: [zcodeAcpCli, "--zcode-cli", fakeZcode, "--builtin-provider-config", fakeBuiltin],
+      },
+    ],
+    defaultEngineId: "zcode",
+  });
+  const server = new KiteonWsServer(core, { host: "127.0.0.1", port: 0 });
+  const addr = await server.start();
+  const wsUrl = `ws://127.0.0.1:${addr.port}${addr.wsPath}`;
+
+  try {
+    const dpk = core.identityStore.identityPublicKeyBase64Url;
+    const tok = core.issuePairingToken(60_000).token;
+    const client = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "phone-zcode",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: dpk,
+      pairingToken: tok,
+    });
+    await client.connect();
+
+    const createRes = await client.request({ type: "create_thread", cwd: wsDir, engineId: "zcode" });
+    assert.equal(createRes.ok, true);
+    const threadId = (createRes.result!.thread as { threadId: string }).threadId;
+
+    const syncP = waitForMessage(client, (m) => m.type === "sync_batch" && m.threadId === threadId);
+    await client.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+    const sync = (await syncP) as Extract<DaemonMessage, { type: "sync_batch" }>;
+    assert.equal(sync.config.currentModelId, "bigmodel/glm-5.4");
+    assert.ok(sync.config.availableCommands.some((c) => c.name === "plan"));
+
+    const permP = waitForMessage(client, (m) => m.type === "event" && m.event.kind === "permission_request");
+    const doneP = waitForMessage(client, (m) => m.type === "event" && m.event.kind === "turn_completed");
+    const msgP = waitForMessage(
+      client,
+      (m) => m.type === "event" && m.event.kind === "message_chunk" && String(m.event.payload.text).includes("ZCode perm=allow"),
+    );
+
+    const promptRes = await client.request({ type: "send_prompt", threadId, text: "[PERMISSION] edit via zcode-acp" });
+    assert.equal(promptRes.ok, true);
+
+    const permEv = (await permP) as Extract<DaemonMessage, { type: "event" }>;
+    const replyRes = await client.request({
+      type: "reply_permission",
+      threadId,
+      requestId: String(permEv.event.payload.requestId),
+      outcome: "selected",
+      optionId: "allow",
+    });
+    assert.equal(replyRes.ok, true);
+    await msgP;
+    await doneP;
+
+    await client.close();
+  } finally {
+    await server.close();
+    await core.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
 });

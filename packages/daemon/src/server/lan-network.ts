@@ -9,9 +9,9 @@ export interface RankedLanAddress {
 }
 
 const VIRTUAL_IFACE_RE =
-  /(?:^|[\s_-])(?:vethernet|wsl|docker|br-|virbr|vbox|vmware|vmnet|utun|tun\d|tap\d|tailscale|wg\d|zerotier|hamachi|npcap|hyper-v|virtualbox|virtual|loopback)(?:$|[\s_(-])/i;
+  /(?:^|[\s_-])(?:vethernet|wsl|docker\d*|br-[0-9a-f]+|br\d+|virbr\d*|vbox(?:net)?\d*|vmware|vmnet\d*|utun\d*|tun\d*|tap\d*|tailscale\d*|wg\d*|zt[a-z0-9]+|zerotier|veth\w*|cni\d*|flannel\w*|podman\d*|hamachi|npcap|hyper-v|virtualbox|virtual|loopback)(?:$|[\s_(-])/i;
 
-const PHYSICAL_LAN_IFACE_RE = /(?:wi-?fi|wlan|en0\b|eth\d|ethernet|wireless)/i;
+const PHYSICAL_LAN_IFACE_RE = /(?:wi-?fi|wlan\d*|en\d+|enp\d+|eno\d+|ens\d+|wlp\d+|wlo\d+|eth\d+|ethernet|wireless)/i;
 
 function isLinkLocalIpv4(addr: string): boolean {
   return addr.startsWith("169.254.");
