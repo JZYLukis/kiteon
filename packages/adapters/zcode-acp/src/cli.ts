@@ -33,6 +33,9 @@ function parseCliArgs(argv: string[]): { options: ZCodeAcpAdapterOptions; debug:
     } else if (flag === "--provider-config") {
       options.providerConfigFile = requireFlagValue(argv, i, flag);
       i += 1;
+    } else if (flag === "--zcode-data-dir") {
+      options.zcodeDataDir = requireFlagValue(argv, i, flag);
+      i += 1;
     } else if (flag === "--surface") {
       const surface = requireFlagValue(argv, i, flag);
       if (surface !== "desktop" && surface !== "terminal") {
@@ -74,6 +77,7 @@ function main(): void {
         "  --zcode-cli <path>                 Path to zcode executable or zcode.cjs",
         "  --builtin-provider-config <path>   Path to zcode-builtin.json",
         "  --provider-config <path>           Optional custom provider config file",
+        "  --zcode-data-dir <path>            Optional ZCode data directory (default: ~/.zcode)",
         "  --surface <desktop|terminal>       App-server surface (default: desktop)",
         "  --reply-language <lang>            Reply language preference (default: auto)",
         "  --default-mode <mode>              Optional initial mode (build|edit|plan|guarded|yolo|auto)",

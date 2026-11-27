@@ -46,6 +46,195 @@ test("resolveZCodeLaunchSpec auto-resolves sibling zcode-builtin.json without ha
   }
 });
 
+test("resolveZCodeLaunchSpec prefers higher-revision runtime zcode-builtin.json over stale bundled copy", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-zcode-rev-"));
+  try {
+    const cliFile = path.join(root, "app", "resources", "glm", "zcode.cjs");
+    const bundledBuiltin = path.join(root, "app", "resources", "config", "provider", "zcode-builtin.json");
+    const dataDir = path.join(root, "home", ".zcode");
+    const runtimeOld = path.join(dataDir, "v2", "runtime", "provider", "windows-x86_64", "3.19.0", "endpoint-a", "zcode-builtin.json");
+    const runtimeNew = path.join(dataDir, "v2", "runtime", "provider", "windows-x86_64", "4.0.0", "endpoint-b", "zcode-builtin.json");
+    const runtimeWrongPlatform = path.join(dataDir, "v2", "runtime", "provider", "darwin-arm64", "4.0.0", "endpoint-c", "zcode-builtin.json");
+    const runtimeCorrupt = path.join(dataDir, "v2", "runtime", "provider", "windows-x86_64", "4.0.0", "endpoint-d", "zcode-builtin.json");
+
+    for (const p of [cliFile, bundledBuiltin, runtimeOld, runtimeNew, runtimeWrongPlatform, runtimeCorrupt]) {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+    }
+    fs.writeFileSync(cliFile, "// stub", "utf8");
+    fs.writeFileSync(bundledBuiltin, JSON.stringify({ schemaVersion: 1, revision: 44, config: {} }), "utf8");
+    fs.writeFileSync(runtimeOld, JSON.stringify({ schemaVersion: 1, revision: 42, config: {} }), "utf8");
+    fs.writeFileSync(runtimeNew, JSON.stringify({ schemaVersion: 1, revision: 48, config: {} }), "utf8");
+    fs.writeFileSync(runtimeWrongPlatform, JSON.stringify({ schemaVersion: 1, revision: 99, config: {} }), "utf8");
+    fs.writeFileSync(runtimeCorrupt, "{not-json", "utf8");
+
+    // 1. Selects highest-revision matching-platform runtime catalog (rev 48 > bundled rev 44), ignoring darwin rev 99 & corrupt JSON
+    const spec = resolveZCodeLaunchSpec({
+      zcodeCliPath: cliFile,
+      platform: "win32",
+      env: { USERPROFILE: path.join(root, "home") },
+    });
+    assert.equal(spec.builtinProviderConfigFile, runtimeNew);
+    assert.equal(spec.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE, runtimeNew);
+
+    // 2. When runtime has equal revision to bundled (48 === 48), prefers trusted bundled sibling
+    fs.writeFileSync(bundledBuiltin, JSON.stringify({ schemaVersion: 1, revision: 48, config: {} }), "utf8");
+    const tiedSpec = resolveZCodeLaunchSpec({
+      zcodeCliPath: cliFile,
+      platform: "win32",
+      env: { USERPROFILE: path.join(root, "home") },
+    });
+    assert.equal(tiedSpec.builtinProviderConfigFile, bundledBuiltin);
+
+    // 3. Explicit override always wins over runtime discovery
+    const overrideSpec = resolveZCodeLaunchSpec({
+      zcodeCliPath: cliFile,
+      builtinProviderConfigFile: runtimeOld,
+      platform: "win32",
+      env: { USERPROFILE: path.join(root, "home") },
+    });
+    assert.equal(overrideSpec.builtinProviderConfigFile, runtimeOld);
+
+    // 4. Two matching runtime files tying on highest revision pick the newer mtime
+    fs.writeFileSync(bundledBuiltin, JSON.stringify({ schemaVersion: 1, revision: 44, config: {} }), "utf8");
+    const runtimeTieNewer = path.join(dataDir, "v2", "runtime", "provider", "windows-x86_64", "4.0.1", "endpoint-e", "zcode-builtin.json");
+    fs.mkdirSync(path.dirname(runtimeTieNewer), { recursive: true });
+    fs.writeFileSync(runtimeTieNewer, JSON.stringify({ schemaVersion: 1, revision: 48, config: {} }), "utf8");
+    const olderTime = new Date(Date.now() - 60_000);
+    const newerTime = new Date(Date.now() - 5_000);
+    fs.utimesSync(runtimeNew, olderTime, olderTime);
+    fs.utimesSync(runtimeTieNewer, newerTime, newerTime);
+    const newerTieSpec = resolveZCodeLaunchSpec({
+      zcodeCliPath: cliFile,
+      platform: "win32",
+      env: { USERPROFILE: path.join(root, "home") },
+    });
+    assert.equal(newerTieSpec.builtinProviderConfigFile, runtimeTieNewer);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Runtime zcode-builtin.json adversarial regressions: scale/version-order DFS, platform prefixes, schemaVersion, env isolation & relative paths", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-zcode-adv-"));
+  try {
+    const cliFile = path.join(root, "app", "resources", "glm", "zcode.cjs");
+    const bundledBuiltin = path.join(root, "app", "resources", "config", "provider", "zcode-builtin.json");
+    const homeDir = path.join(root, "home");
+    const dataDir = path.join(homeDir, ".zcode");
+    const providerRoot = path.join(dataDir, "v2", "runtime", "provider");
+
+    fs.mkdirSync(path.dirname(cliFile), { recursive: true });
+    fs.mkdirSync(path.dirname(bundledBuiltin), { recursive: true });
+    fs.writeFileSync(cliFile, "// stub", "utf8");
+    fs.writeFileSync(bundledBuiltin, JSON.stringify({ schemaVersion: 1, revision: 44, config: {} }), "utf8");
+
+    // P1-1: 70 distracting generic cache subdirs + 40 older versions (3.0.0..3.39.0) + 4.0.0 + 10.0.0.
+    // Version-descending DFS + platform-first priority MUST still pick 10.0.0 (rev 60)!
+    for (let i = 0; i < 70; i += 1) {
+      fs.mkdirSync(path.join(providerRoot, "cache", `junk-${String(i).padStart(3, "0")}`), { recursive: true });
+    }
+    for (let minor = 0; minor < 40; minor += 1) {
+      const p = path.join(providerRoot, "windows-x86_64", `3.${minor}.0`, "endpoint-a", "zcode-builtin.json");
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, JSON.stringify({ schemaVersion: 1, revision: 10 + minor, config: {} }), "utf8");
+    }
+    const v4Path = path.join(providerRoot, "windows-x86_64", "4.0.0", "endpoint-a", "zcode-builtin.json");
+    const v10Path = path.join(providerRoot, "windows-x86_64", "10.0.0", "endpoint-a", "zcode-builtin.json");
+    fs.mkdirSync(path.dirname(v4Path), { recursive: true });
+    fs.mkdirSync(path.dirname(v10Path), { recursive: true });
+    fs.writeFileSync(v4Path, JSON.stringify({ schemaVersion: 1, revision: 52, config: {} }), "utf8");
+    fs.writeFileSync(v10Path, JSON.stringify({ schemaVersion: 1, revision: 60, config: {} }), "utf8");
+
+    // P2-4: Higher revision with incompatible schemaVersion: 2 MUST be ignored; revision: 0 MUST be ignored.
+    const schemaV2Path = path.join(providerRoot, "windows-x86_64", "99.0.0", "endpoint-a", "zcode-builtin.json");
+    const revZeroPath = path.join(providerRoot, "windows-x86_64", "98.0.0", "endpoint-a", "zcode-builtin.json");
+    fs.mkdirSync(path.dirname(schemaV2Path), { recursive: true });
+    fs.mkdirSync(path.dirname(revZeroPath), { recursive: true });
+    fs.writeFileSync(schemaV2Path, JSON.stringify({ schemaVersion: 2, revision: 999, config: {} }), "utf8");
+    fs.writeFileSync(revZeroPath, JSON.stringify({ schemaVersion: 1, revision: 0, config: {} }), "utf8");
+
+    // P2-5: Non-matching platform prefixes (osx-arm64, win32-x64 on darwin) MUST be ignored.
+    const osxPath = path.join(providerRoot, "osx-arm64", "10.0.0", "endpoint-a", "zcode-builtin.json");
+    const win32Path = path.join(providerRoot, "win32-x64", "10.0.0", "endpoint-a", "zcode-builtin.json");
+    fs.mkdirSync(path.dirname(osxPath), { recursive: true });
+    fs.mkdirSync(path.dirname(win32Path), { recursive: true });
+    fs.writeFileSync(osxPath, JSON.stringify({ schemaVersion: 1, revision: 88, config: {} }), "utf8");
+    fs.writeFileSync(win32Path, JSON.stringify({ schemaVersion: 1, revision: 77, config: {} }), "utf8");
+
+    // Depth 5 exceeds MAX_RUNTIME_SCAN_DEPTH (4) and MUST be ignored
+    const tooDeepPath = path.join(providerRoot, "windows-x86_64", "11.0.0", "endpoint-a", "extra", "nested", "zcode-builtin.json");
+    fs.mkdirSync(path.dirname(tooDeepPath), { recursive: true });
+    fs.writeFileSync(tooDeepPath, JSON.stringify({ schemaVersion: 1, revision: 500, config: {} }), "utf8");
+
+    // P2-1: Mixed-case UserProfile + USERPROFILE takes precedence over HOME on win32
+    const winSpec = resolveZCodeLaunchSpec({
+      zcodeCliPath: cliFile,
+      platform: "win32",
+      env: { UserProfile: homeDir, HOME: path.join(root, "wrong-home") },
+    });
+    assert.equal(winSpec.builtinProviderConfigFile, win32Path, "win32-x64 rev 77 > windows-x86_64 rev 60; ignores osx rev 88, schemaVersion 2 & too-deep rev 500");
+
+    const macSpec = resolveZCodeLaunchSpec({
+      zcodeCliPath: cliFile,
+      platform: "darwin",
+      env: { HOME: homeDir, USERPROFILE: path.join(root, "wrong-home") },
+    });
+    assert.equal(macSpec.builtinProviderConfigFile, osxPath, "darwin selects osx-arm64 rev 88 and ignores win32-x64/windows-x86_64");
+
+    // P2-2: Relative ZCODE_DATA_DIR is resolved to an absolute path
+    const relDataDir = path.relative(process.cwd(), dataDir);
+    if (!path.isAbsolute(relDataDir)) {
+      const relSpec = resolveZCodeLaunchSpec({
+        zcodeCliPath: cliFile,
+        platform: "darwin",
+        env: { ZCODE_DATA_DIR: relDataDir },
+      });
+      assert.equal(path.isAbsolute(relSpec.builtinProviderConfigFile ?? ""), true);
+      assert.equal(relSpec.builtinProviderConfigFile, osxPath);
+    }
+
+    // P2-3: PATH fallback (cliPath undefined) with isolated env discovers runtime catalog without leaking host registry
+    const pathFallbackSpec = resolveZCodeLaunchSpec({
+      platform: "win32",
+      env: { USERPROFILE: homeDir },
+    });
+    assert.equal(pathFallbackSpec.command, "zcode");
+    assert.equal(pathFallbackSpec.builtinProviderConfigFile, win32Path);
+
+    // P1-2: Symlinked bundled zcode-builtin.json with higher revision beats older runtime file (when OS allows symlinks)
+    const symlinkTarget = path.join(root, "store", "zcode-builtin-real.json");
+    const symlinkBundled = path.join(root, "linked-app", "resources", "config", "provider", "zcode-builtin.json");
+    const symlinkCli = path.join(root, "linked-app", "resources", "glm", "zcode.cjs");
+    fs.mkdirSync(path.dirname(symlinkTarget), { recursive: true });
+    fs.mkdirSync(path.dirname(symlinkBundled), { recursive: true });
+    fs.mkdirSync(path.dirname(symlinkCli), { recursive: true });
+    fs.writeFileSync(symlinkTarget, JSON.stringify({ schemaVersion: 1, revision: 95, config: {} }), "utf8");
+    fs.writeFileSync(symlinkCli, "// stub", "utf8");
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(symlinkTarget, symlinkBundled);
+      symlinkCreated = true;
+    } catch {
+      // Unprivileged Windows environments without Developer Mode disallow file symlinks
+    }
+    if (symlinkCreated) {
+      const symSpec = resolveZCodeLaunchSpec({
+        zcodeCliPath: symlinkCli,
+        platform: "win32",
+        env: { USERPROFILE: homeDir },
+      });
+      assert.equal(symSpec.builtinProviderConfigFile, path.resolve(symlinkBundled));
+    }
+
+    // P3-2: CLI accepts --zcode-data-dir flag cleanly (validated via --help check)
+    const helpRes = spawnSync(process.execPath, [CLI_PATH, "--help"], { encoding: "utf8" });
+    assert.equal(helpRes.status, 0);
+    assert.ok(helpRes.stderr.includes("--zcode-data-dir"));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("Translator maps ZCode models/modes/events/diffs/history/permissions to standard ACP accurately", () => {
   const cfg = buildAcpConfigFromSnapshot({
     session: {
