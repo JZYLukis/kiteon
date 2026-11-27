@@ -6,6 +6,7 @@ import 'state/draft_store.dart';
 import 'state/file_kv_store.dart';
 import 'state/host_store.dart';
 import 'state/local_cache.dart';
+import 'state/network_monitor.dart';
 import 'state/send_queue_store.dart';
 import 'state/session_controller.dart';
 import 'state/ui_prefs.dart';
@@ -38,6 +39,7 @@ void main() {
       localCache: localCache,
       draftStore: draftStore,
       notifications: notifications,
+      networkMonitor: PlatformNetworkMonitor(),
       autoConnectOnStart: true,
     ),
   );

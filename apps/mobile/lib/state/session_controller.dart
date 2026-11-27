@@ -13,6 +13,13 @@ import 'send_queue_store.dart';
 
 typedef KiteonClientFactory = KiteonClient Function(KiteonClientOptions options);
 
+enum ActiveTransportKind {
+  none,
+  lan,
+  relay,
+  demo,
+}
+
 class SessionController extends ChangeNotifier {
   SessionController({
     required HostStore hostStore,
@@ -23,6 +30,8 @@ class SessionController extends ChangeNotifier {
     NotificationService? notificationService,
     bool Function()? isAutoDrainEnabled,
     List<Duration>? autoReconnectDelays,
+    Duration lanHeadStart = const Duration(milliseconds: 400),
+    Duration networkProbeTimeout = const Duration(seconds: 2),
   })  : _hostStore = hostStore,
         _clientFactory = clientFactory ?? KiteonClient.new,
         _localCache = localCache,
@@ -30,6 +39,8 @@ class SessionController extends ChangeNotifier {
         _sendQueueStore = sendQueueStore,
         _notificationService = notificationService,
         _isAutoDrainEnabled = isAutoDrainEnabled,
+        _lanHeadStart = lanHeadStart,
+        _networkProbeTimeout = networkProbeTimeout,
         _autoReconnectDelays = autoReconnectDelays ??
             const [
               Duration(seconds: 2),
@@ -46,17 +57,22 @@ class SessionController extends ChangeNotifier {
   final SendQueueStore? _sendQueueStore;
   final NotificationService? _notificationService;
   final bool Function()? _isAutoDrainEnabled;
+  final Duration _lanHeadStart;
+  final Duration _networkProbeTimeout;
   final List<Duration> _autoReconnectDelays;
   final Set<String> _drainingThreads = {};
   SyncBatch? _lastAppliedBatch;
   String? _connectingHostPub;
   Timer? _autoReconnectTimer;
+  VoidCallback? _cancelActiveRace;
   int _autoReconnectAttempt = 0;
   bool _isForegrounded = true;
   bool _allowAutoReconnect = false;
   bool _explicitlyDisconnected = false;
   bool _haltedByAuthError = false;
   bool _refreshing = false;
+  bool _probingNetwork = false;
+  ActiveTransportKind _activeTransport = ActiveTransportKind.none;
 
   DeviceIdentityRecord? _deviceIdentity;
   Future<DeviceIdentityRecord>? _identityFuture;
@@ -87,6 +103,7 @@ class SessionController extends ChangeNotifier {
   DraftStore? get draftStore => _draftStore;
   SendQueueStore? get sendQueueStore => _sendQueueStore;
   KiteonConnectionState get connectionState => _connectionState;
+  ActiveTransportKind get activeTransport => _activeTransport;
   bool get isConnected => _connectionState == KiteonConnectionState.connected;
   bool get isBusy => _busy;
   bool get isSwitchingEngine => _switchingEngine;
@@ -213,10 +230,48 @@ class SessionController extends ChangeNotifier {
     if (_disposed || _isDemoMode || host == null) return false;
     return _connectInternal(
       url: host.url,
+      relayUrl: host.relayUrl,
       daemonIdentityPub: host.daemonIdentityPub,
       fallbackName: host.daemonName,
       isAutoReconnect: true,
     );
+  }
+
+  /// Handles an OS network connectivity transition (e.g. Wi-Fi <-> cellular)
+  /// while foregrounded:
+  /// - If currently disconnected and eligible to reconnect, cancels any backoff
+  ///   sleep and immediately re-races LAN/Relay.
+  /// - If currently connected, runs a short non-disruptive `ping()` probe; if
+  ///   the existing socket is dead/stalled after the network change, triggers
+  ///   immediate LAN/Relay re-racing.
+  Future<void> handleNetworkChanged() async {
+    if (_disposed || !_isForegrounded || _isDemoMode || _busy || _activeHost == null) return;
+    if (_explicitlyDisconnected || _haltedByAuthError) return;
+
+    final client = _client;
+    if (!isConnected || client == null || !client.isConnected) {
+      if (canResumeReconnect) {
+        _cancelAutoReconnect(resetAttempts: true);
+        await reconnectAndSync();
+      }
+      return;
+    }
+
+    if (_probingNetwork) return;
+    _probingNetwork = true;
+    final epoch = _connectEpoch;
+    try {
+      await client.ping().timeout(_networkProbeTimeout);
+    } catch (_) {
+      if (_disposed || !_isForegrounded || epoch != _connectEpoch || !identical(_client, client)) {
+        return;
+      }
+      if (!_explicitlyDisconnected && !_haltedByAuthError && _activeHost != null) {
+        unawaited(reconnectAndSync());
+      }
+    } finally {
+      _probingNetwork = false;
+    }
   }
 
   void clearError() {
@@ -313,6 +368,7 @@ class SessionController extends ChangeNotifier {
   Future<bool> enterDemoMode() async {
     if (_disposed) return false;
     final epoch = ++_connectEpoch;
+    _abortActiveRace();
     _selectEpoch += 1;
     _allowAutoReconnect = false;
     _cancelAutoReconnect();
@@ -321,6 +377,7 @@ class SessionController extends ChangeNotifier {
     _detachCurrentClient();
     _resetHostWorkspaceState();
     _isDemoMode = true;
+    _activeTransport = ActiveTransportKind.demo;
     unawaited(_purgeDemoEphemeralState());
     _safeNotify();
 
@@ -373,6 +430,7 @@ class SessionController extends ChangeNotifier {
       }
       if (_disposed || epoch != _connectEpoch) return false;
       _isDemoMode = false;
+      _activeTransport = ActiveTransportKind.none;
       _lastError = err.toString();
       _connectionState = KiteonConnectionState.error;
       _busy = false;
@@ -390,10 +448,12 @@ class SessionController extends ChangeNotifier {
   Future<void> exitDemoMode() async {
     if (!_isDemoMode) return;
     _connectEpoch += 1;
+    _abortActiveRace();
     _selectEpoch += 1;
     _allowAutoReconnect = false;
     _cancelAutoReconnect();
     _isDemoMode = false;
+    _activeTransport = ActiveTransportKind.none;
     _lastError = null;
     _busy = false;
     _detachCurrentClient();
@@ -416,6 +476,7 @@ class SessionController extends ChangeNotifier {
 
     return _connectInternal(
       url: parsed.url,
+      relayUrl: parsed.relayUrl,
       daemonIdentityPub: parsed.daemonIdentityPub,
       pairingToken: parsed.pairingToken,
       fallbackName: parsed.daemonName,
@@ -424,8 +485,13 @@ class SessionController extends ChangeNotifier {
 
   Future<bool> connectSavedHost(HostProfile host) async {
     _lastError = null;
+    if (!_isDemoMode && _activeHost?.daemonIdentityPub != host.daemonIdentityPub) {
+      _resetHostWorkspaceState();
+      _activeHost = host;
+    }
     return _connectInternal(
       url: host.url,
+      relayUrl: host.relayUrl,
       daemonIdentityPub: host.daemonIdentityPub,
       fallbackName: host.daemonName,
     );
@@ -502,12 +568,157 @@ class SessionController extends ChangeNotifier {
     _timelines.clear();
   }
 
+  void _abortActiveRace() {
+    final cancel = _cancelActiveRace;
+    _cancelActiveRace = null;
+    cancel?.call();
+  }
+
+  bool _isNonRecoverableError(Object err) {
+    return err is KiteonCryptoException ||
+        (err is KiteonClientException &&
+            const {
+              'MITM_KEY_MISMATCH',
+              'INVALID_SIGNATURE',
+              'UNAUTHORIZED',
+              'INVALID_PAIRING_TOKEN',
+              'INVALID_URL',
+              'UNSUPPORTED_VERSION',
+            }.contains(err.code));
+  }
+
+  Object _selectBestRaceError(List<Object> errors) {
+    // 1. Prefer hard security/auth/protocol failures if all paths failed.
+    for (final err in errors) {
+      if (_isNonRecoverableError(err)) return err;
+    }
+    // 2. Prefer actionable DAEMON_OFFLINE (relay reached, host offline) over LAN timeout/refused.
+    for (final err in errors) {
+      if (err is KiteonClientException && err.code == 'DAEMON_OFFLINE') return err;
+    }
+    return errors.first;
+  }
+
+  Future<({KiteonClient client, ServerReadyInfo ready, ActiveTransportKind transport})> _connectWithRacing({
+    required DeviceIdentityRecord identity,
+    required String lanUrl,
+    required String? relayUrl,
+    required String daemonIdentityPub,
+    required String? pairingToken,
+    required int epoch,
+  }) async {
+    final cleanLan = lanUrl.trim();
+    final cleanRelay = relayUrl?.trim();
+    final hasDistinctRelay = cleanRelay != null && cleanRelay.isNotEmpty && cleanRelay != cleanLan;
+
+    KiteonClient createClient(String targetUrl) => _clientFactory(
+          KiteonClientOptions(
+            url: targetUrl,
+            clientId: identity.clientId,
+            clientLabel: 'Kiteon Mobile',
+            clientIdentity: identity.keyPair,
+            pinnedDaemonIdentityPub: daemonIdentityPub,
+            pairingToken: pairingToken,
+          ),
+        );
+
+    final completer = Completer<({KiteonClient client, ServerReadyInfo ready, ActiveTransportKind transport})>();
+    final activeCandidates = <KiteonClient>[];
+    Timer? headStartTimer;
+    var remaining = hasDistinctRelay ? 2 : 1;
+    var relayStarted = !hasDistinctRelay;
+    final errors = <Object>[];
+
+    void disposeOtherClients(KiteonClient? keep) {
+      final snapshot = List<KiteonClient>.of(activeCandidates);
+      activeCandidates.clear();
+      for (final c in snapshot) {
+        if (!identical(c, keep)) {
+          unawaited(c.dispose().catchError((Object _) {}));
+        }
+      }
+    }
+
+    void startCandidate(String targetUrl, ActiveTransportKind transport) {
+      if (completer.isCompleted || _disposed || epoch != _connectEpoch) return;
+      final candidate = createClient(targetUrl);
+      activeCandidates.add(candidate);
+
+      candidate.connect().then((ready) {
+        if (!completer.isCompleted && !_disposed && epoch == _connectEpoch) {
+          headStartTimer?.cancel();
+          headStartTimer = null;
+          disposeOtherClients(candidate);
+          completer.complete((client: candidate, ready: ready, transport: transport));
+        } else {
+          unawaited(candidate.dispose().catchError((Object _) {}));
+        }
+      }, onError: (Object err) {
+        activeCandidates.remove(candidate);
+        unawaited(candidate.dispose().catchError((Object _) {}));
+        if (completer.isCompleted) return;
+        errors.add(err);
+        remaining -= 1;
+
+        // Happy-Eyeballs fast-fail: if LAN fails immediately, start Relay right away
+        // without waiting out the remainder of the LAN head-start window.
+        if (transport == ActiveTransportKind.lan && !relayStarted && hasDistinctRelay && !_disposed && epoch == _connectEpoch) {
+          headStartTimer?.cancel();
+          headStartTimer = null;
+          relayStarted = true;
+          startCandidate(cleanRelay, ActiveTransportKind.relay);
+          return;
+        }
+        if (remaining <= 0 && !completer.isCompleted) {
+          headStartTimer?.cancel();
+          headStartTimer = null;
+          completer.completeError(_selectBestRaceError(errors));
+        }
+      });
+    }
+
+    _cancelActiveRace = () {
+      headStartTimer?.cancel();
+      headStartTimer = null;
+      disposeOtherClients(null);
+      if (!completer.isCompleted) {
+        completer.completeError(KiteonClientException('Connection cancelled', code: 'DISCONNECTED'));
+      }
+    };
+
+    startCandidate(cleanLan, ActiveTransportKind.lan);
+    if (hasDistinctRelay) {
+      headStartTimer = Timer(_lanHeadStart, () {
+        headStartTimer = null;
+        if (!relayStarted && !completer.isCompleted && !_disposed && epoch == _connectEpoch) {
+          relayStarted = true;
+          startCandidate(cleanRelay, ActiveTransportKind.relay);
+        }
+      });
+    }
+
+    try {
+      return await completer.future;
+    } finally {
+      headStartTimer?.cancel();
+      headStartTimer = null;
+      if (epoch == _connectEpoch) {
+        _cancelActiveRace = null;
+      }
+    }
+  }
+
   void _attachClientStreams(KiteonClient client, int epoch) {
     _subs.addAll([
       client.connectionStates.listen((state) {
         if (_disposed || epoch != _connectEpoch) return;
         final wasConnected = _connectionState == KiteonConnectionState.connected;
         _connectionState = state;
+        if (state == KiteonConnectionState.disconnected || state == KiteonConnectionState.error) {
+          if (!_isDemoMode) {
+            _activeTransport = ActiveTransportKind.none;
+          }
+        }
         _safeNotify();
         if (wasConnected &&
             !_isDemoMode &&
@@ -536,6 +747,7 @@ class SessionController extends ChangeNotifier {
 
   Future<bool> _connectInternal({
     required String url,
+    String? relayUrl,
     required String daemonIdentityPub,
     String? pairingToken,
     String? fallbackName,
@@ -543,6 +755,7 @@ class SessionController extends ChangeNotifier {
   }) async {
     if (_disposed) return false;
     final epoch = ++_connectEpoch;
+    _abortActiveRace();
     if (isAutoReconnect) {
       _cancelAutoReconnect(resetAttempts: false);
     } else {
@@ -564,6 +777,8 @@ class SessionController extends ChangeNotifier {
         _resetHostWorkspaceState();
       }
       _detachCurrentClient();
+      _activeTransport = ActiveTransportKind.none;
+      _connectionState = KiteonConnectionState.connecting;
     }
 
     _busy = true;
@@ -575,23 +790,23 @@ class SessionController extends ChangeNotifier {
       final identity = await _ensureIdentity();
       if (_disposed || epoch != _connectEpoch) return false;
 
-      client = _clientFactory(
-        KiteonClientOptions(
-          url: url,
-          clientId: identity.clientId,
-          clientLabel: 'Kiteon Mobile',
-          clientIdentity: identity.keyPair,
-          pinnedDaemonIdentityPub: daemonIdentityPub,
-          pairingToken: pairingToken,
-        ),
+      final existingSaved = _savedHosts.where((h) => h.daemonIdentityPub == daemonIdentityPub).firstOrNull;
+      final cleanRelayInput = relayUrl?.trim();
+      final effectiveRelayUrl = (cleanRelayInput != null && cleanRelayInput.isNotEmpty)
+          ? cleanRelayInput
+          : (pairingToken != null ? existingSaved?.relayUrl : null);
+
+      final raceResult = await _connectWithRacing(
+        identity: identity,
+        lanUrl: url,
+        relayUrl: effectiveRelayUrl,
+        daemonIdentityPub: daemonIdentityPub,
+        pairingToken: pairingToken,
+        epoch: epoch,
       );
+      client = raceResult.client;
+      final ready = raceResult.ready;
 
-      if (!fromDemo) {
-        _client = client;
-        _attachClientStreams(client, epoch);
-      }
-
-      final ready = await client.connect();
       if (_disposed || epoch != _connectEpoch) {
         unawaited(client.dispose().catchError((Object _) {}));
         return false;
@@ -601,24 +816,28 @@ class SessionController extends ChangeNotifier {
         _detachCurrentClient();
         _resetHostWorkspaceState();
         _isDemoMode = false;
-        _client = client;
-        _attachClientStreams(client, epoch);
       }
+      _client = client;
+      _attachClientStreams(client, epoch);
+      _activeTransport = raceResult.transport;
 
-      final existingSaved = _savedHosts.where((h) => h.daemonIdentityPub == daemonIdentityPub).firstOrNull;
       final resolvedName = (existingSaved != null && existingSaved.daemonName.isNotEmpty)
           ? existingSaved.daemonName
           : (ready.daemonName.isNotEmpty ? ready.daemonName : (fallbackName ?? 'Kiteon Host'));
       final profile = HostProfile(
         daemonId: ready.daemonId,
         daemonName: resolvedName,
-        url: url,
+        url: url.trim(),
+        relayUrl: effectiveRelayUrl,
         daemonIdentityPub: daemonIdentityPub,
         addedAt: existingSaved?.addedAt ?? DateTime.now().millisecondsSinceEpoch,
       );
       _activeHost = profile;
       _savedHosts = await _hostStore.saveHost(profile);
       if (_disposed || epoch != _connectEpoch) return false;
+      if (!client.isConnected) {
+        throw KiteonClientException('Connection closed during setup', code: 'DISCONNECTED');
+      }
 
       _connectionState = KiteonConnectionState.connected;
       // Arm auto-reconnect as soon as E2EE handshake succeeds so a mid-sync
@@ -659,27 +878,19 @@ class SessionController extends ChangeNotifier {
       if (_disposed || epoch != _connectEpoch) return false;
       _lastError = err.toString();
       _busy = false;
-      final nonRecoverable = err is KiteonCryptoException ||
-          (err is KiteonClientException &&
-              const {
-                'MITM_KEY_MISMATCH',
-                'INVALID_SIGNATURE',
-                'UNAUTHORIZED',
-                'INVALID_PAIRING_TOKEN',
-                'INVALID_URL',
-                'UNSUPPORTED_VERSION',
-              }.contains(err.code));
+      final nonRecoverable = _isNonRecoverableError(err);
       if (nonRecoverable) {
         _haltedByAuthError = true;
         _allowAutoReconnect = false;
         _cancelAutoReconnect();
       }
-      if (!fromDemo) {
+      if (!_isDemoMode) {
         _connectionState = KiteonConnectionState.error;
+        _activeTransport = ActiveTransportKind.none;
         _detachCurrentClient();
       }
       _safeNotify();
-      if (!fromDemo && !nonRecoverable) {
+      if (!_isDemoMode && !nonRecoverable) {
         _scheduleAutoReconnectIfEligible();
       }
       return false;
@@ -692,10 +903,12 @@ class SessionController extends ChangeNotifier {
         (_activeHost?.daemonIdentityPub == daemonIdentityPub ||
             _connectingHostPub == daemonIdentityPub)) {
       _connectEpoch += 1;
+      _abortActiveRace();
       _allowAutoReconnect = false;
       _cancelAutoReconnect();
       _connectingHostPub = null;
       _busy = false;
+      _activeTransport = ActiveTransportKind.none;
       _detachCurrentClient();
       _resetHostWorkspaceState();
       _connectionState = KiteonConnectionState.disconnected;
@@ -712,27 +925,32 @@ class SessionController extends ChangeNotifier {
     _safeNotify();
   }
 
-  /// Updates a saved host's display name and/or WebSocket URL in place while
-  /// preserving its pinned Ed25519 identity key and all local caches/drafts.
+  /// Updates a saved host's display name, LAN WebSocket URL, and/or optional
+  /// Blind Relay URL in place while preserving its pinned Ed25519 identity key
+  /// and all local caches/drafts.
   Future<bool> updateSavedHost({
     required String daemonIdentityPub,
     required String daemonName,
     required String url,
+    String? relayUrl,
   }) async {
     if (_disposed) return false;
     try {
-      final previousUrl = _activeHost?.daemonIdentityPub == daemonIdentityPub ? _activeHost?.url : null;
+      final isActive = _activeHost?.daemonIdentityPub == daemonIdentityPub;
+      final previousUrl = isActive ? _activeHost?.url : null;
+      final previousRelay = isActive ? _activeHost?.relayUrl : null;
       _savedHosts = await _hostStore.updateHost(
         daemonIdentityPub: daemonIdentityPub,
         daemonName: daemonName,
         url: url,
+        relayUrl: relayUrl,
       );
       if (_disposed) return false;
       final updated = _savedHosts.where((h) => h.daemonIdentityPub == daemonIdentityPub).firstOrNull;
       if (!_isDemoMode && updated != null && _activeHost?.daemonIdentityPub == daemonIdentityPub) {
         _activeHost = updated;
         _safeNotify();
-        if (previousUrl != updated.url) {
+        if (previousUrl != updated.url || previousRelay != updated.relayUrl) {
           unawaited(connectSavedHost(updated));
         }
       } else {
@@ -794,8 +1012,10 @@ class SessionController extends ChangeNotifier {
   Future<void> disconnectForBackground() async {
     if (_disposed || _isDemoMode) return;
     _connectEpoch += 1;
+    _abortActiveRace();
     _cancelAutoReconnect();
     _busy = false;
+    _activeTransport = ActiveTransportKind.none;
     _detachCurrentClient();
     _connectionState = KiteonConnectionState.disconnected;
     await _localCache?.flushAll();
@@ -805,12 +1025,14 @@ class SessionController extends ChangeNotifier {
 
   Future<void> disconnect() async {
     _connectEpoch += 1;
+    _abortActiveRace();
     _selectEpoch += 1;
     _explicitlyDisconnected = true;
     _allowAutoReconnect = false;
     _cancelAutoReconnect();
     _lastError = null;
     _busy = false;
+    _activeTransport = ActiveTransportKind.none;
     _detachCurrentClient();
     if (_isDemoMode) {
       _isDemoMode = false;
@@ -1312,10 +1534,12 @@ class SessionController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _connectEpoch += 1;
+    _abortActiveRace();
     _selectEpoch += 1;
     _allowAutoReconnect = false;
     _autoReconnectTimer?.cancel();
     _autoReconnectTimer = null;
+    _activeTransport = ActiveTransportKind.none;
     _detachCurrentClient();
     super.dispose();
   }

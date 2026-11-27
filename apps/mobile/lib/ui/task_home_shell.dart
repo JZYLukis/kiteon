@@ -254,6 +254,10 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                 semanticsLabel: s.hostSwitcherSemantics,
                 state: ctrl.connectionState,
                 isDemo: ctrl.isDemoMode,
+                transport: ctrl.activeTransport,
+                hasRelayConfigured: ctrl.activeHost?.relayUrl != null && ctrl.activeHost!.relayUrl!.isNotEmpty,
+                lanLabel: s.transportLan,
+                relayLabel: s.transportRelay,
                 seq: ctrl.activeTimeline?.lastSeq,
                 onTap: _openHostSwitcher,
               ),
@@ -677,6 +681,10 @@ class _HostSwitcherPill extends StatelessWidget {
     required this.semanticsLabel,
     required this.state,
     required this.isDemo,
+    required this.transport,
+    required this.hasRelayConfigured,
+    required this.lanLabel,
+    required this.relayLabel,
     required this.seq,
     required this.onTap,
   });
@@ -685,6 +693,10 @@ class _HostSwitcherPill extends StatelessWidget {
   final String semanticsLabel;
   final KiteonConnectionState state;
   final bool isDemo;
+  final ActiveTransportKind transport;
+  final bool hasRelayConfigured;
+  final String lanLabel;
+  final String relayLabel;
   final int? seq;
   final VoidCallback onTap;
 
@@ -692,6 +704,9 @@ class _HostSwitcherPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final dot = connectionDotColor(c, state, isDemo: isDemo);
+    final showRelayBadge = !isDemo && state == KiteonConnectionState.connected && transport == ActiveTransportKind.relay;
+    final showLanBadge =
+        !isDemo && state == KiteonConnectionState.connected && transport == ActiveTransportKind.lan && hasRelayConfigured;
     return Semantics(
       button: true,
       label: '$semanticsLabel: $label',
@@ -723,6 +738,25 @@ class _HostSwitcherPill extends StatelessWidget {
                   ),
                 ),
               ),
+              if (showRelayBadge || showLanBadge) ...[
+                const SizedBox(width: 5),
+                Container(
+                  key: Key(showRelayBadge ? 'transport_badge_relay' : 'transport_badge_lan'),
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: showRelayBadge ? c.brandAccent.withValues(alpha: AppAlpha.light) : c.accent,
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                  child: Text(
+                    showRelayBadge ? relayLabel : lanLabel,
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: showRelayBadge ? c.brandAccentBright : c.foregroundSubtle,
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(width: 2),
               Icon(Icons.expand_more, size: 16, color: c.foregroundSubtle),
             ],

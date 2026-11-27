@@ -8,16 +8,18 @@
 ## 1. Project Snapshot & Live Status
 
 - **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry cross-device AI coding agent controller built on the open **ACP (Agent Client Protocol)** standard.
-- **Current Stage**: **Phase 3 Batch 2 + Mobile Polish Sprint (Batches A–D) Complete** (same-thread multi-engine handoff `1 Thread : N ACP Sessions`; mobile multiline composer, `/` slash-command autocomplete, unified ACP Session Controls sheet with Mode/Model/Reasoning/Context meter, Recent Workspaces chips, foreground exponential-backoff auto-reconnect, pull-to-refresh, in-place paired host editing preserving Ed25519 key pinning, reply copy & prompt reuse actions, empty-thread starter card, bilingual user-friendly error formatting, full-stack `rename_thread` / `delete_thread` with custom-title protection and local draft/queue/cache cleanup, relative timestamps & draft/queue badges, local file-path click-to-copy, >24-line fenced code-block folding, pre-first-token working status row, and dark-mode contrast polish — each batch verified via Android 36 emulator simulated-human E2E & independent Flash adversarial review hardening; Desktop Workbench `apps/desktop` deferred for now) → Next: **Phase 4 (`packages/relay` zero-knowledge blind E2EE relay + LAN/relay racing)** or physical-device verification.
+- **Current Stage**: **Phase 4 Complete** (Zero-Knowledge Blind E2EE Relay `packages/relay` for Node/Docker & Cloudflare Workers Durable Objects with stateless Ed25519 challenge-response + optional constant-time `RELAY_ACCESS_TOKEN`; daemon shared `KiteonSessionRouter` & outbound `RelayUplinkClient` via `--relay`/`--relay-token` embedding `&relay=` into pairing QR; mobile `HostProfile.relayUrl` editing preserving Ed25519 pinning, Happy-Eyeballs `400ms` LAN-head-start + Relay racing, bilingual `LAN`/`Relay` transport badges & `DAEMON_OFFLINE` errors, native Android `ConnectivityManager.NetworkCallback` `EventChannel` + injectable `NetworkMonitor`, verified across Node, cross-language Dart, and Android API 36 emulator E2E with 0 plaintext wire leaks & independent Flash adversarial reviews on Batches 1–3; Desktop Workbench `apps/desktop` remains deferred) → Next: **Phase 5 (Public release docs, `SECURITY.md`, `CONTRIBUTING.md`, `THIRD-PARTY-NOTICES.md`, `tools/quality_gate.sh`)** or physical-device cellular/LAN verification.
 - **Key Reference Docs**:
   - [docs/INCEPTION.md](docs/INCEPTION.md) — Founding blueprint and design rationale
   - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — Phased roadmap, milestones, and exit criteria
   - [docs/gate0-protocol-verification.md](docs/gate0-protocol-verification.md) — Verified protocol behavior for `agy acp` and `zcode app-server`
   - [docs/adr/0001-architecture-and-modular-boundaries.md](docs/adr/0001-architecture-and-modular-boundaries.md) — Gate 1 architecture & modular "building blocks" decision
   - [docs/adr/0002-protocol-and-e2ee-design.md](docs/adr/0002-protocol-and-e2ee-design.md) — Wire schema & `kiteon-e2ee-v1` authenticated encryption contract
+  - [docs/adr/0003-zero-knowledge-blind-relay-and-transport-racing.md](docs/adr/0003-zero-knowledge-blind-relay-and-transport-racing.md) — Zero-knowledge blind relay & LAN/Relay racing contract
   - [docs/testing-principles.md](docs/testing-principles.md) — Test layering, red-green regression, and visual baseline rules
   - [docs/retro/phase-1-retro.md](docs/retro/phase-1-retro.md) — Phase 1 delivery summary, adversarial review lessons, and Phase 2 handoff
   - [docs/retro/phase-2-retro.md](docs/retro/phase-2-retro.md) — Phase 2 mobile UX/reliability delivery summary, Batch 1–3 review lessons, and Phase 3 handoff
+  - [docs/retro/phase-4-retro.md](docs/retro/phase-4-retro.md) — Phase 4 zero-knowledge blind relay delivery summary, adversarial review lessons, and Phase 5 handoff
 
 ---
 

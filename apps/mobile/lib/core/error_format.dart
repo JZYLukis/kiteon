@@ -25,6 +25,9 @@ String formatUserFriendlyError(String raw, KiteonStrings s) {
   if (trimmed.contains('INVALID_URL') || trimmed.contains('Invalid WebSocket URL')) {
     return s.invalidHostUrlError;
   }
+  if (trimmed.contains('DAEMON_OFFLINE')) {
+    return s.errDaemonOffline;
+  }
   if (trimmed.contains('UNAUTHORIZED') || trimmed.contains('INVALID_SIGNATURE')) {
     return s.errUnauthorized;
   }

@@ -12,6 +12,7 @@ import '../state/file_kv_store.dart';
 import '../state/host_store.dart';
 import '../state/lifecycle_manager.dart';
 import '../state/local_cache.dart';
+import '../state/network_monitor.dart';
 import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
 import 'app_lock_gate.dart';
@@ -42,6 +43,7 @@ class KiteonApp extends StatefulWidget {
     this.localCache,
     this.draftStore,
     this.notifications,
+    this.networkMonitor,
     this.onPickImage,
     this.backgroundDisconnectGrace = const Duration(seconds: 75),
   });
@@ -56,6 +58,7 @@ class KiteonApp extends StatefulWidget {
   final LocalCache? localCache;
   final DraftStore? draftStore;
   final NotificationService? notifications;
+  final NetworkMonitor? networkMonitor;
   final ImagePickerCallback? onPickImage;
   final Duration backgroundDisconnectGrace;
 
@@ -102,6 +105,7 @@ class _KiteonAppState extends State<KiteonApp> {
       draftStore: _draftStore,
       appLock: _appLock,
       notifications: _notifications,
+      networkMonitor: widget.networkMonitor,
       backgroundDisconnectGrace: widget.backgroundDisconnectGrace,
     )..attach();
 

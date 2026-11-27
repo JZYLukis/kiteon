@@ -100,9 +100,13 @@ Future<void> showHostSwitcherSheet({
                                   ? c.success
                                   : c.foregroundSubtle,
                             ),
-                            title: Row(
+                            title: Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                Flexible(
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 220),
                                   child: Text(
                                     host.daemonName,
                                     maxLines: 1,
@@ -111,8 +115,7 @@ Future<void> showHostSwitcherSheet({
                                   ),
                                 ),
                                 if (!controller.isDemoMode &&
-                                    controller.activeHost?.daemonIdentityPub == host.daemonIdentityPub) ...[
-                                  const SizedBox(width: 6),
+                                    controller.activeHost?.daemonIdentityPub == host.daemonIdentityPub)
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                                     decoration: BoxDecoration(
@@ -128,12 +131,30 @@ Future<void> showHostSwitcherSheet({
                                       ),
                                     ),
                                   ),
-                                ],
+                                if (host.relayUrl != null && host.relayUrl!.isNotEmpty)
+                                  Container(
+                                    key: Key('host_relay_badge_${host.daemonId}'),
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: c.accent,
+                                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                                    ),
+                                    child: Text(
+                                      strings.transportRelay,
+                                      style: TextStyle(
+                                        fontSize: AppType.uiXs,
+                                        color: c.foregroundSubtle,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
                               ],
                             ),
                             subtitle: Text(
-                              host.url,
-                              maxLines: 1,
+                              host.relayUrl != null && host.relayUrl!.isNotEmpty
+                                  ? '${host.url}\n${strings.transportRelay}: ${host.relayUrl}'
+                                  : host.url,
+                              maxLines: host.relayUrl != null ? 2 : 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
                             ),
@@ -148,7 +169,7 @@ Future<void> showHostSwitcherSheet({
                                   onPressed: controller.isBusy
                                       ? null
                                       : () async {
-                                          final edited = await showDialog<({String name, String url})>(
+                                          final edited = await showDialog<({String name, String url, String relayUrl})>(
                                             context: listCtx,
                                             builder: (_) => _EditHostDialog(host: host, strings: strings),
                                           );
@@ -157,6 +178,7 @@ Future<void> showHostSwitcherSheet({
                                               daemonIdentityPub: host.daemonIdentityPub,
                                               daemonName: edited.name,
                                               url: edited.url,
+                                              relayUrl: edited.relayUrl,
                                             );
                                           }
                                         },
@@ -251,31 +273,48 @@ class _EditHostDialog extends StatefulWidget {
 class _EditHostDialogState extends State<_EditHostDialog> {
   late final TextEditingController _nameCtrl;
   late final TextEditingController _urlCtrl;
+  late final TextEditingController _relayCtrl;
   String? _urlError;
+  String? _relayError;
 
   @override
   void initState() {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.host.daemonName);
     _urlCtrl = TextEditingController(text: widget.host.url);
+    _relayCtrl = TextEditingController(text: widget.host.relayUrl ?? '');
   }
 
   @override
   void dispose() {
     _nameCtrl.dispose();
     _urlCtrl.dispose();
+    _relayCtrl.dispose();
     super.dispose();
   }
 
   void _save() {
     final url = _urlCtrl.text.trim();
+    final relayUrl = _relayCtrl.text.trim();
+    String? nextUrlError;
+    String? nextRelayError;
     if (!isValidWebSocketUrl(url)) {
-      setState(() => _urlError = widget.strings.invalidHostUrlError);
+      nextUrlError = widget.strings.invalidHostUrlError;
+    }
+    if (relayUrl.isNotEmpty && !isValidWebSocketUrl(relayUrl)) {
+      nextRelayError = widget.strings.invalidRelayUrlError;
+    }
+    if (nextUrlError != null || nextRelayError != null) {
+      setState(() {
+        _urlError = nextUrlError;
+        _relayError = nextRelayError;
+      });
       return;
     }
-    Navigator.of(context).pop<({String name, String url})>((
+    Navigator.of(context).pop<({String name, String url, String relayUrl})>((
       name: _nameCtrl.text.trim(),
       url: url,
+      relayUrl: relayUrl,
     ));
   }
 
@@ -308,6 +347,20 @@ class _EditHostDialogState extends State<_EditHostDialog> {
               ),
               onChanged: (_) {
                 if (_urlError != null) setState(() => _urlError = null);
+              },
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('edit_host_relay_field'),
+              controller: _relayCtrl,
+              keyboardType: TextInputType.url,
+              decoration: InputDecoration(
+                labelText: s.hostRelayUrlLabel,
+                hintText: s.hostRelayUrlHint,
+                errorText: _relayError,
+              ),
+              onChanged: (_) {
+                if (_relayError != null) setState(() => _relayError = null);
               },
               onSubmitted: (_) => _save(),
             ),

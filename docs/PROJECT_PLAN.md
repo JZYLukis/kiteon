@@ -46,7 +46,7 @@
    - [x] Offline demo fixture mode for deterministic automated UI and visual baseline regression testing.
 2. **Mobile Power & Instant-Resume Architecture**:
    - [x] Local SWR cache for instant first-frame paint + background `seq` catch-up.
-   - [ ] Active platform network-change listeners (Wi-Fi ↔ cellular) to rebuild stale sockets cleanly *(deferred to Phase 4 alongside LAN-vs-relay transport racing)*.
+   - [x] Active platform network-change listeners (Wi-Fi ↔ cellular) to rebuild stale sockets cleanly *(delivered in Phase 4 Batch 3 alongside LAN-vs-relay transport racing)*.
    - [x] Background short grace window (75 s) followed by clean disconnect into deep sleep; lightweight local notifications for pending approvals or turn completion.
 
 ### Exit Criteria
@@ -56,45 +56,46 @@
 
 ---
 
-## Phase 3 — Modular ACP Adapters, Same-Thread Multi-Engine Handoff & Desktop Workbench
+## Phase 3 — Modular ACP Adapters, Same-Thread Multi-Engine Handoff & Desktop Workbench (Batches 1–2 Done; Desktop Deferred)
 
 **Goal**: Deliver Kiteon's two biggest architectural differentiators — reusable standalone ACP adapters for non-ACP engines, same-thread cross-engine handoff, and seamless desktop + mobile sync.
 
 ### Deliverables
 1. **`packages/adapter-sdk` & `packages/adapters/zcode-acp`**:
-   - Extract reusable stdio ACP server SDK (JSON-RPC framing, capability negotiation, Windows path normalizer, reverse-RPC helper, clean subprocess shutdown).
-   - Build standalone `zcode-acp` stdio ACP server wrapping `zcode app-server` (handling provider config injection, non-`jsonrpc` Zod wire format, reverse requests like `session/requestRuntimePreferences`, `session/subscribe`, and projection diffing into standard ACP `session/update` chunks).
-   - Verify `zcode-acp` works both inside `Kiteon Daemon` and standalone inside external ACP clients.
+   - [x] Extract reusable stdio ACP server SDK (JSON-RPC framing, capability negotiation, Windows path normalizer, reverse-RPC helper, clean subprocess shutdown).
+   - [x] Build standalone `zcode-acp` stdio ACP server wrapping `zcode app-server` (handling provider config injection, non-`jsonrpc` Zod wire format, reverse requests like `session/requestRuntimePreferences`, `session/subscribe`, and projection diffing into standard ACP `session/update` chunks).
+   - [x] Verify `zcode-acp` works both inside `Kiteon Daemon` and standalone inside external ACP clients.
 2. **Same-Thread Multi-Engine Handoff (`1 Thread : N ACP Sessions`)**:
-   - Switch engine mid-thread (e.g., Gemini architecture/plan → GLM-5.4 implementation → Gemini final review).
-   - Daemon spawns target ACP engine in the same workspace, injects compact high-signal handoff context (latest plan + decision summary + current `git diff` + prior log pointer), and renders a lightweight divider chip in the unified timeline.
-3. **`apps/desktop` (Desktop Workbench)**:
-   - Finalize desktop implementation choice via ADR 0003 (informed by real-world trials of Harnss / Paseo / Flutter Desktop).
-   - Connect `apps/desktop` to the same `packages/daemon` so desktop and mobile stay 100% live-synchronized, including shared permission arbitration.
+   - [x] Switch engine mid-thread (e.g., Engine A architecture/plan → Engine B implementation → Engine A final review).
+   - [x] Daemon spawns target ACP engine in the same workspace, injects compact high-signal handoff context (recent messages + workspace diff summary + user note), and renders a lightweight divider chip in the unified timeline.
+3. **`apps/desktop` (Desktop Workbench)** *(Deferred per maintainer priority)*:
+   - [ ] Finalize desktop implementation choice via ADR (informed by real-world trials).
+   - [ ] Connect `apps/desktop` to the same `packages/daemon` so desktop and mobile stay 100% live-synchronized, including shared permission arbitration.
 
 ### Exit Criteria
-- End-to-end journey passes: start plan on desktop (Engine A) → switch to Engine B on mobile, approve file edit → review live synchronized result on desktop with zero discontinuity.
-- Standalone `zcode-acp` passes ACP conformance test suite independently of `Kiteon Daemon`.
-- Write `docs/retro/phase-3-retro.md`.
+- [ ] End-to-end desktop + mobile journey *(deferred with `apps/desktop`)*.
+- [x] Standalone `zcode-acp` passes ACP conformance test suite independently of `Kiteon Daemon`.
+- [ ] Write `docs/retro/phase-3-retro.md` *(deferred until `apps/desktop` closes Phase 3)*.
 
 ---
 
-## Phase 4 — Zero-Server Public Connectivity (BYO E2EE Blind Relay)
+## Phase 4 — Zero-Server Public Connectivity (BYO E2EE Blind Relay) (Done)
 
 **Goal**: Enable seamless remote control from cellular / external networks with zero developer-operated servers and zero plaintext exposure.
 
 ### Deliverables
 1. **`packages/relay`**:
-   - ~200-line stateless E2EE blind WebSocket relay supporting both **one-click Deploy to Cloudflare Workers** and **one-line self-hosted Docker**, plus custom user-supplied `wss://` tunnel URLs.
+   - [x] Stateless zero-knowledge E2EE blind WebSocket relay supporting both **Cloudflare Workers (Durable Objects)** and **self-hosted Docker**, plus custom user-supplied `wss://` tunnel URLs (see [ADR 0003](adr/0003-zero-knowledge-blind-relay-and-transport-racing.md)).
 2. **Transport Racing & Resilience**:
-   - Concurrent LAN + remote relay racing on home Wi-Fi (fastest authenticated handshake wins; seamless fallback when leaving LAN).
+   - [x] Daemon outbound relay uplink (`--relay`, `--relay-token` / `KITEON_RELAY_TOKEN`) sharing `KiteonSessionRouter` with LAN WebSocket transport.
+   - [x] Mobile Happy-Eyeballs LAN-head-start (`400 ms`) + Blind Relay racing (fastest authenticated pinned handshake wins; loser immediately disposed) and native Android `ConnectivityManager.NetworkCallback` debounced recovery.
 3. **Security & Privacy Hardening**:
-   - Packet-capture verification confirming relay sees only ciphertext.
-   - Full dependency license scan (zero GPL/AGPL) and full-repo `privacy-guard --full` verification.
+   - [x] Automated Node, cross-language Dart, and Android emulator packet-capture verification confirming relay sees zero plaintext prompts, replies, reasoning, diffs, or raw pairing tokens.
+   - [x] Permissive dependency license discipline (zero GPL/AGPL) and full-repo `privacy-guard --full` verification.
 
 ### Exit Criteria
-- Cellular remote control via personal Cloudflare Workers relay and self-hosted Docker relay works reliably with zero plaintext leakage and verified idle battery discipline.
-- Write `docs/retro/phase-4-retro.md`.
+- [x] Remote blind relay E2EE flow verified end-to-end across Node, Dart `kiteon_client`, and Android API 36 emulator with zero plaintext leakage *(physical-device cellular validation pending user hardware connection)*.
+- [x] Write [docs/retro/phase-4-retro.md](retro/phase-4-retro.md).
 
 ---
 

@@ -10,7 +10,7 @@ import 'package:kiteon_client/kiteon_client.dart';
 /// out-of-range port numbers (including explicit `:0`).
 bool isValidWebSocketUrl(String raw) {
   final trimmed = raw.trim();
-  if (trimmed.isEmpty || RegExp(r'[\s\x00-\x1F\x7F]').hasMatch(trimmed)) {
+  if (trimmed.isEmpty || RegExp(r'[\s\x00-\x1F\x7F]').hasMatch(trimmed) || trimmed.contains('#')) {
     return false;
   }
   final parsed = Uri.tryParse(trimmed);
@@ -20,13 +20,14 @@ bool isValidWebSocketUrl(String raw) {
   if (parsed.userInfo.isNotEmpty || parsed.hasFragment) return false;
   if (parsed.hasPort && (parsed.port <= 0 || parsed.port > 65535)) return false;
 
-  // Dart's Uri normalizes an explicit ":0" port to hasPort=false/default port,
-  // so verify any explicit port segment in the raw authority string directly.
+  // Dart's Uri normalizes an explicit ":0" port to hasPort=false/default port
+  // and does not reject bare "@" in authority, so validate raw authority directly.
   final schemeEnd = trimmed.indexOf('://');
   if (schemeEnd < 0) return false;
   final afterScheme = trimmed.substring(schemeEnd + 3);
   final authorityEnd = afterScheme.indexOf(RegExp(r'[/?#]'));
   final authority = authorityEnd >= 0 ? afterScheme.substring(0, authorityEnd) : afterScheme;
+  if (authority.contains('@')) return false;
   String? rawPort;
   if (authority.startsWith('[')) {
     final closeBracket = authority.indexOf(']');
@@ -43,6 +44,7 @@ bool isValidWebSocketUrl(String raw) {
     }
   }
   if (rawPort != null) {
+    if (!RegExp(r'^[0-9]+$').hasMatch(rawPort)) return false;
     final portNum = int.tryParse(rawPort);
     if (portNum == null || portNum <= 0 || portNum > 65535) return false;
   }
@@ -116,6 +118,7 @@ class HostProfile {
     required this.url,
     required this.daemonIdentityPub,
     required this.addedAt,
+    this.relayUrl,
   });
 
   final String daemonId;
@@ -123,6 +126,7 @@ class HostProfile {
   final String url;
   final String daemonIdentityPub;
   final int addedAt;
+  final String? relayUrl;
 
   Map<String, Object?> toJson() => {
         'daemonId': daemonId,
@@ -130,15 +134,18 @@ class HostProfile {
         'url': url,
         'daemonIdentityPub': daemonIdentityPub,
         'addedAt': addedAt,
+        if (relayUrl != null && relayUrl!.trim().isNotEmpty) 'relayUrl': relayUrl!.trim(),
       };
 
   factory HostProfile.fromJson(Map<String, Object?> json) {
+    final rawRelay = (json['relayUrl'] as String?)?.trim();
     return HostProfile(
       daemonId: json['daemonId'] as String? ?? '',
       daemonName: json['daemonName'] as String? ?? 'Kiteon Host',
       url: json['url'] as String? ?? '',
       daemonIdentityPub: json['daemonIdentityPub'] as String? ?? '',
       addedAt: (json['addedAt'] as num?)?.toInt() ?? 0,
+      relayUrl: (rawRelay != null && rawRelay.isNotEmpty) ? rawRelay : null,
     );
   }
 }
@@ -231,12 +238,17 @@ class HostStore {
     });
   }
 
-  /// Updates an existing paired host's display name and/or WebSocket URL in place
-  /// while strictly preserving its pinned [daemonIdentityPub] and [daemonId].
+  /// Updates an existing paired host's display name, LAN WebSocket URL, and/or
+  /// optional Blind Relay URL in place while strictly preserving its pinned
+  /// [daemonIdentityPub] and [daemonId].
+  ///
+  /// When [relayUrl] is omitted (`null`), the existing relay URL is preserved;
+  /// pass an empty string (`''`) to clear a configured relay URL.
   Future<List<HostProfile>> updateHost({
     required String daemonIdentityPub,
     required String daemonName,
     required String url,
+    String? relayUrl,
   }) {
     return _serializedHostsOp(() async {
       final rawName = daemonName.trim();
@@ -245,17 +257,23 @@ class HostStore {
       if (!isValidWebSocketUrl(trimmedUrl)) {
         throw HostStoreException('Invalid WebSocket URL (must use ws:// or wss://)');
       }
+      final trimmedRelay = relayUrl?.trim();
+      if (trimmedRelay != null && trimmedRelay.isNotEmpty && !isValidWebSocketUrl(trimmedRelay)) {
+        throw HostStoreException('Invalid Relay WebSocket URL (must use ws:// or wss://)');
+      }
       final existing = await loadHosts();
       var found = false;
       final updated = existing.map((h) {
         if (h.daemonIdentityPub != daemonIdentityPub) return h;
         found = true;
+        final nextRelay = trimmedRelay == null ? h.relayUrl : (trimmedRelay.isEmpty ? null : trimmedRelay);
         return HostProfile(
           daemonId: h.daemonId,
           daemonName: trimmedName.isNotEmpty ? trimmedName : h.daemonName,
           url: trimmedUrl,
           daemonIdentityPub: h.daemonIdentityPub,
           addedAt: h.addedAt,
+          relayUrl: nextRelay,
         );
       }).toList(growable: false);
       if (!found) {

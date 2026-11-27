@@ -6,9 +6,10 @@ import '../core/app_lock.dart';
 import '../notify/notification_service.dart';
 import 'draft_store.dart';
 import 'local_cache.dart';
+import 'network_monitor.dart';
 import 'session_controller.dart';
 
-/// Coordinates mobile foreground/background lifecycle:
+/// Coordinates mobile foreground/background lifecycle and OS network switches:
 /// - On background (`paused` / `hidden`): flushes SWR cache and drafts, enables
 ///   background local notifications, records lock timestamp, and schedules a
 ///   grace-window disconnect (default 75s) to preserve battery without
@@ -16,6 +17,8 @@ import 'session_controller.dart';
 /// - On foreground (`resumed`): cancels pending background disconnect, suppresses
 ///   local notifications, evaluates PIN re-lock grace, and automatically triggers
 ///   `reconnectAndSync()` if disconnected while backgrounded.
+/// - On OS network transitions (`NetworkMonitor`): debounces rapid Wi-Fi <->
+///   cellular flaps and delegates to `sessionController.handleNetworkChanged()`.
 class MobileLifecycleManager with WidgetsBindingObserver {
   MobileLifecycleManager({
     required this.sessionController,
@@ -23,7 +26,9 @@ class MobileLifecycleManager with WidgetsBindingObserver {
     required this.draftStore,
     required this.appLock,
     required this.notifications,
+    this.networkMonitor,
     this.backgroundDisconnectGrace = const Duration(seconds: 75),
+    this.networkChangeDebounce = const Duration(milliseconds: 600),
   });
 
   final SessionController sessionController;
@@ -31,9 +36,13 @@ class MobileLifecycleManager with WidgetsBindingObserver {
   final DraftStore draftStore;
   final AppLockController appLock;
   final NotificationService notifications;
+  final NetworkMonitor? networkMonitor;
   final Duration backgroundDisconnectGrace;
+  final Duration networkChangeDebounce;
 
   Timer? _bgDisconnectTimer;
+  Timer? _networkDebounceTimer;
+  StreamSubscription<NetworkChangeEvent>? _networkSub;
   bool _attached = false;
   bool _disconnectedForBackground = false;
   bool _isBackgrounded = false;
@@ -46,6 +55,7 @@ class MobileLifecycleManager with WidgetsBindingObserver {
     _attached = true;
     sessionController.addListener(_onSessionChanged);
     WidgetsBinding.instance.addObserver(this);
+    _networkSub = networkMonitor?.changes.listen(_onNetworkEvent);
   }
 
   void detach() {
@@ -54,7 +64,22 @@ class MobileLifecycleManager with WidgetsBindingObserver {
     sessionController.removeListener(_onSessionChanged);
     _bgDisconnectTimer?.cancel();
     _bgDisconnectTimer = null;
+    _networkDebounceTimer?.cancel();
+    _networkDebounceTimer = null;
+    unawaited(_networkSub?.cancel());
+    _networkSub = null;
     WidgetsBinding.instance.removeObserver(this);
+  }
+
+  void _onNetworkEvent(NetworkChangeEvent event) {
+    if (!_attached || _isBackgrounded) return;
+    if (event != NetworkChangeEvent.changed) return;
+    _networkDebounceTimer?.cancel();
+    _networkDebounceTimer = Timer(networkChangeDebounce, () {
+      _networkDebounceTimer = null;
+      if (!_attached || _isBackgrounded) return;
+      unawaited(sessionController.handleNetworkChanged());
+    });
   }
 
   void _onSessionChanged() {
@@ -94,6 +119,8 @@ class MobileLifecycleManager with WidgetsBindingObserver {
       case AppLifecycleState.hidden:
         if (_isBackgrounded) return;
         _isBackgrounded = true;
+        _networkDebounceTimer?.cancel();
+        _networkDebounceTimer = null;
         sessionController.setForegrounded(false);
         notifications.setForeground(false);
         appLock.onAppBackgrounded();

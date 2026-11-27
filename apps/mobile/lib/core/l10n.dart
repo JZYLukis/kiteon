@@ -216,6 +216,17 @@ class KiteonStrings {
   String codeLineCount(int total) => isZh ? '$total 行' : '$total lines';
   String get agentWorkingHint => isZh ? '正在思考与处理…' : 'Working…';
 
+  // Phase 4 Batch 3: Zero-Knowledge Blind Relay & LAN/Relay Transport Racing
+  String get transportLan => isZh ? '局域网' : 'LAN';
+  String get transportRelay => isZh ? '中继' : 'Relay';
+  String get hostRelayUrlLabel => isZh ? '盲中继地址（可选，wss://）' : 'Blind Relay URL (optional, wss://)';
+  String get hostRelayUrlHint => 'wss://your-relay.example/c/...';
+  String get invalidRelayUrlError =>
+      isZh ? '中继地址必须是有效的 ws:// 或 wss:// 地址' : 'Relay URL must be a valid ws:// or wss:// URL';
+  String get errDaemonOffline => isZh
+      ? '盲中继已连通，但电脑端 Daemon 当前离线。请确认电脑端已开启 --relay 并保持在线。'
+      : 'Relay is reachable, but the host daemon is currently offline. Make sure the host is running with --relay.';
+
   // Phase 2 Batch 3: Cache, Drafts, Queue, Attachments, Annotation, Settings & PIN Lock
   String get cachedPreviewBadge => isZh ? '离线预览' : 'Cached preview';
   String get queuePrompt => isZh ? '加入队列' : 'Queue';
