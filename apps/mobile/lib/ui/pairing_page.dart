@@ -195,8 +195,8 @@ class _PairingPageState extends State<PairingPage> {
                         Row(
                           children: [
                             const Expanded(child: Divider()),
-                            Flexible(
-                              flex: 3,
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 240),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 10),
                                 child: Text(
@@ -212,15 +212,19 @@ class _PairingPageState extends State<PairingPage> {
                           ],
                         ),
                         const SizedBox(height: 12),
-                        TextField(
-                          key: const Key('pairing_uri_field'),
-                          controller: _uriController,
-                          autocorrect: false,
-                          enableSuggestions: false,
-                          enableIMEPersonalizedLearning: false,
-                          maxLines: 2,
-                          style: const TextStyle(fontSize: AppType.uiCaption, fontFamily: 'monospace'),
-                          decoration: InputDecoration(hintText: s.pairUriHint),
+                        Semantics(
+                          container: true,
+                          textField: true,
+                          child: TextField(
+                            key: const Key('pairing_uri_field'),
+                            controller: _uriController,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            enableIMEPersonalizedLearning: false,
+                            maxLines: 2,
+                            style: const TextStyle(fontSize: AppType.uiCaption, fontFamily: 'monospace'),
+                            decoration: InputDecoration(hintText: s.pairUriHint),
+                          ),
                         ),
                         if (displayedError != null) ...[
                           const SizedBox(height: 10),

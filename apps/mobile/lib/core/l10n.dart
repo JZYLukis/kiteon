@@ -67,7 +67,7 @@ class KiteonStrings {
   String get send => isZh ? '发送' : 'Send';
   String get promptHint => isZh ? '输入编码指令…' : 'Send a coding prompt…';
   String get selectThreadHint => isZh ? '在左侧选择或新建一条会话' : 'Select or create a thread on the left';
-  String get noThreadsYet => isZh ? '还没有会话，点击右下角 + 新建' : 'No threads yet. Tap + to create one.';
+  String get noThreadsYet => isZh ? '还没有会话，点击右上角 + 新建' : 'No threads yet. Tap + to create one.';
   String get thinkingLabel => isZh ? '思考过程' : 'Reasoning';
   String get permissionRequired => isZh ? '需要权限审批' : 'Permission Required';
   String get deny => isZh ? '拒绝' : 'Deny';

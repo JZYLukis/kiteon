@@ -32,9 +32,13 @@ class SettingsPage extends StatelessWidget {
             title: Text(s.settingsTitle),
             bottom: const PreferredSize(preferredSize: Size.fromHeight(1), child: Divider(height: 1)),
           ),
-          body: ListView(
-            padding: const EdgeInsets.all(14),
-            children: [
+          body: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: ListView(
+                padding: const EdgeInsets.all(14),
+                children: [
               _SectionTitle(s.settingsSectionAppearance),
               Card(
                 child: Padding(
@@ -218,6 +222,8 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+            ),
           ),
         );
       },
