@@ -3,9 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { assertStrictWebSocketUrl } from "@kiteon/protocol";
 import { AcpEngineConfig } from "./acp/acp-client.js";
 import { DaemonCore, DEFAULT_AGY_ENGINE } from "./core/daemon-core.js";
 import { renderPairingQr } from "./server/lan-network.js";
+import { RelayUplinkClient } from "./server/relay-uplink.js";
 import { KiteonWsServer } from "./server/ws-server.js";
 
 function requireFlagValue(argv: string[], index: number, flag: string): string {
@@ -28,6 +30,8 @@ function parseArgs(argv: string[]) {
     zcodeBuiltinConfig: undefined as string | undefined,
     defaultEngine: undefined as string | undefined,
     explicitUrl: undefined as string | undefined,
+    relayUrl: process.env.KITEON_RELAY_URL?.trim() || (undefined as string | undefined),
+    relayToken: process.env.KITEON_RELAY_TOKEN?.trim() || (undefined as string | undefined),
     ttlSeconds: 300,
     showQr: true,
     invertQr: true,
@@ -68,16 +72,22 @@ function parseArgs(argv: string[]) {
       i += 1;
     } else if (flag === "--url") {
       const rawUrl = requireFlagValue(argv, i, flag);
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(rawUrl);
-      } catch {
-        throw new Error(`Invalid --url value: ${rawUrl} (expected ws:// or wss:// URL)`);
-      }
-      if (parsedUrl.protocol !== "ws:" && parsedUrl.protocol !== "wss:") {
-        throw new Error(`Invalid --url protocol: ${parsedUrl.protocol} (expected ws: or wss:)`);
-      }
+      const parsedUrl = assertStrictWebSocketUrl(rawUrl, "--url");
       args.explicitUrl = parsedUrl.toString();
+      i += 1;
+    } else if (flag === "--relay") {
+      const rawRelay = requireFlagValue(argv, i, flag).trim();
+      if (!rawRelay) {
+        throw new Error("--relay value must not be empty");
+      }
+      const parsedRelay = assertStrictWebSocketUrl(rawRelay, "--relay");
+      if (parsedRelay.search) {
+        throw new Error("--relay base URL must not contain query parameters");
+      }
+      args.relayUrl = parsedRelay.toString();
+      i += 1;
+    } else if (flag === "--relay-token") {
+      args.relayToken = requireFlagValue(argv, i, flag).trim();
       i += 1;
     } else if (flag === "--ttl-seconds") {
       const next = requireFlagValue(argv, i, flag);
@@ -94,6 +104,13 @@ function parseArgs(argv: string[]) {
     } else {
       throw new Error(`Unknown option: ${flag}`);
     }
+  }
+  if (args.relayUrl) {
+    const parsedRelay = assertStrictWebSocketUrl(args.relayUrl, "KITEON_RELAY_URL");
+    if (parsedRelay.search) {
+      throw new Error("Relay base URL must not contain query parameters");
+    }
+    args.relayUrl = parsedRelay.toString();
   }
   return args;
 }
@@ -144,23 +161,49 @@ async function main(): Promise<void> {
     ? [{ url: opts.explicitUrl, interfaceName: "custom", isVirtual: false }]
     : server.getLanWsEndpoints();
 
+  let relayUplink: RelayUplinkClient | null = null;
+  if (opts.relayUrl) {
+    relayUplink = new RelayUplinkClient({
+      core,
+      router: server.sessionRouter,
+      relayBaseUrl: opts.relayUrl,
+      accessToken: opts.relayToken,
+      onStatusChange: (status, detail) => {
+        if (status === "connected") {
+          console.log(`[kiteon-daemon] Blind Relay connected: ${relayUplink?.clientUrl}`);
+        } else if (status === "auth_failed") {
+          console.error(
+            `[kiteon-daemon] Blind Relay auth failed (${detail ?? "check --relay-token / KITEON_RELAY_TOKEN"})`,
+          );
+        } else if (status === "reconnecting") {
+          console.warn(`[kiteon-daemon] Blind Relay reconnecting (${detail ?? ""})`);
+        }
+      },
+    });
+    relayUplink.start();
+  }
+
   const printPairing = () => {
     const pairing = core.issuePairingToken(opts.ttlSeconds * 1000);
     const primary = endpoints[0]!;
-    const primaryUri = pairing.buildUri(primary.url);
+    const relayClientUrl = relayUplink?.clientUrl;
+    const primaryUri = pairing.buildUri(primary.url, relayClientUrl);
     console.log("");
     console.log(
-      `[kiteon-daemon] Pairing code ready (single-use, valid ${opts.ttlSeconds}s, iface=${primary.interfaceName}):`,
+      `[kiteon-daemon] Pairing code ready (single-use, valid ${opts.ttlSeconds}s, iface=${primary.interfaceName}${relayClientUrl ? ", +relay" : ""}):`,
     );
     if (opts.showQr) {
       console.log(renderPairingQr(primaryUri, { invert: opts.invertQr }));
     }
     console.log(`  Primary URI: ${primaryUri}`);
+    if (relayClientUrl) {
+      console.log(`  Relay URL:   ${relayClientUrl}`);
+    }
     if (endpoints.length > 1) {
       console.log("  Other detected interfaces:");
       for (const ep of endpoints.slice(1)) {
         const tag = ep.isVirtual ? "virtual" : "lan";
-        console.log(`    [${tag} | ${ep.interfaceName}] ${pairing.buildUri(ep.url)}`);
+        console.log(`    [${tag} | ${ep.interfaceName}] ${pairing.buildUri(ep.url, relayClientUrl)}`);
       }
     }
     if (process.stdin.isTTY) {
@@ -170,6 +213,9 @@ async function main(): Promise<void> {
 
   console.log(`[kiteon-daemon] Listening on ${addr.host}:${addr.port}${addr.wsPath}`);
   console.log(`[kiteon-daemon] Daemon ID: ${core.identityStore.daemonId}`);
+  if (relayUplink) {
+    console.log(`[kiteon-daemon] Blind Relay uplink enabled (channelId=${relayUplink.channelId})`);
+  }
   printPairing();
 
   let rl: readline.Interface | null = null;
@@ -178,10 +224,20 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log("\n[kiteon-daemon] Shutting down...");
-    rl?.close();
-    await server.close();
-    await core.shutdown();
-    process.exit(0);
+    let exitCode = 0;
+    try {
+      rl?.close();
+      if (relayUplink) {
+        await relayUplink.stop();
+      }
+      await server.close();
+      await core.shutdown();
+    } catch (err) {
+      exitCode = 1;
+      console.error(`[kiteon-daemon] Shutdown error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      process.exit(exitCode);
+    }
   };
 
   if (process.stdin.isTTY) {

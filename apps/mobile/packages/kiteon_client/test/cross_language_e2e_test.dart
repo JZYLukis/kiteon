@@ -384,4 +384,185 @@ process.stdin.on("end", async () => {
       );
     }
   });
+
+  test('Dart KiteonClient <-> Node KiteonRelayServer <-> Node RelayUplinkClient + DaemonCore <-> zcode-acp E2EE & zero-plaintext capture',
+      () async {
+    final repoRoot = Directory('../../../../').resolveSymbolicLinksSync();
+    final relayHostScript = r'''
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DaemonCore, RelayUplinkClient } from "./packages/daemon/dist/src/index.js";
+import { KiteonRelayServer } from "./packages/relay/dist/src/index.js";
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-dart-relay-data-"));
+const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-dart-relay-ws-"));
+const fakeBuiltin = path.join(wsDir, "zcode-builtin.json");
+fs.writeFileSync(fakeBuiltin, "{}", "utf8");
+const zcodeAcpCli = path.resolve("./packages/adapters/zcode-acp/dist/src/cli.js");
+const fakeZCode = path.resolve("./packages/adapters/zcode-acp/test/fake-zcode-server.mjs");
+
+const observed = [];
+const relayToken = "dart-e2e-relay-token";
+const relay = new KiteonRelayServer({
+  host: "127.0.0.1",
+  port: 0,
+  accessToken: relayToken,
+  onObservedFrame: (ev) => observed.push(ev.payload),
+});
+const relayInfo = await relay.start();
+
+const core = new DaemonCore({
+  dataDir,
+  daemonName: "Blind Relay Host",
+  engines: [
+    {
+      id: "zcode",
+      name: "ZCode (zcode-acp)",
+      command: process.execPath,
+      args: [zcodeAcpCli, "--zcode-cli", fakeZCode, "--builtin-provider-config", fakeBuiltin],
+    },
+  ],
+  defaultEngineId: "zcode",
+});
+
+const uplink = new RelayUplinkClient({
+  core,
+  relayBaseUrl: relayInfo.baseUrl,
+  accessToken: relayToken,
+});
+uplink.start();
+await uplink.waitUntilConnected(5_000);
+
+const issued = core.issuePairingToken(60_000);
+// Deliberately embed an unreachable LAN URL alongside the live Blind Relay clientUrl
+const pairingUri = issued.buildUri("ws://192.0.2.1:8765/ws", uplink.clientUrl);
+console.log(JSON.stringify({
+  ready: true,
+  pairingUri,
+  wsDir,
+  rawPairingToken: issued.token,
+}));
+
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  if (buf.includes("REPORT")) {
+    const sentinels = [
+      "DART_BLIND_RELAY_SECRET_98765",
+      "ZCode echo:",
+      "Renamed Over Relay",
+      issued.token,
+    ];
+    let leaks = 0;
+    for (const payload of observed) {
+      for (const s of sentinels) {
+        if (payload.includes(s)) leaks += 1;
+      }
+    }
+    console.log(JSON.stringify({ report: true, observedCount: observed.length, leaks }));
+  }
+});
+process.stdin.on("end", async () => {
+  await uplink.stop();
+  await relay.stop();
+  await core.shutdown();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+  fs.rmSync(wsDir, { recursive: true, force: true });
+  process.exit(0);
+});
+''';
+
+    final proc = await Process.start(
+      'node',
+      ['--input-type=module', '-e', relayHostScript],
+      workingDirectory: repoRoot,
+    );
+
+    final stderrBuf = StringBuffer();
+    proc.stderr.transform(utf8.decoder).listen(stderrBuf.write);
+    final lines = proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).asBroadcastStream();
+
+    try {
+      final firstLine = await lines.first.timeout(const Duration(seconds: 15));
+      final info = jsonDecode(firstLine) as Map<String, dynamic>;
+      expect(info['ready'], isTrue, reason: 'Relay host stderr: $stderrBuf');
+
+      final pairing = parsePairingUri(info['pairingUri'] as String);
+      expect(pairing.relayUrl, isNotNull);
+      final wsDir = info['wsDir'] as String;
+      final clientIdentity = await generateIdentityKeyPair();
+
+      // 1. Pair and connect purely over the Blind Relay endpoint
+      final client = KiteonClient(KiteonClientOptions(
+        url: pairing.relayUrl!,
+        clientId: 'dart-relay-phone',
+        clientLabel: 'Dart Relay Phone',
+        clientIdentity: clientIdentity,
+        pinnedDaemonIdentityPub: pairing.daemonIdentityPub,
+        pairingToken: pairing.pairingToken,
+      ));
+      final ready = await client.connect();
+      expect(ready.paired, isTrue);
+      expect(ready.daemonName, equals('Blind Relay Host'));
+
+      // 2. Create thread on zcode-acp, send sensitive prompt, verify decrypted reply, rename thread
+      final thread = await client.createThread(cwd: wsDir, engineId: 'zcode');
+      final timeline = ThreadTimelineState(threadId: thread.threadId);
+      final subEv = client.events.listen(timeline.applyEvent);
+      timeline.applySyncBatch(await client.subscribeThread(thread.threadId, afterSeq: 0));
+
+      final doneFuture = client.events.firstWhere((e) => e.kind == 'turn_completed');
+      await client.sendPrompt(thread.threadId, 'DART_BLIND_RELAY_SECRET_98765');
+      await doneFuture.timeout(const Duration(seconds: 10));
+
+      expect(
+        timeline.entries.any(
+          (e) =>
+              e.kind == TimelineEntryKind.assistantTurn &&
+              e.text.contains('ZCode echo: DART_BLIND_RELAY_SECRET_98765'),
+        ),
+        isTrue,
+      );
+
+      final renamed = await client.renameThread(threadId: thread.threadId, title: 'Renamed Over Relay');
+      expect(renamed.title, equals('Renamed Over Relay'));
+      final seqBeforeReconnect = timeline.lastSeq;
+
+      await subEv.cancel();
+      await client.dispose();
+
+      // 3. Reconnect purely over Blind Relay WITHOUT pairingToken using pinned Ed25519 identity
+      final client2 = KiteonClient(KiteonClientOptions(
+        url: pairing.relayUrl!,
+        clientId: 'dart-relay-phone',
+        clientIdentity: clientIdentity,
+        pinnedDaemonIdentityPub: pairing.daemonIdentityPub,
+      ));
+      expect((await client2.connect()).paired, isTrue);
+      final delta = await client2.subscribeThread(thread.threadId, afterSeq: seqBeforeReconnect);
+      expect(delta.thread.title, equals('Renamed Over Relay'));
+      expect(delta.latestSeq, greaterThanOrEqualTo(seqBeforeReconnect));
+      await client2.dispose();
+
+      // 4. Verify zero-knowledge wire capture on the Node blind relay
+      final reportFuture = lines.firstWhere((line) => line.contains('"report":true'));
+      proc.stdin.writeln('REPORT');
+      await proc.stdin.flush();
+      final reportLine = await reportFuture.timeout(const Duration(seconds: 5));
+      final report = jsonDecode(reportLine) as Map<String, dynamic>;
+      expect(report['observedCount'] as int, greaterThanOrEqualTo(8));
+      expect(report['leaks'], equals(0));
+    } finally {
+      await proc.stdin.close();
+      await proc.exitCode.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {
+          proc.kill();
+          return -1;
+        },
+      );
+    }
+  });
 }

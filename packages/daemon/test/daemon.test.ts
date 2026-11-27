@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { WebSocket } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import {
   computeHandshakeTranscript,
   DaemonMessage,
@@ -25,10 +25,14 @@ import {
   DaemonCore,
   EventJournal,
   KiteonNodeClient,
+  KiteonSessionRouter,
+  KiteonTransportSocket,
   KiteonWsServer,
   rankLanAddresses,
+  RelayUplinkClient,
   renderPairingQr,
 } from "../src/index.js";
+import { KiteonRelayServer, ObservedRelayFrame } from "@kiteon/relay";
 
 const FAKE_AGENT_PATH = path.resolve(import.meta.dirname, "../../test/fake-acp-agent.mjs");
 
@@ -1073,6 +1077,339 @@ test("rename_thread protects custom title from ACP overwrite, and delete_thread 
     await client.close();
   } finally {
     await server.close();
+    await core.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("Outbound RelayUplinkClient: E2EE pairing over blind relay, LAN+Relay multi-client sync, zero-plaintext wire capture, reconnect & auth_failed", async () => {
+  const dataDir = makeTempDir("kiteon-relay-uplink-data-");
+  const wsDir = makeTempDir("kiteon-relay-uplink-ws-");
+  const observed: ObservedRelayFrame[] = [];
+  const relayToken = "owner-relay-token-batch2";
+
+  let relay = new KiteonRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    accessToken: relayToken,
+    onObservedFrame: (ev) => observed.push(ev),
+  });
+  const relayInfo = await relay.start();
+
+  const core = new DaemonCore({
+    dataDir,
+    daemonName: "Relay Host",
+    engines: [{ id: "fake", command: process.execPath, args: [FAKE_AGENT_PATH] }],
+    defaultEngineId: "fake",
+  });
+  const server = new KiteonWsServer(core, { host: "127.0.0.1", port: 0 });
+  const lanAddr = await server.start();
+  const lanUrl = `ws://127.0.0.1:${lanAddr.port}${lanAddr.wsPath}`;
+
+  const uplink = new RelayUplinkClient({
+    core,
+    router: server.sessionRouter,
+    relayBaseUrl: relayInfo.baseUrl,
+    accessToken: relayToken,
+    reconnectDelaysMs: [60, 120, 200],
+    keepaliveIntervalMs: 500,
+    keepaliveTimeoutMs: 2_000,
+  });
+
+  try {
+    uplink.start();
+    await uplink.waitUntilConnected(5_000);
+    assert.equal(uplink.status, "connected");
+    assert.equal(relay.activeChannelCount, 1);
+
+    // 1. Pairing URI embeds &relay=<clientUrl> cleanly
+    const issuedRelayPair = core.issuePairingToken(60_000);
+    const pairUri = issuedRelayPair.buildUri(lanUrl, uplink.clientUrl);
+    const parsedUri = parsePairingUri(pairUri);
+    assert.equal(parsedUri.url, lanUrl);
+    assert.equal(parsedUri.relayUrl, uplink.clientUrl);
+
+    // 2. MITM defense over blind relay (wrong pinned daemonIdentityPub rejected)
+    const wrongDaemon = generateIdentityKeyPair();
+    const mitmClient = new KiteonNodeClient({
+      url: parsedUri.relayUrl!,
+      clientId: "mitm-relay-phone",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: toBase64Url(wrongDaemon.publicKey),
+      pairingToken: issuedRelayPair.token,
+    });
+    await assert.rejects(() => mitmClient.connect(), /Daemon identity public key mismatch/);
+    await mitmClient.close();
+
+    // 3. Pair Client A strictly over Blind Relay + Client B over direct LAN simultaneously
+    const relayPhoneId = generateIdentityKeyPair();
+    const relayClient = new KiteonNodeClient({
+      url: parsedUri.relayUrl!,
+      clientId: "phone-via-relay",
+      clientLabel: "Remote Phone",
+      clientIdentity: relayPhoneId,
+      pinnedDaemonIdentityPub: parsedUri.daemonIdentityPub,
+      pairingToken: issuedRelayPair.token,
+    });
+    const readyA = await relayClient.connect();
+    assert.equal(readyA.daemonName, "Relay Host");
+    assert.equal(readyA.paired, true);
+
+    const lanClient = new KiteonNodeClient({
+      url: lanUrl,
+      clientId: "phone-via-lan",
+      clientLabel: "LAN Phone",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: parsedUri.daemonIdentityPub,
+      pairingToken: core.issuePairingToken(60_000).token,
+    });
+    await lanClient.connect();
+
+    // 4. Create thread via Relay, subscribe BOTH Relay & LAN clients, run prompt + cross-transport permission approval
+    const createRes = await relayClient.request({ type: "create_thread", cwd: wsDir });
+    assert.equal(createRes.ok, true);
+    const threadId = (createRes.result!.thread as { threadId: string }).threadId;
+
+    await relayClient.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+    await lanClient.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+
+    const secretPrompt = "[PERMISSION] SECRET_RELAY_PROMPT_XYZZY_2026";
+    const permOnLanP = waitForMessage(lanClient, (m) => m.type === "event" && m.event.kind === "permission_request");
+    const doneOnRelayP = waitForMessage(relayClient, (m) => m.type === "event" && m.event.kind === "turn_completed");
+
+    await relayClient.request({ type: "send_prompt", threadId, text: secretPrompt });
+    const permEv = (await permOnLanP) as Extract<DaemonMessage, { type: "event" }>;
+    const reqId = String(permEv.event.payload.requestId);
+
+    // Approve from LAN client; Relay client receives full completion over E2EE blind relay
+    const replyRes = await lanClient.request({
+      type: "reply_permission",
+      threadId,
+      requestId: reqId,
+      outcome: "selected",
+      optionId: "allow",
+    });
+    assert.equal(replyRes.ok, true);
+    const doneEv = (await doneOnRelayP) as Extract<DaemonMessage, { type: "event" }>;
+    assert.equal(doneEv.event.payload.stopReason, "end_turn");
+
+    const latestSeqBeforeRestart = core.journal.getThread(threadId)!.latestSeq;
+
+    // 5. ZERO-KNOWLEDGE WIRE CAPTURE: relay MUST NEVER see plaintext prompt, replies, paths, or raw pairingToken!
+    assert.ok(observed.length >= 6, `Expected >=6 relay frames, got ${observed.length}`);
+    const forbiddenSentinels = [
+      "SECRET_RELAY_PROMPT_XYZZY_2026",
+      "Permission outcome=selected:allow",
+      "demo.txt",
+      issuedRelayPair.token,
+    ];
+    for (const frame of observed) {
+      for (const secret of forbiddenSentinels) {
+        assert.equal(frame.payload.includes(secret), false, `Relay wire leaked plaintext: ${secret}`);
+      }
+    }
+
+    await relayClient.close();
+    await lanClient.close();
+
+    // 6. Relay server bounce -> RelayUplinkClient automatically detects drop, reconnects & paired client resumes
+    await relay.stop();
+    const dropDeadline = Date.now() + 2_000;
+    while (uplink.status === "connected" && Date.now() < dropDeadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(uplink.status, "reconnecting");
+    relay = new KiteonRelayServer({
+      host: "127.0.0.1",
+      port: relayInfo.port,
+      accessToken: relayToken,
+    });
+    await relay.start();
+    await uplink.waitUntilConnected(5_000);
+    assert.equal(uplink.status, "connected");
+
+    const relayClient2 = new KiteonNodeClient({
+      url: uplink.clientUrl,
+      clientId: "phone-via-relay",
+      clientIdentity: relayPhoneId,
+      pinnedDaemonIdentityPub: parsedUri.daemonIdentityPub,
+    });
+    const ready2 = await relayClient2.connect();
+    assert.equal(ready2.paired, true);
+    const syncP = waitForMessage(relayClient2, (m) => m.type === "sync_batch" && m.threadId === threadId);
+    await relayClient2.request({ type: "subscribe_thread", threadId, afterSeq: latestSeqBeforeRestart });
+    const syncBatch = (await syncP) as Extract<DaemonMessage, { type: "sync_batch" }>;
+    assert.equal(syncBatch.latestSeq, latestSeqBeforeRestart);
+    assert.equal(syncBatch.events.length, 0);
+    await relayClient2.close();
+
+    // 7. Stopping uplink causes remote clients to receive DAEMON_OFFLINE fast-fail
+    await uplink.stop();
+    assert.equal(uplink.status, "stopped");
+    const offlineClient = new KiteonNodeClient({
+      url: uplink.clientUrl,
+      clientId: "phone-via-relay",
+      clientIdentity: relayPhoneId,
+      pinnedDaemonIdentityPub: parsedUri.daemonIdentityPub,
+    });
+    await assert.rejects(() => offlineClient.connect(), /DAEMON_OFFLINE/);
+    await offlineClient.close();
+
+    // 8. Wrong accessToken transitions cleanly to auth_failed without infinite reconnects
+    const badUplink = new RelayUplinkClient({
+      core,
+      router: server.sessionRouter,
+      relayBaseUrl: relayInfo.baseUrl,
+      accessToken: "wrong-relay-token",
+      reconnectDelaysMs: [50],
+    });
+    badUplink.start();
+    await assert.rejects(() => badUplink.waitUntilConnected(3_000), /UNAUTHORIZED/);
+    assert.equal(badUplink.status, "auth_failed");
+    // P2-2 regression: start() after auth_failed must re-attempt instead of silently no-oping
+    const retriedStatuses: string[] = [];
+    const retryUplink = new RelayUplinkClient({
+      core,
+      router: server.sessionRouter,
+      relayBaseUrl: relayInfo.baseUrl,
+      accessToken: "wrong-relay-token",
+      onStatusChange: (s) => retriedStatuses.push(s),
+    });
+    retryUplink.start();
+    await assert.rejects(() => retryUplink.waitUntilConnected(3_000), /UNAUTHORIZED/);
+    const countBeforeRetry = retriedStatuses.length;
+    retryUplink.start();
+    await assert.rejects(() => retryUplink.waitUntilConnected(3_000), /UNAUTHORIZED/);
+    assert.ok(retriedStatuses.length > countBeforeRetry, "start() after auth_failed must initiate a fresh attempt");
+    await retryUplink.stop();
+    await badUplink.stop();
+  } finally {
+    await uplink.stop();
+    await server.close();
+    await relay.stop();
+    await core.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("Phase 4 Batch 2 adversarial regressions: P1-3 relay pending isolation, P1-4 terminate fallback on CLOSING, P2-1 LAN close preserves relay, P2-3 unchallenged relay_ready rejected", async () => {
+  const dataDir = makeTempDir("kiteon-b2-reg-data-");
+  const wsDir = makeTempDir("kiteon-b2-reg-ws-");
+
+  const core = new DaemonCore({
+    dataDir,
+    daemonName: "Batch2 Reg Host",
+    engines: [{ id: "fake", command: process.execPath, args: [FAKE_AGENT_PATH] }],
+    defaultEngineId: "fake",
+  });
+  const sharedRouter = new KiteonSessionRouter(core, {
+    maxPendingHandshakesPerIp: 2,
+    maxPendingHandshakes: 12,
+    maxPendingRelayHandshakes: 6,
+    preHelloTimeoutMs: 2_000,
+  });
+  const server = new KiteonWsServer(core, { host: "127.0.0.1", port: 0, router: sharedRouter });
+  await server.start();
+  const relay = new KiteonRelayServer({ host: "127.0.0.1", port: 0 });
+  const relayInfo = await relay.start();
+  const uplink = new RelayUplinkClient({
+    core,
+    router: sharedRouter,
+    relayBaseUrl: relayInfo.baseUrl,
+  });
+  let fakeRelayWss: WebSocketServer | null = null;
+
+  try {
+    uplink.start();
+    await uplink.waitUntilConnected(5_000);
+
+    // P1-3: Two idle unauthenticated sockets on /c/<channelId> MUST NOT lock out a 3rd legitimate owner client
+    const idle1 = new WebSocket(uplink.clientUrl);
+    const idle2 = new WebSocket(uplink.clientUrl);
+    await Promise.all([
+      new Promise<void>((r) => idle1.once("open", r)),
+      new Promise<void>((r) => idle2.once("open", r)),
+    ]);
+
+    const ownerClient = new KiteonNodeClient({
+      url: uplink.clientUrl,
+      clientId: "owner-relay-client",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: core.identityStore.identityPublicKeyBase64Url,
+      pairingToken: core.issuePairingToken(60_000).token,
+    });
+    const ready = await ownerClient.connect();
+    assert.equal(ready.paired, true);
+    idle1.close();
+    idle2.close();
+
+    // P2-1: Closing KiteonWsServer (LAN) must NOT kill active Relay sessions sharing the same router
+    await server.close();
+    const pong = await ownerClient.request({ type: "list_engines" });
+    assert.equal(pong.ok, true);
+    await ownerClient.close();
+
+    // P1-4: closeWithTerminateFallback calls terminate() when socket stays CLOSING (isOpen=false, isClosed=false)
+    let terminated = false;
+    let closeCalled = false;
+    const stalledSock: KiteonTransportSocket = {
+      get isOpen() {
+        return !closeCalled && !terminated;
+      },
+      get isClosed() {
+        return terminated;
+      },
+      bufferedAmount: 0,
+      sendText() {},
+      close() {
+        closeCalled = true;
+      },
+      terminate() {
+        terminated = true;
+      },
+      onMessage() {},
+      onClose() {},
+      onError() {},
+    };
+    const tinyRouter = new KiteonSessionRouter(core, { maxConnections: 0 });
+    tinyRouter.handleConnection(stalledSock, "127.0.0.1");
+    assert.equal(closeCalled, true);
+    await new Promise((r) => setTimeout(r, 320));
+    assert.equal(terminated, true, "Stalled CLOSING socket must be terminated by fallback timer");
+
+    // P2-3: Malicious relay sending relay_ready without prior relay_challenge must be rejected (1008)
+    fakeRelayWss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => fakeRelayWss!.once("listening", resolve));
+    const fakePort = (fakeRelayWss.address() as { port: number }).port;
+    let fakeCloseCode = 0;
+    const fakeClosedP = new Promise<void>((resolve) => {
+      fakeRelayWss!.on("connection", (ws) => {
+        ws.send(JSON.stringify({ type: "relay_ready", v: PROTOCOL_VERSION, channelId: uplink.channelId }));
+        ws.once("close", (code) => {
+          fakeCloseCode = code;
+          resolve();
+        });
+      });
+    });
+    const probeUplink = new RelayUplinkClient({
+      core,
+      relayBaseUrl: `ws://127.0.0.1:${fakePort}`,
+      reconnectDelaysMs: [60_000],
+    });
+    probeUplink.start();
+    await fakeClosedP;
+    assert.equal(fakeCloseCode, 1008);
+    assert.notEqual(probeUplink.status, "connected");
+    await probeUplink.stop();
+  } finally {
+    if (fakeRelayWss) {
+      await new Promise<void>((r) => fakeRelayWss!.close(() => r()));
+    }
+    await uplink.stop();
+    await server.close();
+    await relay.stop();
     await core.shutdown();
     fs.rmSync(dataDir, { recursive: true, force: true });
     fs.rmSync(wsDir, { recursive: true, force: true });

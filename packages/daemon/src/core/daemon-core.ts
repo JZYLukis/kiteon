@@ -56,7 +56,7 @@ export interface IssuedPairingToken {
   token: string;
   tokenId: string;
   expiresAt: number;
-  buildUri(wsUrl: string): string;
+  buildUri(wsUrl: string, relayUrl?: string): string;
 }
 
 export interface DaemonCoreOptions {
@@ -134,13 +134,14 @@ export class DaemonCore {
       token,
       tokenId,
       expiresAt,
-      buildUri: (wsUrl: string) =>
+      buildUri: (wsUrl: string, relayUrl?: string) =>
         buildPairingUri({
           v: PROTOCOL_VERSION,
           url: wsUrl,
           daemonIdentityPub: this.identityStore.identityPublicKeyBase64Url,
           pairingToken: token,
           daemonName: this.identityStore.daemonName,
+          ...(relayUrl ? { relayUrl } : {}),
         }),
     };
   }
