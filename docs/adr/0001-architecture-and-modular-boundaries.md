@@ -37,7 +37,7 @@ Finally, we want to deliver daily-driver value fastest by focusing Phases 1–2 
 
 3. **Mobile-First Sequencing, Desktop Deferred to Phase 3**:
    - Phases 1–2 focus exclusively on `packages/protocol`, `packages/daemon`, and `apps/mobile` (selectively reusing clean, decoupled original Flutter UI/UX modules).
-   - `apps/desktop` is deferred to Phase 3 (technology choice to be recorded in ADR 0002 after real-world trials of Harnss / Paseo / Flutter Desktop).
+   - `apps/desktop` is deferred to Phase 3 (technology choice to be recorded in ADR 0003 after real-world trials of Harnss / Paseo / Flutter Desktop).
 
 ---
 

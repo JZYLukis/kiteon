@@ -353,13 +353,19 @@ class KiteonClient {
           failConnect(KiteonClientException('WebSocket stream error: $err', code: 'STREAM_ERROR'));
         },
         onDone: () {
-          if (gen != _connectGen) return;
-          if (!connectCompleter.isCompleted) {
-            connectCompleter.completeError(
-              KiteonClientException('Connection closed before handshake completed', code: 'CLOSED_EARLY'),
-            );
-          }
-          _cleanupClosedState(errorState: false, reason: 'Connection closed');
+          // Wait for already-received encrypted frames queued in `_recvQueue` to finish
+          // async decryption before closing state, avoiding dropped trailing frames.
+          unawaited(
+            _recvQueue.whenComplete(() {
+              if (gen != _connectGen || _phase == _HandshakePhase.closed) return;
+              if (!connectCompleter.isCompleted) {
+                connectCompleter.completeError(
+                  KiteonClientException('Connection closed before handshake completed', code: 'CLOSED_EARLY'),
+                );
+              }
+              _cleanupClosedState(errorState: false, reason: 'Connection closed');
+            }),
+          );
         },
         cancelOnError: true,
       );

@@ -32,11 +32,18 @@ export interface KiteonWsServerOptions {
   host?: string;
   port?: number;
   handshakeTimeoutMs?: number;
+  preHelloTimeoutMs?: number;
   maxPayloadBytes?: number;
   maxBufferedBytes?: number;
   maxConnections?: number;
   maxPendingHandshakes?: number;
+  maxPendingHandshakesPerIp?: number;
   maxHandshakesPerMinutePerIp?: number;
+}
+
+function normalizeRemoteIp(raw: string | undefined): string {
+  if (!raw) return "unknown";
+  return raw.startsWith("::ffff:") ? raw.slice("::ffff:".length) : raw;
 }
 
 interface PendingHandshakeState {
@@ -54,14 +61,17 @@ export class KiteonWsServer {
   private readonly host: string;
   private readonly requestedPort: number;
   private readonly handshakeTimeoutMs: number;
+  private readonly preHelloTimeoutMs: number;
   private readonly maxPayloadBytes: number;
   private readonly maxBufferedBytes: number;
   private readonly maxConnections: number;
   private readonly maxPendingHandshakes: number;
+  private readonly maxPendingHandshakesPerIp: number;
   private readonly maxHandshakesPerMinutePerIp: number;
   private httpServer: http.Server | null = null;
   private wss: WebSocketServer | null = null;
   private pendingHandshakeCount = 0;
+  private readonly pendingHandshakesByIp = new Map<string, number>();
   private readonly handshakeAttemptsByIp = new Map<string, number[]>();
 
   constructor(core: DaemonCore, options: KiteonWsServerOptions = {}) {
@@ -69,10 +79,12 @@ export class KiteonWsServer {
     this.host = options.host ?? "127.0.0.1";
     this.requestedPort = options.port ?? 8765;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
+    this.preHelloTimeoutMs = Math.min(options.preHelloTimeoutMs ?? 3_000, this.handshakeTimeoutMs);
     this.maxPayloadBytes = options.maxPayloadBytes ?? 12 * 1024 * 1024;
-    this.maxBufferedBytes = options.maxBufferedBytes ?? 4 * 1024 * 1024;
+    this.maxBufferedBytes = options.maxBufferedBytes ?? 16 * 1024 * 1024;
     this.maxConnections = options.maxConnections ?? 32;
-    this.maxPendingHandshakes = options.maxPendingHandshakes ?? 8;
+    this.maxPendingHandshakes = options.maxPendingHandshakes ?? 16;
+    this.maxPendingHandshakesPerIp = options.maxPendingHandshakesPerIp ?? 2;
     this.maxHandshakesPerMinutePerIp = options.maxHandshakesPerMinutePerIp ?? 30;
   }
 
@@ -106,6 +118,10 @@ export class KiteonWsServer {
         resolve();
       });
     });
+
+    // Attach persistent post-listen error listeners so transient socket/server errors never crash the daemon
+    httpServer.on("error", () => {});
+    wss.on("error", () => {});
 
     this.httpServer = httpServer;
     this.wss = wss;
@@ -155,6 +171,7 @@ export class KiteonWsServer {
       this.httpServer = null;
     }
     this.pendingHandshakeCount = 0;
+    this.pendingHandshakesByIp.clear();
     this.handshakeAttemptsByIp.clear();
   }
 
@@ -179,10 +196,35 @@ export class KiteonWsServer {
     return true;
   }
 
-  private sendJsonSafe(ws: WebSocket, obj: unknown): boolean {
+  private closeWithTerminateFallback(ws: WebSocket, code: number, reason: string, graceMs = 1000): void {
+    try {
+      ws.close(code, reason);
+    } catch {
+      try {
+        ws.terminate();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (ws.readyState !== WebSocket.CLOSED) {
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+      }
+    }, graceMs);
+    timer.unref();
+    ws.once("close", () => clearTimeout(timer));
+  }
+
+  private sendJsonSafe(ws: WebSocket, obj: unknown, isControlFrame = false): boolean {
     if (ws.readyState !== WebSocket.OPEN) return false;
-    if (ws.bufferedAmount > this.maxBufferedBytes) {
-      ws.close(1008, "Slow consumer backpressure limit exceeded");
+    const limit = isControlFrame ? this.maxBufferedBytes + 4 * 1024 * 1024 : this.maxBufferedBytes;
+    if (ws.bufferedAmount > limit) {
+      this.closeWithTerminateFallback(ws, 1008, "Slow consumer backpressure limit exceeded", 500);
       return false;
     }
     try {
@@ -199,20 +241,25 @@ export class KiteonWsServer {
   }
 
   private handleConnection(ws: WebSocket, req: http.IncomingMessage): void {
-    const remoteIp = req.socket.remoteAddress ?? "unknown";
+    const remoteIp = normalizeRemoteIp(req.socket.remoteAddress);
     if ((this.wss?.clients.size ?? 0) > this.maxConnections) {
-      ws.close(1013, "Too many connections");
+      this.closeWithTerminateFallback(ws, 1013, "Too many connections", 250);
       return;
     }
-    if (this.pendingHandshakeCount >= this.maxPendingHandshakes || !this.allowHandshakeFromIp(remoteIp)) {
+    const ipPending = this.pendingHandshakesByIp.get(remoteIp) ?? 0;
+    if (
+      this.pendingHandshakeCount >= this.maxPendingHandshakes ||
+      ipPending >= this.maxPendingHandshakesPerIp ||
+      !this.allowHandshakeFromIp(remoteIp)
+    ) {
       const frame: HandshakeErrorFrame = {
         type: "handshake_error",
         v: PROTOCOL_VERSION,
         code: "UNAUTHORIZED",
         message: "Too many concurrent or frequent handshakes",
       };
-      this.sendJsonSafe(ws, frame);
-      ws.close(1013, "Rate limited");
+      this.sendJsonSafe(ws, frame, true);
+      this.closeWithTerminateFallback(ws, 1013, "Rate limited", 250);
       return;
     }
 
@@ -223,13 +270,22 @@ export class KiteonWsServer {
     let countedAsPending = true;
     let msgQueue: Promise<void> = Promise.resolve();
     this.pendingHandshakeCount += 1;
+    this.pendingHandshakesByIp.set(remoteIp, ipPending + 1);
 
     const releasePending = () => {
       if (countedAsPending) {
         countedAsPending = false;
         this.pendingHandshakeCount = Math.max(0, this.pendingHandshakeCount - 1);
+        const cur = (this.pendingHandshakesByIp.get(remoteIp) ?? 1) - 1;
+        if (cur <= 0) {
+          this.pendingHandshakesByIp.delete(remoteIp);
+        } else {
+          this.pendingHandshakesByIp.set(remoteIp, cur);
+        }
       }
     };
+
+    let handshakeTimer: NodeJS.Timeout;
 
     const cleanupState = () => {
       phase = "closed";
@@ -246,20 +302,18 @@ export class KiteonWsServer {
     const failAndClose = (code: HandshakeErrorFrame["code"], message: string) => {
       if (phase === "closed") return;
       const frame: HandshakeErrorFrame = { type: "handshake_error", v: PROTOCOL_VERSION, code, message };
-      this.sendJsonSafe(ws, frame);
+      this.sendJsonSafe(ws, frame, true);
       cleanupState();
-      try {
-        ws.close(1008, code);
-      } catch {
-        ws.terminate();
-      }
+      this.closeWithTerminateFallback(ws, 1008, code, 250);
     };
 
-    const handshakeTimer = setTimeout(() => {
+    // Short pre-client_hello timeout blocks unauthenticated slowloris slot holding;
+    // extended to full handshakeTimeoutMs once a valid client_hello arrives.
+    handshakeTimer = setTimeout(() => {
       if (phase !== "established" && phase !== "closed") {
         failAndClose("HANDSHAKE_TIMEOUT", "Handshake timed out");
       }
-    }, this.handshakeTimeoutMs);
+    }, this.preHelloTimeoutMs);
 
     ws.on("close", cleanupState);
     ws.on("error", cleanupState);
@@ -333,6 +387,12 @@ export class KiteonWsServer {
             channel: new EncryptedChannel("daemon", keys),
           };
           phase = "await_auth";
+          clearTimeout(handshakeTimer);
+          handshakeTimer = setTimeout(() => {
+            if (phase !== "established" && phase !== "closed") {
+              failAndClose("HANDSHAKE_TIMEOUT", "Handshake timed out");
+            }
+          }, this.handshakeTimeoutMs);
 
           const serverHello: ServerHelloFrame = {
             type: "server_hello",
@@ -406,10 +466,11 @@ export class KiteonWsServer {
               if (phase !== "established" || ws.readyState !== WebSocket.OPEN) return;
               try {
                 const env = activeChannel.encryptJson(msg);
-                this.sendJsonSafe(ws, env);
+                const isControl = msg.type === "response" || msg.type === "pong";
+                this.sendJsonSafe(ws, env, isControl);
               } catch {
                 cleanupState();
-                ws.close(1011, "Encryption error");
+                this.closeWithTerminateFallback(ws, 1011, "Encryption error", 250);
               }
             },
           };

@@ -12,47 +12,47 @@
 
 ---
 
-## Phase 1 — Core Skeleton & Minimal E2EE LAN Loop (MVP v0.1)
+## Phase 1 — Core Skeleton & Minimal E2EE LAN Loop (MVP v0.1) (Done)
 
 **Goal**: Prove the entire local-first chain end-to-end on LAN before porting rich UI polish.
 
 ### Deliverables
 1. **`packages/protocol`**:
-   - Define v1 JSON wire schema: `Thread`, `EngineSegment` (`1 Thread : N ACP Sessions`), monotonic `seq` event envelope (`thought`, `message`, `tool_call`, `diff`, `permission_request`, `usage`, `status`), client commands (`send`, `cancel`, `permission_reply`, `set_config`), and application-layer E2EE envelope (X25519 / Curve25519 key agreement + AEAD).
-   - Provide parity test vectors shared between TypeScript and Dart.
+   - [x] Define v1 JSON wire schema: `Thread`, `EngineSegment` (`1 Thread : N ACP Sessions`), monotonic `seq` event envelope (`thought_chunk`, `message_chunk`, `tool_call`, `tool_call_update`, `permission_request`, `permission_resolved`, `usage_update`, `commands_update`, `status_change`, `turn_finished`), client commands (`send_prompt`, `cancel_turn`, `permission_reply`, `set_mode`, `set_config_option`), and application-layer E2EE envelope (pinned Ed25519 + ephemeral X25519 + HKDF-SHA256 + AES-256-GCM).
+   - [x] Provide parity test vectors shared between TypeScript and Dart (`packages/protocol/test-vectors/e2ee-v1.json`).
 2. **`packages/daemon` (Minimal)**:
-   - Spawn & supervise standard stdio ACP servers (`agy acp --stdio --disable-telemetry` first), including Windows path normalization (`C:\...`, `/C:/...`, URL-encoded drive letters).
-   - Persist ordered session events locally with strictly monotonic `seq` for lossless reconnect delta sync.
-   - Expose local LAN WebSocket server with mandatory application-layer E2EE and QR pairing token exchange.
+   - [x] Spawn & supervise standard stdio ACP servers (`agy acp --stdio --disable-telemetry` first), including Windows path normalization (`C:\...`, `/C:/...`, URL-encoded drive letters).
+   - [x] Persist ordered session events locally with strictly monotonic `seq` for lossless reconnect delta sync.
+   - [x] Expose local LAN WebSocket server with mandatory application-layer E2EE and QR pairing token exchange.
 3. **`apps/mobile/packages/kiteon_client` + Minimal Flutter Shell (`apps/mobile`)**:
-   - Standalone UI-agnostic Dart package implementing E2EE framing, pairing, reconnect, and `seq` delta replay.
-   - Minimal Flutter UI supporting: QR pair → encrypted LAN connect → send prompt → stream thought & message chunks → approve/reject tool permission → cancel in-flight turn → reconnect without frame loss.
+   - [x] Standalone UI-agnostic Dart package implementing E2EE framing, pairing, reconnect, and `seq` delta replay.
+   - [x] Minimal Flutter UI supporting: QR pair → encrypted LAN connect → send prompt → stream thought & message chunks → approve/reject tool permission → cancel in-flight turn → reconnect without frame loss.
 
 ### Exit Criteria
-- Real `agy acp` conversation completes over encrypted LAN from Flutter client: prompt → streaming thought/text → tool permission approval → cancel → disconnect/reconnect with zero lost events.
-- Protocol parity tests (TS & Dart), daemon state-machine tests, and `privacy-guard` all green.
-- Write `docs/retro/phase-1-retro.md`.
+- [x] Real `agy acp` conversation completes over encrypted LAN from Flutter client: prompt → streaming thought/text → tool permission approval → cancel → disconnect/reconnect with zero lost events.
+- [x] Protocol parity tests (TS & Dart), daemon state-machine tests, and `privacy-guard` all green.
+- [x] Write `docs/retro/phase-1-retro.md`.
 
 ---
 
-## Phase 2 — Native Mobile Experience & Selective UI Reuse
+## Phase 2 — Native Mobile Experience & Selective UI Reuse (Done)
 
 **Goal**: Bring `apps/mobile` to polished, daily-driver native quality by cleanly integrating high-value original Flutter UI/UX components decoupled from legacy protocols.
 
 ### Deliverables
 1. **Clean Selective Reuse (Zero legacy protocol or vendor coupling)**:
-   - Light-first physical surface design system, bilingual l10n (`en` / `zh-CN`), and `600dp` responsive layout (narrow single-pane / wide dual-pane).
-   - Anchored bidirectional lazy-loading chat list (anti-jump scrolling), Markdown + syntax highlighting, inline & full-screen Diff viewer, in-session search, draft persistence, offline send queue, screenshot annotation & image attachments, system speech input, and app lock / OS backup exclusion.
-   - Offline demo fixture mode for deterministic automated UI and visual baseline regression testing.
+   - [x] Light-first physical surface design system, bilingual l10n (`en` / `zh-CN`), and `600dp` responsive layout (narrow single-pane / wide dual-pane).
+   - [x] Anchored chat list (anti-jump scrolling), Markdown + syntax highlighting, inline & full-screen Diff viewer, in-session search, draft persistence, offline send queue, screenshot annotation & image attachments, app lock (`FLAG_SECURE` / iOS privacy veil), and OS backup exclusion. *(Note: system speech input uses native OS keyboard dictation rather than a custom microphone permission flow; tracked as optional post-Phase 2 polish if needed.)*
+   - [x] Offline demo fixture mode for deterministic automated UI and visual baseline regression testing.
 2. **Mobile Power & Instant-Resume Architecture**:
-   - Local SWR cache for instant first-frame paint + background `seq` catch-up.
-   - Active platform network-change listeners (Wi-Fi ↔ cellular) to rebuild stale sockets cleanly.
-   - Background short grace window (60–90 s) followed by clean disconnect into deep sleep; lightweight local/push notifications for pending approvals or turn completion.
+   - [x] Local SWR cache for instant first-frame paint + background `seq` catch-up.
+   - [ ] Active platform network-change listeners (Wi-Fi ↔ cellular) to rebuild stale sockets cleanly *(deferred to Phase 4 alongside LAN-vs-relay transport racing)*.
+   - [x] Background short grace window (75 s) followed by clean disconnect into deep sleep; lightweight local notifications for pending approvals or turn completion.
 
 ### Exit Criteria
-- Daily-driver mobile UX verified across narrow single-pane and wide dual-pane layouts.
-- Behavioral regression suite + visual baseline checks + full license audit of Flutter dependencies green.
-- Write `docs/retro/phase-2-retro.md`.
+- [x] Daily-driver mobile UX verified across narrow single-pane and wide dual-pane layouts.
+- [x] Behavioral regression suite + visual baseline checks + full license audit of Flutter dependencies green.
+- [x] Write `docs/retro/phase-2-retro.md`.
 
 ---
 
@@ -69,7 +69,7 @@
    - Switch engine mid-thread (e.g., Gemini architecture/plan → GLM-5.4 implementation → Gemini final review).
    - Daemon spawns target ACP engine in the same workspace, injects compact high-signal handoff context (latest plan + decision summary + current `git diff` + prior log pointer), and renders a lightweight divider chip in the unified timeline.
 3. **`apps/desktop` (Desktop Workbench)**:
-   - Finalize desktop implementation choice via ADR 0002 (informed by real-world trials of Harnss / Paseo / Flutter Desktop).
+   - Finalize desktop implementation choice via ADR 0003 (informed by real-world trials of Harnss / Paseo / Flutter Desktop).
    - Connect `apps/desktop` to the same `packages/daemon` so desktop and mobile stay 100% live-synchronized, including shared permission arbitration.
 
 ### Exit Criteria

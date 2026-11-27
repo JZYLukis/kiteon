@@ -430,4 +430,137 @@ void main() {
       throwsA(isA<KiteonCryptoException>()),
     );
   });
+
+  test('Cross-phase audit: applySyncBatch keeps authoritative status/permissions, ignores events on cached preview, isolates toolCallIds across segments, and applies live commands/usage',
+      () {
+    // 1. Historical unresolved permission_request in batch.events MUST NOT override authoritative idle/empty pendingPermissions
+    final state = ThreadTimelineState(threadId: 'thr_auth_sync');
+    state.applySyncBatch(const SyncBatch(
+      threadId: 'thr_auth_sync',
+      thread: ThreadSummary(
+        threadId: 'thr_auth_sync',
+        title: 'Recovered Thread',
+        cwd: '/workspace/app',
+        activeSegmentId: 'seg_2',
+        activeEngineId: 'agy',
+        status: 'idle',
+        latestSeq: 3,
+        createdAt: 1,
+        updatedAt: 3,
+      ),
+      segments: [
+        EngineSegment(segmentId: 'seg_1', engineId: 'agy', engineSessionId: 's1', cwd: '/workspace/app', startedAt: 1),
+        EngineSegment(segmentId: 'seg_2', engineId: 'agy', engineSessionId: 's2', cwd: '/workspace/app', startedAt: 2),
+      ],
+      config: SessionConfigSnapshot(currentModeId: 'code'),
+      pendingPermissions: [],
+      latestSeq: 3,
+      events: [
+        EventRecord(
+          seq: 1,
+          ts: 1,
+          threadId: 'thr_auth_sync',
+          segmentId: 'seg_1',
+          kind: 'tool_call',
+          payload: {'toolCallId': 'shared_id', 'title': 'Segment 1 Tool', 'status': 'completed'},
+        ),
+        EventRecord(
+          seq: 2,
+          ts: 2,
+          threadId: 'thr_auth_sync',
+          segmentId: 'seg_1',
+          kind: 'permission_request',
+          payload: {
+            'requestId': 'stale_perm_before_restart',
+            'title': 'Stale Permission',
+            'options': [
+              {'optionId': 'allow', 'name': 'Allow'},
+            ],
+          },
+        ),
+        EventRecord(
+          seq: 3,
+          ts: 3,
+          threadId: 'thr_auth_sync',
+          segmentId: 'seg_2',
+          kind: 'tool_call',
+          payload: {'toolCallId': 'shared_id', 'title': 'Segment 2 Tool', 'status': 'in_progress'},
+        ),
+      ],
+    ));
+    expect(state.status, equals('idle'));
+    expect(state.pendingPermissions, isEmpty);
+    // Tool call IDs in seg_1 vs seg_2 must stay distinct!
+    expect(state.entries.length, equals(2));
+    expect(state.entries[0].title, equals('Segment 1 Tool'));
+    expect(state.entries[1].title, equals('Segment 2 Tool'));
+
+    // Updating shared_id in seg_2 must not touch seg_1's entry
+    state.applyEvent(const EventRecord(
+      seq: 4,
+      ts: 4,
+      threadId: 'thr_auth_sync',
+      segmentId: 'seg_2',
+      kind: 'tool_call_update',
+      payload: {'toolCallId': 'shared_id', 'status': 'completed'},
+    ));
+    expect(state.entries[0].title, equals('Segment 1 Tool'));
+    expect(state.entries[1].status, equals('completed'));
+
+    // Live usage_update and commands_update advance lastSeq and update contextUsed/availableCommands
+    expect(
+      state.applyEvent(const EventRecord(
+        seq: 5,
+        ts: 5,
+        threadId: 'thr_auth_sync',
+        segmentId: 'seg_2',
+        kind: 'usage_update',
+        payload: {'used': 1500, 'size': 32000},
+      )),
+      isTrue,
+    );
+    expect(
+      state.applyEvent(const EventRecord(
+        seq: 6,
+        ts: 6,
+        threadId: 'thr_auth_sync',
+        segmentId: 'seg_2',
+        kind: 'commands_update',
+        payload: {
+          'commands': [
+            {'name': 'plan', 'description': 'Plan mode'},
+          ],
+        },
+      )),
+      isTrue,
+    );
+    expect(state.lastSeq, equals(6));
+    expect(state.config.contextUsed, equals(1500));
+    expect(state.config.contextSize, equals(32000));
+    expect(state.config.availableCommands.map((c) => c.name), equals(['plan']));
+
+    // 2. Cached preview ignores live events until replaced by an authoritative SyncBatch
+    final cached = ThreadTimelineState(threadId: 'thr_auth_sync')
+      ..hydrateCachedPreview(
+        title: state.title,
+        config: state.config,
+        entries: state.entries,
+      );
+    expect(cached.isCachedPreview, isTrue);
+    final cachedCountBefore = cached.entries.length;
+    expect(
+      cached.applyEvent(const EventRecord(
+        seq: 7,
+        ts: 7,
+        threadId: 'thr_auth_sync',
+        segmentId: 'seg_2',
+        kind: 'user_message',
+        payload: {'text': 'Should be ignored while cached'},
+      )),
+      isFalse,
+    );
+    expect(cached.isCachedPreview, isTrue);
+    expect(cached.entries.length, equals(cachedCountBefore));
+    expect(cached.lastSeq, equals(0));
+  });
 }

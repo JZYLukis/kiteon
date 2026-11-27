@@ -7,7 +7,7 @@ import '../core/code_highlight.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 
-final RegExp _localLinkRe = RegExp(r'\[([^\]\n]+)\]\(([A-Za-z]:\\[^)\n]*|/[^\s)][^)\n]*)\)');
+final RegExp _localLinkRe = RegExp(r'\[([^\]\n]+)\]\(([A-Za-z]:[\\/][^)\n]*|/[^\s)][^)\n]*)\)');
 final RegExp _fenceOpenRe = RegExp(r'^[ \t]*(`{3,}|~{3,})(.*)$');
 final RegExp _fenceCloseRe = RegExp(r'^[ \t]*(`{3,}|~{3,})[ \t]*$');
 final RegExp _localPathCheck = RegExp(r'^[A-Za-z]:[\\/]');

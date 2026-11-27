@@ -29,7 +29,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   if [ "$remote_sha" = "$ZERO" ]; then
     "$PY" tools/privacy-guard.py --full
   else
-    "$PY" tools/privacy-guard.py --range "$remote_sha"
+    "$PY" tools/privacy-guard.py --range "$remote_sha..$local_sha"
   fi
 done
 

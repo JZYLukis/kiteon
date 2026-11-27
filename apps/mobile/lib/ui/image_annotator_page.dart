@@ -16,6 +16,9 @@ enum AnnotationTool {
   rect,
 }
 
+/// Immutable annotation stroke storing coordinates normalized to `[0.0, 1.0]`
+/// relative to the image bounds so strokes never drift on rotation, window
+/// resize, or asynchronous image dimension resolution.
 @immutable
 class AnnotationStroke {
   const AnnotationStroke({
@@ -28,30 +31,35 @@ class AnnotationStroke {
   final AnnotationTool tool;
   final Color color;
   final double strokeWidth;
-  final List<Offset> points;
+  final List<Offset> points; // normalized [0..1] x [0..1]
 
-  AnnotationStroke appendPoint(Offset point) {
+  AnnotationStroke appendPoint(Offset normalizedPoint) {
+    final clamped = Offset(
+      normalizedPoint.dx.clamp(0.0, 1.0),
+      normalizedPoint.dy.clamp(0.0, 1.0),
+    );
     if (tool == AnnotationTool.pen) {
       return AnnotationStroke(
         tool: tool,
         color: color,
         strokeWidth: strokeWidth,
-        points: [...points, point],
+        points: [...points, clamped],
       );
     }
     return AnnotationStroke(
       tool: tool,
       color: color,
       strokeWidth: strokeWidth,
-      points: points.isEmpty ? [point] : [points.first, point],
+      points: points.isEmpty ? [clamped] : [points.first, clamped],
     );
   }
 }
 
 /// Lightweight, pure-Flutter on-device screenshot & image annotator.
 ///
-/// Supports freehand pen, arrows, and highlight rectangles with undo/clear and
-/// bounded PNG export (zero extra native dependencies).
+/// Supports freehand pen, arrows, and highlight rectangles with normalized
+/// coordinates, exact source aspect-ratio preservation, undo/clear, and
+/// iteratively bounded PNG export (zero extra native dependencies).
 class ImageAnnotatorPage extends StatefulWidget {
   const ImageAnnotatorPage({
     super.key,
@@ -67,18 +75,18 @@ class ImageAnnotatorPage extends StatefulWidget {
 }
 
 class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
-  static const List<Color> _palette = [
-    Color(0xFFE53935), // High-contrast red
-    Color(0xFF134CFF), // Kiteon brand accent blue
-    Color(0xFFF59E0B), // High-visibility amber
-    Color(0xFFFFFFFF), // White for dark screenshots
+  static const List<({Color color, String nameEn, String nameZh})> _palette = [
+    (color: Color(0xFFE53935), nameEn: 'Red', nameZh: '红色'),
+    (color: Color(0xFF134CFF), nameEn: 'Blue', nameZh: '蓝色'),
+    (color: Color(0xFFF59E0B), nameEn: 'Amber', nameZh: '琥珀黄'),
+    (color: Color(0xFFFFFFFF), nameEn: 'White', nameZh: '白色'),
   ];
 
   final GlobalKey _repaintKey = GlobalKey();
   final List<AnnotationStroke> _strokes = [];
   AnnotationStroke? _activeStroke;
   AnnotationTool _tool = AnnotationTool.pen;
-  Color _color = _palette.first;
+  Color _color = _palette.first.color;
   bool _exporting = false;
   double _imageAspectRatio = 1.0;
 
@@ -97,7 +105,7 @@ class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
           final w = frame.image.width;
           final h = frame.image.height;
           if (mounted && w > 0 && h > 0) {
-            setState(() => _imageAspectRatio = (w / h).clamp(0.25, 4.0));
+            setState(() => _imageAspectRatio = w / h);
           }
         } finally {
           frame.image.dispose();
@@ -110,22 +118,31 @@ class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
     }
   }
 
-  void _onPanStart(DragStartDetails details) {
+  Offset _normalize(Offset local, Size canvasSize) {
+    if (canvasSize.width <= 0 || canvasSize.height <= 0) return Offset.zero;
+    return Offset(
+      (local.dx / canvasSize.width).clamp(0.0, 1.0),
+      (local.dy / canvasSize.height).clamp(0.0, 1.0),
+    );
+  }
+
+  void _onPanStart(DragStartDetails details, Size canvasSize) {
+    final norm = _normalize(details.localPosition, canvasSize);
     setState(() {
       _activeStroke = AnnotationStroke(
         tool: _tool,
         color: _color,
         strokeWidth: _tool == AnnotationTool.pen ? 3.5 : 3.0,
-        points: [details.localPosition],
+        points: [norm],
       );
     });
   }
 
-  void _onPanUpdate(DragUpdateDetails details) {
+  void _onPanUpdate(DragUpdateDetails details, Size canvasSize) {
     final cur = _activeStroke;
     if (cur == null) return;
     setState(() {
-      _activeStroke = cur.appendPoint(details.localPosition);
+      _activeStroke = cur.appendPoint(_normalize(details.localPosition, canvasSize));
     });
   }
 
@@ -240,25 +257,30 @@ class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
                   child: RepaintBoundary(
                     key: _repaintKey,
                     child: ClipRect(
-                      child: GestureDetector(
-                        key: const Key('annotator_canvas'),
-                        behavior: HitTestBehavior.opaque,
-                        onPanStart: _onPanStart,
-                        onPanUpdate: _onPanUpdate,
-                        onPanEnd: _onPanEnd,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            Image.memory(
-                              widget.imageBytes,
-                              fit: BoxFit.fill,
-                              gaplessPlayback: true,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final canvasSize = Size(constraints.maxWidth, constraints.maxHeight);
+                          return GestureDetector(
+                            key: const Key('annotator_canvas'),
+                            behavior: HitTestBehavior.opaque,
+                            onPanStart: (d) => _onPanStart(d, canvasSize),
+                            onPanUpdate: (d) => _onPanUpdate(d, canvasSize),
+                            onPanEnd: _onPanEnd,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Image.memory(
+                                  widget.imageBytes,
+                                  fit: BoxFit.contain,
+                                  gaplessPlayback: true,
+                                ),
+                                CustomPaint(
+                                  painter: AnnotationCanvasPainter(allStrokes),
+                                ),
+                              ],
                             ),
-                            CustomPaint(
-                              painter: AnnotationCanvasPainter(allStrokes),
-                            ),
-                          ],
-                        ),
+                          );
+                        },
                       ),
                     ),
                   ),
@@ -267,56 +289,73 @@ class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
             ),
           ),
           Container(
+            width: double.infinity,
             color: c.header,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             child: SafeArea(
               top: false,
-              child: Row(
-                children: [
-                  _ToolButton(
-                    key: const Key('annotator_tool_pen'),
-                    icon: Icons.edit_outlined,
-                    label: s.annotatorPen,
-                    selected: _tool == AnnotationTool.pen,
-                    onTap: () => setState(() => _tool = AnnotationTool.pen),
-                  ),
-                  const SizedBox(width: 6),
-                  _ToolButton(
-                    key: const Key('annotator_tool_arrow'),
-                    icon: Icons.north_east,
-                    label: s.annotatorArrow,
-                    selected: _tool == AnnotationTool.arrow,
-                    onTap: () => setState(() => _tool = AnnotationTool.arrow),
-                  ),
-                  const SizedBox(width: 6),
-                  _ToolButton(
-                    key: const Key('annotator_tool_rect'),
-                    icon: Icons.crop_square_outlined,
-                    label: s.annotatorRect,
-                    selected: _tool == AnnotationTool.rect,
-                    onTap: () => setState(() => _tool = AnnotationTool.rect),
-                  ),
-                  const Spacer(),
-                  for (final swatch in _palette)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 8),
-                      child: GestureDetector(
-                        onTap: () => setState(() => _color = swatch),
-                        child: Container(
-                          width: 24,
-                          height: 24,
-                          decoration: BoxDecoration(
-                            color: swatch,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: _color == swatch ? c.brandAccent : c.border,
-                              width: _color == swatch ? 2.5 : 1.0,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _ToolButton(
+                      key: const Key('annotator_tool_pen'),
+                      icon: Icons.edit_outlined,
+                      label: s.annotatorPen,
+                      selected: _tool == AnnotationTool.pen,
+                      onTap: () => setState(() => _tool = AnnotationTool.pen),
+                    ),
+                    const SizedBox(width: 6),
+                    _ToolButton(
+                      key: const Key('annotator_tool_arrow'),
+                      icon: Icons.north_east,
+                      label: s.annotatorArrow,
+                      selected: _tool == AnnotationTool.arrow,
+                      onTap: () => setState(() => _tool = AnnotationTool.arrow),
+                    ),
+                    const SizedBox(width: 6),
+                    _ToolButton(
+                      key: const Key('annotator_tool_rect'),
+                      icon: Icons.crop_square_outlined,
+                      label: s.annotatorRect,
+                      selected: _tool == AnnotationTool.rect,
+                      onTap: () => setState(() => _tool = AnnotationTool.rect),
+                    ),
+                    const SizedBox(width: 12),
+                    for (final swatch in _palette)
+                      Semantics(
+                        button: true,
+                        selected: _color == swatch.color,
+                        label: s.isZh ? swatch.nameZh : swatch.nameEn,
+                        child: Tooltip(
+                          message: s.isZh ? swatch.nameZh : swatch.nameEn,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () => setState(() => _color = swatch.color),
+                            child: SizedBox(
+                              width: 40,
+                              height: 40,
+                              child: Center(
+                                child: Container(
+                                  width: 24,
+                                  height: 24,
+                                  decoration: BoxDecoration(
+                                    color: swatch.color,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: _color == swatch.color ? c.brandAccent : c.border,
+                                      width: _color == swatch.color ? 2.5 : 1.0,
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -343,30 +382,35 @@ class _ToolButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return InkWell(
-      borderRadius: BorderRadius.circular(AppRadius.sm),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: selected ? c.brand : c.surface,
-          borderRadius: BorderRadius.circular(AppRadius.sm),
-          border: Border.all(color: selected ? c.brand : c.border),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 16, color: selected ? c.onBrand : c.foreground),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: AppType.uiXs,
-                fontWeight: FontWeight.w600,
-                color: selected ? c.onBrand : c.foreground,
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: selected ? c.brand : c.surface,
+            borderRadius: BorderRadius.circular(AppRadius.sm),
+            border: Border.all(color: selected ? c.brand : c.border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 16, color: selected ? c.onBrand : c.foreground),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: AppType.uiXs,
+                  fontWeight: FontWeight.w600,
+                  color: selected ? c.onBrand : c.foreground,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -378,8 +422,11 @@ class AnnotationCanvasPainter extends CustomPainter {
 
   final List<AnnotationStroke> strokes;
 
+  Offset _denormalize(Offset norm, Size size) => Offset(norm.dx * size.width, norm.dy * size.height);
+
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
     for (final stroke in strokes) {
       if (stroke.points.isEmpty) continue;
       final paint = Paint()
@@ -392,11 +439,17 @@ class AnnotationCanvasPainter extends CustomPainter {
       switch (stroke.tool) {
         case AnnotationTool.pen:
           if (stroke.points.length == 1) {
-            canvas.drawCircle(stroke.points.first, stroke.strokeWidth * 0.5, paint..style = PaintingStyle.fill);
+            canvas.drawCircle(
+              _denormalize(stroke.points.first, size),
+              stroke.strokeWidth * 0.5,
+              paint..style = PaintingStyle.fill,
+            );
           } else {
-            final path = Path()..moveTo(stroke.points.first.dx, stroke.points.first.dy);
+            final first = _denormalize(stroke.points.first, size);
+            final path = Path()..moveTo(first.dx, first.dy);
             for (var i = 1; i < stroke.points.length; i++) {
-              path.lineTo(stroke.points[i].dx, stroke.points[i].dy);
+              final pt = _denormalize(stroke.points[i], size);
+              path.lineTo(pt.dx, pt.dy);
             }
             canvas.drawPath(path, paint);
           }
@@ -404,15 +457,18 @@ class AnnotationCanvasPainter extends CustomPainter {
 
         case AnnotationTool.rect:
           if (stroke.points.length >= 2) {
-            final rect = Rect.fromPoints(stroke.points.first, stroke.points.last);
+            final rect = Rect.fromPoints(
+              _denormalize(stroke.points.first, size),
+              _denormalize(stroke.points.last, size),
+            );
             canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(4)), paint);
           }
           break;
 
         case AnnotationTool.arrow:
           if (stroke.points.length >= 2) {
-            final start = stroke.points.first;
-            final end = stroke.points.last;
+            final start = _denormalize(stroke.points.first, size);
+            final end = _denormalize(stroke.points.last, size);
             canvas.drawLine(start, end, paint);
             final angle = math.atan2(end.dy - start.dy, end.dx - start.dx);
             const headLen = 14.0;

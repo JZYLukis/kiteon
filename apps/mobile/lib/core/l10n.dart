@@ -117,6 +117,7 @@ class KiteonStrings {
   String get cachedPreviewBadge => isZh ? '离线预览' : 'Cached preview';
   String get queuePrompt => isZh ? '加入队列' : 'Queue';
   String queuedBannerTitle(int count) => isZh ? '待发送队列 ($count)' : 'Queued ($count)';
+  String queuedImagesPlaceholder(int count) => isZh ? '[$count 张图片]' : '[$count image(s)]';
   String get autoSendQueueLabel => isZh ? '空闲时自动发送' : 'Auto-send';
   String get editQueuedTooltip => isZh ? '移回输入框编辑' : 'Edit in composer';
   String get removeQueuedTooltip => isZh ? '移除此条' : 'Remove';
@@ -173,6 +174,9 @@ class KiteonStrings {
       isZh ? '尝试次数过多，请 $seconds 秒后再试' : 'Too many attempts. Try again in ${seconds}s';
   String get appLockedHeading => isZh ? 'Kiteon 已锁定' : 'Kiteon is Locked';
   String get appLockedSubtitle => isZh ? '输入本机 PIN 码以解锁继续' : 'Enter your PIN to unlock';
+  String get pinSecureStorageError => isZh
+      ? '本机安全密钥库暂时不可用，出于保护原因保持锁定状态，请重试。'
+      : 'Device secure storage is temporarily unavailable. Remaining locked for safety — please retry.';
   String get unlockAction => isZh ? '解锁' : 'Unlock';
   String get settingsSectionAbout => isZh ? '关于与许可' : 'About & Licenses';
   String get aboutPledge =>

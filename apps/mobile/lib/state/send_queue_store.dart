@@ -9,6 +9,7 @@ import 'file_kv_store.dart';
 const String _kSendQueueBlobKey = 'send_queue_v1';
 const int _kMaxQueuedPerThread = 20;
 const int _kMaxQueuedTotal = 50;
+const int _kMaxTotalQueueChars = 20 * 1024 * 1024; // 20 MiB serialized cap across all queued items
 
 @immutable
 class QueuedPrompt {
@@ -125,6 +126,16 @@ class SendQueueStore extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  static int _estimatedChars(QueuedPrompt item) {
+    var total = item.text.length;
+    for (final a in item.attachments) {
+      total += a.data.length;
+    }
+    return total;
+  }
+
+  int _totalStoredChars() => _items.fold<int>(0, (sum, i) => sum + _estimatedChars(i));
+
   Future<void> load() async {
     final raw = await _store.read(_kSendQueueBlobKey);
     _loaded = true;
@@ -132,16 +143,27 @@ class SendQueueStore extends ChangeNotifier {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! List) return;
-      _items.clear();
+      final existing = List<QueuedPrompt>.of(_items);
+      final existingIds = existing.map((e) => e.id).toSet();
+      final merged = <QueuedPrompt>[];
+      var charBudget = existing.fold<int>(0, (sum, i) => sum + _estimatedChars(i));
       for (final item in decoded) {
         if (item is Map<Object?, Object?>) {
           final parsed = QueuedPrompt.tryFromJson(item);
-          if (parsed != null) _items.add(parsed);
+          if (parsed == null || existingIds.contains(parsed.id)) continue;
+          final cost = _estimatedChars(parsed);
+          if (charBudget + cost > _kMaxTotalQueueChars) continue;
+          charBudget += cost;
+          merged.add(parsed);
         }
       }
-      if (_items.length > _kMaxQueuedTotal) {
-        _items.removeRange(0, _items.length - _kMaxQueuedTotal);
+      merged.addAll(existing);
+      if (merged.length > _kMaxQueuedTotal) {
+        merged.removeRange(0, merged.length - _kMaxQueuedTotal);
       }
+      _items
+        ..clear()
+        ..addAll(merged);
       _safeNotify();
     } catch (_) {
       // Ignore corrupt queue file
@@ -176,6 +198,9 @@ class SendQueueStore extends ChangeNotifier {
       attachments: List.unmodifiable(attachments),
       createdAt: now,
     );
+    if (_totalStoredChars() + _estimatedChars(item) > _kMaxTotalQueueChars) {
+      return null;
+    }
     _items.add(item);
     _safeNotify();
     await _persist();

@@ -11,7 +11,10 @@ const int _kMaxRegexScanLength = 200000;
 const int _kMaxUnboundedQuantifiers = 2;
 final RegExp _whitespaceRe = RegExp(r'\s+');
 
-({int end, bool variableRepeat, bool unbounded, bool overflow})? _readBracedQuantifier(String pattern, int start) {
+({int end, bool variableRepeat, bool repeatsMultiple, bool overflow})? _readBracedQuantifier(
+  String pattern,
+  int start,
+) {
   if (start >= pattern.length || pattern.codeUnitAt(start) != 0x7B) return null;
   var i = start + 1;
   final minStart = i;
@@ -47,9 +50,14 @@ final RegExp _whitespaceRe = RegExp(r'\s+');
   }
   if (i >= pattern.length || pattern.codeUnitAt(i) != 0x7D) return null;
   final overflow = minCount == null || maxOverflow;
-  final unbounded = hasComma && maxCount == null;
   final variableRepeat = overflow || (hasComma && (maxCount == null || maxCount > minCount));
-  return (end: i, variableRepeat: variableRepeat, unbounded: unbounded, overflow: overflow);
+  final repeatsMultiple = overflow || maxCount == null || maxCount >= 2 || minCount >= 2;
+  return (
+    end: i,
+    variableRepeat: variableRepeat,
+    repeatsMultiple: repeatsMultiple,
+    overflow: overflow,
+  );
 }
 
 /// Linear-time pre-check rejecting catastrophic backtracking (ReDoS) patterns:
@@ -72,7 +80,7 @@ bool isPotentiallyUnsafeRegex(String pattern) {
     if (next == 0x2B || next == 0x2A) return true;
     if (next == 0x7B) {
       final braced = _readBracedQuantifier(pattern, afterIndex);
-      return braced != null && braced.variableRepeat;
+      return braced != null && (braced.variableRepeat || braced.repeatsMultiple);
     }
     return false;
   }
@@ -149,8 +157,10 @@ bool isPotentiallyUnsafeRegex(String pattern) {
           final braced = _readBracedQuantifier(pattern, i + 1);
           if (braced != null) {
             if (braced.overflow) return true;
-            outerQuantified = braced.variableRepeat;
-            if (braced.unbounded) unboundedCount++;
+            // Both variable `{m,n}` and fixed `{N}` (N >= 2) outer quantifiers on
+            // quantified/alternation groups enable exponential backtracking: `(a|aa){30}!`.
+            outerQuantified = braced.repeatsMultiple;
+            if (braced.variableRepeat) unboundedCount++;
             i = braced.end;
           }
         }
@@ -188,11 +198,11 @@ bool isPotentiallyUnsafeRegex(String pattern) {
       final braced = _readBracedQuantifier(pattern, i);
       if (braced != null) {
         if (braced.overflow) return true;
-        if (braced.unbounded) {
+        if (braced.variableRepeat) {
           unboundedCount++;
           if (unboundedCount > _kMaxUnboundedQuantifiers) return true;
         }
-        if (braced.variableRepeat && groupHasQuantifier.isNotEmpty) {
+        if ((braced.variableRepeat || braced.repeatsMultiple) && groupHasQuantifier.isNotEmpty) {
           groupHasQuantifier[groupHasQuantifier.length - 1] = true;
         }
         i = braced.end;

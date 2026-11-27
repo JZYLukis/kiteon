@@ -210,7 +210,7 @@ class SettingsPage extends StatelessWidget {
                       onTap: () => showLicensePage(
                         context: context,
                         applicationName: 'Kiteon',
-                        applicationVersion: '0.1.0',
+                        applicationVersion: '0.1.0+2026112701',
                         applicationLegalese: 'Apache License 2.0',
                       ),
                     ),
@@ -377,6 +377,7 @@ class _PinSetupDialogState extends State<_PinSetupDialog> {
   final _newCtrl = TextEditingController();
   final _confirmCtrl = TextEditingController();
   String? _error;
+  bool _submitting = false;
 
   @override
   void dispose() {
@@ -387,6 +388,7 @@ class _PinSetupDialogState extends State<_PinSetupDialog> {
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
     final s = widget.strings;
     final nextPin = _newCtrl.text;
     if (!AppLockController.isValidPinFormat(nextPin)) {
@@ -397,10 +399,17 @@ class _PinSetupDialogState extends State<_PinSetupDialog> {
       setState(() => _error = s.pinMismatch);
       return;
     }
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
     final err = await widget.onSubmit(widget.requireCurrent ? _currentCtrl.text : null, nextPin);
     if (!mounted) return;
     if (err != null) {
-      setState(() => _error = err);
+      setState(() {
+        _submitting = false;
+        _error = err;
+      });
     } else {
       Navigator.of(context).pop();
     }
@@ -415,48 +424,53 @@ class _PinSetupDialogState extends State<_PinSetupDialog> {
     ];
     return AlertDialog(
       title: Text(widget.title),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (widget.requireCurrent) ...[
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.requireCurrent) ...[
+              TextField(
+                key: const Key('pin_current_field'),
+                controller: _currentCtrl,
+                obscureText: true,
+                enableIMEPersonalizedLearning: false,
+                keyboardType: TextInputType.number,
+                inputFormatters: digitsOnly,
+                decoration: InputDecoration(labelText: s.enterCurrentPin),
+              ),
+              const SizedBox(height: 10),
+            ],
             TextField(
-              key: const Key('pin_current_field'),
-              controller: _currentCtrl,
+              key: const Key('pin_new_field'),
+              controller: _newCtrl,
               obscureText: true,
               enableIMEPersonalizedLearning: false,
               keyboardType: TextInputType.number,
               inputFormatters: digitsOnly,
-              decoration: InputDecoration(labelText: s.enterCurrentPin),
+              decoration: InputDecoration(labelText: s.enterNewPin),
             ),
             const SizedBox(height: 10),
+            TextField(
+              key: const Key('pin_confirm_field'),
+              controller: _confirmCtrl,
+              obscureText: true,
+              enableIMEPersonalizedLearning: false,
+              keyboardType: TextInputType.number,
+              inputFormatters: digitsOnly,
+              decoration: InputDecoration(labelText: s.confirmNewPin, errorText: _error),
+              onSubmitted: (_) => _submit(),
+            ),
           ],
-          TextField(
-            key: const Key('pin_new_field'),
-            controller: _newCtrl,
-            obscureText: true,
-            enableIMEPersonalizedLearning: false,
-            keyboardType: TextInputType.number,
-            inputFormatters: digitsOnly,
-            decoration: InputDecoration(labelText: s.enterNewPin),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            key: const Key('pin_confirm_field'),
-            controller: _confirmCtrl,
-            obscureText: true,
-            enableIMEPersonalizedLearning: false,
-            keyboardType: TextInputType.number,
-            inputFormatters: digitsOnly,
-            decoration: InputDecoration(labelText: s.confirmNewPin, errorText: _error),
-            onSubmitted: (_) => _submit(),
-          ),
-        ],
+        ),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: Text(s.cancel)),
+        TextButton(
+          onPressed: _submitting ? null : () => Navigator.pop(context),
+          child: Text(s.cancel),
+        ),
         FilledButton(
           key: const Key('pin_save_btn'),
-          onPressed: _submit,
+          onPressed: _submitting ? null : _submit,
           child: Text(widget.title),
         ),
       ],

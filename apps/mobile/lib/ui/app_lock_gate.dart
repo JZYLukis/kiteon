@@ -9,8 +9,16 @@ import '../core/theme.dart';
 
 /// Full-screen PIN lock gate placed in [MaterialApp.builder] so it covers the
 /// ENTIRE root [Navigator] route stack (including `DiffViewerPage`,
-/// `SettingsPage`, `ImageAnnotatorPage`, dialogs, and bottom sheets) whenever
-/// [AppLockController.isLocked] is true.
+/// `SettingsPage`, `ImageAnnotatorPage`, dialogs, and bottom sheets).
+///
+/// Security guarantees:
+/// - Blocks keyboard focus (`ExcludeFocus`), pointer hit-testing & paint
+///   (`Offstage`), screen readers (`ExcludeSemantics`), and Android system
+///   Back pops (`WidgetsBindingObserver.didPopRoute`) while obscured/locked.
+/// - Displays an instant privacy veil during `AppLifecycleState.inactive` so
+///   OS app-switcher snapshots never capture plaintext code/diffs.
+/// - Surfaces a recoverable retry screen when an enabled lock's secure storage
+///   record is temporarily unreadable (fail-closed, never fail-open).
 class AppLockGate extends StatefulWidget {
   const AppLockGate({
     super.key,
@@ -27,7 +35,7 @@ class AppLockGate extends StatefulWidget {
   State<AppLockGate> createState() => _AppLockGateState();
 }
 
-class _AppLockGateState extends State<AppLockGate> {
+class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
   final TextEditingController _pinController = TextEditingController();
   String? _error;
   Timer? _cooldownTick;
@@ -35,6 +43,7 @@ class _AppLockGateState extends State<AppLockGate> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.appLock.addListener(_onLockChanged);
     if (widget.appLock.isInCooldown) {
       _ensureCooldownTicker();
@@ -55,10 +64,18 @@ class _AppLockGateState extends State<AppLockGate> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.appLock.removeListener(_onLockChanged);
     _cooldownTick?.cancel();
     _pinController.dispose();
     super.dispose();
+  }
+
+  /// Consumes Android system Back button presses while locked/obscured so hidden
+  /// routes underneath the lock gate can never be popped silently.
+  @override
+  Future<bool> didPopRoute() async {
+    return widget.appLock.shouldObscureContent;
   }
 
   void _onLockChanged() {
@@ -122,95 +139,163 @@ class _AppLockGateState extends State<AppLockGate> {
     return ListenableBuilder(
       listenable: widget.appLock,
       builder: (context, _) {
-        final locked = widget.appLock.isLocked;
-        if (!locked) return widget.child;
+        final obscure = widget.appLock.shouldObscureContent;
+        if (!obscure) return widget.child;
 
         final c = context.colors;
         final s = widget.strings;
+        final locked = widget.appLock.isLocked;
+        final loadError = widget.appLock.hasLoadError;
         final inCooldown = widget.appLock.isInCooldown;
         final cooldownSecs = widget.appLock.remainingCooldown.inSeconds.clamp(1, 999);
         final statusError = inCooldown ? s.pinCooldownText(cooldownSecs) : _error;
 
-        final lockScaffold = Scaffold(
-          key: const Key('app_lock_screen'),
-          backgroundColor: c.background,
-          body: SafeArea(
-            child: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 340),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 52,
-                        height: 52,
-                        decoration: BoxDecoration(
-                          color: c.surface,
-                          borderRadius: BorderRadius.circular(AppRadius.block),
-                          border: Border.all(color: c.border),
+        final Widget overlayBody;
+        if (!locked) {
+          // App-switcher privacy shield while AppLifecycleState.inactive
+          overlayBody = Scaffold(
+            key: const Key('app_privacy_shield'),
+            backgroundColor: c.background,
+            body: Center(
+              child: Container(
+                width: 60,
+                height: 60,
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(AppRadius.block),
+                  border: Border.all(color: c.border),
+                ),
+                child: Icon(Icons.lock_outline, size: 28, color: c.foreground),
+              ),
+            ),
+          );
+        } else if (loadError) {
+          overlayBody = Scaffold(
+            key: const Key('app_lock_screen'),
+            backgroundColor: c.background,
+            body: SafeArea(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 340),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.lock_outline, size: 32, color: c.destructive),
+                        const SizedBox(height: 14),
+                        Text(
+                          s.appLockedHeading,
+                          style: const TextStyle(fontSize: AppType.uiXl, fontWeight: FontWeight.w700),
                         ),
-                        child: Icon(Icons.lock_outline, size: 26, color: c.foreground),
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        s.appLockedHeading,
-                        style: const TextStyle(fontSize: AppType.uiXl, fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        s.appLockedSubtitle,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: AppType.uiCaption, color: c.foregroundSubtle),
-                      ),
-                      const SizedBox(height: 20),
-                      TextField(
-                        key: const Key('app_lock_pin_field'),
-                        controller: _pinController,
-                        enabled: !inCooldown,
-                        obscureText: true,
-                        enableSuggestions: false,
-                        autocorrect: false,
-                        enableIMEPersonalizedLearning: false,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                          LengthLimitingTextInputFormatter(8),
-                        ],
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: AppType.uiXl,
-                          letterSpacing: 6,
-                          fontWeight: FontWeight.w600,
+                        const SizedBox(height: 8),
+                        Text(
+                          s.pinSecureStorageError,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: AppType.uiCaption, color: c.foregroundSubtle),
                         ),
-                        decoration: InputDecoration(
-                          hintText: '••••',
-                          errorText: statusError,
+                        const SizedBox(height: 16),
+                        FilledButton(
+                          key: const Key('app_lock_retry_btn'),
+                          onPressed: () => unawaited(widget.appLock.load()),
+                          child: Text(s.retry),
                         ),
-                        onSubmitted: (_) => _attemptUnlock(),
-                      ),
-                      const SizedBox(height: 14),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton(
-                          key: const Key('app_lock_unlock_btn'),
-                          onPressed: inCooldown ? null : _attemptUnlock,
-                          child: Text(s.unlockAction),
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        );
+          );
+        } else {
+          overlayBody = Scaffold(
+            key: const Key('app_lock_screen'),
+            backgroundColor: c.background,
+            body: SafeArea(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 340),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 52,
+                          height: 52,
+                          decoration: BoxDecoration(
+                            color: c.surface,
+                            borderRadius: BorderRadius.circular(AppRadius.block),
+                            border: Border.all(color: c.border),
+                          ),
+                          child: Icon(Icons.lock_outline, size: 26, color: c.foreground),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          s.appLockedHeading,
+                          style: const TextStyle(fontSize: AppType.uiXl, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          s.appLockedSubtitle,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: AppType.uiCaption, color: c.foregroundSubtle),
+                        ),
+                        const SizedBox(height: 20),
+                        TextField(
+                          key: const Key('app_lock_pin_field'),
+                          controller: _pinController,
+                          autofocus: !inCooldown,
+                          enabled: !inCooldown,
+                          obscureText: true,
+                          enableSuggestions: false,
+                          autocorrect: false,
+                          enableIMEPersonalizedLearning: false,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                            LengthLimitingTextInputFormatter(8),
+                          ],
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: AppType.uiXl,
+                            letterSpacing: 6,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: '••••',
+                            errorText: statusError,
+                          ),
+                          onSubmitted: (_) => _attemptUnlock(),
+                        ),
+                        const SizedBox(height: 14),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton(
+                            key: const Key('app_lock_unlock_btn'),
+                            onPressed: inCooldown ? null : _attemptUnlock,
+                            child: Text(s.unlockAction),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
 
         return Stack(
           children: [
-            // Completely hide underlying Navigator routes from painting, input, and semantics
-            Offstage(offstage: true, child: ExcludeSemantics(child: widget.child)),
+            // Block focus, pointer hit-testing, painting, and semantics on underlying routes
+            ExcludeFocus(
+              excluding: true,
+              child: Offstage(
+                offstage: true,
+                child: ExcludeSemantics(child: widget.child),
+              ),
+            ),
             // Dedicated HeroControllerScope.none + Navigator supplies an Overlay
             // for TextField handles without sharing MaterialApp's HeroController.
             HeroControllerScope.none(
@@ -218,7 +303,7 @@ class _AppLockGateState extends State<AppLockGate> {
                 pages: [
                   MaterialPage<void>(
                     key: const ValueKey('app_lock_page'),
-                    child: lockScaffold,
+                    child: overlayBody,
                   ),
                 ],
                 onDidRemovePage: (_) {},

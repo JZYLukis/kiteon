@@ -19,7 +19,7 @@ void main() {
   final draftStore = DraftStore(blobStore);
   final sendQueueStore = SendQueueStore(blobStore);
   final uiPrefs = UiPrefsController(blobStore);
-  final appLock = AppLockController(secureStore);
+  final appLock = AppLockController(secureStore, hintStore: blobStore);
   final notifications = NotificationService(FlutterLocalNotificationBackend());
 
   final controller = SessionController(

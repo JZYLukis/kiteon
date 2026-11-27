@@ -38,6 +38,7 @@ class SessionController extends ChangeNotifier {
   final bool Function()? _isAutoDrainEnabled;
   final Set<String> _drainingThreads = {};
   SyncBatch? _lastAppliedBatch;
+  String? _connectingHostPub;
 
   DeviceIdentityRecord? _deviceIdentity;
   Future<DeviceIdentityRecord>? _identityFuture;
@@ -388,6 +389,7 @@ class SessionController extends ChangeNotifier {
     if (_disposed) return false;
     final epoch = ++_connectEpoch;
     final fromDemo = _isDemoMode;
+    _connectingHostPub = daemonIdentityPub;
 
     // When pairing from Demo Mode, keep Demo Mode intact until connect()
     // succeeds so a typo/unreachable host never kicks the user out of Demo Mode.
@@ -464,6 +466,7 @@ class SessionController extends ChangeNotifier {
       }
       if (_disposed || epoch != _connectEpoch) return false;
 
+      if (_connectingHostPub == daemonIdentityPub) _connectingHostPub = null;
       _busy = false;
       _scheduleCacheSave();
       _safeNotify();
@@ -473,6 +476,7 @@ class SessionController extends ChangeNotifier {
       }
       return true;
     } catch (err) {
+      if (_connectingHostPub == daemonIdentityPub) _connectingHostPub = null;
       if (client != null && !identical(_client, client)) {
         unawaited(client.dispose().catchError((Object _) {}));
       }
@@ -490,8 +494,11 @@ class SessionController extends ChangeNotifier {
 
   Future<void> removeSavedHost(String daemonIdentityPub) async {
     if (_disposed) return;
-    if (!_isDemoMode && _activeHost?.daemonIdentityPub == daemonIdentityPub) {
+    if (!_isDemoMode &&
+        (_activeHost?.daemonIdentityPub == daemonIdentityPub ||
+            _connectingHostPub == daemonIdentityPub)) {
       _connectEpoch += 1;
+      _connectingHostPub = null;
       _busy = false;
       _detachCurrentClient();
       _resetHostWorkspaceState();

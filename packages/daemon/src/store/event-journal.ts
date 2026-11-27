@@ -34,7 +34,13 @@ function writeJsonAtomic(filePath: string, data: unknown, mode = 0o600): void {
   const payload = `${JSON.stringify(data, null, 2)}\n`;
   let renamed = false;
   try {
-    fs.writeFileSync(tmpPath, payload, { encoding: "utf8", mode });
+    const fd = fs.openSync(tmpPath, "w", mode);
+    try {
+      fs.writeSync(fd, payload, 0, "utf8");
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     // Retry rename briefly on Windows EPERM/EBUSY/EACCES transient locks (e.g. antivirus/indexer)
     const maxAttempts = 6;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -85,6 +91,8 @@ export class EventJournal {
   private readonly indexPath: string;
   private readonly threadsDir: string;
   private readonly records = new Map<string, StoredThreadRecord>();
+  // Per-thread in-memory seq -> byteOffset index for O(delta) tail reads on reconnect
+  private readonly seqOffsets = new Map<string, Map<number, number>>();
 
   constructor(dataDir: string) {
     this.dataDir = dataDir;
@@ -126,20 +134,55 @@ export class EventJournal {
   private readTailMetadata(threadId: string): { maxSeq: number; lastTs: number } {
     const filePath = this.eventsFilePath(threadId);
     if (!fs.existsSync(filePath)) return { maxSeq: 0, lastTs: 0 };
-    const content = fs.readFileSync(filePath, "utf8");
+    const stat = fs.statSync(filePath);
+    if (stat.size === 0) return { maxSeq: 0, lastTs: 0 };
+
+    // Read only the trailing 64 KiB first so startup stays O(1) even on large journals
+    const tailBytes = Math.min(stat.size, 64 * 1024);
+    const startOffset = stat.size - tailBytes;
+    const chunk = this.readFileSliceUtf8(filePath, startOffset, tailBytes);
+    const parsedTail = this.scanMaxSeqFromText(chunk, startOffset > 0);
+    if (parsedTail.maxSeq > 0 || startOffset === 0) {
+      return parsedTail;
+    }
+    return this.scanMaxSeqFromText(fs.readFileSync(filePath, "utf8"), false);
+  }
+
+  private readFileSliceUtf8(filePath: string, offset: number, length: number): string {
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const buf = Buffer.allocUnsafe(length);
+      let readTotal = 0;
+      while (readTotal < length) {
+        const n = fs.readSync(fd, buf, readTotal, length - readTotal, offset + readTotal);
+        if (n <= 0) break;
+        readTotal += n;
+      }
+      return buf.subarray(0, readTotal).toString("utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  private scanMaxSeqFromText(content: string, dropLeadingPartialLine: boolean): { maxSeq: number; lastTs: number } {
+    let lines = content.split("\n");
+    if (dropLeadingPartialLine && lines.length > 1) {
+      lines = lines.slice(1);
+    }
     let maxSeq = 0;
     let lastTs = 0;
-    for (const rawLine of content.split("\n")) {
-      const line = rawLine.trim();
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i]!.trim();
       if (!line) continue;
       try {
         const parsed = JSON.parse(line) as Partial<EventRecord>;
         if (typeof parsed.seq === "number" && parsed.seq > maxSeq) {
           maxSeq = parsed.seq;
           if (typeof parsed.ts === "number") lastTs = parsed.ts;
+          break;
         }
       } catch {
-        // Ignore truncated trailing line after power loss
+        // Ignore truncated trailing line after power loss and continue scanning backward
       }
     }
     return { maxSeq, lastTs };
@@ -255,7 +298,19 @@ export class EventJournal {
     };
 
     const filePath = this.eventsFilePath(threadId);
-    fs.appendFileSync(filePath, `${JSON.stringify(event)}\n`, { encoding: "utf8", mode: 0o600 });
+    const encodedLine = `${JSON.stringify(event)}\n`;
+    const byteOffset = fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
+    fs.appendFileSync(filePath, encodedLine, { encoding: "utf8", mode: 0o600 });
+    let offsetMap = this.seqOffsets.get(threadId);
+    if (!offsetMap) {
+      offsetMap = new Map();
+      this.seqOffsets.set(threadId, offsetMap);
+    }
+    offsetMap.set(nextSeq, byteOffset);
+    if (offsetMap.size > 4096) {
+      const firstKey = offsetMap.keys().next().value;
+      if (firstKey !== undefined) offsetMap.delete(firstKey);
+    }
 
     rec.summary.latestSeq = nextSeq;
     rec.summary.updatedAt = event.ts;
@@ -271,7 +326,22 @@ export class EventJournal {
   readEventsAfter(threadId: string, afterSeq: number): EventRecord[] {
     const filePath = this.eventsFilePath(threadId);
     if (!fs.existsSync(filePath)) return [];
-    const content = fs.readFileSync(filePath, "utf8");
+    const rec = this.records.get(threadId);
+    if (rec && afterSeq >= rec.summary.latestSeq) {
+      return [];
+    }
+
+    let content: string;
+    const offsetMap = this.seqOffsets.get(threadId);
+    const knownStartOffset = afterSeq > 0 ? offsetMap?.get(afterSeq + 1) : 0;
+    if (knownStartOffset !== undefined && knownStartOffset > 0) {
+      const size = fs.statSync(filePath).size;
+      if (knownStartOffset >= size) return [];
+      content = this.readFileSliceUtf8(filePath, knownStartOffset, size - knownStartOffset);
+    } else {
+      content = fs.readFileSync(filePath, "utf8");
+    }
+
     const result: EventRecord[] = [];
     for (const rawLine of content.split("\n")) {
       const line = rawLine.trim();

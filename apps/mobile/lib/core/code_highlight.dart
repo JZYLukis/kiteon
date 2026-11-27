@@ -246,7 +246,7 @@ List<InlineSpan> _spansOf(
 }
 
 /// Tokenizes [code] into syntax-colored [InlineSpan]s, with a 120k character
-/// safety cap and 128-entry LRU cache. Returns `null` to fall back to plain text.
+/// safety cap and 64-entry LRU cache. Returns `null` to fall back to plain text.
 List<InlineSpan>? highlightCode(
   String code,
   String? language, {

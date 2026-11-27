@@ -20,7 +20,7 @@ import {
   signHandshake,
   toBase64Url,
 } from "@kiteon/protocol";
-import { AcpClient, DaemonCore, KiteonNodeClient, KiteonWsServer } from "../src/index.js";
+import { AcpClient, DaemonCore, EventJournal, KiteonNodeClient, KiteonWsServer } from "../src/index.js";
 
 const FAKE_AGENT_PATH = path.resolve(import.meta.dirname, "../../test/fake-acp-agent.mjs");
 
@@ -49,7 +49,9 @@ function waitForMessage(
   });
 }
 
-async function setupTestDaemon(opts: { maxHandshakesPerMinutePerIp?: number } = {}) {
+async function setupTestDaemon(
+  opts: { maxHandshakesPerMinutePerIp?: number; maxPendingHandshakesPerIp?: number; preHelloTimeoutMs?: number } = {},
+) {
   const dataDir = makeTempDir("kiteon-data-");
   const wsDir = makeTempDir("kiteon-ws-");
   const core = new DaemonCore({
@@ -68,6 +70,10 @@ async function setupTestDaemon(opts: { maxHandshakesPerMinutePerIp?: number } = 
     host: "127.0.0.1",
     port: 0,
     handshakeTimeoutMs: 2000,
+    ...(opts.preHelloTimeoutMs !== undefined ? { preHelloTimeoutMs: opts.preHelloTimeoutMs } : {}),
+    ...(opts.maxPendingHandshakesPerIp !== undefined
+      ? { maxPendingHandshakesPerIp: opts.maxPendingHandshakesPerIp }
+      : {}),
     ...(opts.maxHandshakesPerMinutePerIp !== undefined
       ? { maxHandshakesPerMinutePerIp: opts.maxHandshakesPerMinutePerIp }
       : {}),
@@ -548,6 +554,115 @@ test("Crash safety regressions: shutdown during pending permission (P0-3), missi
     assert.equal(unhandled.length, 0, `Expected 0 unhandled rejections, got: ${String(unhandled[0])}`);
   } finally {
     process.off("unhandledRejection", onUnhandled);
+    await server.close().catch(() => {});
+    await core.shutdown().catch(() => {});
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("Cross-phase audit regressions: shutdown leaves threads idle, per-IP pending handshake cap, and EventJournal tail-offset replay", async () => {
+  const { dataDir, wsDir, core, server, wsUrl } = await setupTestDaemon({
+    maxPendingHandshakesPerIp: 2,
+    preHelloTimeoutMs: 1500,
+    maxHandshakesPerMinutePerIp: 30,
+  });
+  try {
+    // 1. Per-IP pending handshake cap blocks 3rd stalled unauthenticated socket with 1013
+    const stalled1 = new WebSocket(wsUrl);
+    const stalled2 = new WebSocket(wsUrl);
+    await Promise.all([
+      new Promise<void>((res, rej) => {
+        stalled1.once("open", () => res());
+        stalled1.once("error", rej);
+      }),
+      new Promise<void>((res, rej) => {
+        stalled2.once("open", () => res());
+        stalled2.once("error", rej);
+      }),
+    ]);
+    await new Promise((r) => setTimeout(r, 30));
+
+    const blockedCode = await new Promise<number>((resolve) => {
+      const stalled3 = new WebSocket(wsUrl);
+      stalled3.once("close", (code) => resolve(code));
+    });
+    assert.equal(blockedCode, 1013);
+
+    stalled1.close();
+    stalled2.close();
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 2. Active turn interrupted by clean core.shutdown() settles thread to "idle" (NOT "error")
+    const dpk = core.identityStore.identityPublicKeyBase64Url;
+    const tok = core.issuePairingToken(60_000).token;
+    const client = new KiteonNodeClient({
+      url: wsUrl,
+      clientId: "phone-audit",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: dpk,
+      pairingToken: tok,
+    });
+    await client.connect();
+    const createRes = await client.request({ type: "create_thread", cwd: wsDir });
+    const threadId = (createRes.result!.thread as { threadId: string }).threadId;
+    await client.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+
+    const chunkP = waitForMessage(client, (m) => m.type === "event" && m.event.kind === "message_chunk");
+    await client.request({ type: "send_prompt", threadId, text: "[SLOW] running during shutdown" });
+    await chunkP;
+
+    await client.close();
+    await server.close();
+    await core.shutdown();
+
+    const persisted = core.journal.getThread(threadId);
+    assert.equal(persisted?.status, "idle");
+
+    // 3. EventJournal tail-offset readEventsAfter & >64 KiB readTailMetadata with trailing partial line
+    const journalDir = makeTempDir("kiteon-journal-audit-");
+    try {
+      const j1 = new EventJournal(journalDir);
+      j1.createThread(
+        {
+          threadId: "thr_tail",
+          title: "Tail Test",
+          cwd: "/workspace/app",
+          activeSegmentId: "seg_1",
+          activeEngineId: "fake",
+          status: "idle",
+          latestSeq: 0,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        { segmentId: "seg_1", engineId: "fake", engineSessionId: "s1", cwd: "/workspace/app", startedAt: 1 },
+      );
+
+      const bigChunk = `测试UTF8-${"x".repeat(2048)}`;
+      for (let i = 0; i < 45; i += 1) {
+        j1.appendEvent("thr_tail", "seg_1", "message_chunk", { text: `${i}:${bigChunk}` });
+      }
+      const tailDelta = j1.readEventsAfter("thr_tail", 40);
+      assert.deepEqual(
+        tailDelta.map((e) => e.seq),
+        [41, 42, 43, 44, 45],
+      );
+      assert.equal(j1.readEventsAfter("thr_tail", 45).length, 0);
+
+      // Append a simulated crash-truncated trailing partial JSON line and verify reload recovers seq=45
+      const eventsFile = path.join(journalDir, "threads", "thr_tail.events.jsonl");
+      fs.appendFileSync(eventsFile, '{"seq":46,"truncated":true', "utf8");
+      const j2 = new EventJournal(journalDir);
+      assert.equal(j2.getThread("thr_tail")?.latestSeq, 45);
+      const fullAfterReload = j2.readEventsAfter("thr_tail", 43);
+      assert.deepEqual(
+        fullAfterReload.map((e) => e.seq),
+        [44, 45],
+      );
+    } finally {
+      fs.rmSync(journalDir, { recursive: true, force: true });
+    }
+  } finally {
     await server.close().catch(() => {});
     await core.shutdown().catch(() => {});
     fs.rmSync(dataDir, { recursive: true, force: true });

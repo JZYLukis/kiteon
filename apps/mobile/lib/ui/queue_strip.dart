@@ -94,7 +94,7 @@ class QueueStrip extends StatelessWidget {
                 final item = items[idx];
                 final preview = item.text.trim().isNotEmpty
                     ? item.text.trim()
-                    : '[${item.attachments.length} image(s)]';
+                    : strings.queuedImagesPlaceholder(item.attachments.length);
                 return Padding(
                   padding: const EdgeInsets.symmetric(vertical: 2),
                   child: Row(

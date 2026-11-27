@@ -62,6 +62,10 @@ void main() {
     expect(isPotentiallyUnsafeRegex(r'(a?a)+'), isTrue);
     expect(isPotentiallyUnsafeRegex(r'(a{0,1}a)+'), isTrue);
     expect(isPotentiallyUnsafeRegex(r'.*.*.*!$'), isTrue);
+    expect(isPotentiallyUnsafeRegex(r'(a|aa){30}!'), isTrue);
+    expect(isPotentiallyUnsafeRegex(r'(.*){20}!'), isTrue);
+    expect(isPotentiallyUnsafeRegex(r'(a+){25}!'), isTrue);
+    expect(isPotentiallyUnsafeRegex(r'.{0,99999}.{0,99999}.{0,99999}!'), isTrue);
     expect(isPotentiallyUnsafeRegex(r'a{99999999999999999999,}'), isTrue);
     expect(isPotentiallyUnsafeRegex('a' * 260), isTrue);
     expect(isPotentiallyUnsafeRegex(r'\b(fix|feat)\b'), isFalse);
@@ -181,14 +185,15 @@ void main() {
       (tester) async {
     const strings = KiteonStrings(false);
 
-    // P1-4 regression: encodeMarkdownLocalLinks handles fences, inline code, and unpaired surrogates safely
+    // P1-4 regression: encodeMarkdownLocalLinks handles fences, inline code, Windows forward-slash links, and unpaired surrogates safely
     const linkInput =
-        'See [spec](/my dir/spec.md) and ``[raw](/keep me)``\n'
+        'See [spec](/my dir/spec.md), [win](C:/my dir/app.dart) and ``[raw](/keep me)``\n'
         '````md\n[inside4](/do not encode)\n````\n'
         '~~~sh\n[insidetilde](/do not encode)\n~~~\n'
         'Bad surrogate [broken](/dir/\uD800file.txt)';
     final encoded = encodeMarkdownLocalLinks(linkInput);
     expect(encoded, contains('[spec](/my%20dir/spec.md)'));
+    expect(encoded, contains('[win](C:/my%20dir/app.dart)'));
     expect(encoded, contains('``[raw](/keep me)``'));
     expect(encoded, contains('[inside4](/do not encode)'));
     expect(encoded, contains('[insidetilde](/do not encode)'));

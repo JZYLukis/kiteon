@@ -266,12 +266,10 @@ class _ConversationPaneState extends State<ConversationPane> {
     _diffTotalsCache.clear();
     _invalidateSearchCache();
     _pinnedToBottom = true;
+    // Restore prompt draft synchronously before any IME/user edit can land on the new thread
+    _restoreDraftForThread(threadId);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (_trackedThreadId == threadId) {
-        _restoreDraftForThread(threadId);
-      }
-      _scrollToBottom(animate: false);
+      if (mounted) _scrollToBottom(animate: false);
     });
   }
 
@@ -497,6 +495,8 @@ class _ConversationPaneState extends State<ConversationPane> {
       _showNotice(s.attachmentLimitError);
       return;
     }
+    final origHostKey = widget.controller.activeHostKey;
+    final origThreadId = widget.controller.selectedThreadId;
     PickedImageData? picked;
     try {
       if (widget.onPickImage != null) {
@@ -520,7 +520,12 @@ class _ConversationPaneState extends State<ConversationPane> {
     } catch (_) {
       return;
     }
-    if (!mounted || picked == null) return;
+    if (!mounted ||
+        picked == null ||
+        widget.controller.activeHostKey != origHostKey ||
+        widget.controller.selectedThreadId != origThreadId) {
+      return;
+    }
 
     final detectedMime = detectAllowedImageMime(picked.bytes) ??
         (allowedImageMimeTypes.contains(picked.mimeType) ? picked.mimeType : null);
@@ -552,6 +557,8 @@ class _ConversationPaneState extends State<ConversationPane> {
 
   Future<void> _annotateAttachment(int index) async {
     if (index < 0 || index >= _pendingAttachments.length) return;
+    final origHostKey = widget.controller.activeHostKey;
+    final origThreadId = widget.controller.selectedThreadId;
     final original = _pendingAttachments[index];
     final annotated = await Navigator.of(context).push<Uint8List>(
       MaterialPageRoute<Uint8List>(
@@ -561,7 +568,13 @@ class _ConversationPaneState extends State<ConversationPane> {
         ),
       ),
     );
-    if (!mounted || annotated == null || identical(annotated, original.bytes)) return;
+    if (!mounted ||
+        annotated == null ||
+        identical(annotated, original.bytes) ||
+        widget.controller.activeHostKey != origHostKey ||
+        widget.controller.selectedThreadId != origThreadId) {
+      return;
+    }
     final b64Len = ((annotated.length + 2) ~/ 3) * 4;
     if (b64Len > maxAttachmentBase64Chars) {
       _showNotice(widget.strings.attachmentTooLargeError);
@@ -606,19 +619,23 @@ class _ConversationPaneState extends State<ConversationPane> {
     try {
       final ok = await widget.controller.sendPrompt(text, attachments: protocolAtts);
       if (mounted && ok) {
-        if (widget.promptController.text == text) {
-          widget.promptController.clear();
-        }
         if (hostKey != null && threadId != null) {
           widget.controller.draftStore?.clearDraft(hostKey, threadId);
         }
-        setState(() {
-          _pendingAttachments.clear();
-          _pinnedToBottom = true;
-        });
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _scrollToBottom(animate: true);
-        });
+        final stillSameThread = widget.controller.activeHostKey == hostKey &&
+            widget.controller.selectedThreadId == threadId;
+        if (stillSameThread) {
+          if (widget.promptController.text == text) {
+            widget.promptController.clear();
+          }
+          setState(() {
+            _pendingAttachments.clear();
+            _pinnedToBottom = true;
+          });
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _scrollToBottom(animate: true);
+          });
+        }
       }
     } finally {
       if (mounted) {
@@ -642,13 +659,17 @@ class _ConversationPaneState extends State<ConversationPane> {
       _showNotice(widget.strings.queueFullError);
       return;
     }
-    if (widget.promptController.text == text) {
-      widget.promptController.clear();
-    }
     if (hostKey != null && threadId != null) {
       widget.controller.draftStore?.clearDraft(hostKey, threadId);
     }
-    setState(() => _pendingAttachments.clear());
+    final stillSameThread = widget.controller.activeHostKey == hostKey &&
+        widget.controller.selectedThreadId == threadId;
+    if (stillSameThread) {
+      if (widget.promptController.text == text) {
+        widget.promptController.clear();
+      }
+      setState(() => _pendingAttachments.clear());
+    }
   }
 
   Future<void> _editQueuedPrompt(QueuedPrompt item) async {
@@ -893,16 +914,27 @@ class _ConversationPaneState extends State<ConversationPane> {
         Expanded(
           child: Stack(
             children: [
-              NotificationListener<ScrollMetricsNotification>(
+              NotificationListener<ScrollNotification>(
                 onNotification: (notification) {
+                  // Ignore nested horizontal code blocks or inline diff scrollers
+                  if (notification.depth != 0 || notification.metrics.axis != Axis.vertical) {
+                    return false;
+                  }
                   final m = notification.metrics;
                   final atBottom = (m.maxScrollExtent - m.pixels) <= 80.0;
-                  if (atBottom != _pinnedToBottom) {
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted && atBottom != _pinnedToBottom) {
-                        setState(() => _pinnedToBottom = atBottom);
-                      }
-                    });
+                  if (notification is ScrollMetricsNotification) {
+                    // Content shrink can re-pin to bottom; never unpin purely from streaming growth
+                    if (atBottom && !_pinnedToBottom) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted && !_pinnedToBottom) {
+                          setState(() => _pinnedToBottom = true);
+                        }
+                      });
+                    }
+                  } else if (notification is UserScrollNotification) {
+                    if (atBottom != _pinnedToBottom) {
+                      setState(() => _pinnedToBottom = atBottom);
+                    }
                   }
                   return false;
                 },

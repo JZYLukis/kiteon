@@ -248,7 +248,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
   }
   switch (raw.type) {
     case "ping":
-      if (typeof raw.ts !== "number") throw new Error("ping requires numeric ts");
+      if (typeof raw.ts !== "number" || !Number.isFinite(raw.ts)) throw new Error("ping requires finite numeric ts");
       return {
         type: "ping",
         ts: raw.ts,
@@ -258,8 +258,13 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       if (!isNonEmptyString(raw.reqId, 128)) throw new Error("list_threads requires reqId");
       return { type: "list_threads", reqId: raw.reqId };
     case "create_thread":
-      if (!isNonEmptyString(raw.reqId, 128) || !isNonEmptyString(raw.cwd, 2048)) {
-        throw new Error("create_thread requires reqId and cwd");
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        !isNonEmptyString(raw.cwd, 2048) ||
+        raw.cwd.trim().length === 0 ||
+        CONTROL_CHARS_RE.test(raw.cwd)
+      ) {
+        throw new Error("create_thread requires reqId and valid cwd");
       }
       return {
         type: "create_thread",

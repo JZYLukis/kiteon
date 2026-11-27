@@ -20,9 +20,11 @@ class PrivacyGuardTests(unittest.TestCase):
         cases = [
             "ghp_" + "A" * 24,
             "sk-" + "x" * 24,
+            "sk-proj-" + "AbCd1234EfGh5678",
             "-----BEGIN " + "RSA " + "PRIVATE KEY-----",
             "alice" + "@" + "163.com",
             "C:\\Users\\" + "realperson\\project",
+            "C:\\\\Users\\\\" + "realperson\\\\project",
             "/home/" + "realperson/dev",
             "DESKTOP-" + "AB12CD3",
             "138" + "12345678",
@@ -61,6 +63,9 @@ class PrivacyGuardTests(unittest.TestCase):
             _git(repo, "config", "user.email", "person" + "@" + "gmail.com")
             self.assertTrue(guard.check_git_identity(repo))
 
+            _git(repo, "config", "user.email", "dev" + "@" + "company.example")
+            self.assertTrue(guard.check_git_identity(repo))
+
             _git(repo, "config", "user.email", "12345+tester@users.noreply.github.com")
             self.assertEqual(guard.check_git_identity(repo), [])
 
@@ -74,6 +79,25 @@ class PrivacyGuardTests(unittest.TestCase):
             _git(repo, "add", "leak.txt")
             fails, _ = guard.scan_staged(repo, [], [])
             self.assertEqual(fails, [])
+
+            # Range scan catches secrets added in an intermediate commit even if removed later
+            _git(repo, "commit", "-m", "base")
+            base_sha = guard.run_git(["rev-parse", "HEAD"], cwd=repo).strip()
+            bad_file.write_text("key=" + "sk-ant-" + "A" * 24 + "\n", encoding="utf-8")
+            _git(repo, "add", "leak.txt")
+            _git(repo, "commit", "-m", "leak")
+            bad_file.write_text("cleaned\n", encoding="utf-8")
+            _git(repo, "add", "leak.txt")
+            _git(repo, "commit", "-m", "cleanup")
+            head_sha = guard.run_git(["rev-parse", "HEAD"], cwd=repo).strip()
+            range_fails = guard.scan_range(repo, f"{base_sha}..{head_sha}", [], [])
+            self.assertEqual(len(range_fails), 1)
+
+    def test_gradle_property_lookup_allowed_while_hardcoded_password_blocked(self) -> None:
+        safe = 'storePassword = keystoreProperties.getProperty("storePassword")'
+        self.assertIsNone(guard.check_line("build.gradle.kts:43", safe, [], []))
+        unsafe = "store" + 'Password = "mySecretPassword123"'
+        self.assertIsNotNone(guard.check_line("build.gradle.kts:43", unsafe, [], []))
 
 
 if __name__ == "__main__":

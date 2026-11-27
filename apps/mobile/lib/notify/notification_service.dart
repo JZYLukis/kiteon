@@ -206,6 +206,7 @@ class NotificationService {
   NotificationService(this._backend);
 
   final NotificationBackend _backend;
+  bool _initialized = false;
   bool _enabled = true;
   bool _isForeground = true;
   bool _permissionsRequested = false;
@@ -225,20 +226,21 @@ class NotificationService {
         }
       },
     );
+    _initialized = true;
     if (_enabled) {
       await requestPermissionsIfNeeded();
     }
   }
 
   Future<void> requestPermissionsIfNeeded() async {
-    if (_permissionsRequested) return;
+    if (!_initialized || _permissionsRequested) return;
     _permissionsRequested = true;
     await _backend.requestPermissions();
   }
 
   void setEnabled(bool enabled) {
     _enabled = enabled;
-    if (enabled) {
+    if (enabled && _initialized) {
       unawaited(requestPermissionsIfNeeded());
     }
   }

@@ -20,6 +20,7 @@ class DraftStore {
   final LocalBlobStore _store;
   final Duration _debounce;
   final LinkedHashMap<String, String> _drafts = LinkedHashMap<String, String>();
+  final Set<String> _dirtyKeys = {};
   Timer? _saveTimer;
   bool _loaded = false;
   bool _disposed = false;
@@ -35,13 +36,19 @@ class DraftStore {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map<Object?, Object?>) return;
+      // Preserve in-memory mutations made before load() completed
+      final inMemory = LinkedHashMap<String, String>.of(_drafts);
       _drafts.clear();
       for (final entry in decoded.entries) {
         final k = entry.key.toString();
         final v = entry.value;
-        if (k.isNotEmpty && v is String && v.trim().isNotEmpty) {
+        if (k.isNotEmpty && !_dirtyKeys.contains(k) && v is String && v.trim().isNotEmpty) {
           _drafts[k] = v.length > _kMaxDraftChars ? v.substring(0, _kMaxDraftChars) : v;
         }
+      }
+      for (final entry in inMemory.entries) {
+        _drafts.remove(entry.key);
+        _drafts[entry.key] = entry.value;
       }
       _trimLru();
     } catch (_) {
@@ -57,6 +64,7 @@ class DraftStore {
   void setDraft(String hostKey, String threadId, String text) {
     if (_disposed || hostKey.isEmpty || threadId.isEmpty) return;
     final k = _key(hostKey, threadId);
+    _dirtyKeys.add(k);
     if (text.trim().isEmpty) {
       if (_drafts.remove(k) != null) {
         _scheduleSave();
@@ -73,7 +81,9 @@ class DraftStore {
 
   void clearDraft(String hostKey, String threadId) {
     if (_disposed || hostKey.isEmpty || threadId.isEmpty) return;
-    if (_drafts.remove(_key(hostKey, threadId)) != null) {
+    final k = _key(hostKey, threadId);
+    _dirtyKeys.add(k);
+    if (_drafts.remove(k) != null) {
       _scheduleSave();
     }
   }

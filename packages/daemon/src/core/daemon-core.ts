@@ -76,6 +76,9 @@ export class DaemonCore {
   private readonly defaultEngineId: string;
   private readonly runtimes = new Map<string, ThreadRuntime>();
   private readonly ensuringRuntimes = new Map<string, Promise<ThreadRuntime>>();
+  private readonly startingClients = new Set<AcpClient>();
+  private readonly configQueues = new Map<string, Promise<void>>();
+  private shuttingDown = false;
   private readonly subscribers = new Map<string, Set<ClientSubscriber>>();
   private readonly allSubscribers = new Set<ClientSubscriber>();
   // Keyed by canonical base64url(pairingTokenId); stores raw 32B secret token for HMAC verification
@@ -200,6 +203,7 @@ export class DaemonCore {
     const segmentId = `seg_${crypto.randomBytes(6).toString("hex")}`;
 
     const acp = new AcpClient(engineConfig, hostCwd);
+    this.startingClients.add(acp);
     const earlyNotifications: JsonRpcNotification[] = [];
     const onEarlyNotif = (notif: JsonRpcNotification) => {
       earlyNotifications.push(notif);
@@ -209,9 +213,16 @@ export class DaemonCore {
     let newRes: Record<string, unknown>;
     try {
       await acp.initialize();
+      if (this.shuttingDown) {
+        throw new Error("Daemon is shutting down");
+      }
       newRes = await acp.newSession(hostCwd);
+      if (this.shuttingDown) {
+        throw new Error("Daemon is shutting down");
+      }
     } catch (err) {
       acp.off("notification", onEarlyNotif);
+      this.startingClients.delete(acp);
       await acp.close();
       throw err;
     }
@@ -219,6 +230,7 @@ export class DaemonCore {
     const engineSessionId = typeof newRes.sessionId === "string" ? newRes.sessionId : "";
     if (!engineSessionId) {
       acp.off("notification", onEarlyNotif);
+      this.startingClients.delete(acp);
       await acp.close();
       throw new Error("ACP session/new did not return a sessionId");
     }
@@ -259,6 +271,7 @@ export class DaemonCore {
       pendingPermissions: new Map(),
       config: initialConfig,
     };
+    this.startingClients.delete(acp);
     this.runtimes.set(threadId, runtime);
     acp.off("notification", onEarlyNotif);
     this.attachAcpHandlers(runtime);
@@ -327,6 +340,7 @@ export class DaemonCore {
     const savedConfig = this.journal.getConfig(threadId);
 
     const acp = new AcpClient(engineConfig, hostCwd);
+    this.startingClients.add(acp);
     const earlyNotifications: JsonRpcNotification[] = [];
     const onEarlyNotif = (notif: JsonRpcNotification) => {
       earlyNotifications.push(notif);
@@ -337,21 +351,36 @@ export class DaemonCore {
     let engineSessionId = lastSeg?.engineSessionId ?? "";
     let openedNewSegment = false;
     let runtimeConfig: SessionConfigSnapshot = savedConfig;
+    const loadConfigNotifications: JsonRpcNotification[] = [];
 
     try {
       const initRes = await acp.initialize();
+      if (this.shuttingDown) throw new Error("Daemon is shutting down");
       const caps = (initRes.agentCapabilities ?? {}) as Record<string, unknown>;
       const supportsLoad = caps.loadSession === true || caps.load_session === true;
 
       let loaded = false;
       if (supportsLoad && engineSessionId) {
         try {
-          // Drop history replay notifications from session/load because Kiteon's EventJournal is the source of truth
           earlyNotifications.length = 0;
           await acp.loadSession(engineSessionId, hostCwd);
+          if (this.shuttingDown) throw new Error("Daemon is shutting down");
           loaded = true;
+          // Preserve config/command notifications emitted during session/load while dropping
+          // historical replay text/thought/tool chunks (EventJournal is the source of truth).
+          for (const notif of earlyNotifications) {
+            const su = (notif.params?.update as Record<string, unknown> | undefined)?.sessionUpdate;
+            if (
+              su === "available_commands_update" ||
+              su === "current_mode_update" ||
+              su === "config_option_update"
+            ) {
+              loadConfigNotifications.push(notif);
+            }
+          }
           earlyNotifications.length = 0;
-        } catch {
+        } catch (err) {
+          if (this.shuttingDown) throw err;
           loaded = false;
         }
       }
@@ -359,6 +388,7 @@ export class DaemonCore {
       if (!loaded) {
         earlyNotifications.length = 0;
         const newRes = await acp.newSession(hostCwd);
+        if (this.shuttingDown) throw new Error("Daemon is shutting down");
         engineSessionId = typeof newRes.sessionId === "string" ? newRes.sessionId : "";
         if (!engineSessionId) {
           throw new Error("ACP session/new during recovery did not return a sessionId");
@@ -369,6 +399,7 @@ export class DaemonCore {
       }
     } catch (err) {
       acp.off("notification", onEarlyNotif);
+      this.startingClients.delete(acp);
       await acp.close();
       throw err;
     }
@@ -397,6 +428,7 @@ export class DaemonCore {
       pendingPermissions: new Map(),
       config: runtimeConfig,
     };
+    this.startingClients.delete(acp);
     this.runtimes.set(threadId, runtime);
     acp.off("notification", onEarlyNotif);
     this.attachAcpHandlers(runtime);
@@ -416,6 +448,15 @@ export class DaemonCore {
       }
       const updated = this.journal.getThread(threadId)!;
       this.broadcastThreadUpdated(updated);
+    }
+
+    for (const notif of loadConfigNotifications) {
+      this.dispatchNotification(runtime, notif);
+    }
+
+    if (thread.status === "error") {
+      const recovered = this.journal.updateThread(threadId, { status: "idle" });
+      this.broadcastThreadUpdated(recovered);
     }
 
     return runtime;
@@ -509,6 +550,12 @@ export class DaemonCore {
       .catch((err: unknown) => {
         runtime.inFlightTurn = false;
         this.cancelAllPendingPermissions(runtime);
+        if (this.shuttingDown) {
+          // Clean daemon shutdown must not corrupt active threads into permanent "error" state
+          const idleThread = this.journal.updateThread(threadId, { status: "idle" });
+          this.broadcastThreadUpdated(idleThread);
+          return;
+        }
         // Send cancel if prompt timed out while ACP subprocess is still running
         runtime.client.cancel(runtime.engineSessionId);
         const msg = err instanceof Error ? err.message : String(err);
@@ -588,49 +635,74 @@ export class DaemonCore {
     return { resolved: true };
   }
 
-  async setMode(threadId: string, modeId: string): Promise<SessionConfigSnapshot> {
-    const runtime = await this.ensureRuntime(threadId);
-    await runtime.client.setMode(runtime.engineSessionId, modeId);
-    runtime.config.currentModeId = modeId;
-    for (const opt of runtime.config.configOptions) {
-      if (opt.id === "mode" || opt.category === "mode") {
-        opt.currentValue = modeId;
+  private runSerializedConfig<T>(threadId: string, op: () => Promise<T>): Promise<T> {
+    const prev = this.configQueues.get(threadId) ?? Promise.resolve();
+    const run = prev.then(op, op);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.configQueues.set(threadId, tail);
+    void tail.finally(() => {
+      if (this.configQueues.get(threadId) === tail) {
+        this.configQueues.delete(threadId);
       }
-    }
-    this.journal.updateActiveSegment(threadId, runtime.segmentId, { modeId });
-    this.journal.updateConfig(threadId, runtime.config);
-    this.appendAndBroadcast(threadId, runtime.segmentId, "config_update", { ...runtime.config });
-    return structuredClone(runtime.config);
+    });
+    return run;
+  }
+
+  async setMode(threadId: string, modeId: string): Promise<SessionConfigSnapshot> {
+    return this.runSerializedConfig(threadId, async () => {
+      const runtime = await this.ensureRuntime(threadId);
+      await runtime.client.setMode(runtime.engineSessionId, modeId);
+      runtime.config.currentModeId = modeId;
+      for (const opt of runtime.config.configOptions) {
+        if (opt.id === "mode" || opt.category === "mode") {
+          opt.currentValue = modeId;
+        }
+      }
+      this.journal.updateActiveSegment(threadId, runtime.segmentId, { modeId });
+      this.journal.updateConfig(threadId, runtime.config);
+      this.appendAndBroadcast(threadId, runtime.segmentId, "config_update", { ...runtime.config });
+      return structuredClone(runtime.config);
+    });
   }
 
   async setConfigOption(threadId: string, configId: string, value: string): Promise<SessionConfigSnapshot> {
-    const runtime = await this.ensureRuntime(threadId);
-    const res = await runtime.client.setConfigOption(runtime.engineSessionId, configId, value);
-    if (Array.isArray(res.configOptions)) {
-      runtime.config.configOptions = parseConfigOptions(res.configOptions);
-    } else {
-      for (const opt of runtime.config.configOptions) {
-        if (opt.id === configId) opt.currentValue = value;
+    return this.runSerializedConfig(threadId, async () => {
+      const runtime = await this.ensureRuntime(threadId);
+      const res = await runtime.client.setConfigOption(runtime.engineSessionId, configId, value);
+      if (Array.isArray(res.configOptions)) {
+        runtime.config.configOptions = parseConfigOptions(res.configOptions);
+      } else {
+        for (const opt of runtime.config.configOptions) {
+          if (opt.id === configId) opt.currentValue = value;
+        }
       }
-    }
-    if (configId === "model") {
-      runtime.config.currentModelId = value;
-      this.journal.updateActiveSegment(threadId, runtime.segmentId, { modelId: value });
-    } else if (configId === "mode") {
-      runtime.config.currentModeId = value;
-      this.journal.updateActiveSegment(threadId, runtime.segmentId, { modeId: value });
-    }
-    this.journal.updateConfig(threadId, runtime.config);
-    this.appendAndBroadcast(threadId, runtime.segmentId, "config_update", { ...runtime.config });
-    return structuredClone(runtime.config);
+      if (configId === "model") {
+        runtime.config.currentModelId = value;
+        this.journal.updateActiveSegment(threadId, runtime.segmentId, { modelId: value });
+      } else if (configId === "mode") {
+        runtime.config.currentModeId = value;
+        this.journal.updateActiveSegment(threadId, runtime.segmentId, { modeId: value });
+      }
+      this.journal.updateConfig(threadId, runtime.config);
+      this.appendAndBroadcast(threadId, runtime.segmentId, "config_update", { ...runtime.config });
+      return structuredClone(runtime.config);
+    });
   }
 
   async shutdown(): Promise<void> {
+    this.shuttingDown = true;
     const closes: Promise<void>[] = [];
     for (const runtime of this.runtimes.values()) {
       this.cancelAllPendingPermissions(runtime);
       closes.push(runtime.client.close());
     }
+    for (const starting of this.startingClients) {
+      closes.push(starting.close());
+    }
+    this.startingClients.clear();
     await Promise.allSettled(closes);
     this.runtimes.clear();
     this.journal.flush();

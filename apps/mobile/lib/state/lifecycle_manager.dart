@@ -124,6 +124,9 @@ class MobileLifecycleManager with WidgetsBindingObserver {
         break;
 
       case AppLifecycleState.inactive:
+        appLock.onAppInactive();
+        break;
+
       case AppLifecycleState.detached:
         break;
     }

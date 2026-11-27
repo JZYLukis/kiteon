@@ -12,7 +12,7 @@ abstract class LocalBlobStore {
   Future<String?> read(String key);
   Future<void> write(String key, String content);
   Future<void> delete(String key);
-  Future<void> sweepTempFiles();
+  Future<void> sweepTempFiles({Duration minAge = const Duration(seconds: 30)});
 }
 
 /// Deterministic in-memory blob store for unit and widget tests.
@@ -35,7 +35,7 @@ class InMemoryBlobStore implements LocalBlobStore {
   }
 
   @override
-  Future<void> sweepTempFiles() async {}
+  Future<void> sweepTempFiles({Duration minAge = const Duration(seconds: 30)}) async {}
 }
 
 /// Atomic file-backed blob store under the app support directory.
@@ -49,6 +49,7 @@ class DirectoryBlobStore implements LocalBlobStore {
   final Future<Directory> Function() _directoryProvider;
   Future<Directory>? _dirFuture;
   final Map<String, Future<void>> _locks = {};
+  final Set<String> _activeTempPaths = {};
   int _tmpCounter = 0;
 
   static Future<Directory> _defaultDirectory() async {
@@ -119,15 +120,20 @@ class DirectoryBlobStore implements LocalBlobStore {
         final tmp = File(
           '${dir.path}${Platform.pathSeparator}$name.${DateTime.now().microsecondsSinceEpoch}_${_tmpCounter++}.tmp',
         );
-        await tmp.writeAsString(content, flush: true);
+        _activeTempPaths.add(tmp.path);
         try {
-          await tmp.rename(target.path);
-        } on FileSystemException {
-          // Windows rename over an existing file can fail if concurrently indexed; fall back safely.
-          if (await target.exists()) {
-            await target.delete();
+          await tmp.writeAsString(content, flush: true);
+          try {
+            await tmp.rename(target.path);
+          } on FileSystemException {
+            // Windows rename over an existing file can fail if concurrently indexed; fall back safely.
+            if (await target.exists()) {
+              await target.delete();
+            }
+            await tmp.rename(target.path);
           }
-          await tmp.rename(target.path);
+        } finally {
+          _activeTempPaths.remove(tmp.path);
         }
       } catch (_) {
         // Non-fatal cache/preference IO failure must never crash the UI.
@@ -151,13 +157,19 @@ class DirectoryBlobStore implements LocalBlobStore {
   }
 
   @override
-  Future<void> sweepTempFiles() async {
+  Future<void> sweepTempFiles({Duration minAge = const Duration(seconds: 30)}) async {
     try {
       final dir = await _dir();
       if (!await dir.exists()) return;
+      final cutoff = DateTime.now().subtract(minAge);
       await for (final entity in dir.list(followLinks: false)) {
         if (entity is File && entity.path.endsWith('.tmp')) {
+          if (_activeTempPaths.contains(entity.path)) continue;
           try {
+            if (minAge > Duration.zero) {
+              final stat = await entity.stat();
+              if (stat.modified.isAfter(cutoff)) continue;
+            }
             await entity.delete();
           } catch (_) {
             // ignore

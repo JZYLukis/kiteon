@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> **当前状态**：早期研发中 — Phase 0（协议实测与模块化架构拍板）已完成，正在进入 Phase 1（核心协议、轻量 Daemon 与移动端最小闭环）。
+> **当前状态**：积极研发中 — Phase 0–2 已完成（E2EE 协议契约、轻量本机 ACP Daemon、纯 Dart 客户端与日常可用的 Flutter 原生移动端），即将进入 Phase 3（积木化 `adapter-sdk`、独立 `zcode-acp`、同窗跨引擎接力与桌面端）。
 
 **Kiteon** 是一个开源、本地优先（Local-First）、零遥测的跨端 AI 编码代理控制端，基于开放标准 **ACP（Agent Client Protocol）** 构建。
 
@@ -30,7 +30,10 @@
 - [分阶段开发计划与验收口径](docs/PROJECT_PLAN.md)
 - [Gate 0 协议实测验证报告](docs/gate0-protocol-verification.md)
 - [ADR 0001 — 架构与积木化模块边界](docs/adr/0001-architecture-and-modular-boundaries.md)
+- [ADR 0002 — 宿主技术栈、Wire Protocol v1 与 E2EE 设计](docs/adr/0002-protocol-and-e2ee-design.md)
 - [测试分层与质量守则](docs/testing-principles.md)
+- [Phase 1 阶段复盘](docs/retro/phase-1-retro.md)
+- [Phase 2 阶段复盘](docs/retro/phase-2-retro.md)
 
 ---
 

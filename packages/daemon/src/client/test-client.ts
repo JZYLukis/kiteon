@@ -139,7 +139,7 @@ export class KiteonNodeClient extends EventEmitter {
           return;
         }
 
-        if (isHandshakeError(parsed)) {
+        if (phase !== "established" && isHandshakeError(parsed)) {
           failConnect(new Error(`Handshake error (${parsed.code}): ${parsed.message}`));
           return;
         }

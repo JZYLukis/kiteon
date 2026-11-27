@@ -2,7 +2,7 @@ import path from "node:path";
 
 /**
  * Normalizes paths emitted by ACP agents across platforms (notably Gate 0
- * Windows quirks: `C:\foo`, `/C:/foo`, `//C:/foo`, `/g%3A/Kiteon`,
+ * Windows quirks: `C:\foo`, `/C:/foo`, `//C:/foo`, `/d%3A/workspace/proj`,
  * `file:///C:/foo`, `\\?\C:\foo`, and UNC `\\server\share\foo`).
  *
  * Returns a clean forward-slash canonical string:
@@ -27,13 +27,9 @@ export function normalizeAgentPath(rawPath: string): string {
     } catch {
       value = value.slice("file://".length);
     }
-  } else if (/^[/\\]+[A-Za-z]%3[Aa](?:[/\\]|$)/.test(value) || /^[A-Za-z]%3[Aa](?:[/\\]|$)/.test(value)) {
-    // Only percent-decode Gate-0 style URL-encoded drive paths (avoid mutating literal `%XX` filenames)
-    try {
-      value = decodeURIComponent(value);
-    } catch {
-      // keep raw
-    }
+  } else if (/^[/\\]*[A-Za-z]%3[Aa](?:[/\\]|$)/.test(value)) {
+    // Decode only the leading URL-encoded Windows drive colon (`%3A`) so literal `%` in filenames never throws or mutates
+    value = value.replace(/^([/\\]*[A-Za-z])%3[Aa](?=[/\\]|$)/, "$1:");
   }
 
   // Strip Windows extended-length prefixes: \\?\UNC\server\share or \\?\C:\...

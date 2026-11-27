@@ -37,7 +37,7 @@ GENERIC_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:DESKTOP|LAPTOP)-[A-Z0-9]{6,}\b"), "Windows hostname"),
     (PERSONAL_EMAIL_RE, "personal email address"),
     (
-        re.compile(r"[A-Za-z]:\\Users\\(?!<|user\b|username\b|name\b|your)[A-Za-z0-9._-]+"),
+        re.compile(r"[A-Za-z]:\\+Users\\+(?!<|user\b|username\b|name\b|your)[A-Za-z0-9._-]+"),
         "Windows user home path",
     ),
     (
@@ -53,7 +53,7 @@ GENERIC_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bimage-[0-9a-f]{20,}\b", re.I), "attachment hash"),
     (
         re.compile(
-            r"(?:storePassword|keyPassword)\s*=\s*\S+|\"(?:client_secret|api_key)\"\s*:\s*\"[^\"<][^\"\s]*\""
+            r"(?:storePassword|keyPassword)\s*=\s*(?!keystoreProperties\.getProperty\(|System\.getenv\(|providers\.environmentVariable\()\S+|\"(?:client_secret|api_key)\"\s*:\s*\"[^\"<][^\"\s]*\""
         ),
         "credential assignment",
     ),
@@ -63,7 +63,7 @@ GENERIC_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
         "GitHub token",
     ),
     (
-        re.compile(r"\b(?:sk-[A-Za-z0-9]{16,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{20,})\b"),
+        re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{20,})\b"),
         "cloud/API key",
     ),
 )
@@ -161,10 +161,10 @@ def check_git_identity(cwd: Optional[Path] = None) -> List[str]:
     if not email:
         fails.append("git config user.email is empty; configure a local GitHub noreply email.")
         return fails
-    if PERSONAL_EMAIL_RE.search(email):
+    lower = email.lower()
+    if PERSONAL_EMAIL_RE.search(email) or not lower.endswith("@users.noreply.github.com"):
         fails.append(
-            f"git config user.email looks like a personal email ({email}); "
-            "configure a local @users.noreply.github.com address instead."
+            f"git config user.email ({email}) must use a privacy-preserving @users.noreply.github.com address."
         )
     return fails
 
@@ -241,41 +241,57 @@ def scan_staged(
 
 def scan_range(
     root: Path,
-    base_ref: str,
+    range_spec: str,
     exact_terms: Sequence[str],
     regex_rules: Sequence[Tuple[re.Pattern[str], str]],
 ) -> List[str]:
     fails: List[str] = []
-    diff_stat = run_git(["diff", "--no-renames", "--numstat", base_ref, "HEAD"], cwd=root)
-    files = [row.split("\t")[2] for row in diff_stat.splitlines() if len(row.split("\t")) == 3]
-    added = set(
-        run_git(["diff", "--no-renames", "--diff-filter=A", "--name-only", base_ref, "HEAD"], cwd=root).splitlines()
-    )
-    deleted = set(
-        run_git(["diff", "--no-renames", "--diff-filter=D", "--name-only", base_ref, "HEAD"], cwd=root).splitlines()
-    )
+    if ".." in range_spec:
+        base_ref, head_ref = range_spec.split("..", 1)
+        head_ref = head_ref or "HEAD"
+    else:
+        base_ref, head_ref = range_spec, "HEAD"
 
-    for rel in files:
-        if rel in deleted:
-            continue
-        low = rel.lower()
-        if low.endswith(FORBIDDEN_EXTS):
-            fails.append(f"{rel}: forbidden sensitive/raw artifact in push range")
-            continue
-        if low.endswith(BINARY_SKIP_TEXT_EXTS):
-            continue
-        if rel in added:
-            lines = run_git(["show", f"HEAD:{rel}"], cwd=root).splitlines()
-        else:
+    commits = [
+        sha.strip()
+        for sha in run_git(["rev-list", "--reverse", f"{base_ref}..{head_ref}"], cwd=root).splitlines()
+        if sha.strip()
+    ]
+    for sha in commits:
+        short_sha = sha[:8]
+        diff_stat = run_git(["diff-tree", "--no-commit-id", "--no-renames", "-r", "--numstat", sha], cwd=root)
+        files = [row.split("\t")[2] for row in diff_stat.splitlines() if len(row.split("\t")) == 3]
+        deleted = set(
+            run_git(
+                ["diff-tree", "--no-commit-id", "--no-renames", "-r", "--diff-filter=D", "--name-only", sha],
+                cwd=root,
+            ).splitlines()
+        )
+        for rel in files:
+            if rel in deleted:
+                continue
+            low = rel.lower()
+            if low.endswith(FORBIDDEN_EXTS):
+                fails.append(f"{short_sha}:{rel}: forbidden sensitive/raw artifact in push range")
+                continue
+            try:
+                size = int(run_git(["cat-file", "-s", f"{sha}:{rel}"], cwd=root).strip())
+                if size > MAX_STAGED_BYTES:
+                    fails.append(f"{short_sha}:{rel}: file exceeds 2 MiB ({size} bytes)")
+                    continue
+            except (RuntimeError, ValueError):
+                pass
+            if low.endswith(BINARY_SKIP_TEXT_EXTS):
+                continue
             lines = [
                 ln[1:]
-                for ln in run_git(["diff", "-U0", base_ref, "HEAD", "--", rel], cwd=root).splitlines()
+                for ln in run_git(["show", "--format=", "-U0", sha, "--", rel], cwd=root).splitlines()
                 if ln.startswith("+") and not ln.startswith("+++")
             ]
-        for idx, line in enumerate(lines, 1):
-            hit = check_line(f"{rel}:{idx}", line, exact_terms, regex_rules)
-            if hit:
-                fails.append(hit)
+            for idx, line in enumerate(lines, 1):
+                hit = check_line(f"{short_sha}:{rel}:{idx}", line, exact_terms, regex_rules)
+                if hit:
+                    fails.append(hit)
     return fails
 
 

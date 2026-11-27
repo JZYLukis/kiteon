@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Status**: Early development — Phase 0 (protocol verification & modular architecture) complete; entering Phase 1 (Core Protocol, Daemon & Mobile MVP).
+> **Status**: Active development — Phases 0–2 complete (E2EE wire protocol, local ACP host daemon, UI-agnostic Dart client, and daily-driver native Flutter mobile client); entering Phase 3 (`adapter-sdk`, standalone `zcode-acp`, multi-engine handoff & desktop workbench).
 
 **Kiteon** is an open-source, local-first, zero-telemetry cross-device controller for AI coding agents built on the open **ACP (Agent Client Protocol)** standard.
 
@@ -30,7 +30,10 @@ A single lightweight **Kiteon Daemon** running on your machine orchestrates your
 - [Development Plan & Milestones](docs/PROJECT_PLAN.md)
 - [Gate 0 Protocol Verification Report](docs/gate0-protocol-verification.md)
 - [ADR 0001 — Architecture & Modular Boundaries](docs/adr/0001-architecture-and-modular-boundaries.md)
+- [ADR 0002 — Host Stack, Wire Protocol v1 & E2EE Design](docs/adr/0002-protocol-and-e2ee-design.md)
 - [Testing Principles](docs/testing-principles.md)
+- [Phase 1 Retrospective](docs/retro/phase-1-retro.md)
+- [Phase 2 Retrospective](docs/retro/phase-2-retro.md)
 
 ---
 

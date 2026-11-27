@@ -206,14 +206,6 @@ class ThreadTimelineState {
       _toolIndexById.clear();
       _activeAssistantIndex = null;
     }
-    _status = batch.thread.status;
-    _title = batch.thread.title;
-    _config = batch.config;
-
-    // Authoritative pending permissions snapshot from daemon
-    _pendingPermissions
-      ..clear()
-      ..addEntries(batch.pendingPermissions.map((p) => MapEntry(p.requestId, p)));
 
     for (final event in batch.events) {
       applyEvent(event);
@@ -221,6 +213,15 @@ class ThreadTimelineState {
     if (batch.latestSeq > _lastSeq) {
       _lastSeq = batch.latestSeq;
     }
+
+    // Apply authoritative snapshot fields AFTER replaying events so historical
+    // permission_request/error events from before a restart never overwrite live daemon state.
+    _status = batch.thread.status;
+    _title = batch.thread.title;
+    _config = batch.config;
+    _pendingPermissions
+      ..clear()
+      ..addEntries(batch.pendingPermissions.map((p) => MapEntry(p.requestId, p)));
   }
 
   /// Applies a single event strictly once (`event.seq > lastSeq`).
@@ -228,6 +229,7 @@ class ThreadTimelineState {
   /// Returns `true` if applied, `false` if duplicate/stale, for another thread, or malformed.
   bool applyEvent(EventRecord event) {
     if (event.threadId != threadId) return false;
+    if (_isCachedPreview) return false;
     if (event.seq <= _lastSeq) return false;
 
     final p = event.payload;
@@ -235,6 +237,7 @@ class ThreadTimelineState {
       case 'segment_started':
         _lastSeq = event.seq;
         _activeAssistantIndex = null;
+        _toolIndexById.clear();
         _entries.add(TimelineEntry(
           id: 'seg_${event.seq}',
           seq: event.seq,
@@ -300,7 +303,8 @@ class ThreadTimelineState {
         final diffs = _parseDiffsSafely(p['diffs']);
 
         _lastSeq = event.seq;
-        final existingIdx = _toolIndexById[toolId];
+        final scopedToolKey = '${event.segmentId}::$toolId';
+        final existingIdx = _toolIndexById[scopedToolKey];
         if (existingIdx != null) {
           final prev = _entries[existingIdx];
           _entries[existingIdx] = prev.copyWith(
@@ -310,7 +314,7 @@ class ThreadTimelineState {
             diffs: diffs.isNotEmpty ? diffs : prev.diffs,
           );
         } else {
-          _toolIndexById[toolId] = _entries.length;
+          _toolIndexById[scopedToolKey] = _entries.length;
           _entries.add(TimelineEntry(
             id: toolId,
             seq: event.seq,
@@ -351,6 +355,46 @@ class ThreadTimelineState {
         _lastSeq = event.seq;
         if (p['title'] is String && (p['title']! as String).isNotEmpty) {
           _title = p['title']! as String;
+        }
+        return true;
+
+      case 'usage_update':
+        _lastSeq = event.seq;
+        final used = p['used'] is int ? p['used']! as int : _config.contextUsed;
+        final size = p['size'] is int ? p['size']! as int : _config.contextSize;
+        _config = SessionConfigSnapshot(
+          currentModelId: _config.currentModelId,
+          currentModeId: _config.currentModeId,
+          configOptions: _config.configOptions,
+          availableCommands: _config.availableCommands,
+          contextUsed: used,
+          contextSize: size,
+        );
+        return true;
+
+      case 'commands_update':
+        _lastSeq = event.seq;
+        final rawCmds = p['commands'];
+        if (rawCmds is List) {
+          final cmds = rawCmds
+              .whereType<Map<Object?, Object?>>()
+              .map((m) {
+                try {
+                  return SlashCommandInfo.fromJson(m.map((k, v) => MapEntry(k.toString(), v)));
+                } on FormatException {
+                  return null;
+                }
+              })
+              .whereType<SlashCommandInfo>()
+              .toList(growable: false);
+          _config = SessionConfigSnapshot(
+            currentModelId: _config.currentModelId,
+            currentModeId: _config.currentModeId,
+            configOptions: _config.configOptions,
+            availableCommands: cmds,
+            contextUsed: _config.contextUsed,
+            contextSize: _config.contextSize,
+          );
         }
         return true;
 

@@ -82,6 +82,11 @@ Every client-to-daemon connection performs an authenticated ephemeral key exchan
 - Clients subscribe with `afterSeq` and receive an ordered `sync_batch` of missed events plus current `pendingPermissions` and persisted/live `config` snapshot, ensuring zero dropped or duplicated events across reconnects.
 - Cross-language golden test vectors (`packages/protocol/test-vectors/e2ee-v1.json`) verify identical transcript hashing, `pairingTokenId`, `pairingProof`, HKDF output, Ed25519 signatures, and AES-256-GCM ciphertext across TypeScript and Dart.
 
+### 4. Multimodal Prompt Attachments (Phase 2 Extension)
+- `send_prompt` accepts an optional `attachments` array of `PromptImageAttachment` (`{ kind: "image", mimeType, dataBase64, name?, width?, height? }`) inside the E2EE channel.
+- Allowlist and caps enforced symmetrically on both client and daemon: `mimeType` in `image/png`, `image/jpeg`, or `image/webp`; canonical base64 decoding + binary magic-byte header verification; max 4 images per prompt, max 1.5 MiB decoded bytes per image, max 4.5 MiB total decoded bytes per prompt; `name` sanitized to a single path segment without control characters.
+- `packages/daemon` forwards validated attachments as standard ACP `image` content blocks (`{ type: "image", mimeType, data }`) to the active ACP engine while persisting only lightweight `PromptAttachmentSummary` metadata (`kind`, `mimeType`, `byteLength`, optional `name`/`width`/`height`) in the NDJSON event journal to keep replay logs compact.
+
 ---
 
 ## Consequences

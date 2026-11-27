@@ -38,7 +38,10 @@ void main() {
       await orphanTmp.writeAsString('partial');
       expect(await orphanTmp.exists(), isTrue);
 
+      // Default 30s minAge protects fresh in-flight temp files; minAge: Duration.zero sweeps immediately
       await store.sweepTempFiles();
+      expect(await orphanTmp.exists(), isTrue);
+      await store.sweepTempFiles(minAge: Duration.zero);
       expect(await orphanTmp.exists(), isFalse);
 
       // Hostile key with traversal characters must still stay strictly inside tmpDir
@@ -604,6 +607,12 @@ void main() {
     expect(find.byKey(const Key('app_lock_screen')), findsOneWidget);
     expect(find.textContaining('变更对比'), findsNothing);
 
+    // Cross-phase audit: Android Back while locked MUST be consumed and NOT pop DiffViewerPage underneath
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('app_lock_screen')), findsOneWidget);
+    expect(find.textContaining('变更对比'), findsNothing);
+
     // Notification tap while locked is deferred until unlock
     notifBackend.simulateTap(
       const NotificationTarget(threadId: 'demo_thr_docs', hostKey: 'demo').encode(),
@@ -664,24 +673,25 @@ void main() {
     queue.dispose();
   });
 
-  test('AnnotationStroke appends pen paths vs 2-point arrow/rect bounds cleanly', () {
+  test('AnnotationStroke appends normalized [0..1] pen paths vs 2-point arrow/rect bounds cleanly', () {
     const pen = AnnotationStroke(
       tool: AnnotationTool.pen,
       color: Colors.red,
       strokeWidth: 3,
-      points: [Offset(0, 0)],
+      points: [Offset(0.1, 0.2)],
     );
-    final pen2 = pen.appendPoint(const Offset(5, 5)).appendPoint(const Offset(10, 12));
+    final pen2 = pen.appendPoint(const Offset(0.5, 0.5)).appendPoint(const Offset(1.5, -0.2));
     expect(pen2.points.length, equals(3));
+    expect(pen2.points.last, equals(const Offset(1.0, 0.0)));
 
     const rect = AnnotationStroke(
       tool: AnnotationTool.rect,
       color: Colors.blue,
       strokeWidth: 3,
-      points: [Offset(2, 3)],
+      points: [Offset(0.2, 0.3)],
     );
-    final rect2 = rect.appendPoint(const Offset(10, 10)).appendPoint(const Offset(25, 40));
-    expect(rect2.points, equals([const Offset(2, 3), const Offset(25, 40)]));
+    final rect2 = rect.appendPoint(const Offset(0.5, 0.5)).appendPoint(const Offset(0.8, 0.9));
+    expect(rect2.points, equals([const Offset(0.2, 0.3), const Offset(0.8, 0.9)]));
 
     // Verify KiteonStrings localization parity for Batch 3 strings
     const zh = KiteonStrings(true);
@@ -692,6 +702,194 @@ void main() {
     expect(en.pinCooldownText(12), contains('12'));
     expect(KiteonTheme.light().brightness, equals(Brightness.light));
   });
+
+  test('Cross-phase audit: AppLock fail-closed on unreadable configured lock, rollback on write failure, cooldown clamp, NotificationService pre-init enable, and removeSavedHost cancels in-flight connect',
+      () async {
+    // 1. Fail-closed when hintStore confirms PIN was previously configured and secure store throws
+    final hintBlob = InMemoryBlobStore();
+    final secureFlags = <bool>[];
+    final goodKv = InMemoryKeyValueStore();
+    var now = DateTime(2026, 11, 27, 12, 0, 0);
+    final setupLock = AppLockController(
+      goodKv,
+      hintStore: hintBlob,
+      clock: () => now,
+      onScreenSecurityChanged: secureFlags.add,
+    );
+    expect(await setupLock.enablePin('2580'), isTrue);
+    expect(secureFlags.last, isTrue);
+
+    final failClosedLock = AppLockController(
+      _ThrowingKeyValueStore(),
+      hintStore: hintBlob,
+      clock: () => now,
+      onScreenSecurityChanged: secureFlags.add,
+    );
+    await failClosedLock.load();
+    expect(failClosedLock.isEnabled, isTrue);
+    expect(failClosedLock.isLocked, isTrue);
+    expect(failClosedLock.hasLoadError, isTrue);
+    expect(failClosedLock.shouldObscureContent, isTrue);
+    failClosedLock.dispose();
+
+    // 2. enablePin rolls back if secure storage write throws
+    final writeFailLock = AppLockController(
+      _WriteFailingKeyValueStore(),
+      hintStore: InMemoryBlobStore(),
+      clock: () => now,
+      onScreenSecurityChanged: (_) {},
+    );
+    expect(await writeFailLock.enablePin('1357'), isFalse);
+    expect(writeFailLock.isEnabled, isFalse);
+    writeFailLock.dispose();
+
+    // 3. Backward clock skew cannot extend loaded cooldown beyond 30s
+    final farFutureKv = InMemoryKeyValueStore();
+    await farFutureKv.write(
+      'kiteon_app_lock_v1',
+      jsonEncode({
+        'v': 1,
+        'rounds': 1000,
+        'salt': toBase64Url(Uint8List(16)),
+        'digest': toBase64Url(Uint8List(32)),
+        'failedAttempts': 0,
+        'cooldownUntilMs': now.add(const Duration(days: 30)).millisecondsSinceEpoch,
+      }),
+    );
+    final clampedLock = AppLockController(farFutureKv, clock: () => now, onScreenSecurityChanged: (_) {});
+    await clampedLock.load();
+    expect(clampedLock.remainingCooldown.inSeconds, lessThanOrEqualTo(30));
+    clampedLock.dispose();
+
+    // 4. AppLock inactive privacy veil toggles shouldObscureContent without locking short pauses
+    setupLock.onAppInactive();
+    expect(setupLock.shouldObscureContent, isTrue);
+    expect(setupLock.isLocked, isFalse);
+    setupLock.onAppResumed();
+    expect(setupLock.shouldObscureContent, isFalse);
+    setupLock.dispose();
+
+    // 5. NotificationService.setEnabled(true) before initialize() still prompts for OS permission once initialized
+    final notifBackend = InMemoryNotificationBackend();
+    final notifService = NotificationService(notifBackend);
+    notifService.setEnabled(true);
+    expect(notifBackend.permissionRequests, equals(0));
+    await notifService.initialize(onSelectTarget: (_) {});
+    expect(notifBackend.permissionRequests, equals(1));
+
+    // 6. SessionController.removeSavedHost cancels in-flight connection and does NOT resurrect removed host
+    final kv = InMemoryKeyValueStore();
+    final hostStore = HostStore(kv);
+    const host = HostProfile(
+      daemonId: 'd_race',
+      daemonName: 'Race Host',
+      url: 'ws://127.0.0.1:47821/ws',
+      daemonIdentityPub: 'pub_race_1',
+      addedAt: 1,
+    );
+    await hostStore.saveHost(host);
+    final slowController = SessionController(
+      hostStore: hostStore,
+      clientFactory: (opts) => _SlowConnectDemoClient(opts),
+    );
+    await slowController.initialize(autoConnect: false);
+    final connectFuture = slowController.connectSavedHost(host);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    await slowController.removeSavedHost(host.daemonIdentityPub);
+    final connectOk = await connectFuture;
+    expect(connectOk, isFalse);
+    expect(slowController.isConnected, isFalse);
+    expect(slowController.activeHost, isNull);
+    expect(slowController.savedHosts, isEmpty);
+    slowController.dispose();
+  });
+
+  testWidgets('Cross-phase audit: ImageAnnotatorPage 360dp @ 1.4x EN/ZH has zero overflow & AppLockGate shows privacy shield and retry state',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    for (final isZh in [false, true]) {
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(size: Size(360, 740), textScaler: TextScaler.linear(1.4)),
+          child: MaterialApp(
+            theme: KiteonTheme.light(),
+            home: ImageAnnotatorPage(
+              imageBytes: _kValidPngBytes,
+              strings: KiteonStrings(isZh),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('annotator_canvas')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+
+    // Fail-closed retry screen renders retry button when secure storage read fails for configured lock
+    final hintBlob = InMemoryBlobStore();
+    await hintBlob.write('app_lock_configured_hint_v1', '1');
+    final errLock = AppLockController(
+      _ThrowingKeyValueStore(),
+      hintStore: hintBlob,
+      onScreenSecurityChanged: (_) {},
+    );
+    final ctrl = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
+    await tester.pumpWidget(KiteonApp(key: const ValueKey('retry_app'), controller: ctrl, appLock: errLock));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('app_lock_screen')), findsOneWidget);
+    expect(find.byKey(const Key('app_lock_retry_btn')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    ctrl.dispose();
+    errLock.dispose();
+
+    // Inactive privacy shield renders cleanly when appLock is enabled and enters inactive state
+    final kv = InMemoryKeyValueStore();
+    final veilLock = AppLockController(kv, onScreenSecurityChanged: (_) {});
+    await veilLock.enablePin('1357');
+    final veilCtrl = SessionController(hostStore: HostStore(kv));
+    await tester.pumpWidget(KiteonApp(key: const ValueKey('veil_app'), controller: veilCtrl, appLock: veilLock));
+    await tester.pumpAndSettle();
+    // Unlock cold-start lock
+    await tester.enterText(find.byKey(const Key('app_lock_pin_field')), '1357');
+    await tester.tap(find.byKey(const Key('app_lock_unlock_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('app_lock_screen')), findsNothing);
+
+    veilLock.onAppInactive();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('app_privacy_shield')), findsOneWidget);
+    veilLock.onAppResumed();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('app_privacy_shield')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    veilCtrl.dispose();
+    veilLock.dispose();
+  });
+}
+
+class _WriteFailingKeyValueStore implements SecureKeyValueStore {
+  @override
+  Future<String?> read(String key) async => null;
+
+  @override
+  Future<void> write(String key, String value) async => throw StateError('Keychain write rejected');
+
+  @override
+  Future<void> delete(String key) async {}
+}
+
+class _SlowConnectDemoClient extends DemoKiteonClient {
+  _SlowConnectDemoClient(super.options);
+
+  @override
+  Future<ServerReadyInfo> connect() async {
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    return super.connect();
+  }
 }
 
 class _TrackingDemoClient extends DemoKiteonClient {

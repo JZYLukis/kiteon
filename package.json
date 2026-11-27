@@ -11,9 +11,9 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
-    "typecheck": "npm run typecheck --workspaces --if-present"
+    "build": "npm --workspace=@kiteon/protocol run build && npm --workspace=@kiteon/daemon run build",
+    "test": "npm --workspace=@kiteon/protocol run test && npm --workspace=@kiteon/daemon run test",
+    "typecheck": "npm --workspace=@kiteon/protocol run typecheck && npm --workspace=@kiteon/daemon run typecheck"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
