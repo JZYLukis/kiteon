@@ -2,7 +2,7 @@ import http from "node:http";
 import os from "node:os";
 import { RawData, WebSocket, WebSocketServer } from "ws";
 import { PROTOCOL_VERSION } from "@kiteon/protocol";
-import { DaemonCore } from "../core/daemon-core.js";
+import { KiteonSessionBackend } from "../core/backend.js";
 import { rankLanAddresses } from "./lan-network.js";
 import { KiteonSessionRouter, KiteonSessionRouterOptions, KiteonTransportSocket } from "./session-router.js";
 
@@ -78,7 +78,7 @@ export class KiteonWsServer {
   private httpServer: http.Server | null = null;
   private wss: WebSocketServer | null = null;
 
-  constructor(core: DaemonCore, options: KiteonWsServerOptions = {}) {
+  constructor(core: KiteonSessionBackend, options: KiteonWsServerOptions = {}) {
     this.host = options.host ?? "127.0.0.1";
     this.requestedPort = options.port ?? 8765;
     this.maxPayloadBytes = options.maxPayloadBytes ?? 12 * 1024 * 1024;

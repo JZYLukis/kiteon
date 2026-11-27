@@ -2,8 +2,6 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  buildPairingUri,
-  computePairingTokenId,
   ConfigOption,
   ConfigOptionValue,
   DaemonMessage,
@@ -16,25 +14,19 @@ import {
   PermissionOption,
   PromptAttachmentSummary,
   PromptImageAttachment,
-  PROTOCOL_VERSION,
-  randomBytes,
   SessionConfigSnapshot,
   SlashCommandInfo,
   ThreadEventKind,
   ThreadSummary,
-  timingSafeEqualBytes,
-  toBase64Url,
   toHostOsPath,
-  verifyPairingProof,
 } from "@kiteon/protocol";
 import { AcpClient, AcpEngineConfig, AcpPermissionOutcome, JsonRpcNotification } from "../acp/acp-client.js";
 import { EventJournal, IdentityAndTrustStore } from "../store/event-journal.js";
+import { ClientSubscriber, KiteonSessionBackend, ThreadSyncBatchMessage } from "./backend.js";
 import { buildHandoffContext } from "./handoff.js";
+import { DaemonIdentityHost, IssuedPairingToken, KiteonDaemonIdentityHost } from "./identity-host.js";
 
-export interface ClientSubscriber {
-  clientId: string;
-  send(msg: DaemonMessage): void;
-}
+export type { ClientSubscriber, IssuedPairingToken };
 
 interface PendingPermissionEntry {
   info: PendingPermission;
@@ -53,18 +45,12 @@ interface ThreadRuntime {
   config: SessionConfigSnapshot;
 }
 
-export interface IssuedPairingToken {
-  token: string;
-  tokenId: string;
-  expiresAt: number;
-  buildUri(wsUrl: string, relayUrl?: string): string;
-}
-
 export interface DaemonCoreOptions {
   dataDir: string;
   daemonName?: string;
   engines?: AcpEngineConfig[];
   defaultEngineId?: string;
+  identityHost?: KiteonDaemonIdentityHost;
 }
 
 export const DEFAULT_AGY_ENGINE: AcpEngineConfig = {
@@ -74,7 +60,8 @@ export const DEFAULT_AGY_ENGINE: AcpEngineConfig = {
   args: ["acp", "--stdio", "--disable-telemetry"],
 };
 
-export class DaemonCore {
+export class DaemonCore implements KiteonSessionBackend {
+  readonly identityHost: KiteonDaemonIdentityHost;
   readonly identityStore: IdentityAndTrustStore;
   readonly journal: EventJournal;
   private readonly dataDir: string;
@@ -90,12 +77,12 @@ export class DaemonCore {
   private shuttingDown = false;
   private readonly subscribers = new Map<string, Set<ClientSubscriber>>();
   private readonly allSubscribers = new Set<ClientSubscriber>();
-  // Keyed by canonical base64url(pairingTokenId); stores raw 32B secret token for HMAC verification
-  private readonly pairingTokens = new Map<string, { rawToken: Uint8Array; expiresAt: number }>();
 
   constructor(options: DaemonCoreOptions) {
     this.dataDir = options.dataDir;
-    this.identityStore = new IdentityAndTrustStore(options.dataDir, options.daemonName ?? "Kiteon Host");
+    this.identityHost =
+      options.identityHost ?? new DaemonIdentityHost(options.dataDir, options.daemonName ?? "Kiteon Host");
+    this.identityStore = this.identityHost.identityStore;
     this.journal = new EventJournal(options.dataDir);
     const engineList = options.engines && options.engines.length > 0 ? options.engines : [DEFAULT_AGY_ENGINE];
     for (const eng of engineList) {
@@ -124,35 +111,15 @@ export class DaemonCore {
   }
 
   // -------------------------------------------------------------------------
-  // Pairing Tokens (Never Sent Raw Over Wire — Verified via HMAC Proof)
+  // Pairing Tokens (Delegated to shared DaemonIdentityHost)
   // -------------------------------------------------------------------------
 
   issuePairingToken(ttlMs = 5 * 60_000): IssuedPairingToken {
-    this.pruneExpiredTokens();
-    const rawToken = randomBytes(32);
-    const token = toBase64Url(rawToken);
-    const tokenId = toBase64Url(computePairingTokenId(rawToken));
-    const expiresAt = Date.now() + ttlMs;
-    this.pairingTokens.set(tokenId, { rawToken, expiresAt });
-
-    return {
-      token,
-      tokenId,
-      expiresAt,
-      buildUri: (wsUrl: string, relayUrl?: string) =>
-        buildPairingUri({
-          v: PROTOCOL_VERSION,
-          url: wsUrl,
-          daemonIdentityPub: this.identityStore.identityPublicKeyBase64Url,
-          pairingToken: token,
-          daemonName: this.identityStore.daemonName,
-          ...(relayUrl ? { relayUrl } : {}),
-        }),
-    };
+    return this.identityHost.issuePairingToken(ttlMs);
   }
 
   hasValidPairingTokenId(candidateTokenId: string): boolean {
-    return this.findMatchingTokenIdKey(candidateTokenId) !== null;
+    return this.identityHost.hasValidPairingTokenId(candidateTokenId);
   }
 
   verifyAndConsumePairingProof(
@@ -160,38 +127,7 @@ export class DaemonCore {
     transcriptHash: Uint8Array,
     proofBytes: Uint8Array,
   ): boolean {
-    const matchedKey = this.findMatchingTokenIdKey(candidateTokenId);
-    if (!matchedKey) return false;
-    const entry = this.pairingTokens.get(matchedKey);
-    if (!entry) return false;
-    if (!verifyPairingProof(entry.rawToken, transcriptHash, proofBytes)) {
-      return false;
-    }
-    // Consume atomically only after valid HMAC proof bound to handshake transcript
-    this.pairingTokens.delete(matchedKey);
-    return true;
-  }
-
-  private findMatchingTokenIdKey(candidateTokenId: string): string | null {
-    this.pruneExpiredTokens();
-    const candBuf = Buffer.from(candidateTokenId, "utf8");
-    let matched: string | null = null;
-    for (const key of this.pairingTokens.keys()) {
-      const keyBuf = Buffer.from(key, "utf8");
-      if (keyBuf.length === candBuf.length && timingSafeEqualBytes(keyBuf, candBuf)) {
-        matched = key;
-      }
-    }
-    return matched;
-  }
-
-  private pruneExpiredTokens(): void {
-    const now = Date.now();
-    for (const [key, entry] of this.pairingTokens.entries()) {
-      if (entry.expiresAt <= now) {
-        this.pairingTokens.delete(key);
-      }
-    }
+    return this.identityHost.verifyAndConsumePairingProof(candidateTokenId, transcriptHash, proofBytes);
   }
 
   // -------------------------------------------------------------------------
@@ -755,7 +691,7 @@ export class DaemonCore {
     return runtime;
   }
 
-  subscribeThread(threadId: string, afterSeq: number, sub: ClientSubscriber): DaemonMessage {
+  subscribeThread(threadId: string, afterSeq: number, sub: ClientSubscriber): ThreadSyncBatchMessage {
     const thread = this.journal.getThread(threadId);
     if (!thread || this.deletingThreads.has(threadId)) {
       const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };

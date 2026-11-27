@@ -12,13 +12,13 @@ import {
   signRelayDaemonAuth,
   toBase64Url,
 } from "@kiteon/protocol";
-import { DaemonCore } from "../core/daemon-core.js";
+import { KiteonSessionBackend } from "../core/backend.js";
 import { KiteonSessionRouter, KiteonTransportSocket } from "./session-router.js";
 
 export type RelayUplinkStatus = "stopped" | "connecting" | "connected" | "reconnecting" | "auth_failed";
 
 export interface RelayUplinkOptions {
-  core: DaemonCore;
+  core: KiteonSessionBackend;
   relayBaseUrl: string;
   router?: KiteonSessionRouter;
   accessToken?: string;
@@ -174,7 +174,7 @@ export class RelayUplinkClient {
   readonly daemonUrl: string;
   readonly clientUrl: string;
 
-  private readonly core: DaemonCore;
+  private readonly core: KiteonSessionBackend;
   private readonly router: KiteonSessionRouter;
   private readonly accessToken?: string;
   private readonly reconnectDelaysMs: number[];

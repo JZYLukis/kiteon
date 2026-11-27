@@ -23,7 +23,7 @@ import {
   toBase64Url,
   verifyHandshake,
 } from "@kiteon/protocol";
-import { ClientSubscriber, DaemonCore } from "../core/daemon-core.js";
+import { ClientSubscriber, KiteonSessionBackend } from "../core/backend.js";
 
 export interface KiteonTransportSocket {
   readonly isOpen: boolean;
@@ -69,7 +69,7 @@ interface PendingHandshakeState {
  * (`RelayUplinkClient`).
  */
 export class KiteonSessionRouter {
-  private readonly core: DaemonCore;
+  private readonly core: KiteonSessionBackend;
   private readonly handshakeTimeoutMs: number;
   private readonly preHelloTimeoutMs: number;
   private readonly maxBufferedBytes: number;
@@ -88,7 +88,7 @@ export class KiteonSessionRouter {
   private readonly pendingHandshakesByIp = new Map<string, number>();
   private readonly handshakeAttemptsByIp = new Map<string, number[]>();
 
-  constructor(core: DaemonCore, options: KiteonSessionRouterOptions = {}) {
+  constructor(core: KiteonSessionBackend, options: KiteonSessionRouterOptions = {}) {
     this.core = core;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
     this.preHelloTimeoutMs = Math.min(options.preHelloTimeoutMs ?? 3_000, this.handshakeTimeoutMs);
@@ -231,6 +231,9 @@ export class KiteonSessionRouter {
     let subscriber: ClientSubscriber | null = null;
     let countedAsPending = true;
     let msgQueue: Promise<void> = Promise.resolve();
+    // Tracks unstarted queued send_prompt calls per thread so fast-lane cancel_turn
+    // cannot overtake and miss a prompt still waiting in msgQueue.
+    const queuedPromptsByThread = new Map<string, Set<{ cancelled: boolean }>>();
     this.pendingHandshakeCount += 1;
     if (isRelay) {
       this.pendingRelayHandshakeCount += 1;
@@ -264,9 +267,20 @@ export class KiteonSessionRouter {
       this.activeSockets.delete(sock);
       pendingHandshake = null;
       channel = null;
+      for (const tokens of queuedPromptsByThread.values()) {
+        for (const token of tokens) {
+          token.cancelled = true;
+        }
+      }
+      queuedPromptsByThread.clear();
       if (subscriber) {
-        this.core.unregisterConnection(subscriber);
+        const subToRemove = subscriber;
         subscriber = null;
+        try {
+          this.core.unregisterConnection(subToRemove);
+        } catch {
+          // Never allow backend cleanup errors to escape socket close/error listeners
+        }
       }
     };
 
@@ -471,18 +485,47 @@ export class KiteonSessionRouter {
           decrypted && typeof decrypted === "object"
             ? (decrypted as Record<string, unknown>).type
             : undefined;
+        const isAlive = () => phase === "established" && sock.isOpen;
         // Dispatch latency-sensitive control messages immediately so pings,
         // turn cancellations, and permission approvals are never HOL-blocked
         // behind slow ACP session startup or prompt RPCs.
         if (msgType === "ping" || msgType === "cancel_turn" || msgType === "reply_permission") {
-          void this.handleClientMessage(decrypted, activeSub).catch(() => {
+          void this.handleClientMessage(decrypted, activeSub, isAlive, queuedPromptsByThread).catch(() => {
             // Errors are already reported back via encrypted response frames
           });
         } else {
+          let queuedPromptToken: { cancelled: boolean } | undefined;
+          let queuedPromptThreadId: string | undefined;
+          if (msgType === "send_prompt" && decrypted && typeof decrypted === "object") {
+            const tid = (decrypted as Record<string, unknown>).threadId;
+            if (typeof tid === "string" && tid.length > 0) {
+              queuedPromptThreadId = tid;
+              queuedPromptToken = { cancelled: false };
+              let set = queuedPromptsByThread.get(tid);
+              if (!set) {
+                set = new Set();
+                queuedPromptsByThread.set(tid, set);
+              }
+              set.add(queuedPromptToken);
+            }
+          }
           msgQueue = msgQueue
             .then(() => {
-              if (phase !== "established") return;
-              return this.handleClientMessage(decrypted, activeSub);
+              if (queuedPromptThreadId && queuedPromptToken) {
+                const set = queuedPromptsByThread.get(queuedPromptThreadId);
+                set?.delete(queuedPromptToken);
+                if (set && set.size === 0) {
+                  queuedPromptsByThread.delete(queuedPromptThreadId);
+                }
+              }
+              if (!isAlive()) return;
+              return this.handleClientMessage(
+                decrypted,
+                activeSub,
+                isAlive,
+                queuedPromptsByThread,
+                queuedPromptToken,
+              );
             })
             .catch(() => {
               // Errors are already reported back via encrypted response frames
@@ -492,7 +535,13 @@ export class KiteonSessionRouter {
     });
   }
 
-  private async handleClientMessage(raw: unknown, sub: ClientSubscriber): Promise<void> {
+  private async handleClientMessage(
+    raw: unknown,
+    sub: ClientSubscriber,
+    isAlive: () => boolean,
+    queuedPromptsByThread: Map<string, Set<{ cancelled: boolean }>>,
+    queuedPromptToken?: { cancelled: boolean },
+  ): Promise<void> {
     let msg;
     try {
       msg = parseClientMessage(raw);
@@ -515,14 +564,16 @@ export class KiteonSessionRouter {
         case "ping":
           sub.send({ type: "pong", ...(msg.reqId ? { reqId: msg.reqId } : {}), ts: msg.ts, serverTs: Date.now() });
           return;
-        case "list_engines":
+        case "list_engines": {
+          const engines = await this.core.listEngines();
           sub.send({
             type: "response",
             reqId: msg.reqId,
             ok: true,
-            result: this.core.listEngines(),
+            result: { ...engines },
           });
           return;
+        }
         case "probe_engine": {
           const result = await this.core.probeEngineModels({
             engineId: msg.engineId,
@@ -532,18 +583,20 @@ export class KiteonSessionRouter {
             type: "response",
             reqId: msg.reqId,
             ok: true,
-            result,
+            result: { ...result },
           });
           return;
         }
-        case "list_threads":
+        case "list_threads": {
+          const threads = await this.core.listThreads();
           sub.send({
             type: "response",
             reqId: msg.reqId,
             ok: true,
-            result: { threads: this.core.listThreads() },
+            result: { threads },
           });
           return;
+        }
         case "create_thread": {
           const thread = await this.core.createThread(msg.cwd, msg.engineId, msg.title, msg.modelId);
           sub.send({
@@ -584,12 +637,22 @@ export class KiteonSessionRouter {
             type: "response",
             reqId: msg.reqId,
             ok: true,
-            result: switched,
+            result: { ...switched },
           });
           return;
         }
         case "subscribe_thread": {
-          const batch = this.core.subscribeThread(msg.threadId, msg.afterSeq, sub);
+          const batch = await this.core.subscribeThread(msg.threadId, msg.afterSeq, sub);
+          // Guard against socket closing mid-async subscription hydration so backend
+          // subscriber sets never retain disconnected sockets.
+          if (!isAlive()) {
+            try {
+              await this.core.unsubscribeThread(msg.threadId, sub);
+            } catch {
+              // Best-effort cleanup after socket close
+            }
+            return;
+          }
           sub.send(batch);
           sub.send({
             type: "response",
@@ -600,7 +663,7 @@ export class KiteonSessionRouter {
           return;
         }
         case "unsubscribe_thread":
-          this.core.unsubscribeThread(msg.threadId, sub);
+          await this.core.unsubscribeThread(msg.threadId, sub);
           sub.send({
             type: "response",
             reqId: msg.reqId,
@@ -609,6 +672,10 @@ export class KiteonSessionRouter {
           });
           return;
         case "send_prompt": {
+          if (queuedPromptToken?.cancelled) {
+            sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { accepted: true } });
+            return;
+          }
           const result = await this.core.sendPrompt(
             msg.threadId,
             msg.text,
@@ -619,12 +686,27 @@ export class KiteonSessionRouter {
           return;
         }
         case "cancel_turn": {
-          const result = this.core.cancelTurn(msg.threadId);
-          sub.send({ type: "response", reqId: msg.reqId, ok: true, result });
+          let cancelledQueued = false;
+          const queuedTokens = queuedPromptsByThread.get(msg.threadId);
+          if (queuedTokens) {
+            for (const token of queuedTokens) {
+              if (!token.cancelled) {
+                token.cancelled = true;
+                cancelledQueued = true;
+              }
+            }
+          }
+          const result = await this.core.cancelTurn(msg.threadId);
+          sub.send({
+            type: "response",
+            reqId: msg.reqId,
+            ok: true,
+            result: { cancelled: result.cancelled || cancelledQueued },
+          });
           return;
         }
         case "reply_permission": {
-          const result = this.core.replyPermission(
+          const result = await this.core.replyPermission(
             msg.threadId,
             msg.requestId,
             msg.outcome,
