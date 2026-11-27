@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
@@ -147,6 +147,7 @@ class _PendingAttachment {
 class _ConversationPaneState extends State<ConversationPane> {
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _promptFocusNode = FocusNode();
 
   bool _sending = false;
   bool _restoringDraft = false;
@@ -214,6 +215,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _searchController.dispose();
+    _promptFocusNode.dispose();
     super.dispose();
   }
 
@@ -412,11 +414,14 @@ class _ConversationPaneState extends State<ConversationPane> {
         ctrl.selectedThreadId != origThreadId) {
       return;
     }
-    await ctrl.switchEngine(
+    final ok = await ctrl.switchEngine(
       res.engineId,
       includeHandoffContext: res.includeHandoffContext,
       handoffNote: res.handoffNote.isEmpty ? null : res.handoffNote,
     );
+    if (ok) {
+      unawaited(HapticFeedback.lightImpact());
+    }
   }
 
   void _openSessionControls(ThreadSummary thread) {
@@ -490,6 +495,62 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (!mounted) return;
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       SnackBar(content: Text(msg), duration: const Duration(seconds: 2)),
+    );
+  }
+
+  void _insertIntoComposer(String text, {bool prependIfNonEmpty = false}) {
+    final existing = widget.promptController.text;
+    final nextText = (prependIfNonEmpty && existing.trim().isNotEmpty && !existing.trimLeft().startsWith('/'))
+        ? '$text${existing.trimLeft()}'
+        : text;
+    widget.promptController.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: nextText.length),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _promptFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _showUserMessageActions(String promptText) {
+    if (promptText.trim().isEmpty) return;
+    final s = widget.strings;
+    unawaited(HapticFeedback.selectionClick());
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetCtx) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              key: const Key('user_action_reuse'),
+              dense: true,
+              leading: const Icon(Icons.edit_outlined, size: 19),
+              title: Text(s.reusePromptAction),
+              onTap: () {
+                Navigator.of(sheetCtx).pop();
+                _insertIntoComposer(promptText);
+              },
+            ),
+            ListTile(
+              key: const Key('user_action_copy'),
+              dense: true,
+              leading: const Icon(Icons.copy_outlined, size: 19),
+              title: Text(s.copyPromptAction),
+              onTap: () {
+                Navigator.of(sheetCtx).pop();
+                Clipboard.setData(ClipboardData(text: promptText)).catchError((Object _) {});
+                _showNotice(s.promptCopied);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
     );
   }
 
@@ -623,6 +684,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     try {
       final ok = await widget.controller.sendPrompt(text, attachments: protocolAtts);
       if (mounted && ok) {
+        unawaited(HapticFeedback.lightImpact());
         if (hostKey != null && threadId != null) {
           widget.controller.draftStore?.clearDraft(hostKey, threadId);
         }
@@ -717,6 +779,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     String? optionId,
   }) async {
     if (_replyingRequestIds.contains(requestId)) return;
+    unawaited(HapticFeedback.lightImpact());
     setState(() => _replyingRequestIds.add(requestId));
     try {
       await widget.controller.replyPermission(
@@ -767,6 +830,14 @@ class _ConversationPaneState extends State<ConversationPane> {
     final headerTitle = (timeline?.title.trim().isNotEmpty == true)
         ? timeline!.title.trim()
         : (thread != null ? threadDisplayTitle(thread, fallback: s.otherWorkspace) : '');
+
+    final showStarterCard = thread != null &&
+        !isRunning &&
+        timeline != null &&
+        !timeline.isCachedPreview &&
+        timeline.lastSeq >= thread.latestSeq &&
+        entries.every((e) => e.kind == TimelineEntryKind.segmentDivider);
+    final listItemCount = entries.length + (showStarterCard ? 1 : 0);
 
     return LayoutBuilder(
       builder: (context, paneConstraints) {
@@ -1008,8 +1079,19 @@ class _ConversationPaneState extends State<ConversationPane> {
                 child: ListView.builder(
                   controller: _scrollController,
                   padding: const EdgeInsets.all(14),
-                  itemCount: entries.length,
+                  itemCount: listItemCount,
                   itemBuilder: (context, idx) {
+                    if (showStarterCard && idx == entries.length) {
+                      return _EmptyThreadStarter(
+                        thread: thread,
+                        commands: timeline.config.availableCommands,
+                        strings: s,
+                        onSelectCommand: (cmd) {
+                          unawaited(HapticFeedback.selectionClick());
+                          _insertIntoComposer('/${cmd.name.trim()} ', prependIfNonEmpty: true);
+                        },
+                      );
+                    }
                     final entry = entries[idx];
                     final isLast = idx == entries.length - 1;
                     final entryKey = _entryKeys.putIfAbsent(_entryKeyId(entry, idx), () => GlobalKey());
@@ -1227,11 +1309,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 strings: s,
                                 maxHeight: maxSlashHeight,
                                 onSelect: (cmd) {
-                                  final inserted = '/${cmd.name.trim()} ';
-                                  widget.promptController.value = TextEditingValue(
-                                    text: inserted,
-                                    selection: TextSelection.collapsed(offset: inserted.length),
-                                  );
+                                  unawaited(HapticFeedback.selectionClick());
+                                  _insertIntoComposer('/${cmd.name.trim()} ');
                                 },
                               );
                             },
@@ -1253,6 +1332,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                       child: TextField(
                         key: const Key('prompt_input_field'),
                         controller: widget.promptController,
+                        focusNode: _promptFocusNode,
                         keyboardType: TextInputType.multiline,
                         textInputAction: TextInputAction.newline,
                         minLines: 1,
@@ -1413,61 +1493,65 @@ class _ConversationPaneState extends State<ConversationPane> {
       case TimelineEntryKind.userMessage:
         return Align(
           alignment: Alignment.centerRight,
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 460),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            decoration: BoxDecoration(
-              color: c.brand,
-              border: highlightBorder != null ? Border.fromBorderSide(highlightBorder) : null,
-              borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(AppRadius.bubble),
-                topRight: Radius.circular(AppRadius.bubbleTail),
-                bottomLeft: Radius.circular(AppRadius.bubble),
-                bottomRight: Radius.circular(AppRadius.bubble),
+          child: GestureDetector(
+            key: Key('user_bubble_${entry.id}'),
+            onLongPress: entry.text.trim().isNotEmpty ? () => _showUserMessageActions(entry.text) : null,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 460),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: c.brand,
+                border: highlightBorder != null ? Border.fromBorderSide(highlightBorder) : null,
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(AppRadius.bubble),
+                  topRight: Radius.circular(AppRadius.bubbleTail),
+                  bottomLeft: Radius.circular(AppRadius.bubble),
+                  bottomRight: Radius.circular(AppRadius.bubble),
+                ),
               ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (entry.attachments.isNotEmpty)
-                  Padding(
-                    padding: EdgeInsets.only(bottom: entry.text.isNotEmpty ? 6 : 0),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      children: entry.attachments
-                          .map(
-                            (a) => Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: c.onBrand.withValues(alpha: 0.14),
-                                borderRadius: BorderRadius.circular(AppRadius.sm),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.image_outlined, size: 13, color: c.onBrand),
-                                  const SizedBox(width: 4),
-                                  ConstrainedBox(
-                                    constraints: const BoxConstraints(maxWidth: 160),
-                                    child: Text(
-                                      '${a.fileName ?? a.mimeType} (${_formatBytesLabel(a.sizeBytes)})',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(color: c.onBrand, fontSize: AppType.uiXs),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (entry.attachments.isNotEmpty)
+                    Padding(
+                      padding: EdgeInsets.only(bottom: entry.text.isNotEmpty ? 6 : 0),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: entry.attachments
+                            .map(
+                              (a) => Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: c.onBrand.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.image_outlined, size: 13, color: c.onBrand),
+                                    const SizedBox(width: 4),
+                                    ConstrainedBox(
+                                      constraints: const BoxConstraints(maxWidth: 160),
+                                      child: Text(
+                                        '${a.fileName ?? a.mimeType} (${_formatBytesLabel(a.sizeBytes)})',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(color: c.onBrand, fontSize: AppType.uiXs),
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                          )
-                          .toList(growable: false),
+                            )
+                            .toList(growable: false),
+                      ),
                     ),
-                  ),
-                if (entry.text.isNotEmpty)
-                  Text(entry.text, style: TextStyle(color: c.onBrand, fontSize: AppType.uiBase, height: 1.5)),
-              ],
+                  if (entry.text.isNotEmpty)
+                    Text(entry.text, style: TextStyle(color: c.onBrand, fontSize: AppType.uiBase, height: 1.5)),
+                ],
+              ),
             ),
           ),
         );
@@ -1513,6 +1597,36 @@ class _ConversationPaneState extends State<ConversationPane> {
                     strings: s,
                     streaming: streamingText,
                     codeHighlightEnabled: widget.codeHighlightEnabled,
+                  ),
+                if (!isLatestActive && entry.text.trim().isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: InkWell(
+                        key: Key('copy_reply_${entry.id}'),
+                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                        onTap: () {
+                          unawaited(HapticFeedback.selectionClick());
+                          Clipboard.setData(ClipboardData(text: entry.text)).catchError((Object _) {});
+                          _showNotice(s.replyCopied);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.copy_outlined, size: 13, color: c.foregroundSubtlest),
+                              const SizedBox(width: 4),
+                              Text(
+                                s.copyReplyTooltip,
+                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -1916,6 +2030,106 @@ class _EngineHeaderPill extends StatelessWidget {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyThreadStarter extends StatelessWidget {
+  const _EmptyThreadStarter({
+    required this.thread,
+    required this.commands,
+    required this.strings,
+    required this.onSelectCommand,
+  });
+
+  final ThreadSummary thread;
+  final List<SlashCommandInfo> commands;
+  final KiteonStrings strings;
+  final ValueChanged<SlashCommandInfo> onSelectCommand;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final visibleCommands = <SlashCommandInfo>[];
+    final seen = <String>{};
+    for (final cmd in commands) {
+      final clean = cmd.name.trim();
+      if (clean.isEmpty || !seen.add(clean.toLowerCase())) continue;
+      visibleCommands.add(cmd);
+      if (visibleCommands.length >= 4) break;
+    }
+
+    return Center(
+      child: Container(
+        key: const Key('empty_thread_starter'),
+        margin: const EdgeInsets.only(top: 18),
+        constraints: const BoxConstraints(maxWidth: 420),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: c.card,
+          borderRadius: BorderRadius.circular(AppRadius.card),
+          border: Border.all(color: c.borderFaint),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.terminal_outlined, size: 18, color: c.brandAccentBright),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    strings.emptyThreadTitle,
+                    style: const TextStyle(fontSize: AppType.uiBase, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              thread.cwd,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: AppType.uiXs, fontFamily: 'monospace', color: c.foregroundSubtlest),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              strings.emptyThreadHint,
+              style: TextStyle(fontSize: AppType.uiSm, color: c.foregroundSubtle),
+            ),
+            if (visibleCommands.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final cmd in visibleCommands)
+                    ActionChip(
+                      key: Key('starter_cmd_${cmd.name.trim()}'),
+                      visualDensity: VisualDensity.compact,
+                      label: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 200),
+                        child: Text(
+                          '/${cmd.name.trim()}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: AppType.uiXs,
+                            fontFamily: 'monospace',
+                            fontWeight: FontWeight.w600,
+                            color: c.brandAccentBright,
+                          ),
+                        ),
+                      ),
+                      onPressed: () => onSelectCommand(cmd),
+                    ),
+                ],
+              ),
+            ],
+          ],
         ),
       ),
     );

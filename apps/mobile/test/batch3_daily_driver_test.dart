@@ -339,6 +339,7 @@ void main() {
       draftStore: drafts,
       sendQueueStore: queue,
       isAutoDrainEnabled: () => prefs.autoDrainQueue,
+      autoReconnectDelays: const [],
       clientFactory: (opts) {
         liveClient = DemoKiteonClient(opts);
         return liveClient;

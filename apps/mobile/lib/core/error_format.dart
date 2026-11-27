@@ -1,0 +1,79 @@
+import 'l10n.dart';
+
+/// Translates raw protocol/socket exception strings into concise,
+/// human-friendly bilingual messages without exposing raw stack noise.
+String formatUserFriendlyError(String raw, KiteonStrings s) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return s.unknownError;
+
+  // Match handshake rate-limiting before generic UNAUTHORIZED (daemon emits
+  // UNAUTHORIZED with a rate-limit message to avoid leaking auth state).
+  if (trimmed.contains('Too many concurrent or frequent handshakes') ||
+      trimmed.contains('RATE_LIMITED') ||
+      trimmed.contains('PAIRING_LOCKED')) {
+    return s.errRateLimited;
+  }
+  if (trimmed.contains('MITM_KEY_MISMATCH') || trimmed.contains('public key mismatch')) {
+    return s.errMitmMismatch;
+  }
+  if (trimmed.contains('INVALID_PAIRING_TOKEN')) {
+    return s.errInvalidPairingToken;
+  }
+  if (trimmed.contains('UNSUPPORTED_VERSION')) {
+    return s.errUnsupportedVersion;
+  }
+  if (trimmed.contains('INVALID_URL') || trimmed.contains('Invalid WebSocket URL')) {
+    return s.invalidHostUrlError;
+  }
+  if (trimmed.contains('UNAUTHORIZED') || trimmed.contains('INVALID_SIGNATURE')) {
+    return s.errUnauthorized;
+  }
+  if (trimmed.contains('CONNECT_TIMEOUT') || trimmed.contains('HANDSHAKE_TIMEOUT')) {
+    return s.errConnectTimeout;
+  }
+  if (trimmed.contains('TIMEOUT') || trimmed.toLowerCase().contains('timed out')) {
+    return s.errRequestTimeout;
+  }
+  if (trimmed.contains('HandshakeException') ||
+      trimmed.contains('TlsException') ||
+      trimmed.contains('CERTIFICATE_VERIFY_FAILED')) {
+    return s.errTlsHandshake;
+  }
+  if (trimmed.contains('CONNECT_FAILED') ||
+      trimmed.contains('CLOSED_EARLY') ||
+      trimmed.contains('STREAM_ERROR') ||
+      trimmed.contains('SocketException') ||
+      trimmed.contains('Connection refused') ||
+      trimmed.contains('Failed host lookup')) {
+    return s.errHostUnreachable;
+  }
+  if (trimmed.contains('TURN_IN_PROGRESS') ||
+      trimmed.contains('Cannot switch engine while a turn is in progress')) {
+    return s.engineBusyHint;
+  }
+  if (trimmed.contains('Not connected to host') || trimmed.contains('NOT_CONNECTED')) {
+    return s.notConnectedError;
+  }
+  if (trimmed.contains('KiteonCryptoException')) {
+    return s.errInvalidPairingUri;
+  }
+
+  // Strip wrapper class prefixes safely without corrupting unrelated trailing ')'.
+  var cleaned = trimmed.split(RegExp(r'\r?\n')).firstWhere(
+        (line) => line.trim().isNotEmpty,
+        orElse: () => trimmed,
+      ).trim();
+  final wrappedClientErr = RegExp(r'^KiteonClientException\([^:]+:\s*(.*)\)$').firstMatch(cleaned);
+  if (wrappedClientErr != null) {
+    cleaned = wrappedClientErr.group(1)!.trim();
+  } else {
+    cleaned = cleaned
+        .replaceFirst(RegExp(r'^(KiteonClientException|HostStoreException|FormatException|Exception):\s*'), '')
+        .trim();
+  }
+  if (cleaned.isEmpty) return s.unknownError;
+  if (cleaned.length > 180) {
+    return '${cleaned.substring(0, 179).trimRight()}…';
+  }
+  return cleaned;
+}

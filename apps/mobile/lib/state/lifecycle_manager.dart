@@ -94,6 +94,7 @@ class MobileLifecycleManager with WidgetsBindingObserver {
       case AppLifecycleState.hidden:
         if (_isBackgrounded) return;
         _isBackgrounded = true;
+        sessionController.setForegrounded(false);
         notifications.setForeground(false);
         appLock.onAppBackgrounded();
         unawaited(localCache.flushAll());
@@ -109,14 +110,11 @@ class MobileLifecycleManager with WidgetsBindingObserver {
         _isBackgrounded = false;
         _bgDisconnectTimer?.cancel();
         _bgDisconnectTimer = null;
+        sessionController.setForegrounded(true);
         notifications.setForeground(true);
         appLock.onAppResumed();
 
-        final shouldReconnect = _disconnectedForBackground ||
-            (!sessionController.isDemoMode &&
-                !sessionController.isConnected &&
-                !sessionController.isBusy &&
-                sessionController.activeHost != null);
+        final shouldReconnect = sessionController.canResumeReconnect;
         _disconnectedForBackground = false;
         if (shouldReconnect) {
           unawaited(sessionController.reconnectAndSync());

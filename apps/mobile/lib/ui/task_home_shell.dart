@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/breakpoints.dart';
+import '../core/error_format.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
@@ -209,7 +210,14 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            ctrl.isBusy ? s.connecting : s.offlineStripText,
+                            ctrl.isBusy
+                                ? s.connecting
+                                : (ctrl.isAutoReconnecting
+                                    ? s.reconnectingAttempt(
+                                        ctrl.autoReconnectAttempt,
+                                        ctrl.maxAutoReconnectAttempts,
+                                      )
+                                    : s.offlineStripText),
                             style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
                           ),
                         ),
@@ -247,7 +255,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                       children: [
                         Expanded(
                           child: Text(
-                            ctrl.lastError!,
+                            formatUserFriendlyError(ctrl.lastError!, s),
                             maxLines: 3,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(fontSize: AppType.uiSm, color: c.destructive),
@@ -415,27 +423,39 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
         ),
         const Divider(height: 1),
         Expanded(
-          child: ctrl.threads.isEmpty
-              ? Center(
-                  child: Padding(
+          child: RefreshIndicator.adaptive(
+            key: const Key('thread_list_refresh'),
+            onRefresh: ctrl.refreshThreads,
+            child: ctrl.threads.isEmpty
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.all(24),
-                    child: Text(
-                      s.noThreadsYet,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiCaption),
-                    ),
-                  ),
-                )
-              : items.isEmpty
-                  ? Center(
-                      child: Text(
-                        s.noMatchingThreads,
+                    children: [
+                      const SizedBox(height: 64),
+                      Text(
+                        s.noThreadsYet,
+                        textAlign: TextAlign.center,
                         style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiCaption),
                       ),
-                    )
-                  : ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 24),
-                      itemCount: items.length,
+                    ],
+                  )
+                : items.isEmpty
+                    ? ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.all(24),
+                        children: [
+                          const SizedBox(height: 64),
+                          Text(
+                            s.noMatchingThreads,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiCaption),
+                          ),
+                        ],
+                      )
+                    : ListView.builder(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(10, 8, 10, 24),
+                        itemCount: items.length,
                       itemBuilder: (context, idx) {
                         final item = items[idx];
                         return switch (item.kind) {
@@ -500,6 +520,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                         };
                       },
                     ),
+          ),
         ),
       ],
     );

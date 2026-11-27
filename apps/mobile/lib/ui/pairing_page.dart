@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../core/error_format.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
@@ -229,8 +230,10 @@ class _PairingPageState extends State<PairingPage> {
                         if (displayedError != null) ...[
                           const SizedBox(height: 10),
                           Text(
-                            displayedError,
+                            formatUserFriendlyError(displayedError, s),
                             key: const Key('pairing_error_text'),
+                            maxLines: 4,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(color: c.destructive, fontSize: AppType.uiSm),
                           ),
                         ],

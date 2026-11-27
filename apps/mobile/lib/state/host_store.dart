@@ -5,6 +5,50 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+/// Validates that [raw] is a strict RFC-6455 `ws://` or `wss://` endpoint
+/// without embedded credentials, fragments, whitespace/control chars, or
+/// out-of-range port numbers (including explicit `:0`).
+bool isValidWebSocketUrl(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || RegExp(r'[\s\x00-\x1F\x7F]').hasMatch(trimmed)) {
+    return false;
+  }
+  final parsed = Uri.tryParse(trimmed);
+  if (parsed == null) return false;
+  if (parsed.scheme != 'ws' && parsed.scheme != 'wss') return false;
+  if (parsed.host.isEmpty) return false;
+  if (parsed.userInfo.isNotEmpty || parsed.hasFragment) return false;
+  if (parsed.hasPort && (parsed.port <= 0 || parsed.port > 65535)) return false;
+
+  // Dart's Uri normalizes an explicit ":0" port to hasPort=false/default port,
+  // so verify any explicit port segment in the raw authority string directly.
+  final schemeEnd = trimmed.indexOf('://');
+  if (schemeEnd < 0) return false;
+  final afterScheme = trimmed.substring(schemeEnd + 3);
+  final authorityEnd = afterScheme.indexOf(RegExp(r'[/?#]'));
+  final authority = authorityEnd >= 0 ? afterScheme.substring(0, authorityEnd) : afterScheme;
+  String? rawPort;
+  if (authority.startsWith('[')) {
+    final closeBracket = authority.indexOf(']');
+    if (closeBracket < 0) return false;
+    final rest = authority.substring(closeBracket + 1);
+    if (rest.isNotEmpty) {
+      if (!rest.startsWith(':')) return false;
+      rawPort = rest.substring(1);
+    }
+  } else {
+    final colonIdx = authority.lastIndexOf(':');
+    if (colonIdx >= 0) {
+      rawPort = authority.substring(colonIdx + 1);
+    }
+  }
+  if (rawPort != null) {
+    final portNum = int.tryParse(rawPort);
+    if (portNum == null || portNum <= 0 || portNum > 65535) return false;
+  }
+  return true;
+}
+
 class HostStoreException implements Exception {
   HostStoreException(this.message);
 
@@ -182,6 +226,41 @@ class HostStore {
         profile,
         ...existing.where((h) => h.daemonIdentityPub != profile.daemonIdentityPub),
       ];
+      await _kv.write(_hostsKey, jsonEncode(updated.map((h) => h.toJson()).toList()));
+      return updated;
+    });
+  }
+
+  /// Updates an existing paired host's display name and/or WebSocket URL in place
+  /// while strictly preserving its pinned [daemonIdentityPub] and [daemonId].
+  Future<List<HostProfile>> updateHost({
+    required String daemonIdentityPub,
+    required String daemonName,
+    required String url,
+  }) {
+    return _serializedHostsOp(() async {
+      final rawName = daemonName.trim();
+      final trimmedName = rawName.length > 80 ? rawName.substring(0, 80).trim() : rawName;
+      final trimmedUrl = url.trim();
+      if (!isValidWebSocketUrl(trimmedUrl)) {
+        throw HostStoreException('Invalid WebSocket URL (must use ws:// or wss://)');
+      }
+      final existing = await loadHosts();
+      var found = false;
+      final updated = existing.map((h) {
+        if (h.daemonIdentityPub != daemonIdentityPub) return h;
+        found = true;
+        return HostProfile(
+          daemonId: h.daemonId,
+          daemonName: trimmedName.isNotEmpty ? trimmedName : h.daemonName,
+          url: trimmedUrl,
+          daemonIdentityPub: h.daemonIdentityPub,
+          addedAt: h.addedAt,
+        );
+      }).toList(growable: false);
+      if (!found) {
+        throw HostStoreException('Paired host not found');
+      }
       await _kv.write(_hostsKey, jsonEncode(updated.map((h) => h.toJson()).toList()));
       return updated;
     });

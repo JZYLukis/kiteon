@@ -22,13 +22,22 @@ class SessionController extends ChangeNotifier {
     SendQueueStore? sendQueueStore,
     NotificationService? notificationService,
     bool Function()? isAutoDrainEnabled,
+    List<Duration>? autoReconnectDelays,
   })  : _hostStore = hostStore,
         _clientFactory = clientFactory ?? KiteonClient.new,
         _localCache = localCache,
         _draftStore = draftStore,
         _sendQueueStore = sendQueueStore,
         _notificationService = notificationService,
-        _isAutoDrainEnabled = isAutoDrainEnabled;
+        _isAutoDrainEnabled = isAutoDrainEnabled,
+        _autoReconnectDelays = autoReconnectDelays ??
+            const [
+              Duration(seconds: 2),
+              Duration(seconds: 4),
+              Duration(seconds: 8),
+              Duration(seconds: 15),
+              Duration(seconds: 30),
+            ];
 
   final HostStore _hostStore;
   final KiteonClientFactory _clientFactory;
@@ -37,9 +46,17 @@ class SessionController extends ChangeNotifier {
   final SendQueueStore? _sendQueueStore;
   final NotificationService? _notificationService;
   final bool Function()? _isAutoDrainEnabled;
+  final List<Duration> _autoReconnectDelays;
   final Set<String> _drainingThreads = {};
   SyncBatch? _lastAppliedBatch;
   String? _connectingHostPub;
+  Timer? _autoReconnectTimer;
+  int _autoReconnectAttempt = 0;
+  bool _isForegrounded = true;
+  bool _allowAutoReconnect = false;
+  bool _explicitlyDisconnected = false;
+  bool _haltedByAuthError = false;
+  bool _refreshing = false;
 
   DeviceIdentityRecord? _deviceIdentity;
   Future<DeviceIdentityRecord>? _identityFuture;
@@ -73,6 +90,20 @@ class SessionController extends ChangeNotifier {
   bool get isConnected => _connectionState == KiteonConnectionState.connected;
   bool get isBusy => _busy;
   bool get isSwitchingEngine => _switchingEngine;
+  bool get isAutoReconnecting => _autoReconnectTimer?.isActive ?? false;
+  int get autoReconnectAttempt => _autoReconnectAttempt;
+  int get maxAutoReconnectAttempts => _autoReconnectDelays.length;
+
+  /// Whether resuming the app from background should automatically reconnect.
+  /// Returns `false` after an explicit user disconnect or a non-recoverable
+  /// auth/MITM/protocol error so returning to foreground never surprises the user.
+  bool get canResumeReconnect =>
+      !_isDemoMode &&
+      !isConnected &&
+      !_busy &&
+      _activeHost != null &&
+      !_explicitlyDisconnected &&
+      !_haltedByAuthError;
   bool get isInitialized => _initialized;
   bool get isDemoMode => _isDemoMode;
 
@@ -120,6 +151,72 @@ class SessionController extends ChangeNotifier {
     if (!_disposed) {
       notifyListeners();
     }
+  }
+
+  void setForegrounded(bool foregrounded) {
+    _isForegrounded = foregrounded;
+    if (!foregrounded) {
+      _cancelAutoReconnect(resetAttempts: false);
+    }
+  }
+
+  void _cancelAutoReconnect({bool resetAttempts = true}) {
+    final hadTimer = _autoReconnectTimer != null;
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
+    if (resetAttempts) {
+      _autoReconnectAttempt = 0;
+    }
+    if (hadTimer) {
+      _safeNotify();
+    }
+  }
+
+  void _scheduleAutoReconnectIfEligible() {
+    if (_disposed ||
+        !_isForegrounded ||
+        !_allowAutoReconnect ||
+        _isDemoMode ||
+        _busy ||
+        isConnected ||
+        _activeHost == null ||
+        _autoReconnectDelays.isEmpty) {
+      return;
+    }
+    if (_autoReconnectTimer?.isActive ?? false) return;
+    if (_autoReconnectAttempt >= _autoReconnectDelays.length) {
+      _allowAutoReconnect = false;
+      return;
+    }
+    final delay = _autoReconnectDelays[_autoReconnectAttempt];
+    _autoReconnectAttempt += 1;
+    final epoch = _connectEpoch;
+    _autoReconnectTimer = Timer(delay, () {
+      _autoReconnectTimer = null;
+      if (_disposed ||
+          !_isForegrounded ||
+          !_allowAutoReconnect ||
+          _isDemoMode ||
+          _busy ||
+          isConnected ||
+          epoch != _connectEpoch ||
+          _activeHost == null) {
+        return;
+      }
+      unawaited(_runAutoReconnect());
+    });
+    _safeNotify();
+  }
+
+  Future<bool> _runAutoReconnect() async {
+    final host = _activeHost;
+    if (_disposed || _isDemoMode || host == null) return false;
+    return _connectInternal(
+      url: host.url,
+      daemonIdentityPub: host.daemonIdentityPub,
+      fallbackName: host.daemonName,
+      isAutoReconnect: true,
+    );
   }
 
   void clearError() {
@@ -217,6 +314,8 @@ class SessionController extends ChangeNotifier {
     if (_disposed) return false;
     final epoch = ++_connectEpoch;
     _selectEpoch += 1;
+    _allowAutoReconnect = false;
+    _cancelAutoReconnect();
     _busy = true;
     _lastError = null;
     _detachCurrentClient();
@@ -292,6 +391,8 @@ class SessionController extends ChangeNotifier {
     if (!_isDemoMode) return;
     _connectEpoch += 1;
     _selectEpoch += 1;
+    _allowAutoReconnect = false;
+    _cancelAutoReconnect();
     _isDemoMode = false;
     _lastError = null;
     _busy = false;
@@ -405,8 +506,14 @@ class SessionController extends ChangeNotifier {
     _subs.addAll([
       client.connectionStates.listen((state) {
         if (_disposed || epoch != _connectEpoch) return;
+        final wasConnected = _connectionState == KiteonConnectionState.connected;
         _connectionState = state;
         _safeNotify();
+        if (wasConnected &&
+            !_isDemoMode &&
+            (state == KiteonConnectionState.disconnected || state == KiteonConnectionState.error)) {
+          _scheduleAutoReconnectIfEligible();
+        }
       }),
       client.events.listen((ev) {
         if (_disposed || epoch != _connectEpoch) return;
@@ -428,9 +535,20 @@ class SessionController extends ChangeNotifier {
     required String daemonIdentityPub,
     String? pairingToken,
     String? fallbackName,
+    bool isAutoReconnect = false,
   }) async {
     if (_disposed) return false;
     final epoch = ++_connectEpoch;
+    if (isAutoReconnect) {
+      _cancelAutoReconnect(resetAttempts: false);
+    } else {
+      _cancelAutoReconnect(resetAttempts: true);
+      _explicitlyDisconnected = false;
+      _haltedByAuthError = false;
+      if (_activeHost?.daemonIdentityPub == daemonIdentityPub) {
+        _allowAutoReconnect = true;
+      }
+    }
     final fromDemo = _isDemoMode;
     _connectingHostPub = daemonIdentityPub;
 
@@ -483,18 +601,27 @@ class SessionController extends ChangeNotifier {
         _attachClientStreams(client, epoch);
       }
 
+      final existingSaved = _savedHosts.where((h) => h.daemonIdentityPub == daemonIdentityPub).firstOrNull;
+      final resolvedName = (existingSaved != null && existingSaved.daemonName.isNotEmpty)
+          ? existingSaved.daemonName
+          : (ready.daemonName.isNotEmpty ? ready.daemonName : (fallbackName ?? 'Kiteon Host'));
       final profile = HostProfile(
         daemonId: ready.daemonId,
-        daemonName: ready.daemonName.isNotEmpty ? ready.daemonName : (fallbackName ?? 'Kiteon Host'),
+        daemonName: resolvedName,
         url: url,
         daemonIdentityPub: daemonIdentityPub,
-        addedAt: DateTime.now().millisecondsSinceEpoch,
+        addedAt: existingSaved?.addedAt ?? DateTime.now().millisecondsSinceEpoch,
       );
       _activeHost = profile;
       _savedHosts = await _hostStore.saveHost(profile);
       if (_disposed || epoch != _connectEpoch) return false;
 
       _connectionState = KiteonConnectionState.connected;
+      // Arm auto-reconnect as soon as E2EE handshake succeeds so a mid-sync
+      // socket drop during listThreads/subscribeThread still recovers cleanly.
+      _allowAutoReconnect = true;
+      _autoReconnectAttempt = 0;
+      _haltedByAuthError = false;
       _threads = await client.listThreads();
       if (_disposed || epoch != _connectEpoch) return false;
       await _refreshEnginesBestEffort(client, epoch);
@@ -528,11 +655,29 @@ class SessionController extends ChangeNotifier {
       if (_disposed || epoch != _connectEpoch) return false;
       _lastError = err.toString();
       _busy = false;
+      final nonRecoverable = err is KiteonCryptoException ||
+          (err is KiteonClientException &&
+              const {
+                'MITM_KEY_MISMATCH',
+                'INVALID_SIGNATURE',
+                'UNAUTHORIZED',
+                'INVALID_PAIRING_TOKEN',
+                'INVALID_URL',
+                'UNSUPPORTED_VERSION',
+              }.contains(err.code));
+      if (nonRecoverable) {
+        _haltedByAuthError = true;
+        _allowAutoReconnect = false;
+        _cancelAutoReconnect();
+      }
       if (!fromDemo) {
         _connectionState = KiteonConnectionState.error;
         _detachCurrentClient();
       }
       _safeNotify();
+      if (!fromDemo && !nonRecoverable) {
+        _scheduleAutoReconnectIfEligible();
+      }
       return false;
     }
   }
@@ -543,6 +688,8 @@ class SessionController extends ChangeNotifier {
         (_activeHost?.daemonIdentityPub == daemonIdentityPub ||
             _connectingHostPub == daemonIdentityPub)) {
       _connectEpoch += 1;
+      _allowAutoReconnect = false;
+      _cancelAutoReconnect();
       _connectingHostPub = null;
       _busy = false;
       _detachCurrentClient();
@@ -561,12 +708,89 @@ class SessionController extends ChangeNotifier {
     _safeNotify();
   }
 
+  /// Updates a saved host's display name and/or WebSocket URL in place while
+  /// preserving its pinned Ed25519 identity key and all local caches/drafts.
+  Future<bool> updateSavedHost({
+    required String daemonIdentityPub,
+    required String daemonName,
+    required String url,
+  }) async {
+    if (_disposed) return false;
+    try {
+      final previousUrl = _activeHost?.daemonIdentityPub == daemonIdentityPub ? _activeHost?.url : null;
+      _savedHosts = await _hostStore.updateHost(
+        daemonIdentityPub: daemonIdentityPub,
+        daemonName: daemonName,
+        url: url,
+      );
+      if (_disposed) return false;
+      final updated = _savedHosts.where((h) => h.daemonIdentityPub == daemonIdentityPub).firstOrNull;
+      if (!_isDemoMode && updated != null && _activeHost?.daemonIdentityPub == daemonIdentityPub) {
+        _activeHost = updated;
+        _safeNotify();
+        if (previousUrl != updated.url) {
+          unawaited(connectSavedHost(updated));
+        }
+      } else {
+        _safeNotify();
+      }
+      return true;
+    } catch (err) {
+      if (_disposed) return false;
+      _lastError = err.toString();
+      _safeNotify();
+      return false;
+    }
+  }
+
+  /// Lightweight pull-to-refresh: refreshes thread & engine lists over the
+  /// existing E2EE socket when connected, or reconnects & syncs when offline.
+  Future<void> refreshThreads() async {
+    if (_disposed || _busy || _refreshing) return;
+    final client = _client;
+    if (client == null || !client.isConnected) {
+      if (_isDemoMode || _activeHost != null) {
+        await reconnectAndSync();
+      } else if (_savedHosts.isNotEmpty) {
+        await connectSavedHost(_savedHosts.first);
+      }
+      return;
+    }
+    _refreshing = true;
+    final epoch = _connectEpoch;
+    try {
+      final list = await client.listThreads();
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return;
+      _threads = list;
+      await _refreshEnginesBestEffort(client, epoch);
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return;
+      final selected = _selectedThreadId;
+      if (selected != null) {
+        if (_threads.any((t) => t.threadId == selected)) {
+          await _subscribeCurrentThread(selected, selectEpoch: _selectEpoch);
+        } else {
+          _selectedThreadId = null;
+        }
+      }
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return;
+      _scheduleCacheSave();
+      _safeNotify();
+    } catch (err) {
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) return;
+      _lastError = err.toString();
+      _safeNotify();
+    } finally {
+      _refreshing = false;
+    }
+  }
+
   /// Battery-friendly disconnect used after the mobile background grace window.
   /// Preserves active host, threads, selected thread, and timelines so returning
   /// to foreground immediately triggers lossless `reconnectAndSync()`.
   Future<void> disconnectForBackground() async {
     if (_disposed || _isDemoMode) return;
     _connectEpoch += 1;
+    _cancelAutoReconnect();
     _busy = false;
     _detachCurrentClient();
     _connectionState = KiteonConnectionState.disconnected;
@@ -578,6 +802,9 @@ class SessionController extends ChangeNotifier {
   Future<void> disconnect() async {
     _connectEpoch += 1;
     _selectEpoch += 1;
+    _explicitlyDisconnected = true;
+    _allowAutoReconnect = false;
+    _cancelAutoReconnect();
     _lastError = null;
     _busy = false;
     _detachCurrentClient();
@@ -645,7 +872,7 @@ class SessionController extends ChangeNotifier {
     if (_drainingThreads.contains(threadId) ||
         effectiveStatus == 'running' ||
         effectiveStatus == 'waiting_permission') {
-      _lastError = 'Cannot switch engine while a turn is in progress';
+      _lastError = 'TURN_IN_PROGRESS: Cannot switch engine while a turn is in progress';
       _safeNotify();
       return false;
     }
@@ -1000,6 +1227,9 @@ class SessionController extends ChangeNotifier {
     _disposed = true;
     _connectEpoch += 1;
     _selectEpoch += 1;
+    _allowAutoReconnect = false;
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
     _detachCurrentClient();
     super.dispose();
   }

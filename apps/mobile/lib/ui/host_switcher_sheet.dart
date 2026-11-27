@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../core/error_format.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
+import '../state/host_store.dart';
 import '../state/session_controller.dart';
 import 'pairing_page.dart';
 import 'qr_scan_page.dart';
@@ -54,6 +56,25 @@ Future<void> showHostSwitcherSheet({
                     ],
                   ),
                   const SizedBox(height: 8),
+                  if (controller.lastError != null && controller.lastError!.trim().isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Container(
+                        key: const Key('host_sheet_error_banner'),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: c.destructive.withValues(alpha: AppAlpha.light),
+                          borderRadius: BorderRadius.circular(AppRadius.sm),
+                          border: Border.all(color: c.destructive.withValues(alpha: AppAlpha.mid)),
+                        ),
+                        child: Text(
+                          formatUserFriendlyError(controller.lastError!, strings),
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: AppType.uiXs, color: c.destructive),
+                        ),
+                      ),
+                    ),
                   if (hosts.isEmpty)
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -116,18 +137,45 @@ Future<void> showHostSwitcherSheet({
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
                             ),
-                            trailing: IconButton(
-                              key: Key('remove_host_btn_${host.daemonId}'),
-                              tooltip: strings.removeHostTooltip,
-                              icon: Icon(Icons.delete_outline, size: 18, color: c.foregroundSubtle),
-                              onPressed: controller.isBusy
-                                  ? null
-                                  : () async {
-                                      await controller.removeSavedHost(host.daemonIdentityPub);
-                                      if (!controller.shouldShowTaskHome && sheetCtx.mounted) {
-                                        Navigator.of(sheetCtx).pop();
-                                      }
-                                    },
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  key: Key('edit_host_btn_${host.daemonId}'),
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: strings.editHostTooltip,
+                                  icon: Icon(Icons.edit_outlined, size: 17, color: c.foregroundSubtle),
+                                  onPressed: controller.isBusy
+                                      ? null
+                                      : () async {
+                                          final edited = await showDialog<({String name, String url})>(
+                                            context: listCtx,
+                                            builder: (_) => _EditHostDialog(host: host, strings: strings),
+                                          );
+                                          if (edited != null) {
+                                            await controller.updateSavedHost(
+                                              daemonIdentityPub: host.daemonIdentityPub,
+                                              daemonName: edited.name,
+                                              url: edited.url,
+                                            );
+                                          }
+                                        },
+                                ),
+                                IconButton(
+                                  key: Key('remove_host_btn_${host.daemonId}'),
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: strings.removeHostTooltip,
+                                  icon: Icon(Icons.delete_outline, size: 18, color: c.foregroundSubtle),
+                                  onPressed: controller.isBusy
+                                      ? null
+                                      : () async {
+                                          await controller.removeSavedHost(host.daemonIdentityPub);
+                                          if (!controller.shouldShowTaskHome && sheetCtx.mounted) {
+                                            Navigator.of(sheetCtx).pop();
+                                          }
+                                        },
+                                ),
+                              ],
                             ),
                             onTap: controller.isBusy
                                 ? null
@@ -188,4 +236,92 @@ Future<void> showHostSwitcherSheet({
       );
     },
   );
+}
+
+class _EditHostDialog extends StatefulWidget {
+  const _EditHostDialog({required this.host, required this.strings});
+
+  final HostProfile host;
+  final KiteonStrings strings;
+
+  @override
+  State<_EditHostDialog> createState() => _EditHostDialogState();
+}
+
+class _EditHostDialogState extends State<_EditHostDialog> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _urlCtrl;
+  String? _urlError;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.host.daemonName);
+    _urlCtrl = TextEditingController(text: widget.host.url);
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _urlCtrl.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final url = _urlCtrl.text.trim();
+    if (!isValidWebSocketUrl(url)) {
+      setState(() => _urlError = widget.strings.invalidHostUrlError);
+      return;
+    }
+    Navigator.of(context).pop<({String name, String url})>((
+      name: _nameCtrl.text.trim(),
+      url: url,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.strings;
+    return AlertDialog(
+      title: Text(s.editHostTitle),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              key: const Key('edit_host_name_field'),
+              controller: _nameCtrl,
+              maxLength: 80,
+              decoration: InputDecoration(
+                labelText: s.hostNameLabel,
+                counterText: '',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('edit_host_url_field'),
+              controller: _urlCtrl,
+              keyboardType: TextInputType.url,
+              decoration: InputDecoration(
+                labelText: s.hostUrlLabel,
+                errorText: _urlError,
+              ),
+              onChanged: (_) {
+                if (_urlError != null) setState(() => _urlError = null);
+              },
+              onSubmitted: (_) => _save(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(s.cancel)),
+        FilledButton(
+          key: const Key('confirm_edit_host_btn'),
+          onPressed: _save,
+          child: Text(s.saveAction),
+        ),
+      ],
+    );
+  }
 }

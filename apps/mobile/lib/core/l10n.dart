@@ -142,6 +142,44 @@ class KiteonStrings {
   String get slashCommandsLabel => isZh ? '斜杠命令' : 'Slash Commands';
   String get switchEngineRowHint => isZh ? '点击切换当前会话的 ACP 引擎' : 'Tap to hand off this thread to another ACP engine';
 
+  // Mobile Polish Batch B: Auto-reconnect, pull-to-refresh, host edit, message actions & friendly errors
+  String reconnectingAttempt(int attempt, int max) =>
+      isZh ? '连接中断，正在自动重连 ($attempt/$max)…' : 'Connection lost. Reconnecting ($attempt/$max)…';
+  String get editHostTooltip => isZh ? '编辑主机名称或地址' : 'Edit host name or address';
+  String get editHostTitle => isZh ? '编辑已配对主机' : 'Edit Paired Host';
+  String get hostNameLabel => isZh ? '主机名称' : 'Host Name';
+  String get hostUrlLabel => isZh ? 'WebSocket 地址（ws:// 或 wss://）' : 'WebSocket URL (ws:// or wss://)';
+  String get invalidHostUrlError => isZh ? '请输入有效的 ws:// 或 wss:// 地址' : 'Enter a valid ws:// or wss:// URL';
+  String get saveAction => isZh ? '保存' : 'Save';
+  String get copyReplyTooltip => isZh ? '复制整条回复' : 'Copy reply';
+  String get replyCopied => isZh ? '已复制回复内容' : 'Reply copied';
+  String get copyPromptAction => isZh ? '复制指令' : 'Copy prompt';
+  String get reusePromptAction => isZh ? '填入输入框继续编辑' : 'Edit in composer';
+  String get promptCopied => isZh ? '已复制指令' : 'Prompt copied';
+  String get emptyThreadTitle => isZh ? '会话已就绪，可以开始编码' : 'Ready to code';
+  String get emptyThreadHint =>
+      isZh ? '直接输入你的需求，或点击下方斜杠命令快速起步。' : 'Type a prompt below or tap a slash command to get started.';
+  String get errMitmMismatch =>
+      isZh ? '主机身份公钥不匹配（已拦截潜在中间人风险），请核对电脑端配对信息。' : 'Host identity key mismatch (blocked possible MITM). Verify your host pairing.';
+  String get errInvalidPairingToken =>
+      isZh ? '配对码无效或已过期，请在电脑端按 r 刷新配对码后重试。' : 'Pairing code is invalid or expired. Press r on your host to issue a fresh code.';
+  String get errUnauthorized =>
+      isZh ? '设备未被此主机授权，请重新扫码配对。' : 'This device is not authorized on the host. Please pair again.';
+  String get errConnectTimeout =>
+      isZh ? '连接电脑超时，请确认电脑端 Daemon 正在运行且在同一网络。' : 'Connection timed out. Check that the host daemon is running and reachable.';
+  String get errHostUnreachable =>
+      isZh ? '无法连接到电脑地址，如局域网 IP 已变化可在「切换电脑」中直接修改地址。' : 'Cannot reach host address. If your LAN IP changed, update it in Switch Hosts.';
+  String get errRateLimited =>
+      isZh ? '连接请求过于频繁，请稍候片刻后再试。' : 'Too many connection attempts. Wait a moment and try again.';
+  String get errRequestTimeout =>
+      isZh ? '请求超时，电脑端可能正忙，请稍后重试。' : 'Request timed out. The host may be busy — please try again.';
+  String get errUnsupportedVersion =>
+      isZh ? '主机协议版本不兼容，请更新 Kiteon 到最新版本。' : 'Host protocol version is incompatible. Please update Kiteon.';
+  String get errTlsHandshake =>
+      isZh ? '安全连接（TLS）握手失败，请检查地址与证书配置。' : 'Secure connection (TLS) failed. Check the host address and certificate.';
+  String get errInvalidPairingUri =>
+      isZh ? '配对链接或密钥格式无效，请重新扫码或粘贴。' : 'Invalid pairing link or key format. Please scan or paste it again.';
+
   // Phase 2 Batch 3: Cache, Drafts, Queue, Attachments, Annotation, Settings & PIN Lock
   String get cachedPreviewBadge => isZh ? '离线预览' : 'Cached preview';
   String get queuePrompt => isZh ? '加入队列' : 'Queue';
