@@ -21,9 +21,11 @@ import {
   createDaemonError,
   DaemonCore,
   DaemonIdentityHost,
+  DEFAULT_PASEO_DAEMON_URL,
   KiteonNodeClient,
   KiteonSessionBackend,
   KiteonWsServer,
+  parseDaemonCliArgs,
   RelayUplinkClient,
   ThreadSyncBatchMessage,
 } from "../src/index.js";
@@ -459,4 +461,44 @@ test("Pluggable KiteonSessionBackend shares DaemonIdentityHost across ACP <-> Br
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test("parseDaemonCliArgs parses --backend paseo, env overrides, and rejects invalid backends", () => {
+  const defaultOpts = parseDaemonCliArgs([], {});
+  assert.equal(defaultOpts.backend, "acp");
+  assert.equal(defaultOpts.paseoUrl, DEFAULT_PASEO_DAEMON_URL);
+  assert.equal(defaultOpts.allowInsecureRemotePaseo, false);
+
+  const envOpts = parseDaemonCliArgs([], {
+    KITEON_BACKEND: "paseo",
+    KITEON_PASEO_URL: "wss://paseo.example.test/ws",
+    PASEO_PASSWORD: "secret-pass",
+  });
+  assert.equal(envOpts.backend, "paseo");
+  assert.equal(envOpts.paseoUrl, "wss://paseo.example.test/ws");
+  assert.equal(envOpts.paseoPassword, "secret-pass");
+
+  const flagOpts = parseDaemonCliArgs(
+    [
+      "--backend",
+      "paseo",
+      "--paseo-url",
+      "ws://127.0.0.1:6868/ws",
+      "--paseo-password",
+      "cli-pass",
+      "--allow-insecure-remote-paseo",
+      "--default-engine",
+      "zcode",
+    ],
+    {},
+  );
+  assert.equal(flagOpts.backend, "paseo");
+  assert.equal(flagOpts.paseoUrl, "ws://127.0.0.1:6868/ws");
+  assert.equal(flagOpts.paseoPassword, "cli-pass");
+  assert.equal(flagOpts.allowInsecureRemotePaseo, true);
+  assert.equal(flagOpts.defaultEngine, "zcode");
+
+  assert.throws(() => parseDaemonCliArgs(["--backend", "unknown"], {}), /Invalid --backend/);
+  assert.throws(() => parseDaemonCliArgs([], { KITEON_BACKEND: "invalid" }), /Invalid KITEON_BACKEND/);
+  assert.throws(() => parseDaemonCliArgs(["--backend", "paseo", "--paseo-url", "http://127.0.0.1:6767"], {}));
 });

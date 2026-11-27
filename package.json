@@ -6,15 +6,16 @@
   "type": "module",
   "workspaces": [
     "packages/*",
-    "packages/adapters/*"
+    "packages/adapters/*",
+    "packages/bridges/*"
   ],
   "engines": {
     "node": ">=22.0.0"
   },
   "scripts": {
-    "build": "npm --workspace=@kiteon/protocol run build && npm --workspace=@kiteon/adapter-sdk run build && npm --workspace=@kiteon/adapter-zcode run build && npm --workspace=@kiteon/relay run build && npm --workspace=@kiteon/daemon run build",
-    "test": "npm --workspace=@kiteon/protocol run test && npm --workspace=@kiteon/adapter-sdk run test && npm --workspace=@kiteon/adapter-zcode run test && npm --workspace=@kiteon/relay run test && npm --workspace=@kiteon/daemon run test",
-    "typecheck": "npm run build && npm --workspace=@kiteon/protocol run typecheck && npm --workspace=@kiteon/adapter-sdk run typecheck && npm --workspace=@kiteon/adapter-zcode run typecheck && npm --workspace=@kiteon/relay run typecheck && npm --workspace=@kiteon/daemon run typecheck"
+    "build": "npm --workspace=@kiteon/protocol run build && npm --workspace=@kiteon/adapter-sdk run build && npm --workspace=@kiteon/adapter-zcode run build && npm --workspace=@kiteon/relay run build && npm --workspace=@kiteon/daemon run build && npm --workspace=@kiteon/bridge-paseo run build",
+    "test": "npm --workspace=@kiteon/protocol run test && npm --workspace=@kiteon/adapter-sdk run test && npm --workspace=@kiteon/adapter-zcode run test && npm --workspace=@kiteon/relay run test && npm --workspace=@kiteon/daemon run test && npm --workspace=@kiteon/bridge-paseo run test",
+    "typecheck": "npm run build && npm --workspace=@kiteon/protocol run typecheck && npm --workspace=@kiteon/adapter-sdk run typecheck && npm --workspace=@kiteon/adapter-zcode run typecheck && npm --workspace=@kiteon/relay run typecheck && npm --workspace=@kiteon/daemon run typecheck && npm --workspace=@kiteon/bridge-paseo run typecheck"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

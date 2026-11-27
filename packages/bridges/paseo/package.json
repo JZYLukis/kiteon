@@ -1,0 +1,23 @@
+{
+  "name": "@kiteon/bridge-paseo",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "dependencies": {
+    "@getpaseo/client": "^0.18.1",
+    "@kiteon/daemon": "0.1.0",
+    "@kiteon/protocol": "0.1.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@kiteon/relay": "0.1.0",
+    "@types/ws": "^8.5.13"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test dist/test/*.test.js"
+  }
+}

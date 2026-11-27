@@ -1,122 +1,61 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import { assertStrictWebSocketUrl } from "@kiteon/protocol";
+import { pathToFileURL } from "node:url";
 import { AcpEngineConfig } from "./acp/acp-client.js";
-import { DaemonCore, DEFAULT_AGY_ENGINE } from "./core/daemon-core.js";
+import { DaemonCliOptions, parseDaemonCliArgs } from "./cli-args.js";
+import { KiteonSessionBackend } from "./core/backend.js";
+import { DaemonCore } from "./core/daemon-core.js";
 import { renderPairingQr } from "./server/lan-network.js";
 import { RelayUplinkClient } from "./server/relay-uplink.js";
 import { KiteonWsServer } from "./server/ws-server.js";
 
-function requireFlagValue(argv: string[], index: number, flag: string): string {
-  const val = argv[index + 1];
-  if (!val || val.startsWith("--")) {
-    throw new Error(`Missing value for ${flag}`);
-  }
-  return val;
+interface PaseoBridgeModuleLike {
+  createPaseoBridgeBackend(options: {
+    dataDir: string;
+    daemonName?: string;
+    paseoUrl?: string;
+    paseoPassword?: string;
+    allowInsecureRemote?: boolean;
+    defaultEngineId?: string;
+  }): Promise<KiteonSessionBackend>;
 }
 
-function parseArgs(argv: string[]) {
-  const args = {
-    host: "0.0.0.0",
-    port: 8765,
-    dataDir: path.join(os.homedir(), ".kiteon", "daemon"),
-    daemonName: "Kiteon Host",
-    engineCmd: DEFAULT_AGY_ENGINE.command,
-    zcodeAcpBin: undefined as string | undefined,
-    zcodeCli: undefined as string | undefined,
-    zcodeBuiltinConfig: undefined as string | undefined,
-    defaultEngine: undefined as string | undefined,
-    explicitUrl: undefined as string | undefined,
-    relayUrl: process.env.KITEON_RELAY_URL?.trim() || (undefined as string | undefined),
-    relayToken: process.env.KITEON_RELAY_TOKEN?.trim() || (undefined as string | undefined),
-    ttlSeconds: 300,
-    showQr: true,
-    invertQr: true,
-  };
-  for (let i = 0; i < argv.length; i += 1) {
-    const flag = argv[i]!;
-    if (flag === "--host") {
-      args.host = requireFlagValue(argv, i, flag);
-      i += 1;
-    } else if (flag === "--port") {
-      const next = requireFlagValue(argv, i, flag);
-      const parsedPort = Number(next);
-      if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
-        throw new Error(`Invalid --port value: ${next} (expected integer 0..65535)`);
-      }
-      args.port = parsedPort;
-      i += 1;
-    } else if (flag === "--data-dir") {
-      args.dataDir = path.resolve(requireFlagValue(argv, i, flag));
-      i += 1;
-    } else if (flag === "--name") {
-      args.daemonName = requireFlagValue(argv, i, flag);
-      i += 1;
-    } else if (flag === "--agy-bin") {
-      args.engineCmd = requireFlagValue(argv, i, flag);
-      i += 1;
-    } else if (flag === "--zcode-acp-bin") {
-      args.zcodeAcpBin = path.resolve(requireFlagValue(argv, i, flag));
-      i += 1;
-    } else if (flag === "--zcode-cli") {
-      args.zcodeCli = path.resolve(requireFlagValue(argv, i, flag));
-      i += 1;
-    } else if (flag === "--zcode-builtin-config") {
-      args.zcodeBuiltinConfig = path.resolve(requireFlagValue(argv, i, flag));
-      i += 1;
-    } else if (flag === "--default-engine") {
-      args.defaultEngine = requireFlagValue(argv, i, flag);
-      i += 1;
-    } else if (flag === "--url") {
-      const rawUrl = requireFlagValue(argv, i, flag);
-      const parsedUrl = assertStrictWebSocketUrl(rawUrl, "--url");
-      args.explicitUrl = parsedUrl.toString();
-      i += 1;
-    } else if (flag === "--relay") {
-      const rawRelay = requireFlagValue(argv, i, flag).trim();
-      if (!rawRelay) {
-        throw new Error("--relay value must not be empty");
-      }
-      const parsedRelay = assertStrictWebSocketUrl(rawRelay, "--relay");
-      if (parsedRelay.search) {
-        throw new Error("--relay base URL must not contain query parameters");
-      }
-      args.relayUrl = parsedRelay.toString();
-      i += 1;
-    } else if (flag === "--relay-token") {
-      args.relayToken = requireFlagValue(argv, i, flag).trim();
-      i += 1;
-    } else if (flag === "--ttl-seconds") {
-      const next = requireFlagValue(argv, i, flag);
-      const parsedTtl = Number(next);
-      if (!Number.isInteger(parsedTtl) || parsedTtl < 30 || parsedTtl > 3600) {
-        throw new Error(`Invalid --ttl-seconds value: ${next} (expected integer 30..3600)`);
-      }
-      args.ttlSeconds = parsedTtl;
-      i += 1;
-    } else if (flag === "--no-qr") {
-      args.showQr = false;
-    } else if (flag === "--light-terminal") {
-      args.invertQr = false;
-    } else {
-      throw new Error(`Unknown option: ${flag}`);
+async function loadPaseoBridgeModule(): Promise<PaseoBridgeModuleLike> {
+  const pkgName = "@kiteon/bridge-paseo";
+  try {
+    return (await import(pkgName)) as unknown as PaseoBridgeModuleLike;
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") {
+      throw err;
     }
   }
-  if (args.relayUrl) {
-    const parsedRelay = assertStrictWebSocketUrl(args.relayUrl, "KITEON_RELAY_URL");
-    if (parsedRelay.search) {
-      throw new Error("Relay base URL must not contain query parameters");
-    }
-    args.relayUrl = parsedRelay.toString();
+
+  const siblingEntry = path.resolve(import.meta.dirname, "../../../bridges/paseo/dist/src/index.js");
+  if (fs.existsSync(siblingEntry)) {
+    return (await import(pathToFileURL(siblingEntry).href)) as unknown as PaseoBridgeModuleLike;
   }
-  return args;
+
+  throw new Error(
+    `Paseo bridge package "${pkgName}" is not installed or built. Build the workspace ("npm run build") or install "${pkgName}" before using --backend paseo.`,
+  );
 }
 
-async function main(): Promise<void> {
-  const opts = parseArgs(process.argv.slice(2));
+async function createBackend(opts: DaemonCliOptions): Promise<KiteonSessionBackend> {
+  if (opts.backend === "paseo") {
+    const bridgeMod = await loadPaseoBridgeModule();
+    return bridgeMod.createPaseoBridgeBackend({
+      dataDir: opts.dataDir,
+      daemonName: opts.daemonName,
+      paseoUrl: opts.paseoUrl,
+      paseoPassword: opts.paseoPassword,
+      allowInsecureRemote: opts.allowInsecureRemotePaseo,
+      ...(opts.defaultEngine ? { defaultEngineId: opts.defaultEngine } : {}),
+    });
+  }
+
   const engines: AcpEngineConfig[] = [
     {
       id: "agy",
@@ -148,15 +87,27 @@ async function main(): Promise<void> {
     });
   }
 
-  const core = new DaemonCore({
+  return new DaemonCore({
     dataDir: opts.dataDir,
     daemonName: opts.daemonName,
     engines,
     ...(opts.defaultEngine ? { defaultEngineId: opts.defaultEngine } : {}),
   });
+}
+
+async function main(): Promise<void> {
+  const opts = parseDaemonCliArgs(process.argv.slice(2));
+  const core = await createBackend(opts);
 
   const server = new KiteonWsServer(core, { host: opts.host, port: opts.port });
-  const addr = await server.start();
+  let addr: Awaited<ReturnType<KiteonWsServer["start"]>>;
+  try {
+    addr = await server.start();
+  } catch (err) {
+    await core.shutdown().catch(() => undefined);
+    throw err;
+  }
+
   const endpoints = opts.explicitUrl
     ? [{ url: opts.explicitUrl, interfaceName: "custom", isVirtual: false }]
     : server.getLanWsEndpoints();
@@ -223,25 +174,36 @@ async function main(): Promise<void> {
   };
 
   console.log(`[kiteon-daemon] Listening on ${addr.host}:${addr.port}${addr.wsPath}`);
+  console.log(
+    opts.backend === "paseo"
+      ? `[kiteon-daemon] Backend: paseo (${opts.paseoUrl})`
+      : `[kiteon-daemon] Backend: acp`,
+  );
   console.log(`[kiteon-daemon] Daemon ID: ${core.identityStore.daemonId}`);
   if (relayUplink) {
     console.log(`[kiteon-daemon] Blind Relay uplink enabled (channelId=${relayUplink.channelId})`);
   }
   printPairing();
 
-  // Warm up model catalog once for any newly configured ACP engine without cached models
-  // (non-blocking: cached engines are skipped immediately and refreshed after real conversations).
-  void core
-    .probeEngineModels({ force: false })
-    .then(({ engines: catalog }) => {
-      const summary = catalog
-        .map((e) => `${e.id}:${e.models?.length ?? 0}`)
-        .join(", ");
-      console.log(`[kiteon-daemon] Engine model catalog ready (${summary})`);
-    })
-    .catch(() => {
-      // Non-fatal: individual engines may be unavailable at boot and will refresh on use.
-    });
+  if (opts.backend === "acp") {
+    // Warm up model catalog once for any newly configured ACP engine without cached models
+    // (non-blocking: cached engines are skipped immediately and refreshed after real conversations).
+    void core
+      .probeEngineModels({ force: false })
+      .then(({ engines: catalog }) => {
+        const summary = catalog
+          .map((e) => `${e.id}:${e.models?.length ?? 0}`)
+          .join(", ");
+        console.log(`[kiteon-daemon] Engine model catalog ready (${summary})`);
+      })
+      .catch(() => {
+        // Non-fatal: individual engines may be unavailable at boot and will refresh on use.
+      });
+  } else {
+    const { engines: catalog } = await core.listEngines();
+    const summary = catalog.map((e) => `${e.id}:${e.models?.length ?? 0}`).join(", ");
+    console.log(`[kiteon-daemon] Paseo provider catalog ready (${summary || "none"})`);
+  }
 
   let rl: readline.Interface | null = null;
   let shuttingDown = false;

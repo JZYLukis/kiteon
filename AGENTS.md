@@ -39,7 +39,9 @@ kiteon/
 │   ├── adapter-sdk/                # Reusable stdio ACP server SDK (JSON-RPC, Windows path normalization, lifecycle)
 │   ├── adapters/
 │   │   └── zcode-acp/              # Standalone stdio ACP server bridging local `zcode app-server`
-│   ├── daemon/                     # Lightweight local host daemon (ACP orchestration, seq log, E2EE, handoff)
+│   ├── bridges/
+│   │   └── paseo/                  # Optional standalone Paseo bridge backend (`--backend paseo`, zero core coupling)
+│   ├── daemon/                     # Lightweight local host daemon (pluggable backend, ACP orchestration, seq log, E2EE, handoff)
 │   └── relay/                      # ~200-line stateless E2EE blind relay (Cloudflare Workers + Docker)
 ├── docs/
 │   ├── INCEPTION.md
@@ -100,7 +102,7 @@ kiteon/
 ## 4. Git & Localization Conventions
 
 - **Commit messages**: English-first **Conventional Commits** — `<type>(<scope>): <summary>` (e.g., `feat(daemon): add seq-ordered event journal`, `fix(adapter-zcode): normalize windows paths`, `docs(adr): record modular boundaries`).
-  - Allowed scopes: `repo`, `protocol`, `adapter-sdk`, `adapter-zcode`, `daemon`, `relay`, `mobile`, `desktop`, `docs`, `tools`.
+  - Allowed scopes: `repo`, `protocol`, `adapter-sdk`, `adapter-zcode`, `bridge-paseo`, `daemon`, `relay`, `mobile`, `desktop`, `docs`, `tools`.
 - **Project languages**: Bilingual (**English + Simplified Chinese**). User-facing docs (`README.md` / `README.zh-CN.md`) and app UI support both English and Chinese.
 - **Git identity**: Always use a privacy-preserving GitHub `noreply` email in local repo config (`pre-commit` blocks personal email domains).
 - **Branch hygiene**: Keep `main` always buildable and test-green. Run spikes/probes in gitignored `scratch/` or unmerged `spike/*` branches; commit only clean outcomes.

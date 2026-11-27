@@ -1,4 +1,5 @@
 export * from "./acp/acp-client.js";
+export * from "./cli-args.js";
 export * from "./store/event-journal.js";
 export * from "./core/identity-host.js";
 export * from "./core/backend.js";
