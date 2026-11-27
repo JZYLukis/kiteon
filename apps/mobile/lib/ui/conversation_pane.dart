@@ -837,7 +837,27 @@ class _ConversationPaneState extends State<ConversationPane> {
         !timeline.isCachedPreview &&
         timeline.lastSeq >= thread.latestSeq &&
         entries.every((e) => e.kind == TimelineEntryKind.segmentDivider);
-    final listItemCount = entries.length + (showStarterCard ? 1 : 0);
+    final hasPerms = timeline != null && timeline.pendingPermissions.isNotEmpty;
+    var hasStreamingAssistant = false;
+    for (var i = entries.length - 1; i >= 0; i--) {
+      final e = entries[i];
+      if (e.kind == TimelineEntryKind.userMessage || e.kind == TimelineEntryKind.segmentDivider) {
+        break;
+      }
+      if (e.kind == TimelineEntryKind.assistantTurn &&
+          e.stopReason == null &&
+          (e.text.trim().isNotEmpty || e.thought.trim().isNotEmpty)) {
+        hasStreamingAssistant = true;
+        break;
+      }
+    }
+    final showWorkingRow = ctrl.isConnected &&
+        timeline != null &&
+        !timeline.isCachedPreview &&
+        isRunning &&
+        !hasPerms &&
+        !hasStreamingAssistant;
+    final listItemCount = entries.length + (showStarterCard ? 1 : 0) + (showWorkingRow ? 1 : 0);
 
     return LayoutBuilder(
       builder: (context, paneConstraints) {
@@ -846,7 +866,6 @@ class _ConversationPaneState extends State<ConversationPane> {
             : MediaQuery.sizeOf(context).height;
         final headerReserve = (widget.showBackButton || thread != null ? 56.0 : 0.0) +
             (_searchOpen ? 50.0 : 0.0);
-        final hasPerms = timeline != null && timeline.pendingPermissions.isNotEmpty;
         final bodyBudget = math.max(80.0, paneHeight - headerReserve);
         final maxPermHeight = hasPerms
             ? math.min(260.0, math.max(80.0, bodyBudget * 0.42))
@@ -1091,6 +1110,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                           _insertIntoComposer('/${cmd.name.trim()} ', prependIfNonEmpty: true);
                         },
                       );
+                    }
+                    if (showWorkingRow && idx == entries.length + (showStarterCard ? 1 : 0)) {
+                      return _WorkingIndicatorRow(strings: s);
                     }
                     final entry = entries[idx];
                     final isLast = idx == entries.length - 1;
@@ -2030,6 +2052,42 @@ class _EngineHeaderPill extends StatelessWidget {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WorkingIndicatorRow extends StatelessWidget {
+  const _WorkingIndicatorRow({required this.strings});
+
+  final KiteonStrings strings;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Padding(
+      key: const Key('agent_working_indicator'),
+      padding: const EdgeInsets.only(top: 2, bottom: 10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: c.card,
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          border: Border.all(color: c.borderFaint),
+        ),
+        child: Row(
+          children: [
+            RunningPulseDot(color: c.running, size: 14),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ShimmerText(
+                text: strings.agentWorkingHint,
+                maxLines: 1,
+                style: TextStyle(fontSize: AppType.uiSm, color: c.foregroundSubtle),
+              ),
+            ),
+          ],
         ),
       ),
     );

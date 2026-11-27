@@ -266,8 +266,8 @@ ThemeData buildKiteonTheme([Brightness brightness = Brightness.light]) {
       surfaceContainerHigh: isDark ? c.card : const Color(0xFFECF1FF),
       surfaceContainerHighest: isDark ? c.selected : const Color(0xFFE8EDFF),
       surfaceTint: Colors.transparent,
-      secondaryContainer: isDark ? c.selected : const Color(0xFFE8EDFF),
-      onSecondaryContainer: isDark ? c.foreground : c.brandAccent,
+      secondaryContainer: isDark ? c.accent : const Color(0xFFE8EDFF),
+      onSecondaryContainer: isDark ? c.brandAccentBright : c.brandAccent,
       inverseSurface: isDark ? c.card : const Color(0xFF2B313C),
       onInverseSurface: isDark ? c.foreground : const Color(0xFFFFFFFF),
       inversePrimary: isDark ? c.brandAccent : const Color(0xFF9DB9FF),
@@ -324,6 +324,49 @@ ThemeData buildKiteonTheme([Brightness brightness = Brightness.light]) {
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(AppRadius.sm)),
         ),
+      ),
+    ),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: ButtonStyle(
+        side: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return BorderSide(color: c.borderFaint);
+          }
+          return BorderSide(color: c.border);
+        }),
+        backgroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return Colors.transparent;
+          }
+          if (states.contains(WidgetState.selected)) {
+            return isDark ? c.accent : const Color(0xFFE8EDFF);
+          }
+          return Colors.transparent;
+        }),
+        foregroundColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return c.foreground.withValues(alpha: 0.38);
+          }
+          if (states.contains(WidgetState.selected)) {
+            return isDark ? c.brandAccentBright : c.brandAccent;
+          }
+          return c.foreground;
+        }),
+      ),
+    ),
+    chipTheme: base.chipTheme.copyWith(
+      selectedColor: isDark ? c.accent : const Color(0xFFE8EDFF),
+      checkmarkColor: isDark ? c.brandAccentBright : c.brandAccent,
+      side: BorderSide(color: c.border),
+      labelStyle: TextStyle(
+        fontSize: base.textTheme.labelLarge?.fontSize ?? AppType.uiBase,
+        fontWeight: base.textTheme.labelLarge?.fontWeight ?? FontWeight.w500,
+        color: c.foreground,
+      ),
+      secondaryLabelStyle: TextStyle(
+        fontSize: base.textTheme.labelLarge?.fontSize ?? AppType.uiBase,
+        fontWeight: FontWeight.w600,
+        color: isDark ? c.brandAccentBright : c.brandAccent,
       ),
     ),
     floatingActionButtonTheme: FloatingActionButtonThemeData(

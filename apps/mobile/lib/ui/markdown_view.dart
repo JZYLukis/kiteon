@@ -149,6 +149,7 @@ class KiteonMarkdownView extends StatelessWidget {
         'pre': _CodeBlockBuilder(
           brightness: brightness,
           enabled: highlightOn,
+          streaming: streaming,
           baseStyle: styleSheet.code ?? TextStyle(fontFamily: 'monospace', fontSize: AppType.uiCaption, color: c.foreground),
           strings: strings,
         ),
@@ -217,18 +218,25 @@ class KiteonMarkdownView extends StatelessWidget {
       );
 }
 
+/// Matches [InlineDiffPreview]'s 24-line default fold threshold for consistent
+/// mobile reading density on long fenced code blocks.
+const int kMaxCollapsedCodeLines = 24;
+
 class _CodeBlockBuilder extends MarkdownElementBuilder {
   _CodeBlockBuilder({
     required this.brightness,
     required this.enabled,
+    required this.streaming,
     required this.baseStyle,
     required this.strings,
   });
 
   final Brightness brightness;
   final bool enabled;
+  final bool streaming;
   final TextStyle baseStyle;
   final KiteonStrings strings;
+  int _blockIndex = 0;
 
   String? _extractLanguage(md.Element preElement) {
     final children = preElement.children;
@@ -258,17 +266,96 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
       source = source.substring(0, source.length - 1);
     }
     final language = _extractLanguage(element);
-    final spans = (enabled && language != null && source.isNotEmpty)
-        ? highlightCode(source, language, brightness: brightness)
-        : null;
+    final idx = _blockIndex++;
+    return _CollapsibleCodeBlock(
+      key: ValueKey('code_block_$idx'),
+      source: source,
+      language: language,
+      brightness: brightness,
+      highlightEnabled: enabled,
+      streaming: streaming,
+      baseStyle: baseStyle,
+      strings: strings,
+    );
+  }
+}
+
+class _CollapsibleCodeBlock extends StatefulWidget {
+  const _CollapsibleCodeBlock({
+    super.key,
+    required this.source,
+    required this.language,
+    required this.brightness,
+    required this.highlightEnabled,
+    required this.streaming,
+    required this.baseStyle,
+    required this.strings,
+  });
+
+  final String source;
+  final String? language;
+  final Brightness brightness;
+  final bool highlightEnabled;
+  final bool streaming;
+  final TextStyle baseStyle;
+  final KiteonStrings strings;
+
+  @override
+  State<_CollapsibleCodeBlock> createState() => _CollapsibleCodeBlockState();
+}
+
+class _CollapsibleCodeBlockState extends State<_CollapsibleCodeBlock> {
+  bool _expanded = false;
+  late int _totalLines;
+  late String _collapsedSlice;
+
+  void _recomputeLineSlices() {
+    final lines = widget.source.split('\n');
+    _totalLines = lines.length;
+    _collapsedSlice = _totalLines > kMaxCollapsedCodeLines
+        ? lines.take(kMaxCollapsedCodeLines).join('\n')
+        : widget.source;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _recomputeLineSlices();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CollapsibleCodeBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.source != widget.source) {
+      _recomputeLineSlices();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final c = context.colors;
+    final totalLines = _totalLines;
+    final collapsible = !widget.streaming && totalLines > kMaxCollapsedCodeLines;
+    final showCollapsed = collapsible && !_expanded;
+    final displayedSource = showCollapsed ? _collapsedSlice : widget.source;
+
+    final spans = (widget.highlightEnabled && widget.language != null && displayedSource.isNotEmpty)
+        ? highlightCode(displayedSource, widget.language!, brightness: widget.brightness)
+        : null;
+
+    final langLabel = widget.language?.trim() ?? '';
+    final headerText = collapsible
+        ? (langLabel.isNotEmpty
+            ? '$langLabel · ${widget.strings.codeLineCount(totalLines)}'
+            : widget.strings.codeLineCount(totalLines))
+        : langLabel;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+          padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
           decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: c.border.withValues(alpha: AppAlpha.strong))),
           ),
@@ -276,7 +363,7 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
             children: [
               Expanded(
                 child: Text(
-                  language ?? '',
+                  headerText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -288,15 +375,16 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
               ),
               IconButton(
                 key: const ValueKey('code_block_copy_btn'),
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                padding: EdgeInsets.zero,
-                tooltip: strings.copyCode,
-                icon: Icon(Icons.copy_outlined, size: 14, color: c.foregroundSubtle),
+                style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                padding: const EdgeInsets.all(6),
+                tooltip: widget.strings.copyCode,
+                icon: Icon(Icons.copy_outlined, size: 15, color: c.foregroundSubtle),
                 onPressed: () {
-                  Clipboard.setData(ClipboardData(text: source)).catchError((Object _) {});
+                  HapticFeedback.selectionClick().catchError((Object _) {});
+                  Clipboard.setData(ClipboardData(text: widget.source)).catchError((Object _) {});
                   ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                    SnackBar(content: Text(strings.codeCopied), duration: const Duration(seconds: 2)),
+                    SnackBar(content: Text(widget.strings.codeCopied), duration: const Duration(seconds: 2)),
                   );
                 },
               ),
@@ -306,9 +394,47 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
         _HorizontalCodeScroll(
           padding: const EdgeInsets.all(12),
           child: spans != null
-              ? Text.rich(TextSpan(style: baseStyle, children: spans), softWrap: false)
-              : Text(source, style: baseStyle, softWrap: false),
+              ? Text.rich(TextSpan(style: widget.baseStyle, children: spans), softWrap: false)
+              : Text(displayedSource, style: widget.baseStyle, softWrap: false),
         ),
+        if (collapsible)
+          InkWell(
+            key: const ValueKey('code_block_toggle_btn'),
+            onTap: () => setState(() => _expanded = !_expanded),
+            borderRadius: const BorderRadius.only(
+              bottomLeft: Radius.circular(AppRadius.block),
+              bottomRight: Radius.circular(AppRadius.block),
+            ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: c.border.withValues(alpha: AppAlpha.strong))),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    showCollapsed ? Icons.unfold_more : Icons.unfold_less,
+                    size: 15,
+                    color: c.brandAccentBright,
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      showCollapsed ? widget.strings.showAllCodeLines(totalLines) : widget.strings.collapseCode,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        fontWeight: FontWeight.w600,
+                        color: c.brandAccentBright,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
       ],
     );
   }

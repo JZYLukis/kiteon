@@ -210,6 +210,12 @@ class KiteonStrings {
   String relativeDaysAgo(int d) => isZh ? '$d 天前' : '${d}d ago';
   String pathCopied(String path) => isZh ? '已复制路径：$path' : 'Copied path: $path';
 
+  // Mobile Polish Batch D: Long code-block folding, pre-token working row & dark-mode polish
+  String showAllCodeLines(int total) => isZh ? '展开全部 $total 行' : 'Show all $total lines';
+  String get collapseCode => isZh ? '收起代码' : 'Collapse code';
+  String codeLineCount(int total) => isZh ? '$total 行' : '$total lines';
+  String get agentWorkingHint => isZh ? '正在思考与处理…' : 'Working…';
+
   // Phase 2 Batch 3: Cache, Drafts, Queue, Attachments, Annotation, Settings & PIN Lock
   String get cachedPreviewBadge => isZh ? '离线预览' : 'Cached preview';
   String get queuePrompt => isZh ? '加入队列' : 'Queue';
