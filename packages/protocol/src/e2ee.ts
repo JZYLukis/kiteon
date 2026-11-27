@@ -18,6 +18,9 @@ const CLIENT_AUTH_DOMAIN = Buffer.from("kiteon-client-auth", "utf8");
 const PAIR_ID_DOMAIN = Buffer.from("kiteon-pair-id", "utf8");
 const PAIR_AUTH_DOMAIN = Buffer.from("kiteon-pair-auth", "utf8");
 const HKDF_INFO = Buffer.from("kiteon-e2ee-v1-keys", "utf8");
+const RELAY_CHANNEL_DOMAIN = Buffer.from("kiteon-relay-channel-v1", "utf8");
+const RELAY_DAEMON_AUTH_PREFIX = "kiteon-relay-daemon-v1|";
+const RELAY_CHANNEL_ID_RE = /^[A-Za-z0-9_-]{43}$/;
 
 export const KEY_BYTES = 32;
 export const NONCE_BYTES = 32;
@@ -425,14 +428,163 @@ export class EncryptedChannel {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Zero-Knowledge Blind Relay Channel ID & Stateless Daemon Slot Auth
+// ---------------------------------------------------------------------------
+
+/**
+ * Derives a deterministic 256-bit unguessable relay channel ID from the
+ * daemon's Ed25519 identity public key (43 canonical base64url characters).
+ */
+export function computeRelayChannelId(daemonIdentityPub: Uint8Array): string {
+  assertLength(daemonIdentityPub, KEY_BYTES, "daemonIdentityPub");
+  const hash = crypto.createHash("sha256");
+  hash.update(RELAY_CHANNEL_DOMAIN);
+  hash.update(daemonIdentityPub);
+  return toBase64Url(new Uint8Array(hash.digest()));
+}
+
+export function isValidRelayChannelId(channelId: string): boolean {
+  if (!RELAY_CHANNEL_ID_RE.test(channelId)) return false;
+  try {
+    fromBase64Url(channelId, KEY_BYTES);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function buildRelayDaemonAuthMessage(channelId: string, challengeBytes: Uint8Array): Uint8Array {
+  if (!isValidRelayChannelId(channelId)) {
+    throw new Error("Invalid relay channelId");
+  }
+  assertLength(challengeBytes, NONCE_BYTES, "relay challenge");
+  const prefix = Buffer.from(`${RELAY_DAEMON_AUTH_PREFIX}${channelId}`, "utf8");
+  return new Uint8Array(Buffer.concat([prefix, Buffer.from(challengeBytes)]));
+}
+
+export function signRelayDaemonAuth(
+  channelId: string,
+  challengeBytes: Uint8Array,
+  daemonIdentityPriv: Uint8Array,
+): Uint8Array {
+  const msg = buildRelayDaemonAuthMessage(channelId, challengeBytes);
+  const keyObj = importEd25519Private(daemonIdentityPriv);
+  return new Uint8Array(crypto.sign(null, Buffer.from(msg), keyObj));
+}
+
+export function verifyRelayDaemonAuth(
+  channelId: string,
+  challengeBytes: Uint8Array,
+  sig: Uint8Array,
+  daemonIdentityPub: Uint8Array,
+): boolean {
+  if (!isValidRelayChannelId(channelId)) return false;
+  if (challengeBytes.length !== NONCE_BYTES || sig.length !== SIGNATURE_BYTES || daemonIdentityPub.length !== KEY_BYTES) {
+    return false;
+  }
+  try {
+    const expectedChannelId = computeRelayChannelId(daemonIdentityPub);
+    if (!timingSafeEqualBytes(Buffer.from(expectedChannelId, "utf8"), Buffer.from(channelId, "utf8"))) {
+      return false;
+    }
+    const msg = buildRelayDaemonAuthMessage(channelId, challengeBytes);
+    const keyObj = importEd25519Public(daemonIdentityPub);
+    return crypto.verify(null, Buffer.from(msg), keyObj, Buffer.from(sig));
+  } catch {
+    return false;
+  }
+}
+
+export function assertStrictWebSocketUrl(raw: string, label: string): URL {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\s\x00-\x1f\x7f]/.test(trimmed) || trimmed.includes("#")) {
+    throw new Error(`Invalid ${label}: contains whitespace, control characters, or fragments`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid ${label}`);
+  }
+  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+    throw new Error(`${label} must use ws:// or wss://`);
+  }
+  if (!parsed.hostname || parsed.username || parsed.password || parsed.hash) {
+    throw new Error(`Invalid ${label}: credentials, fragments, or empty host are not allowed`);
+  }
+  const schemeSep = trimmed.indexOf("://");
+  const afterScheme = trimmed.slice(schemeSep + 3);
+  const authorityEnd = afterScheme.search(/[/?#]/);
+  const rawAuthority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  if (rawAuthority.includes("@")) {
+    throw new Error(`Invalid ${label}: credentials or '@' in authority are not allowed`);
+  }
+  let portCheckTarget = rawAuthority;
+  if (rawAuthority.startsWith("[")) {
+    const closeBracket = rawAuthority.indexOf("]");
+    if (closeBracket === -1) {
+      throw new Error(`Invalid ${label}`);
+    }
+    portCheckTarget = rawAuthority.slice(closeBracket + 1);
+  }
+  const colonIdx = portCheckTarget.lastIndexOf(":");
+  if (colonIdx !== -1) {
+    const portText = portCheckTarget.slice(colonIdx + 1);
+    if (!/^[0-9]+$/.test(portText)) {
+      throw new Error(`Invalid port in ${label}`);
+    }
+    const portNum = Number(portText);
+    if (!Number.isInteger(portNum) || portNum <= 0 || portNum > 65535) {
+      throw new Error(`Invalid port in ${label}`);
+    }
+  } else if (parsed.port === "0") {
+    throw new Error(`Invalid port in ${label}`);
+  }
+  return parsed;
+}
+
+/**
+ * Builds canonical `/d/<channelId>` (daemon uplink) and `/c/<channelId>`
+ * (client blind endpoint) URLs from a user-supplied relay base URL.
+ */
+export function buildRelayEndpoints(
+  relayBaseUrl: string,
+  channelId: string,
+): { daemonUrl: string; clientUrl: string } {
+  if (!isValidRelayChannelId(channelId)) {
+    throw new Error("Invalid relay channelId");
+  }
+  const parsed = assertStrictWebSocketUrl(relayBaseUrl, "relay base URL");
+  if (parsed.search) {
+    throw new Error("Relay base URL must not contain query parameters");
+  }
+  const basePath = parsed.pathname.replace(/\/+$/, "");
+  const daemonParsed = new URL(parsed.toString());
+  daemonParsed.pathname = `${basePath}/d/${channelId}`;
+  const clientParsed = new URL(parsed.toString());
+  clientParsed.pathname = `${basePath}/c/${channelId}`;
+  return {
+    daemonUrl: daemonParsed.toString(),
+    clientUrl: clientParsed.toString(),
+  };
+}
+
 export function buildPairingUri(data: PairingUriData): string {
+  assertStrictWebSocketUrl(data.url, "pairing WebSocket URL");
+  if (data.relayUrl !== undefined && data.relayUrl.trim().length > 0) {
+    assertStrictWebSocketUrl(data.relayUrl, "pairing relay URL");
+  }
   const params = new URLSearchParams();
   params.set("v", String(data.v));
-  params.set("url", data.url);
+  params.set("url", data.url.trim());
   params.set("dpk", data.daemonIdentityPub);
   params.set("tok", data.pairingToken);
   if (data.daemonName) {
     params.set("name", data.daemonName);
+  }
+  if (data.relayUrl && data.relayUrl.trim().length > 0) {
+    params.set("relay", data.relayUrl.trim());
   }
   return `kiteon://pair?${params.toString()}`;
 }
@@ -447,19 +599,21 @@ export function parsePairingUri(uri: string): PairingUriData {
   if (parsed.protocol !== "kiteon:" || parsed.hostname !== "pair") {
     throw new Error("Pairing URI must start with kiteon://pair");
   }
+  for (const key of ["v", "url", "dpk", "tok", "name", "relay"]) {
+    if (parsed.searchParams.getAll(key).length > 1) {
+      throw new Error(`Duplicate query parameter "${key}" in pairing URI`);
+    }
+  }
   const v = Number(parsed.searchParams.get("v"));
   if (v !== PROTOCOL_VERSION) {
     throw new Error(`Unsupported pairing URI version: ${v}`);
   }
   const url = parsed.searchParams.get("url") ?? "";
-  let wsUrl: URL;
-  try {
-    wsUrl = new URL(url);
-  } catch {
-    throw new Error("Invalid pairing WebSocket URL");
-  }
-  if (wsUrl.protocol !== "ws:" && wsUrl.protocol !== "wss:") {
-    throw new Error("Pairing URL must use ws:// or wss://");
+  assertStrictWebSocketUrl(url, "pairing WebSocket URL");
+  const rawRelay = parsed.searchParams.get("relay") ?? undefined;
+  const relayUrl = rawRelay && rawRelay.trim().length > 0 ? rawRelay.trim() : undefined;
+  if (relayUrl !== undefined) {
+    assertStrictWebSocketUrl(relayUrl, "pairing relay URL");
   }
   const dpk = parsed.searchParams.get("dpk") ?? "";
   const tok = parsed.searchParams.get("tok") ?? "";
@@ -468,9 +622,10 @@ export function parsePairingUri(uri: string): PairingUriData {
   const name = parsed.searchParams.get("name") ?? undefined;
   return {
     v: PROTOCOL_VERSION,
-    url,
+    url: url.trim(),
     daemonIdentityPub: dpk,
     pairingToken: tok,
     ...(name ? { daemonName: name } : {}),
+    ...(relayUrl ? { relayUrl } : {}),
   };
 }

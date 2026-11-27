@@ -1,0 +1,15 @@
+services:
+  kiteon-relay:
+    build:
+      context: ../..
+      dockerfile: packages/relay/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${RELAY_PORT:-8787}:8787"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8787"
+      RELAY_BASE_PATH: "${RELAY_BASE_PATH:-}"
+      RELAY_ACCESS_TOKEN: "${RELAY_ACCESS_TOKEN:-}"
+      RELAY_MAX_CHANNELS: "${RELAY_MAX_CHANNELS:-64}"
+      RELAY_MAX_CLIENTS_PER_CHANNEL: "${RELAY_MAX_CLIENTS_PER_CHANNEL:-16}"

@@ -22,6 +22,7 @@ final Uint8List _clientAuthDomain = Uint8List.fromList(utf8.encode('kiteon-clien
 final Uint8List _pairIdDomain = Uint8List.fromList(utf8.encode('kiteon-pair-id'));
 final Uint8List _pairAuthDomain = Uint8List.fromList(utf8.encode('kiteon-pair-auth'));
 final Uint8List _hkdfInfo = Uint8List.fromList(utf8.encode('kiteon-e2ee-v1-keys'));
+final Uint8List _relayChannelDomain = Uint8List.fromList(utf8.encode('kiteon-relay-channel-v1'));
 
 final RegExp _base64UrlChars = RegExp(r'^[A-Za-z0-9_-]+$');
 final RegExp _base64Chars = RegExp(r'^[A-Za-z0-9+/]+={0,2}$');
@@ -530,13 +531,81 @@ class EncryptedChannel {
   }
 }
 
+/// Derives the deterministic 256-bit unguessable relay channel ID matching
+/// `@kiteon/protocol`'s `computeRelayChannelId`.
+Future<String> computeRelayChannelId(Uint8List daemonIdentityPub) async {
+  _assertLength(daemonIdentityPub, kiteonKeyBytes, 'daemonIdentityPub');
+  final builder = BytesBuilder(copy: false)
+    ..add(_relayChannelDomain)
+    ..add(daemonIdentityPub);
+  final digest = await _sha256.hash(builder.takeBytes());
+  return toBase64Url(Uint8List.fromList(digest.bytes));
+}
+
+void _assertStrictWsUrl(String raw, String label) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || RegExp(r'[\s\x00-\x1F\x7F]').hasMatch(trimmed) || trimmed.contains('#')) {
+    throw KiteonCryptoException('Invalid $label');
+  }
+  final Uri wsUri;
+  try {
+    wsUri = Uri.parse(trimmed);
+  } on FormatException {
+    throw KiteonCryptoException('Invalid $label');
+  }
+  if ((wsUri.scheme != 'ws' && wsUri.scheme != 'wss') ||
+      wsUri.host.isEmpty ||
+      wsUri.userInfo.isNotEmpty ||
+      wsUri.hasFragment) {
+    throw KiteonCryptoException('$label must be a valid ws:// or wss:// URL');
+  }
+  // Inspect raw authority because Dart Uri.parse normalizes `:0` to hasPort=false
+  // and does not reject bare `@` in authority.
+  final schemeSep = trimmed.indexOf('://');
+  final afterScheme = trimmed.substring(schemeSep + 3);
+  final authorityEnd = afterScheme.indexOf(RegExp(r'[/?#]'));
+  final rawAuthority = authorityEnd == -1 ? afterScheme : afterScheme.substring(0, authorityEnd);
+  if (rawAuthority.contains('@')) {
+    throw KiteonCryptoException('$label must not contain credentials or "@" in authority');
+  }
+  final String portCheckTarget;
+  if (rawAuthority.startsWith('[')) {
+    final closeBracket = rawAuthority.indexOf(']');
+    if (closeBracket == -1) {
+      throw KiteonCryptoException('Invalid $label');
+    }
+    portCheckTarget = rawAuthority.substring(closeBracket + 1);
+  } else {
+    portCheckTarget = rawAuthority;
+  }
+  final colonIdx = portCheckTarget.lastIndexOf(':');
+  if (colonIdx != -1) {
+    final portText = portCheckTarget.substring(colonIdx + 1);
+    if (!RegExp(r'^[0-9]+$').hasMatch(portText)) {
+      throw KiteonCryptoException('Invalid port in $label');
+    }
+    final portNum = int.tryParse(portText);
+    if (portNum == null || portNum <= 0 || portNum > 65535) {
+      throw KiteonCryptoException('Invalid port in $label');
+    }
+  } else if (wsUri.hasPort && (wsUri.port <= 0 || wsUri.port > 65535)) {
+    throw KiteonCryptoException('Invalid port in $label');
+  }
+}
+
 String buildPairingUri(PairingUriData data) {
+  _assertStrictWsUrl(data.url, 'pairing WebSocket URL');
+  final cleanRelay = data.relayUrl?.trim();
+  if (cleanRelay != null && cleanRelay.isNotEmpty) {
+    _assertStrictWsUrl(cleanRelay, 'pairing relay URL');
+  }
   final params = <String, String>{
     'v': data.version.toString(),
-    'url': data.url,
+    'url': data.url.trim(),
     'dpk': data.daemonIdentityPub,
     'tok': data.pairingToken,
     if (data.daemonName != null && data.daemonName!.isNotEmpty) 'name': data.daemonName!,
+    if (cleanRelay != null && cleanRelay.isNotEmpty) 'relay': cleanRelay,
   };
   return Uri(scheme: 'kiteon', host: 'pair', queryParameters: params).toString();
 }
@@ -551,7 +620,7 @@ PairingUriData parsePairingUri(String rawUri) {
   if (uri.scheme != 'kiteon' || uri.host != 'pair') {
     throw KiteonCryptoException('Pairing URI must start with kiteon://pair');
   }
-  for (final key in const ['v', 'url', 'dpk', 'tok', 'name']) {
+  for (final key in const ['v', 'url', 'dpk', 'tok', 'name', 'relay']) {
     final values = uri.queryParametersAll[key];
     if (values != null && values.length > 1) {
       throw KiteonCryptoException('Duplicate query parameter "$key" in pairing URI');
@@ -561,15 +630,12 @@ PairingUriData parsePairingUri(String rawUri) {
   if (v != kiteonProtocolVersion) {
     throw KiteonCryptoException('Unsupported pairing URI version: ${uri.queryParameters['v']}');
   }
-  final url = uri.queryParameters['url'] ?? '';
-  final Uri wsUri;
-  try {
-    wsUri = Uri.parse(url);
-  } on FormatException {
-    throw KiteonCryptoException('Invalid pairing WebSocket URL');
-  }
-  if ((wsUri.scheme != 'ws' && wsUri.scheme != 'wss') || wsUri.host.isEmpty) {
-    throw KiteonCryptoException('Pairing URL must use ws:// or wss://');
+  final url = (uri.queryParameters['url'] ?? '').trim();
+  _assertStrictWsUrl(url, 'pairing WebSocket URL');
+  final rawRelay = uri.queryParameters['relay']?.trim();
+  final relayUrl = (rawRelay != null && rawRelay.isNotEmpty) ? rawRelay : null;
+  if (relayUrl != null) {
+    _assertStrictWsUrl(relayUrl, 'pairing relay URL');
   }
   final dpk = uri.queryParameters['dpk'] ?? '';
   final tok = uri.queryParameters['tok'] ?? '';
@@ -582,5 +648,6 @@ PairingUriData parsePairingUri(String rawUri) {
     daemonIdentityPub: dpk,
     pairingToken: tok,
     daemonName: (name != null && name.isNotEmpty) ? name : null,
+    relayUrl: relayUrl,
   );
 }

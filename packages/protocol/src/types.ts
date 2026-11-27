@@ -69,7 +69,8 @@ export interface HandshakeErrorFrame {
     | "UNAUTHORIZED"
     | "INVALID_PAIRING_TOKEN"
     | "INVALID_SIGNATURE"
-    | "HANDSHAKE_TIMEOUT";
+    | "HANDSHAKE_TIMEOUT"
+    | "DAEMON_OFFLINE";
   message: string;
 }
 
@@ -274,4 +275,92 @@ export interface PairingUriData {
   daemonIdentityPub: string; // base64url(32B Ed25519 pubkey)
   pairingToken: string; // base64url(32B token)
   daemonName?: string;
+  relayUrl?: string; // optional wss:// or ws:// client relay endpoint (e.g. wss://<relay>/c/<channelId>)
 }
+
+// ---------------------------------------------------------------------------
+// Zero-Knowledge Blind Relay Wire Frames (Daemon Uplink <-> Relay)
+// ---------------------------------------------------------------------------
+// Mobile/desktop clients connect to `/c/<channelId>` speaking standard
+// `kiteon-e2ee-v1` frames with zero relay-specific framing. The daemon uplink
+// connects to `/d/<channelId>`, authenticates via Ed25519 challenge-response,
+// and multiplexes virtual client channels strictly carrying opaque payloads.
+
+export interface RelayChallengeFrame {
+  type: "relay_challenge";
+  v: typeof PROTOCOL_VERSION;
+  challenge: string; // canonical base64url(32B random challenge)
+}
+
+export interface RelayAuthFrame {
+  type: "relay_auth";
+  v: typeof PROTOCOL_VERSION;
+  daemonIdentityPub: string; // canonical base64url(32B Ed25519 pubkey)
+  sig: string; // canonical base64url(64B Ed25519 sig over "kiteon-relay-daemon-v1|" || channelId || challengeBytes)
+  accessToken?: string; // optional owner-configured RELAY_ACCESS_TOKEN (never sent in URL)
+}
+
+export interface RelayReadyFrame {
+  type: "relay_ready";
+  v: typeof PROTOCOL_VERSION;
+  channelId: string;
+}
+
+export interface RelayErrorFrame {
+  type: "relay_error";
+  v: typeof PROTOCOL_VERSION;
+  code:
+    | "INVALID_FRAME"
+    | "UNSUPPORTED_VERSION"
+    | "UNAUTHORIZED"
+    | "INVALID_SIGNATURE"
+    | "CHANNEL_MISMATCH"
+    | "AUTH_TIMEOUT"
+    | "LIMIT_EXCEEDED";
+  message: string;
+}
+
+export interface RelayOpenFrame {
+  type: "open";
+  connId: string;
+}
+
+export interface RelayDataFrame {
+  type: "data";
+  connId: string;
+  payload: string; // opaque E2EE wire frame forwarded blindly without parsing
+}
+
+export interface RelayCloseFrame {
+  type: "close";
+  connId: string;
+  code?: number;
+  reason?: string;
+}
+
+export interface RelayPingFrame {
+  type: "ping";
+  ts: number;
+}
+
+export interface RelayPongFrame {
+  type: "pong";
+  ts: number;
+}
+
+export type RelayServerToDaemonFrame =
+  | RelayChallengeFrame
+  | RelayReadyFrame
+  | RelayErrorFrame
+  | RelayOpenFrame
+  | RelayDataFrame
+  | RelayCloseFrame
+  | RelayPingFrame
+  | RelayPongFrame;
+
+export type RelayDaemonToServerFrame =
+  | RelayAuthFrame
+  | RelayDataFrame
+  | RelayCloseFrame
+  | RelayPingFrame
+  | RelayPongFrame;

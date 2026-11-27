@@ -1,0 +1,12 @@
+name = "kiteon-relay"
+main = "src/cf-worker.ts"
+compatibility_date = "2025-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "RELAY_ROOM", class_name = "KiteonRelayRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["KiteonRelayRoom"]

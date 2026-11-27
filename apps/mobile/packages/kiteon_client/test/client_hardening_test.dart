@@ -600,4 +600,74 @@ void main() {
     expect(errState.config.currentModeId, isNull);
     expect(errState.config.contextUsed, isNull);
   });
+
+  test('Phase 4 Batch 1: computeRelayChannelId cross-language parity & strict relayUrl pairing URI validation',
+      () async {
+    // Same daemonIdentityPub from packages/protocol/test-vectors/e2ee-v1.json
+    final daemonPubHex = 'e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0';
+    final daemonPub = Uint8List.fromList([
+      for (var i = 0; i < daemonPubHex.length; i += 2) int.parse(daemonPubHex.substring(i, i + 2), radix: 16),
+    ]);
+    final channelId = await computeRelayChannelId(daemonPub);
+    expect(channelId, equals('BDCywFe-5q2Ck5FjjTYW3-NHNGtfd-aVWmQxf381KHU'));
+    expect(channelId.length, equals(43));
+    expect(fromBase64Url(channelId, expectedBytes: 32).length, equals(32));
+
+    // Round-trip pairing URI with optional relayUrl
+    final dpk = toBase64Url(daemonPub);
+    final tok = toBase64Url(randomBytes(32));
+    final relayUrl = 'wss://relay.example.com/c/$channelId';
+    final uri = buildPairingUri(PairingUriData(
+      version: kiteonProtocolVersion,
+      url: 'ws://192.168.1.50:8765/ws',
+      daemonIdentityPub: dpk,
+      pairingToken: tok,
+      daemonName: 'Workstation',
+      relayUrl: relayUrl,
+    ));
+    final parsed = parsePairingUri(uri);
+    expect(parsed.url, equals('ws://192.168.1.50:8765/ws'));
+    expect(parsed.relayUrl, equals(relayUrl));
+
+    // Strict port :0 and malformed relayUrl checks
+    expect(
+      () => parsePairingUri('kiteon://pair?v=1&url=ws%3A%2F%2F127.0.0.1%3A0%2Fws&dpk=$dpk&tok=$tok'),
+      throwsA(isA<KiteonCryptoException>()),
+    );
+    expect(
+      () => parsePairingUri('kiteon://pair?v=1&url=ws%3A%2F%2F%5B%3A%3A1%5D%3A0%2Fws&dpk=$dpk&tok=$tok'),
+      throwsA(isA<KiteonCryptoException>()),
+    );
+    expect(
+      () => parsePairingUri(
+        'kiteon://pair?v=1&url=ws%3A%2F%2F192.168.1.50%3A8765%2Fws&dpk=$dpk&tok=$tok&relay=https%3A%2F%2Fbad.example',
+      ),
+      throwsA(isA<KiteonCryptoException>()),
+    );
+    expect(
+      () => parsePairingUri(
+        'kiteon://pair?v=1&url=ws%3A%2F%2F192.168.1.50%3A8765%2Fws&dpk=$dpk&tok=$tok&relay=wss%3A%2F%2Frelay.example%3A0%2Fc%2F$channelId',
+      ),
+      throwsA(isA<KiteonCryptoException>()),
+    );
+    expect(
+      () => parsePairingUri(
+        'kiteon://pair?v=1&url=ws%3A%2F%2F192.168.1.50%3A8765%2Fws&dpk=$dpk&tok=$tok&relay=wss%3A%2F%2Fa.example%2Fc%2F1&relay=wss%3A%2F%2Fb.example%2Fc%2F2',
+      ),
+      throwsA(isA<KiteonCryptoException>()),
+    );
+    // P3-9 parity regressions: trailing '#', empty ':', and bare '@' authority rejected identically to TS
+    expect(
+      () => parsePairingUri('kiteon://pair?v=1&url=ws%3A%2F%2F127.0.0.1%3A8765%2Fws%23&dpk=$dpk&tok=$tok'),
+      throwsA(isA<KiteonCryptoException>()),
+    );
+    expect(
+      () => parsePairingUri('kiteon://pair?v=1&url=ws%3A%2F%2F127.0.0.1%3A%2Fws&dpk=$dpk&tok=$tok'),
+      throwsA(isA<KiteonCryptoException>()),
+    );
+    expect(
+      () => parsePairingUri('kiteon://pair?v=1&url=ws%3A%2F%2F%40%5B%3A%3A1%5D%2Fws&dpk=$dpk&tok=$tok'),
+      throwsA(isA<KiteonCryptoException>()),
+    );
+  });
 }

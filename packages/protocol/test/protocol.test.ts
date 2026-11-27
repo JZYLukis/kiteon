@@ -3,10 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {
+  assertStrictWebSocketUrl,
   buildPairingUri,
+  buildRelayEndpoints,
   computeHandshakeTranscript,
   computePairingProof,
   computePairingTokenId,
+  computeRelayChannelId,
   computeSharedSecret,
   decryptRecord,
   deriveTransportKeys,
@@ -18,6 +21,7 @@ import {
   generateEphemeralKeyPair,
   generateIdentityKeyPair,
   isPathInsideWorkspace,
+  isValidRelayChannelId,
   normalizeAgentPath,
   parseClientHello,
   parseClientMessage,
@@ -25,10 +29,12 @@ import {
   PROTOCOL_VERSION,
   randomBytes,
   signHandshake,
+  signRelayDaemonAuth,
   toBase64Url,
   toHostOsPath,
   verifyHandshake,
   verifyPairingProof,
+  verifyRelayDaemonAuth,
   x25519KeyPairFromPrivate,
 } from "../src/index.js";
 
@@ -244,7 +250,7 @@ test("Deterministic cross-language E2EE golden test vector", () => {
   assert.equal(decryptRecord(keys.c2dKey, keys.c2dNoncePrefix, "c2d", vector.counter, enc), vector.plaintext);
 });
 
-test("Pairing URI build and parse validation", () => {
+test("Pairing URI build and parse validation (including optional relayUrl)", () => {
   const dpk = toBase64Url(randomBytes(32));
   const tok = toBase64Url(randomBytes(32));
   const uri = buildPairingUri({
@@ -259,11 +265,82 @@ test("Pairing URI build and parse validation", () => {
   assert.equal(parsed.daemonIdentityPub, dpk);
   assert.equal(parsed.pairingToken, tok);
   assert.equal(parsed.daemonName, "Workstation");
+  assert.equal(parsed.relayUrl, undefined);
   assert.equal(fromBase64Url(parsed.daemonIdentityPub).length, 32);
+
+  // Round-trip with optional relayUrl
+  const relayUrl = `wss://relay.example.com/c/${toBase64Url(randomBytes(32))}`;
+  const withRelayUri = buildPairingUri({
+    v: PROTOCOL_VERSION,
+    url: "ws://192.168.1.50:8765/ws",
+    daemonIdentityPub: dpk,
+    pairingToken: tok,
+    daemonName: "Workstation",
+    relayUrl,
+  });
+  const parsedWithRelay = parsePairingUri(withRelayUri);
+  assert.equal(parsedWithRelay.relayUrl, relayUrl);
 
   assert.throws(() => parsePairingUri("https://example.com/pair"));
   assert.throws(() => parsePairingUri(`kiteon://pair?v=1&url=http://1.2.3.4&dpk=${dpk}&tok=${tok}`));
+  assert.throws(() => parsePairingUri(`kiteon://pair?v=1&url=ws://1.2.3.4:0/ws&dpk=${dpk}&tok=${tok}`));
   assert.throws(() => parsePairingUri(`kiteon://pair?v=1&url=ws://1.2.3.4&dpk=short&tok=${tok}`));
+  assert.throws(() =>
+    parsePairingUri(`kiteon://pair?v=1&url=ws://1.2.3.4/ws&dpk=${dpk}&tok=${tok}&relay=https://bad.example.com`),
+  );
+  assert.throws(() =>
+    parsePairingUri(`kiteon://pair?v=1&url=ws://1.2.3.4/ws&dpk=${dpk}&tok=${tok}&relay=wss://user:pass@relay.example.com/c/x`),
+  );
+  assert.throws(() =>
+    parsePairingUri(`kiteon://pair?v=1&url=ws://1.2.3.4/ws&dpk=${dpk}&tok=${tok}&relay=wss://a.example/c/1&relay=wss://b.example/c/2`),
+  );
+  assert.throws(() => assertStrictWebSocketUrl("ws://127.0.0.1:0/ws", "url"));
+  // P3-9 parity regressions: trailing '#', empty ':', and bare '@' authority rejected identically to Dart
+  assert.throws(() => assertStrictWebSocketUrl("ws://127.0.0.1:8765/ws#", "url"));
+  assert.throws(() => assertStrictWebSocketUrl("ws://127.0.0.1:/ws", "url"));
+  assert.throws(() => assertStrictWebSocketUrl("ws://@[::1]/ws", "url"));
+});
+
+test("Relay channelId derivation, Ed25519 daemon slot auth, and endpoint builder", () => {
+  const daemonA = ed25519KeyPairFromSeed(
+    Buffer.from("2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40", "hex"),
+  );
+  const daemonB = generateIdentityKeyPair();
+  const channelId = computeRelayChannelId(daemonA.publicKey);
+  assert.equal(channelId, "BDCywFe-5q2Ck5FjjTYW3-NHNGtfd-aVWmQxf381KHU");
+  assert.equal(channelId.length, 43);
+  assert.equal(isValidRelayChannelId(channelId), true);
+  assert.equal(isValidRelayChannelId("too_short"), false);
+  // Flip non-canonical trailing unused bit in 43-char base64url -> rejected
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const lastIdx = alphabet.indexOf(channelId[channelId.length - 1]!);
+  const nonCanonicalChannelId = channelId.slice(0, -1) + alphabet[lastIdx ^ 1]!;
+  assert.equal(isValidRelayChannelId(nonCanonicalChannelId), false);
+
+  const challenge = randomBytes(32);
+  const sig = signRelayDaemonAuth(channelId, challenge, daemonA.privateKey);
+  assert.equal(verifyRelayDaemonAuth(channelId, challenge, sig, daemonA.publicKey), true);
+
+  // Wrong key / wrong channel / tampered challenge / tampered sig all fail
+  assert.equal(verifyRelayDaemonAuth(channelId, challenge, sig, daemonB.publicKey), false);
+  assert.equal(verifyRelayDaemonAuth(computeRelayChannelId(daemonB.publicKey), challenge, sig, daemonA.publicKey), false);
+  const badChallenge = new Uint8Array(challenge);
+  badChallenge[0] = badChallenge[0]! ^ 0x01;
+  assert.equal(verifyRelayDaemonAuth(channelId, badChallenge, sig, daemonA.publicKey), false);
+  const badSig = new Uint8Array(sig);
+  badSig[0] = badSig[0]! ^ 0x80;
+  assert.equal(verifyRelayDaemonAuth(channelId, challenge, badSig, daemonA.publicKey), false);
+
+  // Endpoint builder
+  const endpoints1 = buildRelayEndpoints("wss://relay.example.com", channelId);
+  assert.equal(endpoints1.daemonUrl, `wss://relay.example.com/d/${channelId}`);
+  assert.equal(endpoints1.clientUrl, `wss://relay.example.com/c/${channelId}`);
+  const endpoints2 = buildRelayEndpoints("wss://relay.example.com/subpath/", channelId);
+  assert.equal(endpoints2.daemonUrl, `wss://relay.example.com/subpath/d/${channelId}`);
+  assert.equal(endpoints2.clientUrl, `wss://relay.example.com/subpath/c/${channelId}`);
+  assert.throws(() => buildRelayEndpoints("wss://relay.example.com/?token=leak", channelId));
+  assert.throws(() => buildRelayEndpoints("https://relay.example.com", channelId));
+  assert.throws(() => buildRelayEndpoints("ws://127.0.0.1:0", channelId));
 });
 
 test("Windows path normalizer handles Gate 0 quirks, UNC, file://host, bare drives, and literal %XX filenames", () => {

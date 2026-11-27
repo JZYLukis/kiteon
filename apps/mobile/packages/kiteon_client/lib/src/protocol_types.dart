@@ -98,6 +98,7 @@ class PairingUriData {
     required this.daemonIdentityPub,
     required this.pairingToken,
     this.daemonName,
+    this.relayUrl,
   });
 
   final int version;
@@ -105,6 +106,7 @@ class PairingUriData {
   final String daemonIdentityPub;
   final String pairingToken;
   final String? daemonName;
+  final String? relayUrl;
 }
 
 @immutable
