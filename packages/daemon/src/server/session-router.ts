@@ -726,6 +726,33 @@ export class KiteonSessionRouter {
           sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { config } });
           return;
         }
+        case "get_usage": {
+          let usage;
+          if (this.core.getUsage) {
+            usage = await this.core.getUsage({ forceRefresh: msg.forceRefresh });
+          } else {
+            const threads = await Promise.resolve()
+              .then(() => this.core.listThreads())
+              .catch(() => []);
+            const byEngine = Object.create(null) as Record<string, number>;
+            let activeThreads = 0;
+            for (const t of threads) {
+              if (t.status === "running" || t.status === "waiting_permission") {
+                activeThreads += 1;
+              }
+              const eng = t.activeEngineId?.trim() || "acp";
+              byEngine[eng] = (byEngine[eng] ?? 0) + 1;
+            }
+            usage = {
+              fetchedAt: Date.now(),
+              source: "acp" as const,
+              providers: [],
+              localSummary: { activeThreads, totalThreads: threads.length, byEngine: { ...byEngine } },
+            };
+          }
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { usage } });
+          return;
+        }
       }
     } catch (err) {
       const code =

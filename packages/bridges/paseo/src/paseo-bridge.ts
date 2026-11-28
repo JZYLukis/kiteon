@@ -21,6 +21,9 @@ import {
   SlashCommandInfo,
   ThreadSummary,
   toHostOsPath,
+  UsageProviderReport,
+  UsageReportSnapshot,
+  UsageWindowMetric,
 } from "@kiteon/protocol";
 import {
   boundSyncBatchEvents,
@@ -120,6 +123,67 @@ export interface PaseoDaemonClientLike {
   setAgentModel(agentId: string, modelId: string | null): Promise<void>;
   setAgentThinkingOption(agentId: string, thinkingOptionId: string | null): Promise<unknown>;
   listCommands(agentId: string): Promise<{ commands?: Array<{ name: string; description?: string }> }>;
+  listUsageReports?(options?: { forceRefresh?: boolean }): Promise<{
+    reports?: Array<{
+      id?: string;
+      sourceId?: string;
+      sourceLabel?: string;
+      account?: { label?: string };
+      fetchedAt?: string;
+      report?: {
+        status?: "available" | "unavailable" | "error";
+        planLabel?: string | null;
+        windows?: Array<{
+          id?: string;
+          label?: string;
+          shortLabel?: string;
+          usedPct?: number | null;
+          remainingPct?: number | null;
+          resetsAt?: string | null;
+          tone?: "default" | "ok" | "warning" | "danger";
+        }>;
+        balances?: Array<{
+          label?: string;
+          used?: number | null;
+          remaining?: number | null;
+          limit?: number | null;
+          unit?: string;
+        }>;
+        details?: Array<{ label?: string; value?: string }>;
+        error?: string | null;
+        problem?: { kind?: string; detail?: string; status?: number };
+      };
+    }>;
+  }>;
+  listProviderUsage?(): Promise<{
+    fetchedAt?: string;
+    providers?: Array<{
+      providerId?: string;
+      displayName?: string;
+      status?: "available" | "unavailable" | "error";
+      planLabel?: string | null;
+      sourceLabel?: string | null;
+      fetchedAt?: string | null;
+      windows?: Array<{
+        id?: string;
+        label?: string;
+        shortLabel?: string;
+        usedPct?: number | null;
+        remainingPct?: number | null;
+        resetsAt?: string | null;
+        tone?: "default" | "ok" | "warning" | "danger";
+      }>;
+      balances?: Array<{
+        label?: string;
+        used?: number | null;
+        remaining?: number | null;
+        limit?: number | null;
+        unit?: string;
+      }>;
+      details?: Array<{ label?: string; value?: string }>;
+      error?: string | null;
+    }>;
+  }>;
 }
 
 export interface PaseoBridgeOptions {
@@ -1411,6 +1475,210 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     const cfg = this.buildConfigForState(state);
     this.appendEvent(state, "config_update", { ...cfg }, Date.now(), true);
     return cfg;
+  }
+
+  async getUsage(options?: { forceRefresh?: boolean }): Promise<UsageReportSnapshot> {
+    this.assertReady();
+    const now = Date.now();
+    let activeThreads = 0;
+    const byEngine = Object.create(null) as Record<string, number>;
+    for (const state of this.threads.values()) {
+      const summary = this.summaryFor(state);
+      if (summary.status === "running" || summary.status === "waiting_permission") {
+        activeThreads += 1;
+      }
+      const eng = (summary.activeEngineId || "paseo").trim() || "paseo";
+      byEngine[eng] = (byEngine[eng] ?? 0) + 1;
+    }
+    const localSummary = {
+      activeThreads,
+      totalThreads: this.threads.size,
+      byEngine: { ...byEngine },
+    };
+
+    const providers: UsageProviderReport[] = [];
+    const seenIds = new Set<string>();
+    const nonEmptyStr = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+
+    const normalizeWindows = (
+      rawWindows?: Array<{
+        id?: string;
+        label?: string;
+        shortLabel?: string;
+        usedPct?: number | null;
+        remainingPct?: number | null;
+        resetsAt?: string | null;
+        tone?: "default" | "ok" | "warning" | "danger";
+      }>,
+    ): UsageWindowMetric[] => {
+      if (!Array.isArray(rawWindows)) return [];
+      const out: UsageWindowMetric[] = [];
+      for (const w of rawWindows) {
+        if (out.length >= 12) break;
+        if (!w || typeof w !== "object") continue;
+        const rawLabel = nonEmptyStr(w.label) || nonEmptyStr(w.shortLabel);
+        if (!rawLabel) continue;
+        const usedNum = typeof w.usedPct === "number" && Number.isFinite(w.usedPct) ? Math.min(100, Math.max(0, w.usedPct)) : undefined;
+        const remNum = typeof w.remainingPct === "number" && Number.isFinite(w.remainingPct) ? Math.min(100, Math.max(0, w.remainingPct)) : undefined;
+        const usedPercent = usedNum !== undefined
+          ? Math.round(usedNum * 10) / 10
+          : remNum !== undefined
+            ? Math.round((100 - remNum) * 10) / 10
+            : undefined;
+        const remainingPercent = remNum !== undefined
+          ? Math.round(remNum * 10) / 10
+          : usedNum !== undefined
+            ? Math.round((100 - usedNum) * 10) / 10
+            : undefined;
+        if (usedPercent === undefined && remainingPercent === undefined) continue;
+        const tone = w.tone === "ok" || w.tone === "warning" || w.tone === "danger" ? w.tone : "default";
+        const winId = nonEmptyStr(w.id) || `win_${out.length}`;
+        const resetsAt = nonEmptyStr(w.resetsAt);
+        out.push({
+          id: clipStringBounded(winId, 64),
+          label: clipStringBounded(rawLabel, 80),
+          ...(usedPercent !== undefined ? { usedPercent } : {}),
+          ...(remainingPercent !== undefined ? { remainingPercent } : {}),
+          ...(resetsAt ? { resetsAt: clipStringBounded(resetsAt, 64) } : {}),
+          tone,
+        });
+      }
+      return out;
+    };
+
+    const normalizeNotes = (
+      balances?: Array<{ label?: string; used?: number | null; remaining?: number | null; limit?: number | null; unit?: string }>,
+      details?: Array<{ label?: string; value?: string }>,
+    ): string[] => {
+      const notes: string[] = [];
+      if (Array.isArray(balances)) {
+        for (const b of balances) {
+          if (notes.length >= 6 || !b || typeof b !== "object") break;
+          const label = nonEmptyStr(b.label);
+          const unit = nonEmptyStr(b.unit);
+          const fmt = (v: number): string => (unit === "usd" ? `$${v.toFixed(2)}` : `${Math.round(v * 10) / 10}${unit ? ` ${unit}` : ""}`);
+          if (typeof b.remaining === "number" && Number.isFinite(b.remaining)) {
+            const limitPart = typeof b.limit === "number" && Number.isFinite(b.limit) && b.limit > 0 ? ` / ${fmt(b.limit)}` : "";
+            notes.push(clipStringBounded(`${label ? `${label}: ` : ""}${fmt(b.remaining)}${limitPart}`, 120));
+          } else if (typeof b.used === "number" && Number.isFinite(b.used)) {
+            const limitPart = typeof b.limit === "number" && Number.isFinite(b.limit) && b.limit > 0 ? ` / ${fmt(b.limit)}` : "";
+            notes.push(clipStringBounded(`${label ? `${label}: ` : ""}${fmt(b.used)}${limitPart}`, 120));
+          }
+        }
+      }
+      if (Array.isArray(details)) {
+        for (const d of details) {
+          if (notes.length >= 6 || !d || typeof d !== "object") break;
+          const dLabel = nonEmptyStr(d.label);
+          const dVal = nonEmptyStr(d.value);
+          if (dLabel && dVal) {
+            notes.push(clipStringBounded(`${dLabel}: ${dVal}`, 120));
+          }
+        }
+      }
+      return notes;
+    };
+
+    if (typeof this.client.listUsageReports === "function") {
+      try {
+        const res = await this.client.listUsageReports({ forceRefresh: Boolean(options?.forceRefresh) });
+        const rawReports = Array.isArray(res?.reports) ? res.reports : [];
+        for (const entry of rawReports) {
+          if (providers.length >= 32) break;
+          try {
+            if (!entry || typeof entry !== "object" || !entry.report || typeof entry.report !== "object") continue;
+            const rawId = nonEmptyStr(entry.id) || nonEmptyStr(entry.sourceId) || `usage_${providers.length}`;
+            const id = clipStringBounded(rawId, 96);
+            if (!id || seenIds.has(id)) continue;
+            seenIds.add(id);
+            const providerId = clipStringBounded(nonEmptyStr(entry.sourceId) || id, 64);
+            const displayName = clipStringBounded(nonEmptyStr(entry.sourceLabel) || providerId, 96);
+            const rep = entry.report;
+            const status = rep.status === "available" || rep.status === "error" ? rep.status : "unavailable";
+            const windows = status === "available" ? normalizeWindows(rep.windows) : [];
+            const notes = status === "available" ? normalizeNotes(rep.balances, rep.details) : [];
+            let errMsg: string | undefined;
+            const repErr = nonEmptyStr(rep.error);
+            if (status === "error" && repErr) {
+              errMsg = clipStringBounded(repErr, 160);
+            } else if (status === "unavailable" && rep.problem && typeof rep.problem === "object") {
+              const probDetail = nonEmptyStr(rep.problem.detail);
+              if (rep.problem.kind === "expired") errMsg = "Session credentials expired";
+              else if (rep.problem.kind === "rejected") errMsg = `Rejected (${rep.problem.status ?? "auth"})`;
+              else if (probDetail) {
+                errMsg = clipStringBounded(probDetail, 160);
+              }
+            }
+            const entryFetchedAt = typeof entry.fetchedAt === "string" ? parseIsoTimestampMs(entry.fetchedAt) : undefined;
+            const planLabel = nonEmptyStr(rep.planLabel);
+            const accountLabel = entry.account && typeof entry.account === "object" ? nonEmptyStr(entry.account.label) : "";
+            providers.push({
+              id,
+              providerId,
+              displayName,
+              ...(planLabel ? { planLabel: clipStringBounded(planLabel, 64) } : {}),
+              ...(accountLabel ? { accountLabel: clipStringBounded(accountLabel, 64) } : {}),
+              status,
+              windows,
+              ...(notes.length > 0 ? { notes } : {}),
+              ...(errMsg ? { error: errMsg } : {}),
+              ...(entryFetchedAt ? { fetchedAt: entryFetchedAt } : {}),
+            });
+          } catch {
+            // Skip malformed report entry without discarding sibling providers
+          }
+        }
+      } catch {
+        // Fall through to legacy listProviderUsage() on older Paseo daemons
+      }
+    }
+
+    if (providers.length === 0 && typeof this.client.listProviderUsage === "function") {
+      try {
+        const res = await this.client.listProviderUsage();
+        const rawProviders = Array.isArray(res?.providers) ? res.providers : [];
+        for (const p of rawProviders) {
+          if (providers.length >= 32) break;
+          try {
+            if (!p || typeof p !== "object") continue;
+            const providerId = clipStringBounded(nonEmptyStr(p.providerId) || `provider_${providers.length}`, 64);
+            if (!providerId || seenIds.has(providerId)) continue;
+            seenIds.add(providerId);
+            const displayName = clipStringBounded(nonEmptyStr(p.displayName) || providerId, 96);
+            const status = p.status === "available" || p.status === "error" ? p.status : "unavailable";
+            const windows = normalizeWindows(p.windows);
+            const notes = normalizeNotes(p.balances, p.details);
+            const entryFetchedAt = typeof p.fetchedAt === "string" ? parseIsoTimestampMs(p.fetchedAt) : undefined;
+            const planLabel = nonEmptyStr(p.planLabel);
+            const accountLabel = nonEmptyStr(p.sourceLabel);
+            const errStr = nonEmptyStr(p.error);
+            providers.push({
+              id: providerId,
+              providerId,
+              displayName,
+              ...(planLabel ? { planLabel: clipStringBounded(planLabel, 64) } : {}),
+              ...(accountLabel ? { accountLabel: clipStringBounded(accountLabel, 64) } : {}),
+              status,
+              windows,
+              ...(notes.length > 0 ? { notes } : {}),
+              ...(errStr ? { error: clipStringBounded(errStr, 160) } : {}),
+              ...(entryFetchedAt ? { fetchedAt: entryFetchedAt } : {}),
+            });
+          } catch {
+            // Skip malformed legacy provider entry
+          }
+        }
+      } catch {
+        // Best-effort: return localSummary when Paseo host does not expose provider usage
+      }
+    }
+
+    return {
+      fetchedAt: now,
+      source: "paseo",
+      providers,
+      localSummary,
+    };
   }
 
   async shutdown(): Promise<void> {

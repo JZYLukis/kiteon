@@ -279,7 +279,8 @@ export class KiteonNodeClient extends EventEmitter {
           optionId?: string;
         }
       | { type: "set_mode"; threadId: string; modeId: string }
-      | { type: "set_config_option"; threadId: string; configId: string; value: string },
+      | { type: "set_config_option"; threadId: string; configId: string; value: string }
+      | { type: "get_usage"; forceRefresh?: boolean },
   ): Promise<Extract<DaemonMessage, { type: "response" }>> {
     if (!this.ws || !this.channel || this.ws.readyState !== WebSocket.OPEN) {
       throw new Error("Client not connected");

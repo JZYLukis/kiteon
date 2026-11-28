@@ -512,4 +512,19 @@ test("ClientMessage strict runtime validation", () => {
       modelId: "x".repeat(257),
     }),
   );
+
+  // Usage quick-view RPC validation
+  assert.deepEqual(parseClientMessage({ type: "get_usage", reqId: "r22" }), {
+    type: "get_usage",
+    reqId: "r22",
+  });
+  assert.deepEqual(parseClientMessage({ type: "get_usage", reqId: "r23", forceRefresh: true }), {
+    type: "get_usage",
+    reqId: "r23",
+    forceRefresh: true,
+  });
+  assert.throws(() => parseClientMessage({ type: "get_usage", reqId: "   " }));
+  assert.throws(() => parseClientMessage({ type: "get_usage", reqId: " r22 " }));
+  assert.throws(() => parseClientMessage({ type: "get_usage", reqId: "r\x00bad" }));
+  assert.throws(() => parseClientMessage({ type: "get_usage", reqId: "r24", forceRefresh: "yes" }));
 });

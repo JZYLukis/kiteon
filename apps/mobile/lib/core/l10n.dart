@@ -378,6 +378,36 @@ class KiteonStrings {
   String get usageTotalThreadsLabel => isZh ? '当前会话数' : 'Threads';
   String get usageNoActiveContextHint =>
       isZh ? '打开任意会话后将在此展示上下文占用与引擎分布。' : 'Open a thread to inspect live context usage and engine stats here.';
+  String get usageHostProvidersHeading => isZh ? '主机订阅额度' : 'Host Subscriptions';
+  String get usageExternalHeading => isZh ? '自定义直连额度' : 'Direct API Quotas';
+  String get usageRemainingLabel => isZh ? '剩余' : 'left';
+  String usageResetAtLabel(String time) => isZh ? '$time 重置' : 'Resets $time';
+  String get usageUnavailableLabel => isZh ? '暂无可用额度数据' : 'Quota unavailable';
+  String get usageCustomizeTitle => isZh ? '自定义用量速览' : 'Customize Usage';
+  String get usageAddAccountAction => isZh ? '添加订阅额度' : 'Add Quota Account';
+  String get usageEditAccountTitle => isZh ? '编辑订阅额度' : 'Edit Quota Account';
+  String get usageProviderLabel => isZh ? '服务平台' : 'Provider';
+  String get usageAccountAliasLabel => isZh ? '备注名（可选）' : 'Account label (optional)';
+  String get usageAccountAliasHint => isZh ? '如：主号 / 备用' : 'e.g. Primary / Team';
+  String get usageApiKeyLabel => 'API Key';
+  String get usageApiKeyHint => isZh ? '仅保存在本机安全密钥库' : 'Stored in device secure storage only';
+  String get usageBaseUrlLabel => isZh ? '自定义 HTTPS 地址（可选）' : 'Custom HTTPS Base URL (optional)';
+  String get usageDirectEndpointPrefix => isZh ? '将直连：' : 'Direct HTTPS endpoint: ';
+  String get usageSecurityNoteTitle => isZh ? '安全说明 · 零中转直连' : 'Security · Direct HTTPS Only';
+  String get usageSecurityNoteBody => isZh
+      ? 'API Key 仅加密保存在本机安全存储中，不会上传到电脑端或任何中继服务器。仅在你主动打开用量速览或刷新时直连上方官方 HTTPS 地址；禁止重定向以防凭证泄露。'
+      : 'API keys stay encrypted in device secure storage and are never sent to your host daemon or any relay. Requests go directly to the HTTPS endpoint shown above only when you open or refresh Usage, with redirects disabled.';
+  String get usageNoExternalEntriesHint => isZh
+      ? '尚未配置外部订阅额度。默认完全静默零请求，可按需添加 Kimi、OpenCode Go、GLM、MiMo 或 Ollama Cloud。'
+      : 'No direct API quota accounts added. Zero outbound calls are made unless you add an account.';
+  String get usageSaveAction => isZh ? '保存' : 'Save';
+  String get usageInvalidKeyError => isZh ? '请输入有效的 API Key（仅限可见 ASCII 字符）' : 'Enter a valid API key (printable ASCII only)';
+  String get usageInvalidUrlError => isZh ? '自定义地址必须是干净的 https:// 地址' : 'Custom base URL must be a valid https:// URL';
+  String get usageSettingsEntryTitle => isZh ? '订阅与主机用量' : 'Usage & Quotas';
+  String get usageSettingsEntrySubtitle => isZh ? '查看主机订阅剩余额度、会话上下文或配置直连查询' : 'View host quotas, active context, or manage direct API quota checks';
+  String get usageEditAccountTooltip => isZh ? '编辑账户' : 'Edit account';
+  String get usageDeleteAccountTooltip => isZh ? '删除账户' : 'Delete account';
+  String get usageToggleKeyVisibilityTooltip => isZh ? '显示或隐藏 API Key' : 'Toggle API key visibility';
 
   String localizeModeName(String modeId, [String? fallback]) {
     final key = modeId.trim().toLowerCase();

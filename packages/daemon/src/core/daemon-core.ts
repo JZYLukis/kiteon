@@ -19,6 +19,7 @@ import {
   ThreadEventKind,
   ThreadSummary,
   toHostOsPath,
+  UsageReportSnapshot,
 } from "@kiteon/protocol";
 import { AcpClient, AcpEngineConfig, AcpPermissionOutcome, JsonRpcNotification } from "../acp/acp-client.js";
 import { EventJournal, IdentityAndTrustStore } from "../store/event-journal.js";
@@ -116,6 +117,29 @@ export class DaemonCore implements KiteonSessionBackend {
 
   issuePairingToken(ttlMs = 5 * 60_000): IssuedPairingToken {
     return this.identityHost.issuePairingToken(ttlMs);
+  }
+
+  getUsage(): UsageReportSnapshot {
+    const threads = this.listThreads();
+    let activeThreads = 0;
+    const byEngine = Object.create(null) as Record<string, number>;
+    for (const t of threads) {
+      if (t.status === "running" || t.status === "waiting_permission") {
+        activeThreads += 1;
+      }
+      const eng = (t.activeEngineId || "acp").trim() || "acp";
+      byEngine[eng] = (byEngine[eng] ?? 0) + 1;
+    }
+    return {
+      fetchedAt: Date.now(),
+      source: "acp",
+      providers: [],
+      localSummary: {
+        activeThreads,
+        totalThreads: threads.length,
+        byEngine: { ...byEngine },
+      },
+    };
   }
 
   hasValidPairingTokenId(candidateTokenId: string): boolean {

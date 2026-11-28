@@ -484,6 +484,22 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         configId: raw.configId,
         value: raw.value,
       };
+    case "get_usage":
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        raw.reqId.trim() !== raw.reqId ||
+        CONTROL_CHARS_RE.test(raw.reqId)
+      ) {
+        throw new Error("get_usage requires a valid reqId");
+      }
+      if (raw.forceRefresh !== undefined && typeof raw.forceRefresh !== "boolean") {
+        throw new Error("get_usage forceRefresh must be a boolean");
+      }
+      return {
+        type: "get_usage",
+        reqId: raw.reqId,
+        ...(raw.forceRefresh !== undefined ? { forceRefresh: raw.forceRefresh } : {}),
+      };
     default:
       throw new Error(`Unknown client message type: ${raw.type}`);
   }

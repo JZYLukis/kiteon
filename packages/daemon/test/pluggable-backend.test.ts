@@ -268,6 +268,20 @@ test("Pluggable KiteonSessionBackend shares DaemonIdentityHost across ACP <-> Br
     const pairReady = await client.connect();
     assert.equal(pairReady.daemonId, originalDaemonId);
     assert.equal(pairReady.paired, true);
+
+    // Native ACP DaemonCore.getUsage() returns local thread/engine summary with zero outbound calls
+    const acpUsageRes = await client.request({ type: "get_usage", forceRefresh: true });
+    assert.equal(acpUsageRes.ok, true);
+    const acpUsage = acpUsageRes.result?.usage as {
+      source: string;
+      providers: unknown[];
+      localSummary: { activeThreads: number; totalThreads: number; byEngine: Record<string, number> };
+    };
+    assert.equal(acpUsage.source, "acp");
+    assert.deepEqual(acpUsage.providers, []);
+    assert.equal(acpUsage.localSummary.activeThreads, 0);
+    assert.equal(acpUsage.localSummary.totalThreads, 0);
+
     await client.close();
     await acpServer.close();
     await acpCore.shutdown();
@@ -354,6 +368,19 @@ test("Pluggable KiteonSessionBackend shares DaemonIdentityHost across ACP <-> Br
       });
       assert.equal(switchRes.ok, false);
       assert.equal(switchRes.error?.code, "UNSUPPORTED_IN_BRIDGE");
+
+      // Backend omitting optional getUsage still returns an accurate localSummary fallback
+      const bridgeUsageRes = await reconnectedClient.request({ type: "get_usage" });
+      assert.equal(bridgeUsageRes.ok, true);
+      const bridgeUsage = bridgeUsageRes.result?.usage as {
+        source: string;
+        providers: unknown[];
+        localSummary: { totalThreads: number; byEngine: Record<string, number> };
+      };
+      assert.equal(bridgeUsage.source, "acp");
+      assert.deepEqual(bridgeUsage.providers, []);
+      assert.equal(bridgeUsage.localSummary.totalThreads, 1);
+      assert.deepEqual(bridgeUsage.localSummary.byEngine, { "bridge-engine": 1 });
 
       await reconnectedClient.close();
 

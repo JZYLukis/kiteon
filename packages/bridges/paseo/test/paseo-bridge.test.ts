@@ -350,8 +350,25 @@ class MockPaseoDaemonClient implements PaseoDaemonClientLike {
     return null;
   }
 
-  async listCommands(agentId: string): Promise<{ commands: Array<{ name: string; description?: string }> }> {
-    return { commands: this.commandsByAgent.get(agentId) ?? [] };
+  listCommands(agentId: string): Promise<{ commands: Array<{ name: string; description?: string }> }> {
+    return Promise.resolve({ commands: this.commandsByAgent.get(agentId) ?? [] });
+  }
+
+  usageReportsResult: { reports: Array<Record<string, unknown>> } | null = null;
+  usageReportsError: Error | null = null;
+  usageReportsForceFlags: boolean[] = [];
+  providerUsageResult: { fetchedAt?: string; providers: Array<Record<string, unknown>> } | null = null;
+  providerUsageError: Error | null = null;
+
+  async listUsageReports(options?: { forceRefresh?: boolean }): Promise<{ reports: Array<Record<string, unknown>> }> {
+    this.usageReportsForceFlags.push(Boolean(options?.forceRefresh));
+    if (this.usageReportsError) throw this.usageReportsError;
+    return this.usageReportsResult ?? { reports: [] };
+  }
+
+  async listProviderUsage(): Promise<{ fetchedAt?: string; providers: Array<Record<string, unknown>> }> {
+    if (this.providerUsageError) throw this.providerUsageError;
+    return this.providerUsageResult ?? { providers: [] };
   }
 
   emitTimeline(agentId: string, msg: { type: string; payload: Record<string, unknown> }): void {
@@ -1466,6 +1483,166 @@ describe("Batch 2 adversarial review regressions", () => {
         await bridge.shutdown();
       }
     } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("bridges get_usage via listUsageReports, falls back to listProviderUsage, and degrades cleanly on error", async () => {
+    const dataDir = mkTmpDir("kiteon-paseo-usage-");
+    const mockClient = new MockPaseoDaemonClient();
+    mockClient.agents.set("u-1", {
+      id: "u-1",
+      provider: "engine_a",
+      cwd: "/repo",
+      status: "running",
+      title: "Running Agent",
+    });
+    mockClient.agents.set("u-2", {
+      id: "u-2",
+      provider: "toString",
+      cwd: "/repo",
+      status: "idle",
+      title: "Prototype-Safe Engine Agent",
+      pendingPermissions: [{ id: "p-wait", name: "shell", title: "Approve" }],
+    });
+    mockClient.usageReportsResult = {
+      reports: [
+        // P1-4 regression: malformed non-string id must NOT drop valid sibling reports
+        {
+          id: 42 as unknown as string,
+          sourceId: { bad: true } as unknown as string,
+          report: { status: "available", windows: [] },
+        },
+        {
+          id: "claude:acct1",
+          sourceId: "claude",
+          sourceLabel: "Claude Code",
+          fetchedAt: "2026-11-28T10:00:00.000Z",
+          account: { label: "team-acct" },
+          report: {
+            status: "available",
+            planLabel: "Max",
+            windows: [
+              { id: "5h", label: "5h Window", usedPct: 37.25, resetsAt: "2026-11-28T15:00:00.000Z", tone: "ok" },
+              { id: "wk", label: "Weekly", remainingPct: 120, tone: "warning" },
+              { id: "empty", label: "No numbers" },
+            ],
+            balances: [{ label: "Extra", remaining: 12.5, limit: 20, unit: "usd" }],
+            details: [{ label: "Tier", value: "Pro" }],
+          },
+        },
+        {
+          id: "codex:expired",
+          sourceId: "codex",
+          sourceLabel: "Codex",
+          report: {
+            status: "unavailable",
+            problem: { kind: "expired" },
+          },
+        },
+        {
+          id: "gemini:err",
+          sourceId: "gemini",
+          sourceLabel: "Gemini",
+          report: {
+            status: "error",
+            error: "Upstream timeout",
+          },
+        },
+      ],
+    };
+
+    const bridge = await createPaseoBridgeBackend({ dataDir, clientFactory: () => mockClient });
+    const server = new KiteonWsServer(bridge, { host: "127.0.0.1", port: 0 });
+    const addr = await server.start();
+    const pairing = bridge.issuePairingToken();
+    const parsed = parsePairingUri(pairing.buildUri(`ws://127.0.0.1:${addr.port}${addr.wsPath}`));
+    const client = new KiteonNodeClient({
+      url: parsed.url,
+      clientId: "phone-usage",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: parsed.daemonIdentityPub,
+      pairingToken: parsed.pairingToken,
+    });
+
+    try {
+      await client.connect();
+      // 1. Primary path: listUsageReports({ forceRefresh: true })
+      const res1 = await client.request({ type: "get_usage", forceRefresh: true });
+      assert.equal(res1.ok, true);
+      assert.deepEqual(mockClient.usageReportsForceFlags, [true]);
+      const usage1 = res1.result?.usage as {
+        source: string;
+        providers: Array<{
+          id: string;
+          displayName: string;
+          planLabel?: string;
+          accountLabel?: string;
+          status: string;
+          windows: Array<{ id: string; usedPercent?: number; remainingPercent?: number; tone?: string }>;
+          notes?: string[];
+          error?: string;
+        }>;
+        localSummary: { activeThreads: number; totalThreads: number; byEngine: Record<string, number> };
+      };
+      assert.equal(usage1.source, "paseo");
+      // u-1 is running + u-2 has pending permission (waiting_permission) -> 2 activeThreads;
+      // "toString" engine key does not corrupt prototype lookup!
+      assert.equal(usage1.localSummary.activeThreads, 2);
+      assert.equal(usage1.localSummary.totalThreads, 2);
+      assert.deepEqual(usage1.localSummary.byEngine, { engine_a: 1, toString: 1 });
+      const claudeReport = usage1.providers.find((p) => p.id === "claude:acct1");
+      const codexReport = usage1.providers.find((p) => p.id === "codex:expired");
+      const geminiReport = usage1.providers.find((p) => p.id === "gemini:err");
+      assert.ok(claudeReport, "Valid sibling report preserved despite earlier non-string id");
+      assert.equal(claudeReport.displayName, "Claude Code");
+      assert.equal(claudeReport.planLabel, "Max");
+      assert.equal(claudeReport.accountLabel, "team-acct");
+      assert.equal(claudeReport.windows.length, 2);
+      assert.equal(claudeReport.windows[0]!.usedPercent, 37.3);
+      assert.equal(claudeReport.windows[0]!.remainingPercent, 62.8);
+      assert.equal(claudeReport.windows[1]!.remainingPercent, 100);
+      assert.equal(claudeReport.windows[1]!.usedPercent, 0);
+      assert.deepEqual(claudeReport.notes, ["Extra: $12.50 / $20.00", "Tier: Pro"]);
+      assert.equal(codexReport?.status, "unavailable");
+      assert.equal(codexReport?.error, "Session credentials expired");
+      assert.equal(geminiReport?.status, "error");
+      assert.equal(geminiReport?.error, "Upstream timeout");
+
+      // 2. Fallback path: listUsageReports throws -> falls back to listProviderUsage()
+      mockClient.usageReportsError = new Error("Method not found");
+      mockClient.providerUsageResult = {
+        providers: [
+          {
+            providerId: "legacy_codex",
+            displayName: "Codex Legacy",
+            planLabel: "Plus",
+            status: "available",
+            windows: [{ id: "5h", label: "5h", remainingPct: 75 }],
+          },
+        ],
+      };
+      const res2 = await client.request({ type: "get_usage", forceRefresh: false });
+      assert.equal(res2.ok, true);
+      const usage2 = res2.result?.usage as { providers: Array<{ id: string; displayName: string }> };
+      assert.equal(usage2.providers.length, 1);
+      assert.equal(usage2.providers[0]!.id, "legacy_codex");
+      assert.equal(usage2.providers[0]!.displayName, "Codex Legacy");
+
+      // 3. Degradation path: both endpoints throw -> still succeeds with empty providers + localSummary
+      mockClient.providerUsageError = new Error("Unsupported");
+      const res3 = await client.request({ type: "get_usage" });
+      assert.equal(res3.ok, true);
+      const usage3 = res3.result?.usage as {
+        providers: unknown[];
+        localSummary: { totalThreads: number };
+      };
+      assert.deepEqual(usage3.providers, []);
+      assert.equal(usage3.localSummary.totalThreads, 2);
+    } finally {
+      await client.close();
+      await server.close();
+      await bridge.shutdown();
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });

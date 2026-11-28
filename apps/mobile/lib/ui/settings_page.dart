@@ -17,10 +17,22 @@ class SettingsPage extends StatelessWidget {
     super.key,
     required this.prefs,
     required this.appLock,
+    this.onOpenUsage,
   });
 
   final UiPrefsController prefs;
   final AppLockController appLock;
+  final VoidCallback? onOpenUsage;
+
+  String _appearanceSummary(KiteonStrings s) {
+    final theme = switch (prefs.themeMode) {
+      ThemeMode.light => s.themeLight,
+      ThemeMode.dark => s.themeDark,
+      ThemeMode.system => s.themeSystem,
+    };
+    final lang = prefs.locale.languageCode == 'zh' ? '中文' : 'EN';
+    return '$theme · $lang';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -42,7 +54,37 @@ class SettingsPage extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.all(14),
                 children: [
-              _SectionTitle(s.settingsSectionAppearance),
+              if (onOpenUsage != null) ...[
+                Card(
+                  child: ListTile(
+                    key: const Key('settings_usage_entry_tile'),
+                    leading: Icon(Icons.data_usage_outlined, size: 20, color: c.brandAccentBright),
+                    title: Text(
+                      s.usageSettingsEntryTitle,
+                      style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      s.usageSettingsEntrySubtitle,
+                      style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                    ),
+                    trailing: Icon(Icons.chevron_right, size: 18, color: c.foregroundSubtlest),
+                    onTap: onOpenUsage,
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+              Row(
+                children: [
+                  Expanded(child: _SectionTitle(s.settingsSectionAppearance)),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4, bottom: 6),
+                    child: Text(
+                      _appearanceSummary(s),
+                      style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                    ),
+                  ),
+                ],
+              ),
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(12),

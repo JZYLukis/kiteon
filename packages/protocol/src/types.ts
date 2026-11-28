@@ -171,6 +171,41 @@ export interface SlashCommandInfo {
   description?: string;
 }
 
+export interface UsageWindowMetric {
+  id: string;
+  label: string;
+  usedPercent?: number;
+  remainingPercent?: number;
+  resetsAt?: string;
+  tone?: "default" | "ok" | "warning" | "danger";
+}
+
+export interface UsageProviderReport {
+  id: string;
+  providerId: string;
+  displayName: string;
+  planLabel?: string;
+  accountLabel?: string;
+  status: "available" | "unavailable" | "error";
+  windows: UsageWindowMetric[];
+  notes?: string[];
+  error?: string;
+  fetchedAt?: number;
+}
+
+export interface UsageLocalSummary {
+  activeThreads: number;
+  totalThreads: number;
+  byEngine: Record<string, number>;
+}
+
+export interface UsageReportSnapshot {
+  fetchedAt: number;
+  source: "paseo" | "acp" | "demo";
+  providers: UsageProviderReport[];
+  localSummary: UsageLocalSummary;
+}
+
 export interface SessionConfigSnapshot {
   currentModelId?: string;
   currentModeId?: string;
@@ -246,7 +281,8 @@ export type ClientMessage =
       optionId?: string;
     }
   | { type: "set_mode"; reqId: string; threadId: string; modeId: string }
-  | { type: "set_config_option"; reqId: string; threadId: string; configId: string; value: string };
+  | { type: "set_config_option"; reqId: string; threadId: string; configId: string; value: string }
+  | { type: "get_usage"; reqId: string; forceRefresh?: boolean };
 
 export type DaemonMessage =
   | { type: "pong"; reqId?: string; ts: number; serverTs: number }

@@ -594,6 +594,175 @@ class SlashCommandInfo {
 }
 
 @immutable
+class UsageWindowMetric {
+  const UsageWindowMetric({
+    required this.id,
+    required this.label,
+    this.usedPercent,
+    this.remainingPercent,
+    this.resetsAt,
+    this.tone = 'default',
+  });
+
+  final String id;
+  final String label;
+  final double? usedPercent;
+  final double? remainingPercent;
+  final String? resetsAt;
+  final String tone;
+
+  factory UsageWindowMetric.fromJson(Map<String, Object?> json) {
+    final used = _optDouble(json, 'usedPercent');
+    final remaining = _optDouble(json, 'remainingPercent');
+    final normUsed = used != null
+        ? used.clamp(0.0, 100.0)
+        : (remaining != null ? (100.0 - remaining).clamp(0.0, 100.0) : null);
+    final normRemaining = remaining != null
+        ? remaining.clamp(0.0, 100.0)
+        : (used != null ? (100.0 - used).clamp(0.0, 100.0) : null);
+    return UsageWindowMetric(
+      id: _optString(json, 'id') ?? '',
+      label: _optString(json, 'label') ?? '',
+      usedPercent: normUsed,
+      remainingPercent: normRemaining,
+      resetsAt: _optString(json, 'resetsAt'),
+      tone: _optString(json, 'tone') ?? 'default',
+    );
+  }
+}
+
+@immutable
+class UsageProviderReport {
+  const UsageProviderReport({
+    required this.id,
+    required this.providerId,
+    required this.displayName,
+    required this.status,
+    this.planLabel,
+    this.accountLabel,
+    this.windows = const [],
+    this.notes = const [],
+    this.error,
+    this.fetchedAt,
+  });
+
+  final String id;
+  final String providerId;
+  final String displayName;
+  final String? planLabel;
+  final String? accountLabel;
+  final String status; // 'available' | 'unavailable' | 'error'
+  final List<UsageWindowMetric> windows;
+  final List<String> notes;
+  final String? error;
+  final int? fetchedAt;
+
+  static const int maxWindowsPerProvider = 12;
+  static const int maxNotesPerProvider = 8;
+
+  factory UsageProviderReport.fromJson(Map<String, Object?> json) {
+    final rawWindows = json['windows'];
+    final rawNotes = json['notes'];
+    return UsageProviderReport(
+      id: _optString(json, 'id') ?? _optString(json, 'providerId') ?? '',
+      providerId: _optString(json, 'providerId') ?? '',
+      displayName: _optString(json, 'displayName') ?? _optString(json, 'providerId') ?? '',
+      planLabel: _optString(json, 'planLabel'),
+      accountLabel: _optString(json, 'accountLabel'),
+      status: _optString(json, 'status') ?? 'unavailable',
+      windows: rawWindows is List
+          ? rawWindows
+              .whereType<Map<Object?, Object?>>()
+              .take(maxWindowsPerProvider)
+              .map((m) => UsageWindowMetric.fromJson(_castMap(m)))
+              .toList(growable: false)
+          : const [],
+      notes: rawNotes is List
+          ? rawNotes.whereType<String>().take(maxNotesPerProvider).toList(growable: false)
+          : const [],
+      error: _optString(json, 'error'),
+      fetchedAt: _optInt(json, 'fetchedAt'),
+    );
+  }
+}
+
+@immutable
+class UsageLocalSummary {
+  const UsageLocalSummary({
+    required this.activeThreads,
+    required this.totalThreads,
+    this.byEngine = const {},
+  });
+
+  static const int maxEngines = 32;
+
+  final int activeThreads;
+  final int totalThreads;
+  final Map<String, int> byEngine;
+
+  factory UsageLocalSummary.fromJson(Map<String, Object?> json) {
+    final rawByEngine = json['byEngine'];
+    final map = <String, int>{};
+    if (rawByEngine is Map<Object?, Object?>) {
+      for (final entry in rawByEngine.entries) {
+        if (map.length >= maxEngines) break;
+        if (entry.key is String && entry.value is int) {
+          final key = (entry.key! as String).trim();
+          final count = entry.value! as int;
+          if (key.isNotEmpty) {
+            map[key] = count < 0 ? 0 : count;
+          }
+        }
+      }
+    }
+    final active = _optInt(json, 'activeThreads') ?? 0;
+    final total = _optInt(json, 'totalThreads') ?? 0;
+    return UsageLocalSummary(
+      activeThreads: active < 0 ? 0 : active,
+      totalThreads: total < 0 ? 0 : total,
+      byEngine: Map.unmodifiable(map),
+    );
+  }
+}
+
+@immutable
+class UsageReportSnapshot {
+  const UsageReportSnapshot({
+    required this.fetchedAt,
+    required this.source,
+    this.providers = const [],
+    this.localSummary = const UsageLocalSummary(activeThreads: 0, totalThreads: 0),
+  });
+
+  static const int maxProviders = 32;
+
+  final int fetchedAt;
+  final String source; // 'paseo' | 'acp' | 'demo'
+  final List<UsageProviderReport> providers;
+  final UsageLocalSummary localSummary;
+
+  factory UsageReportSnapshot.fromJson(Map<String, Object?> json) {
+    final rawProviders = json['providers'];
+    final rawLocal = _castMapOrNull(json['localSummary']);
+    final fetched = _optInt(json, 'fetchedAt') ?? 0;
+    return UsageReportSnapshot(
+      fetchedAt: fetched < 0 ? 0 : fetched,
+      source: _optString(json, 'source') ?? 'acp',
+      providers: rawProviders is List
+          ? rawProviders
+              .whereType<Map<Object?, Object?>>()
+              .take(maxProviders)
+              .map((m) => UsageProviderReport.fromJson(_castMap(m)))
+              .toList(growable: false)
+          : const [],
+      localSummary: rawLocal != null
+          ? UsageLocalSummary.fromJson(rawLocal)
+          : const UsageLocalSummary(activeThreads: 0, totalThreads: 0),
+    );
+  }
+}
+
+@immutable
 class SessionConfigSnapshot {
   const SessionConfigSnapshot({
     this.currentModelId,
@@ -768,4 +937,10 @@ int _reqInt(Map<String, Object?> json, String key) {
 int? _optInt(Map<String, Object?> json, String key) {
   final v = json[key];
   return v is int ? v : null;
+}
+
+double? _optDouble(Map<String, Object?> json, String key) {
+  final v = json[key];
+  if (v is num && v.isFinite) return v.toDouble();
+  return null;
 }

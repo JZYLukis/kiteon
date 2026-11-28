@@ -484,6 +484,8 @@ void main() {
 
     // Enable PIN lock (1357) and Lock Now -> AppLockGate blocks access until unlocked
     await tester.scrollUntilVisible(find.byKey(const Key('settings_enable_pin_btn')), 150);
+    await tester.ensureVisible(find.byKey(const Key('settings_enable_pin_btn')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('settings_enable_pin_btn')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('pin_new_field')), '1357');

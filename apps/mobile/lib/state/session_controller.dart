@@ -96,6 +96,9 @@ class SessionController extends ChangeNotifier {
   bool _switchingEngine = false;
   String? _selectedThreadId;
   final Map<String, ThreadTimelineState> _timelines = {};
+  UsageReportSnapshot? _usageSnapshot;
+  bool _loadingUsage = false;
+  int _usageEpoch = 0;
 
   List<HostProfile> get savedHosts => _savedHosts;
   HostProfile? get activeHost => _activeHost;
@@ -133,6 +136,8 @@ class SessionController extends ChangeNotifier {
   List<ThreadSummary> get threads => _threads;
   List<EngineDescriptor> get availableEngines => _availableEngines;
   String? get defaultEngineId => _defaultEngineId;
+  UsageReportSnapshot? get usageSnapshot => _usageSnapshot;
+  bool get isLoadingUsage => _loadingUsage;
   String? get selectedThreadId => _selectedThreadId;
 
   /// Deduplicated, most-recently-used non-empty workspace paths across loaded
@@ -571,6 +576,39 @@ class SessionController extends ChangeNotifier {
     _selectedThreadId = null;
     _subscribedThreads.clear();
     _timelines.clear();
+    _usageSnapshot = null;
+    _loadingUsage = false;
+    _usageEpoch += 1;
+  }
+
+  /// Queries live subscription & host session usage from the connected backend
+  /// (`get_usage` RPC). Degrades cleanly to `null` if offline or if an older
+  /// daemon does not yet implement `get_usage`.
+  Future<UsageReportSnapshot?> fetchUsage({bool forceRefresh = false}) async {
+    final client = _client;
+    if (_disposed || client == null || !client.isConnected) return null;
+    final epoch = ++_usageEpoch;
+    final connectEpoch = _connectEpoch;
+    _loadingUsage = true;
+    _safeNotify();
+    try {
+      final snap = await client.getUsage(forceRefresh: forceRefresh);
+      if (_disposed ||
+          epoch != _usageEpoch ||
+          connectEpoch != _connectEpoch ||
+          !identical(_client, client)) {
+        return null;
+      }
+      _usageSnapshot = snap;
+      return snap;
+    } catch (_) {
+      return null;
+    } finally {
+      if (!_disposed && epoch == _usageEpoch) {
+        _loadingUsage = false;
+        _safeNotify();
+      }
+    }
   }
 
   void _abortActiveRace() {
@@ -1088,6 +1126,9 @@ class SessionController extends ChangeNotifier {
     } else {
       _threads = const [];
       _selectedThreadId = null;
+      _usageSnapshot = null;
+      _loadingUsage = false;
+      _usageEpoch += 1;
     }
     _connectionState = KiteonConnectionState.disconnected;
     _safeNotify();

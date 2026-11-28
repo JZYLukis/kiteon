@@ -757,4 +757,175 @@ void main() {
     expect(entries[4].text, equals('Added multiply(a, b).'));
     expect(entries[4].stopReason, equals('end_turn'));
   });
+
+  test('UsageReportSnapshot parsing, bounds, and getUsage E2EE RPC round-trip', () async {
+    final parsed = UsageReportSnapshot.fromJson({
+      'fetchedAt': 1730000000000,
+      'source': 'paseo',
+      'providers': [
+        {
+          'id': 'claude_main',
+          'providerId': 'claude',
+          'displayName': 'Claude Code',
+          'planLabel': 'Max',
+          'status': 'available',
+          'windows': [
+            {'id': '5h', 'label': '5h Window', 'usedPercent': 35.0, 'resetsAt': '2026-11-28T18:00:00Z', 'tone': 'ok'},
+            {'id': 'wk', 'label': 'Weekly', 'remainingPercent': 120.0, 'tone': 'warning'},
+            {'id': 'bad', 'label': 'NaN metric', 'usedPercent': 'not-a-num'},
+          ],
+          'notes': ['Extra: \$5.00'],
+        },
+        'skip-non-map',
+      ],
+      'localSummary': {
+        'activeThreads': 2,
+        'totalThreads': 5,
+        'byEngine': {'claude': 3, 'codex': 2},
+      },
+    });
+    expect(parsed.source, equals('paseo'));
+    expect(parsed.providers.length, equals(1));
+    final p = parsed.providers.first;
+    expect(p.id, equals('claude_main'));
+    expect(p.planLabel, equals('Max'));
+    expect(p.windows.length, equals(3));
+    expect(p.windows[0].usedPercent, equals(35.0));
+    expect(p.windows[0].remainingPercent, equals(65.0));
+    expect(p.windows[1].remainingPercent, equals(100.0));
+    expect(p.windows[1].usedPercent, equals(0.0));
+    expect(p.windows[2].usedPercent, isNull);
+    expect(p.windows[2].remainingPercent, isNull);
+    expect(p.notes, equals(['Extra: \$5.00']));
+    expect(parsed.localSummary.activeThreads, equals(2));
+    expect(parsed.localSummary.totalThreads, equals(5));
+    expect(parsed.localSummary.byEngine, equals({'claude': 3, 'codex': 2}));
+
+    // P2-2 regression: caps oversized lists/maps and clamps negative thread counts to 0
+    final bounded = UsageReportSnapshot.fromJson({
+      'fetchedAt': -5,
+      'source': 'paseo',
+      'providers': [
+        for (var i = 0; i < 40; i++)
+          {
+            'id': 'p_$i',
+            'providerId': 'p_$i',
+            'displayName': 'P $i',
+            'status': 'available',
+            'windows': [
+              for (var w = 0; w < 20; w++) {'id': 'w_$w', 'label': 'W $w', 'remainingPercent': 50},
+            ],
+            'notes': [for (var n = 0; n < 15; n++) 'note_$n'],
+          },
+      ],
+      'localSummary': {
+        'activeThreads': -3,
+        'totalThreads': -1,
+        'byEngine': {for (var e = 0; e < 40; e++) 'eng_$e': e == 0 ? -9 : e},
+      },
+    });
+    expect(bounded.fetchedAt, equals(0));
+    expect(bounded.providers.length, equals(UsageReportSnapshot.maxProviders));
+    expect(bounded.providers.first.windows.length, equals(UsageProviderReport.maxWindowsPerProvider));
+    expect(bounded.providers.first.notes.length, equals(UsageProviderReport.maxNotesPerProvider));
+    expect(bounded.localSummary.activeThreads, equals(0));
+    expect(bounded.localSummary.totalThreads, equals(0));
+    expect(bounded.localSummary.byEngine.length, equals(UsageLocalSummary.maxEngines));
+    expect(bounded.localSummary.byEngine['eng_0'], equals(0));
+
+    // Loopback E2EE getUsage RPC round-trip
+    final srv = await _startWsServer();
+    final clientId = await generateIdentityKeyPair();
+    final daemonId = await generateIdentityKeyPair();
+    final daemonEph = await generateEphemeralKeyPair();
+    final daemonNonce = randomBytes(kiteonNonceBytes);
+    bool? receivedForceRefresh;
+
+    srv.sockets.listen((ws) {
+      EncryptedChannel? daemonEnc;
+      ws.listen((raw) async {
+        final msg = jsonDecode(raw as String) as Map<String, Object?>;
+        if (msg['type'] == 'client_hello') {
+          final clientEphPub = fromBase64Url(msg['clientEphPub']! as String, expectedBytes: kiteonKeyBytes);
+          final clientNonce = fromBase64Url(msg['clientNonce']! as String, expectedBytes: kiteonNonceBytes);
+          final transcriptHash = await computeHandshakeTranscript(
+            clientIdentityPub: clientId.publicKey,
+            daemonIdentityPub: daemonId.publicKey,
+            clientEphPub: clientEphPub,
+            daemonEphPub: daemonEph.publicKey,
+            clientNonce: clientNonce,
+            daemonNonce: daemonNonce,
+            clientId: 'cli_usage',
+            clientLabel: 'Usage',
+          );
+          final shared = await computeSharedSecret(daemonEph.privateKey, clientEphPub);
+          final keys = await deriveTransportKeys(shared, transcriptHash);
+          daemonEnc = EncryptedChannel(isClient: false, keys: keys);
+          final serverSig = await signHandshake('server', transcriptHash, daemonId.privateKey);
+          ws.add(jsonEncode({
+            'type': 'server_hello',
+            'v': 1,
+            'daemonIdentityPub': daemonId.publicKeyBase64Url,
+            'daemonEphPub': daemonEph.publicKeyBase64Url,
+            'daemonNonce': toBase64Url(daemonNonce),
+            'serverSig': toBase64Url(serverSig),
+          }));
+        } else if (msg['type'] == 'client_auth') {
+          ws.add(jsonEncode({
+            'type': 'server_ready',
+            'v': 1,
+            'daemonId': 'daemon_usage',
+            'daemonName': 'Usage Host',
+            'paired': true,
+          }));
+        } else if (msg['type'] == 'enc' && daemonEnc != null) {
+          final req = await daemonEnc!.decryptJson(EncryptedEnvelope.fromJson(msg));
+          if (req['type'] == 'get_usage') {
+            receivedForceRefresh = req['forceRefresh'] as bool?;
+            final respEnv = await daemonEnc!.encryptJson({
+              'type': 'response',
+              'reqId': req['reqId'],
+              'ok': true,
+              'result': {
+                'usage': {
+                  'fetchedAt': 1730000001000,
+                  'source': 'paseo',
+                  'providers': [
+                    {
+                      'id': 'codex',
+                      'providerId': 'codex',
+                      'displayName': 'Codex',
+                      'status': 'available',
+                      'windows': [
+                        {'id': '5h', 'label': '5h', 'remainingPercent': 80},
+                      ],
+                    },
+                  ],
+                  'localSummary': {'activeThreads': 1, 'totalThreads': 2, 'byEngine': {'codex': 2}},
+                },
+              },
+            });
+            ws.add(jsonEncode(respEnv.toJson()));
+          }
+        }
+      });
+    });
+
+    final client = KiteonClient(KiteonClientOptions(
+      url: srv.wsUri.toString(),
+      clientId: 'cli_usage',
+      clientLabel: 'Usage',
+      clientIdentity: clientId,
+      pinnedDaemonIdentityPub: daemonId.publicKeyBase64Url,
+    ));
+    await client.connect();
+    final snap = await client.getUsage(forceRefresh: true);
+    expect(receivedForceRefresh, isTrue);
+    expect(snap.source, equals('paseo'));
+    expect(snap.providers.single.displayName, equals('Codex'));
+    expect(snap.providers.single.windows.single.remainingPercent, equals(80.0));
+    expect(snap.localSummary.activeThreads, equals(1));
+    await client.dispose();
+    await srv.server.close(force: true);
+  });
 }

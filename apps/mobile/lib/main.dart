@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'core/app_lock.dart';
+import 'core/external_quota.dart';
 import 'notify/notification_service.dart';
 import 'state/draft_store.dart';
 import 'state/file_kv_store.dart';
@@ -50,6 +51,7 @@ void main() {
   final sendQueueStore = SendQueueStore(blobStore);
   final uiPrefs = UiPrefsController(blobStore);
   final appLock = AppLockController(secureStore, hintStore: blobStore);
+  final externalQuotaStore = ExternalQuotaStore(secureStore);
   final notifications = NotificationService(FlutterLocalNotificationBackend());
 
   final controller = SessionController(
@@ -65,6 +67,7 @@ void main() {
       controller: controller,
       uiPrefs: uiPrefs,
       appLock: appLock,
+      externalQuotaStore: externalQuotaStore,
       localCache: localCache,
       draftStore: draftStore,
       notifications: notifications,

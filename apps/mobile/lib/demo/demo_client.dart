@@ -897,6 +897,83 @@ class DemoKiteonClient extends KiteonClient {
   }
 
   @override
+  Future<UsageReportSnapshot> getUsage({bool forceRefresh = false}) async {
+    _requireConnected();
+    final now = DateTime.now();
+    final nowMs = now.millisecondsSinceEpoch;
+    final activeCount = _threads.values
+        .where((t) => t.status == 'running' || t.status == 'waiting_permission')
+        .length;
+    final byEngine = <String, int>{};
+    for (final t in _threads.values) {
+      byEngine[t.activeEngineId] = (byEngine[t.activeEngineId] ?? 0) + 1;
+    }
+    return UsageReportSnapshot(
+      fetchedAt: nowMs,
+      source: 'demo',
+      providers: [
+        UsageProviderReport(
+          id: 'demo_claude',
+          providerId: 'claude',
+          displayName: 'Claude Code (Demo)',
+          planLabel: 'Pro',
+          status: 'available',
+          fetchedAt: nowMs,
+          windows: [
+            UsageWindowMetric(
+              id: '5h',
+              label: '5h Window',
+              usedPercent: 32.0,
+              remainingPercent: 68.0,
+              resetsAt: now.add(const Duration(hours: 2, minutes: 15)).toUtc().toIso8601String(),
+              tone: 'ok',
+            ),
+            UsageWindowMetric(
+              id: '7d',
+              label: 'Weekly',
+              usedPercent: 48.5,
+              remainingPercent: 51.5,
+              resetsAt: now.add(const Duration(days: 3, hours: 6)).toUtc().toIso8601String(),
+              tone: 'default',
+            ),
+          ],
+        ),
+        UsageProviderReport(
+          id: 'demo_codex',
+          providerId: 'openai',
+          displayName: 'Codex (Demo)',
+          planLabel: 'Plus',
+          status: 'available',
+          fetchedAt: nowMs,
+          windows: [
+            UsageWindowMetric(
+              id: '5h',
+              label: '5h Window',
+              usedPercent: 18.0,
+              remainingPercent: 82.0,
+              resetsAt: now.add(const Duration(hours: 4)).toUtc().toIso8601String(),
+              tone: 'ok',
+            ),
+            UsageWindowMetric(
+              id: '7d',
+              label: 'Weekly',
+              usedPercent: 76.0,
+              remainingPercent: 24.0,
+              resetsAt: now.add(const Duration(days: 1, hours: 10)).toUtc().toIso8601String(),
+              tone: 'warning',
+            ),
+          ],
+        ),
+      ],
+      localSummary: UsageLocalSummary(
+        activeThreads: activeCount,
+        totalThreads: _threads.length,
+        byEngine: byEngine,
+      ),
+    );
+  }
+
+  @override
   Future<void> disconnect() async {
     _connected = false;
     if (!_stateCtrl.isClosed) {

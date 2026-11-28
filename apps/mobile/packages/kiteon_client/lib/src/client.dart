@@ -743,6 +743,21 @@ class KiteonClient {
     return const SessionConfigSnapshot();
   }
 
+  Future<UsageReportSnapshot> getUsage({bool forceRefresh = false}) async {
+    final resp = await _request({
+      'type': 'get_usage',
+      if (forceRefresh) 'forceRefresh': true,
+    });
+    final raw = resp.result?['usage'];
+    if (raw is Map<Object?, Object?>) {
+      return UsageReportSnapshot.fromJson(raw.map((k, v) => MapEntry(k.toString(), v)));
+    }
+    return UsageReportSnapshot(
+      fetchedAt: DateTime.now().millisecondsSinceEpoch,
+      source: 'acp',
+    );
+  }
+
   void _terminateSocket({required bool errorState, String reason = 'Closed'}) {
     final ws = _ws;
     _cleanupClosedState(errorState: errorState, reason: reason);

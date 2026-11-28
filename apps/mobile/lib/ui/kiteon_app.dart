@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import '../core/app_lock.dart';
+import '../core/external_quota.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../notify/notification_service.dart';
@@ -21,6 +22,7 @@ import 'pairing_page.dart';
 import 'qr_scan_page.dart';
 import 'settings_page.dart';
 import 'task_home_shell.dart';
+import 'usage_quick_sheet.dart';
 
 /// Root Kiteon Mobile application widget.
 ///
@@ -40,6 +42,8 @@ class KiteonApp extends StatefulWidget {
     this.qrScannerSurfaceBuilder,
     this.uiPrefs,
     this.appLock,
+    this.externalQuotaStore,
+    this.externalQuotaClient,
     this.localCache,
     this.draftStore,
     this.notifications,
@@ -55,6 +59,8 @@ class KiteonApp extends StatefulWidget {
   final QrScannerSurfaceBuilder? qrScannerSurfaceBuilder;
   final UiPrefsController? uiPrefs;
   final AppLockController? appLock;
+  final ExternalQuotaStore? externalQuotaStore;
+  final ExternalQuotaClient? externalQuotaClient;
   final LocalCache? localCache;
   final DraftStore? draftStore;
   final NotificationService? notifications;
@@ -71,6 +77,8 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
   late final bool _ownsPrefs;
   late final AppLockController _appLock;
   late final bool _ownsAppLock;
+  late final ExternalQuotaStore _externalQuotaStore;
+  late final bool _ownsExternalQuotaStore;
   late final LocalCache _localCache;
   late final bool _ownsLocalCache;
   late final DraftStore _draftStore;
@@ -95,6 +103,9 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
         );
     _ownsAppLock = widget.appLock == null;
     _appLock = widget.appLock ?? AppLockController(InMemoryKeyValueStore());
+    _ownsExternalQuotaStore = widget.externalQuotaStore == null;
+    _externalQuotaStore =
+        widget.externalQuotaStore ?? ExternalQuotaStore(InMemoryKeyValueStore());
     _ownsLocalCache = widget.localCache == null;
     _localCache = widget.localCache ?? LocalCache(InMemoryBlobStore());
     _ownsDraftStore = widget.draftStore == null;
@@ -131,6 +142,11 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
       await _appLock.load();
     } catch (_) {
       // Non-fatal lock load failure; never hang cold boot
+    }
+    try {
+      await _externalQuotaStore.load();
+    } catch (_) {
+      // Non-fatal external quota store load failure
     }
     try {
       _notifications.setEnabled(_prefs.notificationsEnabled);
@@ -180,17 +196,31 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
     _appLock.removeListener(_flushPendingNotificationIfReady);
     if (_ownsPrefs) _prefs.dispose();
     if (_ownsAppLock) _appLock.dispose();
+    if (_ownsExternalQuotaStore) _externalQuotaStore.dispose();
     if (_ownsLocalCache) _localCache.dispose();
     if (_ownsDraftStore && widget.controller.draftStore == null) _draftStore.dispose();
     super.dispose();
   }
 
+  void _openUsage(BuildContext navContext) {
+    unawaited(
+      showUsageQuickSheet(
+        context: navContext,
+        controller: widget.controller,
+        strings: KiteonStrings.of(_prefs.locale),
+        externalQuotaStore: _externalQuotaStore,
+        externalQuotaClient: widget.externalQuotaClient,
+      ),
+    );
+  }
+
   void _openSettings(BuildContext navContext) {
     Navigator.of(navContext).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => SettingsPage(
+        builder: (settingsCtx) => SettingsPage(
           prefs: _prefs,
           appLock: _appLock,
+          onOpenUsage: () => _openUsage(settingsCtx),
         ),
       ),
     );
@@ -249,6 +279,7 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
                   autoDrainQueue: _prefs.autoDrainQueue,
                   onToggleAutoDrain: () => _prefs.setAutoDrainQueue(!_prefs.autoDrainQueue),
                   onOpenSettings: () => _openSettings(navContext),
+                  onOpenUsage: () => _openUsage(navContext),
                   onPickImage: widget.onPickImage,
                   qrScannerSurfaceBuilder: widget.qrScannerSurfaceBuilder,
                 );

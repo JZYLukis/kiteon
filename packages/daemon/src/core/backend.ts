@@ -5,6 +5,7 @@ import {
   PromptImageAttachment,
   SessionConfigSnapshot,
   ThreadSummary,
+  UsageReportSnapshot,
 } from "@kiteon/protocol";
 import { KiteonDaemonIdentityHost } from "./identity-host.js";
 
@@ -86,6 +87,8 @@ export interface KiteonSessionBackend extends KiteonDaemonIdentityHost {
 
   setMode(threadId: string, modeId: string): Promise<SessionConfigSnapshot>;
   setConfigOption(threadId: string, configId: string, value: string): Promise<SessionConfigSnapshot>;
+
+  getUsage?(options?: { forceRefresh?: boolean }): Promise<UsageReportSnapshot> | UsageReportSnapshot;
 
   shutdown(): Promise<void>;
 }
