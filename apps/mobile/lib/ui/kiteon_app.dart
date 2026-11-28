@@ -244,10 +244,7 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
                 return TaskHomeShell(
                   controller: ctrl,
                   strings: strings,
-                  onToggleLocale: _prefs.toggleLocale,
-                  onToggleTheme: () => _prefs.toggleThemeMode(
-                    WidgetsBinding.instance.platformDispatcher.platformBrightness,
-                  ),
+                  uiPrefs: _prefs,
                   codeHighlightEnabled: _prefs.codeHighlightEnabled,
                   autoDrainQueue: _prefs.autoDrainQueue,
                   onToggleAutoDrain: () => _prefs.setAutoDrainQueue(!_prefs.autoDrainQueue),

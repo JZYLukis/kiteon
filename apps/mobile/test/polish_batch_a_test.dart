@@ -3,8 +3,10 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kiteon_client/kiteon_client.dart';
+import 'package:kiteon_mobile/state/file_kv_store.dart';
 import 'package:kiteon_mobile/state/host_store.dart';
 import 'package:kiteon_mobile/state/session_controller.dart';
+import 'package:kiteon_mobile/state/ui_prefs.dart';
 import 'package:kiteon_mobile/ui/conversation_pane.dart';
 import 'package:kiteon_mobile/ui/kiteon_app.dart';
 import 'package:kiteon_mobile/ui/session_controls_sheet.dart';
@@ -75,7 +77,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('context_usage_hairline')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('mode_picker_btn')));
+      await tester.tap(find.byKey(const Key('composer_model_chip')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('session_context_usage_card')), findsOneWidget);
@@ -86,14 +88,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.activeTimeline?.config.currentModelId, equals('gemini-2.5-flash'));
 
-      // Reopen sheet & switch reasoning level to high
-      await tester.tap(find.byKey(const Key('mode_picker_btn')));
+      // Reopen sheet & switch reasoning level to high (slider keeps sheet open until dismissed)
+      await tester.tap(find.byKey(const Key('composer_model_chip')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('config_choice_thought_level_high')));
       await tester.pumpAndSettle();
       final thoughtOpt = controller.activeTimeline!.config.configOptions
           .firstWhere((o) => o.id == 'thought_level');
       expect(thoughtOpt.currentValue, equals('high'));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
 
       // 3. Slash command autocomplete popover + multiline composer
       final promptWidget = tester.widget<TextField>(find.byKey(const Key('prompt_input_field')));
@@ -139,11 +143,13 @@ void main() {
       tester.view.reset();
     });
 
+    final prefs = UiPrefsController(InMemoryBlobStore());
+    addTearDown(prefs.dispose);
     final controller = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
     addTearDown(controller.dispose);
     await controller.initialize();
 
-    await tester.pumpWidget(KiteonApp(controller: controller));
+    await tester.pumpWidget(KiteonApp(controller: controller, uiPrefs: prefs));
     await tester.pumpAndSettle();
 
     await controller.enterDemoMode();
@@ -156,7 +162,7 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
 
-    // Open completed thread (diffs + engine pill + controls pill + context hairline)
+    // Open completed thread (diffs + engine switcher + mode pill + model pill + context bar)
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
     await tester.pumpAndSettle();
 
@@ -171,18 +177,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Open Session Controls sheet in EN, then toggle ZH and reopen
-    await tester.tap(find.byKey(const Key('mode_picker_btn')));
+    // Open Session Controls sheet in EN, then switch to ZH and reopen
+    await tester.tap(find.byKey(const Key('composer_model_chip')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('session_context_usage_card')), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('locale_toggle_btn')));
+    await prefs.setLocale(const Locale('zh', 'CN'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('mode_picker_btn')));
+    await tester.tap(find.byKey(const Key('composer_model_chip')));
     await tester.pumpAndSettle();
-    expect(find.text('会话配置'), findsOneWidget);
+    expect(find.text('模型'), findsOneWidget);
+    expect(find.textContaining('思考强度'), findsOneWidget);
     expect(find.text('上下文占用'), findsOneWidget);
 
     expect(tester.takeException(), isNull);
@@ -241,6 +248,8 @@ void main() {
       // P1 regression: open thread with 300dp keyboard + attachment + slash menu simultaneously
       await controller.selectThread('demo_thr_ui');
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('composer_add_btn')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('attach_image_btn')));
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('prompt_input_field')), '/');
@@ -252,7 +261,7 @@ void main() {
       tester.view.viewInsets = FakeViewPadding.zero;
       await controller.selectThread('demo_thr_auth');
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('mode_picker_btn')));
+      await tester.tap(find.byKey(const Key('composer_model_chip')));
       await tester.pumpAndSettle();
       final busyRow = tester.widget<ListTile>(find.byKey(const Key('session_controls_switch_engine_row')));
       expect(busyRow.onTap, isNull);

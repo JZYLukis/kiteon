@@ -10,40 +10,46 @@ import '../core/error_format.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
+import '../state/ui_prefs.dart';
 import 'conversation_pane.dart';
 import 'host_switcher_sheet.dart';
 import 'qr_scan_page.dart';
 import 'status_badge.dart';
 import 'task_home_model.dart';
+import 'usage_quick_sheet.dart';
 
-/// Primary Task Home shell supporting `Recent` and `By Workspace` grouping,
-/// top-bar Host Switcher, offline reconnect strip, Demo Mode banner, and the
-/// `600dp` narrow single-pane / wide dual-pane layout breakpoint.
+/// Primary Task Home shell supporting collapsible time-bucket grouping
+/// (`Today` / `Yesterday` / `This Week` / `Earlier`) and `Workspaces` grouping,
+/// clean top-bar Host Switcher with 3 high-frequency actions (`Search`,
+/// `Settings`, `Usage`), collapsible dual-pane desktop-style sidebar at
+/// `>= 600dp`, and narrow portrait cards + extended FAB at `< 600dp`.
 class TaskHomeShell extends StatefulWidget {
   const TaskHomeShell({
     super.key,
     required this.controller,
     required this.strings,
-    required this.onToggleLocale,
-    required this.onToggleTheme,
+    this.uiPrefs,
     this.codeHighlightEnabled = true,
     this.autoDrainQueue = true,
     this.onToggleAutoDrain,
     this.onOpenSettings,
+    this.onOpenUsage,
     this.onPickImage,
     this.qrScannerSurfaceBuilder,
+    this.homeNow,
   });
 
   final SessionController controller;
   final KiteonStrings strings;
-  final VoidCallback onToggleLocale;
-  final VoidCallback onToggleTheme;
+  final UiPrefsController? uiPrefs;
   final bool codeHighlightEnabled;
   final bool autoDrainQueue;
   final VoidCallback? onToggleAutoDrain;
   final VoidCallback? onOpenSettings;
+  final VoidCallback? onOpenUsage;
   final ImagePickerCallback? onPickImage;
   final QrScannerSurfaceBuilder? qrScannerSurfaceBuilder;
+  final DateTime? homeNow;
 
   @override
   State<TaskHomeShell> createState() => _TaskHomeShellState();
@@ -57,15 +63,125 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
   final GlobalKey _conversationPaneKey = GlobalKey();
 
   TaskHomeMode _mode = TaskHomeMode.recent;
+  bool _searchOpen = false;
   String _query = '';
-  final Set<String> _collapsedWorkspaces = {};
-  final Set<String> _expandedWorkspaces = {};
+  bool _paneCollapsed = false;
+  final Set<String> _collapsedGroups = {};
+  final Map<String, int> _groupVisibleCounts = {};
+  final Set<String> _fullyExpandedGroups = {};
+  String? _lastHostKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _seedPrefs();
+    _lastHostKey = widget.controller.activeHostKey;
+    widget.controller.addListener(_onControllerHostChanged);
+    widget.uiPrefs?.addListener(_onUiPrefsChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant TaskHomeShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerHostChanged);
+      widget.controller.addListener(_onControllerHostChanged);
+      _lastHostKey = widget.controller.activeHostKey;
+    }
+    if (oldWidget.uiPrefs != widget.uiPrefs) {
+      oldWidget.uiPrefs?.removeListener(_onUiPrefsChanged);
+      widget.uiPrefs?.addListener(_onUiPrefsChanged);
+      _seedPrefs();
+    }
+  }
+
+  void _seedPrefs() {
+    final prefs = widget.uiPrefs;
+    if (prefs == null) return;
+    _paneCollapsed = prefs.dualPaneCollapsed;
+    _collapsedGroups
+      ..clear()
+      ..addAll(prefs.homeCollapsedGroups);
+  }
+
+  void _onUiPrefsChanged() {
+    if (!mounted) return;
+    final prefs = widget.uiPrefs;
+    if (prefs == null) return;
+    final nextCollapsed = prefs.dualPaneCollapsed;
+    final nextGroups = prefs.homeCollapsedGroups;
+    final groupsEqual = nextGroups.length == _collapsedGroups.length &&
+        nextGroups.every(_collapsedGroups.contains);
+    if (nextCollapsed == _paneCollapsed && groupsEqual) return;
+    setState(() {
+      _paneCollapsed = nextCollapsed;
+      _collapsedGroups
+        ..clear()
+        ..addAll(nextGroups);
+    });
+  }
+
+  void _onControllerHostChanged() {
+    if (!mounted) return;
+    final nextHost = widget.controller.activeHostKey;
+    if (nextHost == _lastHostKey) return;
+    _lastHostKey = nextHost;
+    final hadExpansion = _groupVisibleCounts.isNotEmpty || _fullyExpandedGroups.isNotEmpty;
+    if (hadExpansion) {
+      _groupVisibleCounts.clear();
+      _fullyExpandedGroups.clear();
+    }
+    if (_searchOpen || _query.isNotEmpty) {
+      _closeSearch();
+    } else if (hadExpansion) {
+      setState(() {});
+    }
+  }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerHostChanged);
+    widget.uiPrefs?.removeListener(_onUiPrefsChanged);
     _promptController.dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _toggleSearch() {
+    if (_searchOpen) {
+      _closeSearch();
+    } else {
+      setState(() => _searchOpen = true);
+    }
+  }
+
+  void _closeSearch() {
+    if (!_searchOpen && _query.isEmpty) return;
+    _searchController.clear();
+    setState(() {
+      _searchOpen = false;
+      _query = '';
+    });
+  }
+
+  void _togglePaneCollapsed() {
+    if (!_paneCollapsed && _searchOpen) {
+      _closeSearch();
+    }
+    setState(() => _paneCollapsed = !_paneCollapsed);
+    unawaited(widget.uiPrefs?.setDualPaneCollapsed(_paneCollapsed));
+  }
+
+  void _toggleGroupCollapsed(String groupKey) {
+    final nextCollapsed = !_collapsedGroups.contains(groupKey);
+    setState(() {
+      if (nextCollapsed) {
+        _collapsedGroups.add(groupKey);
+      } else {
+        _collapsedGroups.remove(groupKey);
+      }
+    });
+    unawaited(widget.uiPrefs?.setHomeGroupCollapsed(groupKey, nextCollapsed));
   }
 
   Future<void> _showCreateThreadDialog() async {
@@ -95,6 +211,21 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
       controller: widget.controller,
       strings: widget.strings,
       qrScannerSurfaceBuilder: widget.qrScannerSurfaceBuilder,
+    );
+  }
+
+  void _openUsageQuickView() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (widget.onOpenUsage != null) {
+      widget.onOpenUsage!();
+      return;
+    }
+    unawaited(
+      showUsageQuickSheet(
+        context: context,
+        controller: widget.controller,
+        strings: widget.strings,
+      ),
     );
   }
 
@@ -167,6 +298,13 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                     onTap: canModify ? () => Navigator.of(sheetCtx).pop('rename') : null,
                   ),
                   ListTile(
+                    key: const Key('thread_action_copy_id'),
+                    dense: true,
+                    leading: const Icon(Icons.copy_outlined, size: 19),
+                    title: Text(s.copyThreadIdAction),
+                    onTap: () => Navigator.of(sheetCtx).pop('copy_id'),
+                  ),
+                  ListTile(
                     key: const Key('thread_action_delete'),
                     dense: true,
                     enabled: canModify,
@@ -186,6 +324,12 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
       },
     );
     if (!mounted || action == null) return;
+
+    if (action == 'copy_id') {
+      unawaited(Clipboard.setData(ClipboardData(text: thread.threadId)).catchError((Object _) {}));
+      _showNotice(s.threadIdCopied);
+      return;
+    }
 
     if (action == 'rename') {
       final newTitle = await showDialog<String>(
@@ -232,6 +376,54 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     }
   }
 
+  Future<void> _renameThreadById(SessionController ctrl, ThreadSummary thread, KiteonStrings s) async {
+    final displayTitle = threadDisplayTitle(thread, fallback: s.otherWorkspace);
+    final newTitle = await showDialog<String>(
+      context: context,
+      builder: (_) => _RenameThreadDialog(initialTitle: displayTitle, strings: s),
+    );
+    if (!mounted || newTitle == null || newTitle.trim().isEmpty) return;
+    final ok = await ctrl.renameThread(thread.threadId, newTitle.trim());
+    if (ok && mounted) {
+      _showNotice(s.threadRenamedNotice);
+    }
+  }
+
+  Future<void> _deleteThreadById(SessionController ctrl, ThreadSummary thread, KiteonStrings s) async {
+    final displayTitle = threadDisplayTitle(thread, fallback: s.otherWorkspace);
+    final isActive = thread.status == 'running' || thread.status == 'waiting_permission';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dlgCtx) {
+        final dc = dlgCtx.colors;
+        return AlertDialog(
+          title: Text(s.deleteThreadConfirmTitle),
+          content: Text(s.deleteThreadConfirmBody(displayTitle, isActive: isActive)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dlgCtx).pop(false),
+              child: Text(s.cancel),
+            ),
+            FilledButton(
+              key: const Key('confirm_delete_thread_btn'),
+              style: FilledButton.styleFrom(
+                backgroundColor: dc.destructive,
+                foregroundColor: Theme.of(dlgCtx).brightness == Brightness.dark ? dc.onBrand : Colors.white,
+              ),
+              onPressed: () => Navigator.of(dlgCtx).pop(true),
+              child: Text(s.deleteAction),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || confirmed != true) return;
+    final ok = await ctrl.deleteThread(thread.threadId);
+    if (ok && mounted) {
+      _showNotice(s.threadDeletedNotice);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.strings;
@@ -247,259 +439,276 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
         final ctrl = widget.controller;
         final width = MediaQuery.sizeOf(context).width;
         final wide = isWideLayout(width);
+        final inNarrowConversation = !wide && ctrl.selectedThreadId != null;
+        final paneWidth = (width * 0.34).clamp(232.0, 320.0);
         final hostLabel = ctrl.isDemoMode
             ? s.demoModeBadge
             : (ctrl.activeHost?.daemonName ??
                 (ctrl.savedHosts.isNotEmpty ? ctrl.savedHosts.first.daemonName : s.appTitle));
+        final hasRelayConfigured =
+            ctrl.activeHost?.relayUrl != null && ctrl.activeHost!.relayUrl!.isNotEmpty;
+
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0);
+        final appBarHeight = math.max(52.0, 18.0 + 34.0 * textScale);
 
         return PopScope(
-          canPop: wide || ctrl.selectedThreadId == null,
+          canPop: !inNarrowConversation && !_searchOpen,
           onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && !wide && ctrl.selectedThreadId != null) {
+            if (didPop) return;
+            if (inNarrowConversation) {
               ctrl.selectThread(null);
+              return;
+            }
+            if (_searchOpen) {
+              _closeSearch();
             }
           },
           child: Scaffold(
-            appBar: AppBar(
-              titleSpacing: 8,
-              title: Align(
-                alignment: Alignment.centerLeft,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 360),
-                  child: _HostSwitcherPill(
-                    label: hostLabel,
-                    semanticsLabel: s.hostSwitcherSemantics,
-                    state: ctrl.connectionState,
-                    isDemo: ctrl.isDemoMode,
-                    transport: ctrl.activeTransport,
-                    hasRelayConfigured: ctrl.activeHost?.relayUrl != null && ctrl.activeHost!.relayUrl!.isNotEmpty,
-                    lanLabel: s.transportLan,
-                    relayLabel: s.transportRelay,
-                    seq: ctrl.activeTimeline?.lastSeq,
-                    onTap: _openHostSwitcher,
-                  ),
-                ),
-              ),
-              actions: [
-                IconButton(
-                  key: const Key('theme_toggle_btn'),
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                  style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-                  tooltip: s.toggleTheme,
-                  onPressed: widget.onToggleTheme,
-                  icon: Icon(
-                    Theme.of(context).brightness == Brightness.dark
-                        ? Icons.light_mode_outlined
-                        : Icons.dark_mode_outlined,
-                    size: 19,
-                  ),
-                ),
-                TextButton(
-                  key: const Key('locale_toggle_btn'),
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    minimumSize: const Size(36, 36),
-                    padding: const EdgeInsets.symmetric(horizontal: 5),
-                  ),
-                  onPressed: widget.onToggleLocale,
-                  child: Text(s.isZh ? 'EN' : '中文'),
-                ),
-                if (ctrl.isConnected)
-                  IconButton(
-                    key: const Key('reconnect_sync_btn'),
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                    style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-                    tooltip: s.reconnectSync,
-                    onPressed: ctrl.isBusy ? null : () => ctrl.reconnectAndSync(),
-                    icon: const Icon(Icons.sync, size: 19),
-                  ),
-                if (widget.onOpenSettings != null)
-                  IconButton(
-                    key: const Key('settings_btn'),
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                    style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-                    tooltip: s.settingsTitle,
-                    onPressed: widget.onOpenSettings,
-                    icon: const Icon(Icons.settings_outlined, size: 19),
-                  ),
-                const SizedBox(width: 4),
-              ],
-              bottom: const PreferredSize(preferredSize: Size.fromHeight(1), child: Divider(height: 1)),
-            ),
-            body: Column(
-              children: [
-                if (ctrl.isDemoMode)
-                  Container(
-                    key: const Key('demo_mode_banner'),
-                    width: double.infinity,
-                    color: c.brandAccent.withValues(alpha: AppAlpha.faint),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    child: Row(
-                      children: [
-                        Icon(Icons.science_outlined, size: 15, color: c.brandAccentBright),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            s.demoBannerText,
-                            style: TextStyle(fontSize: AppType.uiXs, color: c.foreground),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        TextButton(
-                          key: const Key('exit_demo_btn'),
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            minimumSize: const Size(0, 28),
-                          ),
-                          onPressed: () => ctrl.exitDemoMode(),
-                          child: Text(
-                            s.exitDemo,
-                            style: TextStyle(fontSize: AppType.uiXs, color: c.brandAccentBright),
-                          ),
-                        ),
-                      ],
+            appBar: inNarrowConversation
+                ? null
+                : AppBar(
+                    toolbarHeight: appBarHeight,
+                    titleSpacing: 8,
+                    title: _HomeHeaderTitle(
+                      label: hostLabel,
+                      subtitle: s.taskHomeSubtitle,
+                      semanticsLabel: s.hostSwitcherSemantics,
+                      state: ctrl.connectionState,
+                      isDemo: ctrl.isDemoMode,
+                      transport: ctrl.activeTransport,
+                      hasRelayConfigured: hasRelayConfigured,
+                      lanLabel: s.transportLan,
+                      relayLabel: s.transportRelay,
+                      onTap: _openHostSwitcher,
                     ),
-                  ),
-                if (!ctrl.isConnected && !ctrl.isDemoMode && ctrl.savedHosts.isNotEmpty)
-                  Container(
-                    key: const Key('offline_reconnect_strip'),
-                    width: double.infinity,
-                    color: c.surface,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    child: Row(
-                      children: [
-                        Icon(Icons.cloud_off_outlined, size: 15, color: c.foregroundSubtle),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            ctrl.isBusy
-                                ? s.connecting
-                                : (ctrl.isAutoReconnecting
-                                    ? s.reconnectingAttempt(
-                                        ctrl.autoReconnectAttempt,
-                                        ctrl.maxAutoReconnectAttempts,
-                                      )
-                                    : s.offlineStripText),
-                            style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
-                          ),
+                    actions: [
+                      IconButton(
+                        key: const Key('home_search_toggle_btn'),
+                        tooltip: s.searchTasksTooltip,
+                        onPressed: _toggleSearch,
+                        icon: Icon(
+                          Icons.search,
+                          size: 21,
+                          color: _searchOpen ? c.brandAccentBright : c.foreground,
                         ),
-                        TextButton(
-                          key: const Key('offline_reconnect_btn'),
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            minimumSize: const Size(0, 28),
-                          ),
-                          onPressed: ctrl.isBusy
-                              ? null
-                              : () {
-                                  if (ctrl.activeHost != null) {
-                                    ctrl.reconnectAndSync();
-                                  } else if (ctrl.savedHosts.isNotEmpty) {
-                                    ctrl.connectSavedHost(ctrl.savedHosts.first);
-                                  }
-                                },
-                          child: Text(
-                            s.reconnectNow,
-                            style: TextStyle(fontSize: AppType.uiXs, color: c.brandAccentBright),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (ctrl.lastError != null)
-                  Container(
-                    key: const Key('connected_error_banner'),
-                    width: double.infinity,
-                    color: c.destructive.withValues(alpha: AppAlpha.faint),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            formatUserFriendlyError(ctrl.lastError!, s),
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: AppType.uiSm, color: c.destructive),
-                          ),
-                        ),
+                      ),
+                      if (widget.onOpenSettings != null)
                         IconButton(
-                          key: const Key('dismiss_error_btn'),
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                          tooltip: s.close,
-                          icon: Icon(Icons.close, size: 16, color: c.destructive),
-                          onPressed: ctrl.clearError,
+                          key: const Key('settings_btn'),
+                          tooltip: s.settingsTitle,
+                          onPressed: widget.onOpenSettings,
+                          icon: const Icon(Icons.settings_outlined, size: 21),
                         ),
-                      ],
+                      IconButton(
+                        key: const Key('usage_quick_entry_btn'),
+                        tooltip: s.usageQuickTooltip,
+                        onPressed: _openUsageQuickView,
+                        icon: const Icon(Icons.data_usage, size: 21),
+                      ),
+                      const SizedBox(width: 2),
+                    ],
+                    bottom: PreferredSize(
+                      preferredSize: const Size.fromHeight(1),
+                      child: Container(height: 1, color: c.border),
                     ),
                   ),
-                Expanded(
-                  child: wide
-                      ? Row(
-                          key: const Key('wide_dual_pane_shell'),
-                          children: [
-                            SizedBox(
-                              width: 320,
-                              child: ColoredBox(
-                                color: c.sidebar,
-                                child: _buildTaskHomePane(ctrl, s),
-                              ),
+            floatingActionButton: (!wide && !inNarrowConversation && ctrl.isConnected)
+                ? FloatingActionButton.extended(
+                    key: const Key('create_thread_btn'),
+                    backgroundColor: c.brandAccent,
+                    foregroundColor: c.onBrandAccent,
+                    onPressed: ctrl.isBusy ? null : _showCreateThreadDialog,
+                    icon: const Icon(Icons.add, size: 20),
+                    label: Text(
+                      s.newThreadShort,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  )
+                : null,
+            body: SafeArea(
+              top: inNarrowConversation,
+              bottom: false,
+              child: Column(
+                children: [
+                  if (ctrl.isDemoMode)
+                    Container(
+                      key: const Key('demo_mode_banner'),
+                      width: double.infinity,
+                      color: c.brandAccent.withValues(alpha: AppAlpha.faint),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Row(
+                        children: [
+                          Icon(Icons.science_outlined, size: 15, color: c.brandAccentBright),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              s.demoBannerText,
+                              style: TextStyle(fontSize: AppType.uiXs, color: c.foreground),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            const VerticalDivider(width: 1),
-                            Expanded(
-                              child: ctrl.selectedThreadId == null
-                                  ? Center(
-                                      child: Text(
-                                        s.selectThreadHint,
-                                        style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiBase),
+                          ),
+                          TextButton(
+                            key: const Key('exit_demo_btn'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              minimumSize: const Size(0, 28),
+                            ),
+                            onPressed: () => ctrl.exitDemoMode(),
+                            child: Text(
+                              s.exitDemo,
+                              style: TextStyle(fontSize: AppType.uiXs, color: c.brandAccentBright),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (!ctrl.isConnected && !ctrl.isDemoMode && ctrl.savedHosts.isNotEmpty)
+                    Container(
+                      key: const Key('offline_reconnect_strip'),
+                      width: double.infinity,
+                      color: c.surface,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Row(
+                        children: [
+                          Icon(Icons.cloud_off_outlined, size: 15, color: c.foregroundSubtle),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              ctrl.isBusy
+                                  ? s.connecting
+                                  : (ctrl.isAutoReconnecting
+                                      ? s.reconnectingAttempt(
+                                          ctrl.autoReconnectAttempt,
+                                          ctrl.maxAutoReconnectAttempts,
+                                        )
+                                      : s.offlineStripText),
+                              style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                            ),
+                          ),
+                          TextButton(
+                            key: const Key('offline_reconnect_btn'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              minimumSize: const Size(0, 28),
+                            ),
+                            onPressed: ctrl.isBusy
+                                ? null
+                                : () {
+                                    if (ctrl.activeHost != null) {
+                                      ctrl.reconnectAndSync();
+                                    } else if (ctrl.savedHosts.isNotEmpty) {
+                                      ctrl.connectSavedHost(ctrl.savedHosts.first);
+                                    }
+                                  },
+                            child: Text(
+                              s.reconnectNow,
+                              style: TextStyle(fontSize: AppType.uiXs, color: c.brandAccentBright),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (ctrl.lastError != null)
+                    Container(
+                      key: const Key('connected_error_banner'),
+                      width: double.infinity,
+                      color: c.destructive.withValues(alpha: AppAlpha.faint),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              formatUserFriendlyError(ctrl.lastError!, s),
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: AppType.uiSm, color: c.destructive),
+                            ),
+                          ),
+                          IconButton(
+                            key: const Key('dismiss_error_btn'),
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                            tooltip: s.close,
+                            icon: Icon(Icons.close, size: 16, color: c.destructive),
+                            onPressed: ctrl.clearError,
+                          ),
+                        ],
+                      ),
+                    ),
+                  Expanded(
+                    child: wide
+                        ? Row(
+                            key: const Key('wide_dual_pane_shell'),
+                            children: [
+                              if (!_paneCollapsed) ...[
+                                SizedBox(
+                                  width: paneWidth,
+                                  child: ColoredBox(
+                                    color: c.sidebar,
+                                    child: _buildTaskHomePane(ctrl, s, compact: true),
+                                  ),
+                                ),
+                                VerticalDivider(width: 1, thickness: 1, color: c.border),
+                              ] else
+                                _CollapsedSidebarHandle(
+                                  tooltip: s.expandSidebarTooltip,
+                                  onExpand: _togglePaneCollapsed,
+                                ),
+                              Expanded(
+                                child: ctrl.selectedThreadId == null
+                                    ? _DualPaneEmptyView(
+                                        strings: s,
+                                        collapsed: _paneCollapsed,
+                                        canCreate: ctrl.isConnected && !ctrl.isBusy,
+                                        onExpand: _paneCollapsed ? _togglePaneCollapsed : null,
+                                        onCreateThread: _showCreateThreadDialog,
+                                      )
+                                    : ConversationPane(
+                                        key: _conversationPaneKey,
+                                        controller: ctrl,
+                                        promptController: _promptController,
+                                        strings: s,
+                                        showBackButton: false,
+                                        hostLabel: hostLabel,
+                                        codeHighlightEnabled: widget.codeHighlightEnabled,
+                                        autoDrainQueue: widget.autoDrainQueue,
+                                        onToggleAutoDrain: widget.onToggleAutoDrain,
+                                        onPickImage: widget.onPickImage,
+                                        onRenameThread: (t) => _renameThreadById(ctrl, t, s),
+                                        onDeleteThread: (t) => _deleteThreadById(ctrl, t, s),
                                       ),
-                                    )
-                                  : ConversationPane(
-                                      key: _conversationPaneKey,
-                                      controller: ctrl,
-                                      promptController: _promptController,
-                                      strings: s,
-                                      showBackButton: false,
-                                      codeHighlightEnabled: widget.codeHighlightEnabled,
-                                      autoDrainQueue: widget.autoDrainQueue,
-                                      onToggleAutoDrain: widget.onToggleAutoDrain,
-                                      onPickImage: widget.onPickImage,
-                                    ),
-                            ),
-                          ],
-                        )
-                      : ctrl.selectedThreadId == null
-                          ? KeyedSubtree(
-                              key: const Key('narrow_thread_list'),
-                              child: _buildTaskHomePane(ctrl, s),
-                            )
-                          : KeyedSubtree(
-                              key: const Key('narrow_conversation_pane'),
-                              child: ConversationPane(
-                                key: _conversationPaneKey,
-                                controller: ctrl,
-                                promptController: _promptController,
-                                strings: s,
-                                showBackButton: true,
-                                codeHighlightEnabled: widget.codeHighlightEnabled,
-                                autoDrainQueue: widget.autoDrainQueue,
-                                onToggleAutoDrain: widget.onToggleAutoDrain,
-                                onPickImage: widget.onPickImage,
                               ),
-                            ),
-                ),
-              ],
+                            ],
+                          )
+                        : ctrl.selectedThreadId == null
+                            ? KeyedSubtree(
+                                key: const Key('narrow_thread_list'),
+                                child: _buildTaskHomePane(ctrl, s, compact: false),
+                              )
+                            : KeyedSubtree(
+                                key: const Key('narrow_conversation_pane'),
+                                child: ConversationPane(
+                                  key: _conversationPaneKey,
+                                  controller: ctrl,
+                                  promptController: _promptController,
+                                  strings: s,
+                                  showBackButton: true,
+                                  hostLabel: hostLabel,
+                                  codeHighlightEnabled: widget.codeHighlightEnabled,
+                                  autoDrainQueue: widget.autoDrainQueue,
+                                  onToggleAutoDrain: widget.onToggleAutoDrain,
+                                  onPickImage: widget.onPickImage,
+                                  onRenameThread: (t) => _renameThreadById(ctrl, t, s),
+                                  onDeleteThread: (t) => _deleteThreadById(ctrl, t, s),
+                                ),
+                              ),
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -507,209 +716,337 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     );
   }
 
-  Widget _buildTaskHomePane(SessionController ctrl, KiteonStrings s) {
+  Widget _buildTaskHomePane(
+    SessionController ctrl,
+    KiteonStrings s, {
+    required bool compact,
+  }) {
     final c = context.colors;
     final items = buildTaskHomeItems(
       threads: ctrl.threads,
       mode: _mode,
-      activeSectionLabel: s.activeSection,
-      recentSectionLabel: s.recentSection,
       otherWorkspaceLabel: s.otherWorkspace,
-      collapsedWorkspaces: _collapsedWorkspaces,
-      expandedWorkspaces: _expandedWorkspaces,
+      todayLabel: s.bucketToday,
+      yesterdayLabel: s.bucketYesterday,
+      thisWeekLabel: s.bucketThisWeek,
+      earlierLabel: s.bucketEarlier,
+      collapsedGroups: _collapsedGroups,
+      groupVisibleCounts: _groupVisibleCounts,
+      fullyExpandedGroups: _fullyExpandedGroups,
       query: _query,
+      now: widget.homeNow,
     );
+    final showWideNewRow = compact && ctrl.isConnected && _query.trim().isEmpty && !_searchOpen;
+    final bottomInset = compact ? 24.0 : (88.0 + MediaQuery.viewPaddingOf(context).bottom);
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          child: Row(
-            children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _ModeChip(
-                        key: const Key('task_mode_recent'),
-                        label: s.recentTab,
-                        selected: _mode == TaskHomeMode.recent,
-                        onTap: () => setState(() => _mode = TaskHomeMode.recent),
-                      ),
-                      const SizedBox(width: 6),
-                      _ModeChip(
-                        key: const Key('task_mode_workspaces'),
-                        label: s.byWorkspaceTab,
-                        selected: _mode == TaskHomeMode.workspaces,
-                        onTap: () => setState(() => _mode = TaskHomeMode.workspaces),
-                      ),
-                    ],
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onVerticalDragEnd: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+      child: Column(
+        children: [
+          if (_searchOpen)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+              child: TextField(
+                key: const Key('task_search_field'),
+                controller: _searchController,
+                autofocus: true,
+                onChanged: (v) => setState(() => _query = v),
+                style: const TextStyle(fontSize: AppType.uiCaption),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: s.searchTasksHint,
+                  prefixIcon: Icon(Icons.search, size: 18, color: c.foregroundSubtlest),
+                  prefixIconConstraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  suffixIcon: IconButton(
+                    key: const Key('close_search_btn'),
+                    tooltip: s.close,
+                    icon: Icon(Icons.close, size: 18, color: c.foregroundSubtlest),
+                    onPressed: _closeSearch,
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.bubble),
+                    borderSide: BorderSide(color: c.border),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.bubble),
+                    borderSide: BorderSide(color: c.border),
                   ),
                 ),
               ),
-              if (ctrl.isConnected) ...[
-                const SizedBox(width: 8),
-                IconButton.filled(
-                  key: const Key('create_thread_btn'),
-                  style: IconButton.styleFrom(
-                    backgroundColor: c.brandAccent,
-                    foregroundColor: c.onBrandAccent,
-                    visualDensity: VisualDensity.compact,
-                    minimumSize: const Size(34, 32),
-                    padding: EdgeInsets.zero,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
-                  ),
-                  tooltip: s.newThread,
-                  onPressed: ctrl.isBusy ? null : _showCreateThreadDialog,
-                  icon: const Icon(Icons.add, size: 18),
-                ),
-              ],
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
-          child: TextField(
-            key: const Key('task_search_field'),
-            controller: _searchController,
-            onChanged: (v) => setState(() => _query = v),
-            style: const TextStyle(fontSize: AppType.uiCaption),
-            decoration: InputDecoration(
-              hintText: s.searchTasksHint,
-              prefixIcon: Icon(Icons.search, size: 17, color: c.foregroundSubtlest),
-              prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-              suffixIcon: _query.isNotEmpty
-                  ? IconButton(
-                      tooltip: s.close,
-                      icon: Icon(Icons.close, size: 16, color: c.foregroundSubtlest),
-                      onPressed: () {
-                        _searchController.clear();
-                        setState(() => _query = '');
-                      },
-                    )
-                  : null,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             ),
-          ),
-        ),
-        const Divider(height: 1),
-        Expanded(
-          child: RefreshIndicator.adaptive(
-            key: const Key('thread_list_refresh'),
-            onRefresh: ctrl.refreshThreads,
-            child: ctrl.threads.isEmpty
-                ? ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(24),
-                    children: [
-                      const SizedBox(height: 64),
-                      Text(
-                        s.noThreadsYet,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiCaption),
+          Padding(
+            padding: EdgeInsets.fromLTRB(compact ? 10 : 14, 8, compact ? 4 : 14, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: SegmentedButton<TaskHomeMode>(
+                    key: const Key('task_home_mode_segmented'),
+                    showSelectedIcon: false,
+                    style: SegmentedButton.styleFrom(
+                      minimumSize: const Size(0, 38),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      selectedBackgroundColor: c.brandAccent.withValues(alpha: AppAlpha.faint),
+                      selectedForegroundColor: c.brandAccentBright,
+                      side: BorderSide(color: c.border),
+                    ),
+                    segments: [
+                      ButtonSegment<TaskHomeMode>(
+                        value: TaskHomeMode.recent,
+                        label: KeyedSubtree(
+                          key: const Key('task_mode_recent'),
+                          child: Text(
+                            s.recentTab,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                      ButtonSegment<TaskHomeMode>(
+                        value: TaskHomeMode.workspaces,
+                        label: KeyedSubtree(
+                          key: const Key('task_mode_workspaces'),
+                          child: Text(
+                            s.byWorkspaceTab,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
                       ),
                     ],
-                  )
-                : items.isEmpty
+                    selected: {_mode},
+                    onSelectionChanged: (sel) {
+                      if (sel.isNotEmpty) setState(() => _mode = sel.first);
+                    },
+                  ),
+                ),
+                if (compact) ...[
+                  const SizedBox(width: 2),
+                  IconButton(
+                    key: const Key('toggle_pane_collapsed_btn'),
+                    tooltip: s.collapseSidebarTooltip,
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.keyboard_double_arrow_left, size: 19, color: c.foregroundSubtle),
+                    onPressed: _togglePaneCollapsed,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          Expanded(
+            child: RefreshIndicator.adaptive(
+              key: const Key('thread_list_refresh'),
+              onRefresh: ctrl.refreshThreads,
+              child: _MinuteTicker(
+                builder: (context) => ctrl.threads.isEmpty
                     ? ListView(
+                        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                         physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.all(24),
+                        padding: EdgeInsets.fromLTRB(20, 48, 20, bottomInset),
                         children: [
-                          const SizedBox(height: 64),
+                          Icon(Icons.chat_bubble_outline, size: 36, color: c.foregroundSubtlest),
+                          const SizedBox(height: 12),
                           Text(
-                            s.noMatchingThreads,
+                            s.noThreadsYet,
                             textAlign: TextAlign.center,
-                            style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiCaption),
+                            style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiCaption, height: 1.5),
                           ),
+                          if (showWideNewRow) ...[
+                            const SizedBox(height: 16),
+                            _WideNewThreadRow(
+                              label: s.newThread,
+                              enabled: !ctrl.isBusy,
+                              onTap: _showCreateThreadDialog,
+                            ),
+                          ],
                         ],
                       )
-                    : ListView.builder(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.fromLTRB(10, 8, 10, 24),
-                        itemCount: items.length,
-                      itemBuilder: (context, idx) {
-                        final item = items[idx];
-                        return switch (item.kind) {
-                          TaskHomeItemKind.section => Padding(
-                              padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
-                              child: Row(
-                                children: [
-                                  Text(
-                                    item.title,
-                                    style: TextStyle(
-                                      fontSize: AppType.uiXs,
-                                      fontWeight: FontWeight.w600,
-                                      color: c.foregroundSubtlest,
+                    : items.isEmpty
+                        ? ListView(
+                            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: EdgeInsets.fromLTRB(20, 48, 20, bottomInset),
+                            children: [
+                              Icon(Icons.search_off, size: 36, color: c.foregroundSubtlest),
+                              const SizedBox(height: 12),
+                              Text(
+                                s.noMatchingThreads,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiCaption),
+                              ),
+                            ],
+                          )
+                        : ListView.builder(
+                            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: EdgeInsets.fromLTRB(
+                              compact ? 0 : 12,
+                              2,
+                              compact ? 0 : 12,
+                              bottomInset,
+                            ),
+                            itemCount: items.length + (showWideNewRow ? 1 : 0),
+                            itemBuilder: (context, idx) {
+                              if (showWideNewRow && idx == items.length) {
+                                return Padding(
+                                  padding: const EdgeInsets.fromLTRB(8, 10, 8, 0),
+                                  child: _WideNewThreadRow(
+                                    label: s.newThread,
+                                    enabled: !ctrl.isBusy,
+                                    onTap: _showCreateThreadDialog,
+                                  ),
+                                );
+                              }
+                              final item = items[idx];
+                              return switch (item.kind) {
+                                TaskHomeItemKind.section => Padding(
+                                    padding: EdgeInsets.fromLTRB(compact ? 14 : 4, 10, compact ? 14 : 4, 4),
+                                    child: Text(
+                                      '${item.title} ${item.count}',
+                                      style: TextStyle(
+                                        fontSize: AppType.uiCaption,
+                                        fontWeight: FontWeight.w500,
+                                        color: c.foregroundSubtle,
+                                      ),
                                     ),
                                   ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    '${item.count}',
-                                    style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                                TaskHomeItemKind.group => _HomeGroupHeader(
+                                    item: item,
+                                    strings: s,
+                                    compact: compact,
+                                    onToggle: () {
+                                      final gKey = item.groupKey;
+                                      if (gKey != null) _toggleGroupCollapsed(gKey);
+                                    },
                                   ),
-                                ],
-                              ),
-                            ),
-                          TaskHomeItemKind.workspaceGroup => _WorkspaceGroupHeader(
-                              item: item,
-                              onToggle: () {
-                                final key = item.workspaceKey;
-                                if (key == null) return;
-                                setState(() {
-                                  if (_collapsedWorkspaces.contains(key)) {
-                                    _collapsedWorkspaces.remove(key);
-                                  } else {
-                                    _collapsedWorkspaces.add(key);
-                                  }
-                                });
-                              },
-                            ),
-                          TaskHomeItemKind.thread => _ThreadRowCard(
-                              thread: item.thread!,
-                              selected: item.thread!.threadId == ctrl.selectedThreadId,
-                              strings: s,
-                              showWorkspaceTag: _mode == TaskHomeMode.recent,
-                              hasDraft: ctrl.activeHostKey != null &&
-                                  (ctrl.draftStore?.hasDraft(ctrl.activeHostKey!, item.thread!.threadId) ?? false),
-                              queuedCount: ctrl.activeHostKey != null
-                                  ? (ctrl.sendQueueStore?.itemsFor(ctrl.activeHostKey!, item.thread!.threadId).length ??
-                                      0)
-                                  : 0,
-                              onTap: () => ctrl.selectThread(item.thread!.threadId),
-                              onLongPress: () => unawaited(_showThreadActionsSheet(ctrl, item.thread!, s)),
-                            ),
-                          TaskHomeItemKind.more => Align(
-                              alignment: Alignment.centerLeft,
-                              child: TextButton.icon(
-                                key: Key('ws_more_${item.workspaceKey}'),
-                                onPressed: () {
-                                  final key = item.workspaceKey;
-                                  if (key != null) {
-                                    setState(() => _expandedWorkspaces.add(key));
-                                  }
-                                },
-                                icon: const Icon(Icons.unfold_more, size: 15),
-                                label: Text(
-                                  s.showMoreTasks(item.count),
-                                  style: const TextStyle(fontSize: AppType.uiSm),
-                                ),
-                              ),
-                            ),
-                        };
-                      },
-                    ),
+                                TaskHomeItemKind.thread => compact
+                                    ? _CompactThreadRow(
+                                        thread: item.thread!,
+                                        selected: item.thread!.threadId == ctrl.selectedThreadId,
+                                        strings: s,
+                                        now: widget.homeNow,
+                                        searchQuery: _query,
+                                        hasDraft: ctrl.activeHostKey != null &&
+                                            (ctrl.draftStore?.hasDraft(ctrl.activeHostKey!, item.thread!.threadId) ??
+                                                false),
+                                        onTap: () {
+                                          _closeSearch();
+                                          ctrl.selectThread(item.thread!.threadId);
+                                        },
+                                        onLongPress: () => unawaited(_showThreadActionsSheet(ctrl, item.thread!, s)),
+                                      )
+                                    : _ThreadRowCard(
+                                        thread: item.thread!,
+                                        selected: item.thread!.threadId == ctrl.selectedThreadId,
+                                        strings: s,
+                                        now: widget.homeNow,
+                                        searchQuery: _query,
+                                        showWorkspaceTag: _mode == TaskHomeMode.recent,
+                                        hasDraft: ctrl.activeHostKey != null &&
+                                            (ctrl.draftStore?.hasDraft(ctrl.activeHostKey!, item.thread!.threadId) ??
+                                                false),
+                                        queuedCount: ctrl.activeHostKey != null
+                                            ? (ctrl.sendQueueStore
+                                                    ?.itemsFor(ctrl.activeHostKey!, item.thread!.threadId)
+                                                    .length ??
+                                                0)
+                                            : 0,
+                                        onTap: () {
+                                          _closeSearch();
+                                          ctrl.selectThread(item.thread!.threadId);
+                                        },
+                                        onLongPress: () => unawaited(_showThreadActionsSheet(ctrl, item.thread!, s)),
+                                      ),
+                                TaskHomeItemKind.more => _GroupMoreRow(
+                                    item: item,
+                                    strings: s,
+                                    compact: compact,
+                                    onShowMore: () {
+                                      final gKey = item.groupKey;
+                                      if (gKey == null) return;
+                                      setState(() {
+                                        final base = _groupVisibleCounts[gKey] ??
+                                            taskHomeGroupDefaultVisible(gKey);
+                                        if (base < 0 || item.count <= 5) {
+                                          _fullyExpandedGroups.add(gKey);
+                                        } else {
+                                          _groupVisibleCounts[gKey] = base + 5;
+                                        }
+                                      });
+                                    },
+                                    onExpandAll: () {
+                                      final gKey = item.groupKey;
+                                      if (gKey == null) return;
+                                      setState(() => _fullyExpandedGroups.add(gKey));
+                                    },
+                                  ),
+                              };
+                            },
+                          ),
+              ),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
 
-class _HostSwitcherPill extends StatelessWidget {
-  const _HostSwitcherPill({
+/// Foreground-only 1-minute ticker refreshing relative time labels on visible cards.
+class _MinuteTicker extends StatefulWidget {
+  const _MinuteTicker({required this.builder});
+
+  final WidgetBuilder builder;
+
+  @override
+  State<_MinuteTicker> createState() => _MinuteTickerState();
+}
+
+class _MinuteTickerState extends State<_MinuteTicker> with WidgetsBindingObserver {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _timer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (!mounted) return;
+      final life = WidgetsBinding.instance.lifecycleState;
+      if (life != null && life != AppLifecycleState.resumed) {
+        return;
+      }
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
+      setState(() {});
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      final route = ModalRoute.of(context);
+      if (route == null || route.isCurrent) {
+        setState(() {});
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
+}
+
+class _HomeHeaderTitle extends StatelessWidget {
+  const _HomeHeaderTitle({
     required this.label,
+    required this.subtitle,
     required this.semanticsLabel,
     required this.state,
     required this.isDemo,
@@ -717,11 +1054,11 @@ class _HostSwitcherPill extends StatelessWidget {
     required this.hasRelayConfigured,
     required this.lanLabel,
     required this.relayLabel,
-    required this.seq,
     required this.onTap,
   });
 
   final String label;
+  final String subtitle;
   final String semanticsLabel;
   final KiteonConnectionState state;
   final bool isDemo;
@@ -729,72 +1066,329 @@ class _HostSwitcherPill extends StatelessWidget {
   final bool hasRelayConfigured;
   final String lanLabel;
   final String relayLabel;
-  final int? seq;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final dot = connectionDotColor(c, state, isDemo: isDemo);
-    final showRelayBadge = !isDemo && state == KiteonConnectionState.connected && transport == ActiveTransportKind.relay;
-    final showLanBadge =
-        !isDemo && state == KiteonConnectionState.connected && transport == ActiveTransportKind.lan && hasRelayConfigured;
-    return Semantics(
-      button: true,
-      label: '$semanticsLabel: $label',
-      child: InkWell(
-        key: const Key('host_switcher_btn'),
-        borderRadius: BorderRadius.circular(AppRadius.pill),
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 36),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: BorderRadius.circular(AppRadius.pill),
-            border: Border.all(color: c.border),
-          ),
-          child: Center(
-            widthFactor: 1.0,
-            heightFactor: 1.0,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(width: 7, height: 7, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    seq != null ? '$label · #$seq' : label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: AppType.uiCaption,
-                      fontWeight: FontWeight.w600,
-                      color: c.foreground,
-                    ),
-                  ),
-                ),
-                if (showRelayBadge || showLanBadge) ...[
-                  const SizedBox(width: 5),
-                  Container(
-                    key: Key(showRelayBadge ? 'transport_badge_relay' : 'transport_badge_lan'),
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: showRelayBadge ? c.brandAccent.withValues(alpha: AppAlpha.light) : c.accent,
-                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                    ),
-                    child: Text(
-                      showRelayBadge ? relayLabel : lanLabel,
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                        color: showRelayBadge ? c.brandAccentBright : c.foregroundSubtle,
+    final showRelayBadge =
+        !isDemo && state == KiteonConnectionState.connected && transport == ActiveTransportKind.relay;
+    final showLanBadge = !isDemo &&
+        state == KiteonConnectionState.connected &&
+        transport == ActiveTransportKind.lan &&
+        hasRelayConfigured;
+
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 320),
+        child: Semantics(
+          button: true,
+          label: '$semanticsLabel: $label',
+          child: InkWell(
+            key: const Key('host_switcher_btn'),
+            borderRadius: BorderRadius.circular(AppRadius.sm),
+            onTap: onTap,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 46),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
                       ),
-                    ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: AppType.uiLg,
+                            fontWeight: FontWeight.w600,
+                            color: c.foreground,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(Icons.expand_more, size: 18, color: c.foregroundSubtle),
+                    ],
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                        ),
+                      ),
+                      if (showRelayBadge || showLanBadge) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          key: Key(showRelayBadge ? 'transport_badge_relay' : 'transport_badge_lan'),
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 0.5),
+                          decoration: BoxDecoration(
+                            color: showRelayBadge ? c.brandAccent.withValues(alpha: AppAlpha.light) : c.accent,
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                          ),
+                          child: Text(
+                            showRelayBadge ? relayLabel : lanLabel,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: showRelayBadge ? c.brandAccentBright : c.foregroundSubtle,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ],
-                const SizedBox(width: 2),
-                Icon(Icons.expand_more, size: 16, color: c.foregroundSubtle),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CollapsedSidebarHandle extends StatelessWidget {
+  const _CollapsedSidebarHandle({
+    required this.tooltip,
+    required this.onExpand,
+  });
+
+  final String tooltip;
+  final VoidCallback onExpand;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return SizedBox(
+      width: 36,
+      child: Material(
+        color: Colors.transparent,
+        child: Tooltip(
+          message: tooltip,
+          child: Semantics(
+            button: true,
+            label: tooltip,
+            child: InkWell(
+              key: const Key('toggle_pane_expanded_btn'),
+              onTap: onExpand,
+              child: Container(
+                decoration: BoxDecoration(
+                  border: Border(right: BorderSide(color: c.border)),
+                ),
+                alignment: Alignment.center,
+                child: Icon(Icons.keyboard_double_arrow_right, size: 18, color: c.foregroundSubtle),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DualPaneEmptyView extends StatelessWidget {
+  const _DualPaneEmptyView({
+    required this.strings,
+    required this.collapsed,
+    required this.canCreate,
+    this.onExpand,
+    required this.onCreateThread,
+  });
+
+  final KiteonStrings strings;
+  final bool collapsed;
+  final bool canCreate;
+  final VoidCallback? onExpand;
+  final VoidCallback onCreateThread;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              collapsed ? Icons.menu_open : Icons.chat_bubble_outline,
+              size: 40,
+              color: c.foregroundSubtlest,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              collapsed ? strings.sidebarCollapsedHint : strings.selectThreadHint,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiSm),
+            ),
+            if (collapsed) ...[
+              const SizedBox(height: 16),
+              FilledButton.tonalIcon(
+                key: const Key('empty_expand_pane_btn'),
+                onPressed: onExpand,
+                icon: const Icon(Icons.keyboard_double_arrow_right, size: 18),
+                label: Text(strings.expandSidebarTooltip),
+              ),
+              if (canCreate) ...[
+                const SizedBox(height: 8),
+                TextButton(
+                  key: const Key('create_thread_btn'),
+                  onPressed: onCreateThread,
+                  child: Text(strings.newThread),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WideNewThreadRow extends StatelessWidget {
+  const _WideNewThreadRow({
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: const Key('create_thread_btn'),
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        onTap: enabled ? onTap : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          child: Row(
+            children: [
+              Icon(Icons.add, size: 18, color: c.foregroundSubtle),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: AppType.uiBase,
+                    fontWeight: FontWeight.w500,
+                    color: enabled ? c.foreground : c.foregroundSubtlest,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HomeGroupHeader extends StatelessWidget {
+  const _HomeGroupHeader({
+    required this.item,
+    required this.strings,
+    required this.compact,
+    required this.onToggle,
+  });
+
+  final TaskHomeItem item;
+  final KiteonStrings strings;
+  final bool compact;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final keyStr = item.isRecentBucket
+        ? 'home_group_${item.groupKey}'
+        : 'ws_group_${item.workspaceKey ?? item.groupKey}';
+
+    return Semantics(
+      button: true,
+      expanded: !item.collapsed,
+      label: '${item.title} (${item.count})',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: Key(keyStr),
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          onTap: onToggle,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(compact ? 12 : 4, 12, compact ? 8 : 4, 8),
+            child: Row(
+              children: [
+                Icon(
+                  item.isRecentBucket ? Icons.schedule : Icons.folder_outlined,
+                  size: 16,
+                  color: c.foregroundSubtle,
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                if (item.running > 0) ...[
+                  Icon(Icons.play_circle_outline, size: 14, color: c.running),
+                  const SizedBox(width: 2),
+                  Text(
+                    '${item.running}',
+                    style: TextStyle(fontSize: AppType.uiXs, color: c.running, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                if (item.waiting > 0) ...[
+                  Icon(Icons.front_hand_outlined, size: 13, color: c.interactionAskForeground),
+                  const SizedBox(width: 2),
+                  Text(
+                    '${item.waiting}',
+                    style: TextStyle(
+                      fontSize: AppType.uiXs,
+                      color: c.interactionAskForeground,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Text(
+                  strings.itemCountLabel(item.count),
+                  style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  item.collapsed ? Icons.expand_more : Icons.expand_less,
+                  size: 19,
+                  color: c.foregroundSubtle,
+                ),
               ],
             ),
           ),
@@ -804,113 +1398,233 @@ class _HostSwitcherPill extends StatelessWidget {
   }
 }
 
-class _ModeChip extends StatelessWidget {
-  const _ModeChip({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.onTap,
+class _GroupMoreRow extends StatelessWidget {
+  const _GroupMoreRow({
+    required this.item,
+    required this.strings,
+    required this.compact,
+    required this.onShowMore,
+    required this.onExpandAll,
   });
 
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
+  final TaskHomeItem item;
+  final KiteonStrings strings;
+  final bool compact;
+  final VoidCallback onShowMore;
+  final VoidCallback onExpandAll;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: label,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.pill),
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 36),
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          decoration: BoxDecoration(
-            color: selected ? c.brand : c.surface,
-            borderRadius: BorderRadius.circular(AppRadius.pill),
-            border: Border.all(color: selected ? c.brand : c.border),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: AppType.uiSm,
-              fontWeight: FontWeight.w600,
-              color: selected ? c.onBrand : c.foregroundSubtle,
+    final moreKey = item.workspaceKey != null
+        ? 'ws_more_${item.workspaceKey}'
+        : 'group_more_${item.groupKey}';
+    final showFiveStep = item.count > 5;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(compact ? 12 : 4, 0, compact ? 12 : 4, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextButton.icon(
+              key: Key(moreKey),
+              onPressed: onShowMore,
+              icon: Icon(
+                showFiveStep ? Icons.expand_more : Icons.unfold_more,
+                size: 16,
+                color: c.foregroundSubtle,
+              ),
+              label: Text(
+                showFiveStep ? strings.showMoreFive : strings.showMoreTasks(item.count),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: AppType.uiCaption, color: c.foregroundSubtle),
+              ),
+              style: TextButton.styleFrom(
+                alignment: Alignment.centerLeft,
+                minimumSize: const Size(0, 40),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
             ),
           ),
-        ),
+          if (showFiveStep) ...[
+            const SizedBox(width: 6),
+            TextButton(
+              key: Key('group_expand_all_${item.groupKey}'),
+              onPressed: onExpandAll,
+              style: TextButton.styleFrom(
+                foregroundColor: c.foregroundSubtle,
+                minimumSize: const Size(0, 40),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: Text(
+                strings.expandAllGroup,
+                style: const TextStyle(fontSize: AppType.uiCaption),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
 }
 
-class _WorkspaceGroupHeader extends StatelessWidget {
-  const _WorkspaceGroupHeader({required this.item, required this.onToggle});
+/// Builds highlighted [TextSpan]s when [query] terms match substrings in [text].
+List<InlineSpan>? _buildQueryHighlightSpans(
+  BuildContext context,
+  String text,
+  String query,
+  TextStyle base,
+) {
+  final terms = taskQueryTerms(query);
+  if (terms.isEmpty || text.isEmpty) return null;
+  final lower = text.toLowerCase();
+  if (lower.length != text.length) return null;
+  final intervals = <({int start, int end})>[];
+  for (final t in terms) {
+    var from = 0;
+    while (from < lower.length) {
+      final idx = lower.indexOf(t, from);
+      if (idx < 0) break;
+      intervals.add((start: idx, end: idx + t.length));
+      from = idx + t.length;
+    }
+  }
+  if (intervals.isEmpty) return null;
+  intervals.sort((a, b) => a.start.compareTo(b.start));
+  final merged = <({int start, int end})>[intervals.first];
+  for (var i = 1; i < intervals.length; i++) {
+    final cur = intervals[i];
+    final prev = merged.last;
+    if (cur.start <= prev.end) {
+      merged[merged.length - 1] = (start: prev.start, end: math.max(prev.end, cur.end));
+    } else {
+      merged.add(cur);
+    }
+  }
+  final hitStyle = base.copyWith(
+    backgroundColor: context.colors.brandAccent.withValues(alpha: AppAlpha.mid),
+  );
+  final spans = <InlineSpan>[];
+  var cursor = 0;
+  for (final r in merged) {
+    if (r.start > cursor) {
+      spans.add(TextSpan(text: text.substring(cursor, r.start), style: base));
+    }
+    spans.add(TextSpan(text: text.substring(r.start, r.end), style: hitStyle));
+    cursor = r.end;
+  }
+  if (cursor < text.length) {
+    spans.add(TextSpan(text: text.substring(cursor), style: base));
+  }
+  return spans;
+}
 
-  final TaskHomeItem item;
-  final VoidCallback onToggle;
+/// Compact single-line task row used inside the wide (`>= 600dp`) dual-pane
+/// left sidebar: icon slot + single-line title + right-aligned relative time.
+class _CompactThreadRow extends StatelessWidget {
+  const _CompactThreadRow({
+    required this.thread,
+    required this.selected,
+    required this.strings,
+    required this.onTap,
+    this.now,
+    this.searchQuery = '',
+    this.hasDraft = false,
+    this.onLongPress,
+  });
+
+  final ThreadSummary thread;
+  final bool selected;
+  final KiteonStrings strings;
+  final DateTime? now;
+  final String searchQuery;
+  final bool hasDraft;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Semantics(
-      button: true,
-      expanded: !item.collapsed,
-      label: '${item.title} (${item.count})',
-      child: InkWell(
-        key: Key('ws_group_${item.workspaceKey}'),
+    final title = threadDisplayTitle(thread, fallback: strings.otherWorkspace);
+    final relTime = formatRelativeTime(thread.updatedAt, strings, now: now);
+    final isRunning = thread.status == 'running';
+    final isWaiting = thread.status == 'waiting_permission';
+    final baseStyle = TextStyle(
+      fontSize: AppType.uiBase,
+      fontWeight: FontWeight.w500,
+      color: c.foreground,
+    );
+    final spans = _buildQueryHighlightSpans(context, title, searchQuery, baseStyle);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      child: Material(
+        color: selected ? c.selected : Colors.transparent,
         borderRadius: BorderRadius.circular(AppRadius.sm),
-        onTap: onToggle,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(4, 10, 4, 6),
-          child: Row(
-            children: [
-              Icon(
-                item.collapsed ? Icons.chevron_right : Icons.expand_more,
-                size: 16,
-                color: c.foregroundSubtle,
-              ),
-              const SizedBox(width: 4),
-              Icon(Icons.folder_outlined, size: 15, color: c.foregroundSubtle),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  item.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600),
-                ),
-              ),
-              if (item.waiting > 0)
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: Text(
-                    '${item.waiting}',
-                    style: TextStyle(
-                      fontSize: AppType.uiXs,
-                      fontWeight: FontWeight.w700,
-                      color: c.interactionAskForeground,
+        child: InkWell(
+          key: Key('thread_row_${thread.threadId}'),
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          onTap: onTap,
+          onLongPress: onLongPress,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 42),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: Center(
+                      child: isRunning
+                          ? SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.6,
+                                color: c.running,
+                              ),
+                            )
+                          : isWaiting
+                              ? Icon(Icons.front_hand_outlined, size: 13, color: c.interactionAskForeground)
+                              : hasDraft
+                                  ? Container(
+                                      width: 6,
+                                      height: 6,
+                                      decoration: BoxDecoration(color: c.brandAccent, shape: BoxShape.circle),
+                                    )
+                                  : null,
                     ),
                   ),
-                ),
-              if (item.running > 0)
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: Text(
-                    '${item.running}',
-                    style: TextStyle(fontSize: AppType.uiXs, fontWeight: FontWeight.w700, color: c.running),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: spans != null
+                        ? Text.rich(
+                            TextSpan(children: spans),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          )
+                        : Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: baseStyle,
+                          ),
                   ),
-                ),
-              Text(
-                '${item.count}',
-                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                  if (relTime.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      relTime,
+                      key: Key('thread_time_${thread.threadId}'),
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                    ),
+                  ],
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -925,6 +1639,8 @@ class _ThreadRowCard extends StatelessWidget {
     required this.strings,
     required this.showWorkspaceTag,
     required this.onTap,
+    this.now,
+    this.searchQuery = '',
     this.hasDraft = false,
     this.queuedCount = 0,
     this.onLongPress,
@@ -934,6 +1650,8 @@ class _ThreadRowCard extends StatelessWidget {
   final bool selected;
   final KiteonStrings strings;
   final bool showWorkspaceTag;
+  final DateTime? now;
+  final String searchQuery;
   final bool hasDraft;
   final int queuedCount;
   final VoidCallback onTap;
@@ -944,16 +1662,24 @@ class _ThreadRowCard extends StatelessWidget {
     final c = context.colors;
     final wsLabel = workspaceLabelForCwd(thread.cwd, fallback: strings.otherWorkspace);
     final title = threadDisplayTitle(thread, fallback: strings.otherWorkspace);
-    final relTime = formatRelativeTime(thread.updatedAt, strings);
+    final relTime = formatRelativeTime(thread.updatedAt, strings, now: now);
+    final titleStyle = TextStyle(
+      fontSize: AppType.uiBase,
+      fontWeight: FontWeight.w500,
+      color: c.foreground,
+    );
+    final spans = _buildQueryHighlightSpans(context, title, searchQuery, titleStyle);
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Material(
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
         color: selected ? c.selected : c.card,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadius.sm),
-          side: BorderSide(color: selected ? c.brandAccent : c.borderFaint),
-        ),
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        border: Border.all(color: selected ? c.brandAccent : c.borderFaint),
+        boxShadow: context.shadows.xs,
+      ),
+      child: Material(
+        color: Colors.transparent,
         child: InkWell(
           key: Key('thread_row_${thread.threadId}'),
           borderRadius: BorderRadius.circular(AppRadius.sm),
@@ -967,18 +1693,24 @@ class _ThreadRowCard extends StatelessWidget {
                 Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: AppType.uiBase, fontWeight: FontWeight.w600),
-                      ),
+                      child: spans != null
+                          ? Text.rich(
+                              TextSpan(children: spans),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: titleStyle,
+                            ),
                     ),
                     const SizedBox(width: 8),
                     ThreadStatusPill(status: thread.status, strings: strings),
                   ],
                 ),
-                const SizedBox(height: 5),
+                const SizedBox(height: 6),
                 Row(
                   children: [
                     Expanded(
@@ -992,14 +1724,14 @@ class _ThreadRowCard extends StatelessWidget {
                                 wsLabel,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
                               ),
                             ),
                             Text(' · ', style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest)),
                           ],
                           Flexible(
                             child: Text(
-                              '${thread.activeEngineId} · #${thread.latestSeq}',
+                              thread.activeEngineId,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -1300,207 +2032,207 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
                     autofocus: false,
                     onSubmitted: (_) => _submit(),
                   ),
-                if (widget.recentWorkspaces.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    s.recentWorkspacesLabel,
-                    style: TextStyle(
-                      fontSize: AppType.uiXs,
-                      fontWeight: FontWeight.w600,
-                      color: c.foregroundSubtle,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (var i = 0; i < widget.recentWorkspaces.length; i++)
-                        Tooltip(
-                          message: widget.recentWorkspaces[i],
-                          child: ActionChip(
-                            key: Key('recent_ws_chip_$i'),
-                            visualDensity: VisualDensity.compact,
-                            avatar: Icon(Icons.folder_outlined, size: 14, color: c.foregroundSubtle),
-                            label: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 160),
-                              child: Text(
-                                workspaceLabelForCwd(
-                                  widget.recentWorkspaces[i],
-                                  fallback: widget.recentWorkspaces[i],
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: AppType.uiXs),
-                              ),
-                            ),
-                            onPressed: () {
-                              final ws = widget.recentWorkspaces[i];
-                              _cwdController.value = TextEditingValue(
-                                text: ws,
-                                selection: TextSelection.collapsed(offset: ws.length),
-                              );
-                            },
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-                if (engines.length >= 2) ...[
-                  const SizedBox(height: 14),
-                  Text(
-                    s.engineLabel,
-                    style: TextStyle(
-                      fontSize: AppType.uiXs,
-                      fontWeight: FontWeight.w600,
-                      color: c.foregroundSubtle,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: engines.map((eng) {
-                      final selected = activeEng?.id == eng.id;
-                      return ChoiceChip(
-                        key: Key('new_thread_engine_${eng.id}'),
-                        label: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 210),
-                          child: Text(
-                            eng.isDefault ? '${eng.id} (${s.defaultEngineTag})' : eng.id,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: AppType.uiXs,
-                              fontFamily: 'monospace',
-                              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                        selected: selected,
-                        onSelected: (_) {
-                          _modelFilterController.clear();
-                          setState(() {
-                            _selectedEngineId = eng.id;
-                            _modelFilter = '';
-                            _selectedModelByEngine.putIfAbsent(eng.id, () => eng.preferredModelId);
-                          });
-                        },
-                      );
-                    }).toList(growable: false),
-                  ),
-                ],
-                if (activeEng != null && (activeModels.isNotEmpty || engines.length >= 2)) ...[
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          s.modelLabel,
-                          style: TextStyle(
-                            fontSize: AppType.uiXs,
-                            fontWeight: FontWeight.w600,
-                            color: c.foregroundSubtle,
-                          ),
-                        ),
+                  if (widget.recentWorkspaces.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      s.recentWorkspacesLabel,
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        fontWeight: FontWeight.w600,
+                        color: c.foregroundSubtle,
                       ),
-                      if (widget.controller.isConnected)
-                        SizedBox(
-                          width: 28,
-                          height: 28,
-                          child: _refreshingModels
-                              ? Padding(
-                                  padding: const EdgeInsets.all(6),
-                                  child: CircularProgressIndicator(strokeWidth: 1.5, color: c.brandAccentBright),
-                                )
-                              : IconButton(
-                                  key: const Key('new_thread_refresh_models_btn'),
-                                  padding: EdgeInsets.zero,
-                                  visualDensity: VisualDensity.compact,
-                                  tooltip: s.refreshModelsTooltip,
-                                  icon: Icon(Icons.refresh, size: 15, color: c.foregroundSubtle),
-                                  onPressed: () => unawaited(_refreshModelsFor(activeEng.id)),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (var i = 0; i < widget.recentWorkspaces.length; i++)
+                          Tooltip(
+                            message: widget.recentWorkspaces[i],
+                            child: ActionChip(
+                              key: Key('recent_ws_chip_$i'),
+                              visualDensity: VisualDensity.compact,
+                              avatar: Icon(Icons.folder_outlined, size: 14, color: c.foregroundSubtle),
+                              label: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 160),
+                                child: Text(
+                                  workspaceLabelForCwd(
+                                    widget.recentWorkspaces[i],
+                                    fallback: widget.recentWorkspaces[i],
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: AppType.uiXs),
                                 ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  if (showModelFilter) ...[
-                    TextField(
-                      key: const Key('new_thread_model_filter_field'),
-                      controller: _modelFilterController,
-                      onChanged: (v) => setState(() => _modelFilter = v),
-                      style: const TextStyle(fontSize: AppType.uiCaption),
-                      decoration: InputDecoration(
-                        hintText: s.filterModelsHint,
-                        isDense: true,
-                        prefixIcon: Icon(Icons.search, size: 16, color: c.foregroundSubtlest),
-                        prefixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                        suffixIcon: _modelFilter.isNotEmpty
-                            ? IconButton(
-                                padding: EdgeInsets.zero,
-                                visualDensity: VisualDensity.compact,
-                                tooltip: s.close,
-                                icon: Icon(Icons.close, size: 15, color: c.foregroundSubtlest),
-                                onPressed: () {
-                                  _modelFilterController.clear();
-                                  setState(() => _modelFilter = '');
-                                },
-                              )
-                            : null,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              ),
+                              onPressed: () {
+                                final ws = widget.recentWorkspaces[i];
+                                _cwdController.value = TextEditingValue(
+                                  text: ws,
+                                  selection: TextSelection.collapsed(offset: ws.length),
+                                );
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                  if (engines.length >= 2) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      s.engineLabel,
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        fontWeight: FontWeight.w600,
+                        color: c.foregroundSubtle,
                       ),
                     ),
                     const SizedBox(height: 8),
-                  ],
-                  if (activeModels.isNotEmpty)
-                    filteredModels.isEmpty
-                        ? Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: engines.map((eng) {
+                        final selected = activeEng?.id == eng.id;
+                        return ChoiceChip(
+                          key: Key('new_thread_engine_${eng.id}'),
+                          label: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 210),
                             child: Text(
-                              s.noMatchingModels,
-                              style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
-                            ),
-                          )
-                        : ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 180),
-                            child: SingleChildScrollView(
-                              child: Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: filteredModels.map((m) {
-                                  final selected = effectiveModelId == m.value;
-                                  final isLast = activeEng.lastModelId == m.value;
-                                  return ChoiceChip(
-                                    key: Key('new_thread_model_${m.value}'),
-                                    visualDensity: VisualDensity.compact,
-                                    label: ConstrainedBox(
-                                      constraints: const BoxConstraints(maxWidth: 220),
-                                      child: Text(
-                                        isLast ? '${m.name} · ${s.lastUsedModelTag}' : m.name,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: AppType.uiXs,
-                                          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                                        ),
-                                      ),
-                                    ),
-                                    selected: selected,
-                                    onSelected: (_) {
-                                      setState(() => _selectedModelByEngine[activeEng.id] = m.value);
-                                    },
-                                  );
-                                }).toList(growable: false),
+                              eng.isDefault ? '${eng.id} (${s.defaultEngineTag})' : eng.id,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                fontFamily: 'monospace',
+                                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                               ),
                             ),
-                          )
-                  else
-                    Text(
-                      s.engineDefaultModelFallback,
-                      style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                          ),
+                          selected: selected,
+                          onSelected: (_) {
+                            _modelFilterController.clear();
+                            setState(() {
+                              _selectedEngineId = eng.id;
+                              _modelFilter = '';
+                              _selectedModelByEngine.putIfAbsent(eng.id, () => eng.preferredModelId);
+                            });
+                          },
+                        );
+                      }).toList(growable: false),
                     ),
-                ],
+                  ],
+                  if (activeEng != null && (activeModels.isNotEmpty || engines.length >= 2)) ...[
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            s.modelLabel,
+                            style: TextStyle(
+                              fontSize: AppType.uiXs,
+                              fontWeight: FontWeight.w600,
+                              color: c.foregroundSubtle,
+                            ),
+                          ),
+                        ),
+                        if (widget.controller.isConnected)
+                          SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: _refreshingModels
+                                ? Padding(
+                                    padding: const EdgeInsets.all(6),
+                                    child: CircularProgressIndicator(strokeWidth: 1.5, color: c.brandAccentBright),
+                                  )
+                                : IconButton(
+                                    key: const Key('new_thread_refresh_models_btn'),
+                                    padding: EdgeInsets.zero,
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: s.refreshModelsTooltip,
+                                    icon: Icon(Icons.refresh, size: 15, color: c.foregroundSubtle),
+                                    onPressed: () => unawaited(_refreshModelsFor(activeEng.id)),
+                                  ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    if (showModelFilter) ...[
+                      TextField(
+                        key: const Key('new_thread_model_filter_field'),
+                        controller: _modelFilterController,
+                        onChanged: (v) => setState(() => _modelFilter = v),
+                        style: const TextStyle(fontSize: AppType.uiCaption),
+                        decoration: InputDecoration(
+                          hintText: s.filterModelsHint,
+                          isDense: true,
+                          prefixIcon: Icon(Icons.search, size: 16, color: c.foregroundSubtlest),
+                          prefixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                          suffixIcon: _modelFilter.isNotEmpty
+                              ? IconButton(
+                                  padding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: s.close,
+                                  icon: Icon(Icons.close, size: 15, color: c.foregroundSubtlest),
+                                  onPressed: () {
+                                    _modelFilterController.clear();
+                                    setState(() => _modelFilter = '');
+                                  },
+                                )
+                              : null,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    if (activeModels.isNotEmpty)
+                      filteredModels.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 6),
+                              child: Text(
+                                s.noMatchingModels,
+                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                              ),
+                            )
+                          : ConstrainedBox(
+                              constraints: const BoxConstraints(maxHeight: 180),
+                              child: SingleChildScrollView(
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: filteredModels.map((m) {
+                                    final selected = effectiveModelId == m.value;
+                                    final isLast = activeEng.lastModelId == m.value;
+                                    return ChoiceChip(
+                                      key: Key('new_thread_model_${m.value}'),
+                                      visualDensity: VisualDensity.compact,
+                                      label: ConstrainedBox(
+                                        constraints: const BoxConstraints(maxWidth: 220),
+                                        child: Text(
+                                          isLast ? '${m.name} · ${s.lastUsedModelTag}' : m.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: AppType.uiXs,
+                                            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                                          ),
+                                        ),
+                                      ),
+                                      selected: selected,
+                                      onSelected: (_) {
+                                        setState(() => _selectedModelByEngine[activeEng.id] = m.value);
+                                      },
+                                    );
+                                  }).toList(growable: false),
+                                ),
+                              ),
+                            )
+                    else
+                      Text(
+                        s.engineDefaultModelFallback,
+                        style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                      ),
+                  ],
                 ],
               ),
             ),

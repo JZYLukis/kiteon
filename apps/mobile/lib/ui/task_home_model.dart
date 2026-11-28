@@ -5,7 +5,73 @@ import '../core/l10n.dart';
 
 enum TaskHomeMode { recent, workspaces }
 
-enum TaskHomeItemKind { section, workspaceGroup, thread, more }
+enum TaskHomeItemKind { section, group, thread, more }
+
+/// Calendar time buckets used in the `Recent` Task Home view.
+/// Order: `today` -> `yesterday` -> `thisWeek` (ISO Mon..Sun) -> `earlier`.
+enum TaskHomeTimeBucket { today, yesterday, thisWeek, earlier }
+
+const String kTaskHomeRecentGroupPrefix = 'recent:';
+const String kTaskHomeWorkspaceGroupPrefix = 'ws:';
+
+String recentBucketGroupKey(TaskHomeTimeBucket bucket) => switch (bucket) {
+      TaskHomeTimeBucket.today => '${kTaskHomeRecentGroupPrefix}today',
+      TaskHomeTimeBucket.yesterday => '${kTaskHomeRecentGroupPrefix}yesterday',
+      TaskHomeTimeBucket.thisWeek => '${kTaskHomeRecentGroupPrefix}this_week',
+      TaskHomeTimeBucket.earlier => '${kTaskHomeRecentGroupPrefix}earlier',
+    };
+
+String workspaceGroupKeyForNormalized(String normalizedKey) =>
+    '$kTaskHomeWorkspaceGroupPrefix$normalizedKey';
+
+/// Default progressive-disclosure row cap for a Task Home group.
+/// Returns `-1` to display all items (`today` and `yesterday`), `5` for
+/// `thisWeek` / `earlier`, and [defaultPerWorkspace] (`3`) for workspace groups.
+int taskHomeGroupDefaultVisible(String groupKey, {int defaultPerWorkspace = 3}) {
+  if (groupKey == '${kTaskHomeRecentGroupPrefix}today' ||
+      groupKey == '${kTaskHomeRecentGroupPrefix}yesterday') {
+    return -1;
+  }
+  if (groupKey.startsWith(kTaskHomeRecentGroupPrefix)) {
+    return 5;
+  }
+  return defaultPerWorkspace;
+}
+
+/// Classifies a Unix millisecond timestamp into one of the four calendar time
+/// buckets (`today`, `yesterday`, `thisWeek` [same ISO week Monday..Sunday],
+/// or `earlier`) using DST-safe calendar-day arithmetic in local time.
+TaskHomeTimeBucket taskHomeTimeBucket(int updatedAtMs, {DateTime? now}) {
+  if (updatedAtMs <= 0) return TaskHomeTimeBucket.earlier;
+  final ref = (now ?? DateTime.now()).toLocal();
+  final dt = DateTime.fromMillisecondsSinceEpoch(updatedAtMs).toLocal();
+  final todayUtc = DateTime.utc(ref.year, ref.month, ref.day);
+  final dayUtc = DateTime.utc(dt.year, dt.month, dt.day);
+  final diff = todayUtc.difference(dayUtc).inDays;
+  if (diff <= 0) return TaskHomeTimeBucket.today;
+  if (diff == 1) return TaskHomeTimeBucket.yesterday;
+  final startOfThisWeekUtc = todayUtc.subtract(Duration(days: ref.weekday - 1));
+  if (!dayUtc.isBefore(startOfThisWeekUtc)) return TaskHomeTimeBucket.thisWeek;
+  return TaskHomeTimeBucket.earlier;
+}
+
+/// Splits a task search query into deduplicated lowercase terms (whitespace AND).
+List<String> taskQueryTerms(String query) {
+  final trimmed = query.trim().toLowerCase();
+  if (trimmed.isEmpty) return const [];
+  final parts = trimmed.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+  return parts;
+}
+
+/// Returns `true` when [haystack] contains every term in [terms] (case-insensitive).
+bool taskTextMatchesAllTerms(String haystack, List<String> terms) {
+  if (terms.isEmpty) return true;
+  final lower = haystack.toLowerCase();
+  for (final t in terms) {
+    if (!lower.contains(t)) return false;
+  }
+  return true;
+}
 
 @immutable
 class TaskHomeItem {
@@ -18,6 +84,8 @@ class TaskHomeItem {
     this.running = 0,
     this.waiting = 0,
     this.collapsed = false,
+    this.isRecentBucket = false,
+    this.groupKey,
     this.workspaceKey,
     this.thread,
   });
@@ -30,6 +98,8 @@ class TaskHomeItem {
   final int running;
   final int waiting;
   final bool collapsed;
+  final bool isRecentBucket;
+  final String? groupKey;
   final String? workspaceKey;
   final ThreadSummary? thread;
 
@@ -38,6 +108,26 @@ class TaskHomeItem {
         key: 'section:$key',
         title: title,
         count: count,
+      );
+
+  factory TaskHomeItem.timeBucketGroup({
+    required String groupKey,
+    required String title,
+    required int count,
+    required int running,
+    required int waiting,
+    required bool collapsed,
+  }) =>
+      TaskHomeItem._(
+        kind: TaskHomeItemKind.group,
+        key: 'group:$groupKey',
+        title: title,
+        count: count,
+        running: running,
+        waiting: waiting,
+        collapsed: collapsed,
+        isRecentBucket: true,
+        groupKey: groupKey,
       );
 
   factory TaskHomeItem.workspaceGroup({
@@ -50,7 +140,7 @@ class TaskHomeItem {
     required bool collapsed,
   }) =>
       TaskHomeItem._(
-        kind: TaskHomeItemKind.workspaceGroup,
+        kind: TaskHomeItemKind.group,
         key: 'ws:$workspaceKey',
         title: title,
         subtitle: fullPath,
@@ -58,6 +148,8 @@ class TaskHomeItem {
         running: running,
         waiting: waiting,
         collapsed: collapsed,
+        isRecentBucket: false,
+        groupKey: workspaceGroupKeyForNormalized(workspaceKey),
         workspaceKey: workspaceKey,
       );
 
@@ -69,11 +161,17 @@ class TaskHomeItem {
         thread: thread,
       );
 
-  factory TaskHomeItem.more(String workspaceKey, int remaining) => TaskHomeItem._(
+  factory TaskHomeItem.more({
+    required String groupKey,
+    required int remaining,
+    String? workspaceKey,
+  }) =>
+      TaskHomeItem._(
         kind: TaskHomeItemKind.more,
-        key: 'more:$workspaceKey',
+        key: workspaceKey != null ? 'more:$workspaceKey' : 'more:$groupKey',
         title: 'more',
         count: remaining,
+        groupKey: groupKey,
         workspaceKey: workspaceKey,
       );
 }
@@ -118,8 +216,10 @@ String workspaceLabelForCwd(String cwd, {String fallback = 'Other Workspace'}) {
   if (display.isEmpty) return fallback;
   final isUnc = display.startsWith('//');
   display = isUnc ? '//${display.substring(2).replaceAll(_multiSlash, '/')}' : display.replaceAll(_multiSlash, '/');
+  if (isUnc && display == '//') return fallback;
   while (display.length > 1 && display.endsWith('/')) {
     if (display.length == 3 && display[1] == ':') break;
+    if (isUnc && display == '//') return fallback;
     display = display.substring(0, display.length - 1);
   }
   if (display == '/' || (display.length == 3 && display[1] == ':' && display[2] == '/')) {
@@ -167,46 +267,108 @@ String formatRelativeTime(
 
 bool _isActiveThread(ThreadSummary t) => t.status == 'running' || t.status == 'waiting_permission';
 
-/// Pure view-model builder for Task Home (`Recent` vs `By Workspace`).
+int _compareThreadsActiveRecent(ThreadSummary a, ThreadSummary b) {
+  final actA = _isActiveThread(a);
+  final actB = _isActiveThread(b);
+  if (actA != actB) return actA ? -1 : 1;
+  final byTime = b.updatedAt.compareTo(a.updatedAt);
+  if (byTime != 0) return byTime;
+  return a.threadId.compareTo(b.threadId);
+}
+
+int _resolveVisibleCount({
+  required String groupKey,
+  required int total,
+  required Map<String, int> groupVisibleCounts,
+  required Set<String> fullyExpandedGroups,
+  required bool forceExpand,
+  required int defaultPerWorkspace,
+}) {
+  if (forceExpand || fullyExpandedGroups.contains(groupKey)) return total;
+  final def = taskHomeGroupDefaultVisible(groupKey, defaultPerWorkspace: defaultPerWorkspace);
+  if (def < 0) return total;
+  return (groupVisibleCounts[groupKey] ?? def).clamp(0, total);
+}
+
+/// Pure view-model builder for Task Home (`Recent` time buckets vs `Workspaces`).
 List<TaskHomeItem> buildTaskHomeItems({
   required List<ThreadSummary> threads,
   required TaskHomeMode mode,
-  required String activeSectionLabel,
-  required String recentSectionLabel,
   required String otherWorkspaceLabel,
-  Set<String> collapsedWorkspaces = const {},
-  Set<String> expandedWorkspaces = const {},
+  String todayLabel = 'Today',
+  String yesterdayLabel = 'Yesterday',
+  String thisWeekLabel = 'This Week',
+  String earlierLabel = 'Earlier',
+  Set<String> collapsedGroups = const {},
+  Map<String, int> groupVisibleCounts = const {},
+  Set<String> fullyExpandedGroups = const {},
   String query = '',
-  int defaultPerWorkspace = 5,
+  int defaultPerWorkspace = 3,
+  DateTime? now,
 }) {
-  final needle = query.trim().toLowerCase();
-  final filtered = needle.isEmpty
+  final terms = taskQueryTerms(query);
+  final searching = terms.isNotEmpty;
+  final filtered = !searching
       ? List<ThreadSummary>.of(threads)
       : threads
           .where(
-            (t) =>
-                t.title.toLowerCase().contains(needle) ||
-                t.cwd.toLowerCase().contains(needle) ||
-                t.activeEngineId.toLowerCase().contains(needle),
+            (t) => taskTextMatchesAllTerms(
+              '${t.title} ${t.cwd} ${t.activeEngineId}',
+              terms,
+            ),
           )
           .toList();
 
-  filtered.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   if (filtered.isEmpty) return const [];
 
   if (mode == TaskHomeMode.recent) {
-    final active = filtered.where(_isActiveThread).toList(growable: false);
-    final rest = filtered.where((t) => !_isActiveThread(t)).toList(growable: false);
-    final out = <TaskHomeItem>[];
-    if (active.isNotEmpty) {
-      out.add(TaskHomeItem.section('active', activeSectionLabel, active.length));
-      out.addAll(active.map(TaskHomeItem.thread));
+    final refNow = now ?? DateTime.now();
+    final buckets = <TaskHomeTimeBucket, List<ThreadSummary>>{
+      for (final b in TaskHomeTimeBucket.values) b: <ThreadSummary>[],
+    };
+    for (final t in filtered) {
+      buckets[taskHomeTimeBucket(t.updatedAt, now: refNow)]!.add(t);
     }
-    if (rest.isNotEmpty) {
-      if (active.isNotEmpty) {
-        out.add(TaskHomeItem.section('recent', recentSectionLabel, rest.length));
+
+    String labelFor(TaskHomeTimeBucket b) => switch (b) {
+          TaskHomeTimeBucket.today => todayLabel,
+          TaskHomeTimeBucket.yesterday => yesterdayLabel,
+          TaskHomeTimeBucket.thisWeek => thisWeekLabel,
+          TaskHomeTimeBucket.earlier => earlierLabel,
+        };
+
+    final out = <TaskHomeItem>[];
+    for (final b in TaskHomeTimeBucket.values) {
+      final group = buckets[b]!;
+      if (group.isEmpty) continue;
+      group.sort(_compareThreadsActiveRecent);
+      final gKey = recentBucketGroupKey(b);
+      final isCollapsed = !searching && collapsedGroups.contains(gKey);
+      out.add(
+        TaskHomeItem.timeBucketGroup(
+          groupKey: gKey,
+          title: labelFor(b),
+          count: group.length,
+          running: group.where((t) => t.status == 'running').length,
+          waiting: group.where((t) => t.status == 'waiting_permission').length,
+          collapsed: isCollapsed,
+        ),
+      );
+      if (!isCollapsed) {
+        final visible = _resolveVisibleCount(
+          groupKey: gKey,
+          total: group.length,
+          groupVisibleCounts: groupVisibleCounts,
+          fullyExpandedGroups: fullyExpandedGroups,
+          forceExpand: searching,
+          defaultPerWorkspace: defaultPerWorkspace,
+        );
+        out.addAll(group.take(visible).map(TaskHomeItem.thread));
+        final remaining = group.length - visible;
+        if (remaining > 0) {
+          out.add(TaskHomeItem.more(groupKey: gKey, remaining: remaining));
+        }
       }
-      out.addAll(rest.map(TaskHomeItem.thread));
     }
     return out;
   }
@@ -217,6 +379,10 @@ List<TaskHomeItem> buildTaskHomeItems({
     grouped.putIfAbsent(wsKey, () => <ThreadSummary>[]).add(t);
   }
 
+  for (final items in grouped.values) {
+    items.sort(_compareThreadsActiveRecent);
+  }
+
   final sortedKeys = grouped.keys.toList()
     ..sort((a, b) {
       final listA = grouped[a]!;
@@ -224,35 +390,48 @@ List<TaskHomeItem> buildTaskHomeItems({
       final activeA = listA.any(_isActiveThread) ? 1 : 0;
       final activeB = listB.any(_isActiveThread) ? 1 : 0;
       if (activeA != activeB) return activeB.compareTo(activeA);
-      return listB.first.updatedAt.compareTo(listA.first.updatedAt);
+      final byTime = listB.first.updatedAt.compareTo(listA.first.updatedAt);
+      if (byTime != 0) return byTime;
+      return a.compareTo(b);
     });
 
   final out = <TaskHomeItem>[];
   for (final wsKey in sortedKeys) {
     final items = grouped[wsKey]!;
+    final gKey = workspaceGroupKeyForNormalized(wsKey);
     final running = items.where((t) => t.status == 'running').length;
     final waiting = items.where((t) => t.status == 'waiting_permission').length;
-    final isCollapsed = needle.isEmpty && collapsedWorkspaces.contains(wsKey);
-    final isExpanded = needle.isNotEmpty || expandedWorkspaces.contains(wsKey);
+    final isCollapsed = !searching && (collapsedGroups.contains(gKey) || collapsedGroups.contains(wsKey));
     final trimmedPath = items.first.cwd.trim();
 
-    out.add(TaskHomeItem.workspaceGroup(
-      workspaceKey: wsKey,
-      title: workspaceLabelForCwd(items.first.cwd, fallback: otherWorkspaceLabel),
-      fullPath: trimmedPath.isNotEmpty ? trimmedPath : otherWorkspaceLabel,
-      count: items.length,
-      running: running,
-      waiting: waiting,
-      collapsed: isCollapsed,
-    ));
+    out.add(
+      TaskHomeItem.workspaceGroup(
+        workspaceKey: wsKey,
+        title: workspaceLabelForCwd(items.first.cwd, fallback: otherWorkspaceLabel),
+        fullPath: trimmedPath.isNotEmpty ? trimmedPath : otherWorkspaceLabel,
+        count: items.length,
+        running: running,
+        waiting: waiting,
+        collapsed: isCollapsed,
+      ),
+    );
 
     if (!isCollapsed) {
-      final limit = isExpanded ? items.length : defaultPerWorkspace;
-      final shown = items.take(limit);
-      out.addAll(shown.map(TaskHomeItem.thread));
-      final remaining = items.length - limit;
+      final visible = _resolveVisibleCount(
+        groupKey: gKey,
+        total: items.length,
+        groupVisibleCounts: groupVisibleCounts,
+        fullyExpandedGroups: {
+          ...fullyExpandedGroups,
+          if (fullyExpandedGroups.contains(wsKey)) gKey,
+        },
+        forceExpand: searching,
+        defaultPerWorkspace: defaultPerWorkspace,
+      );
+      out.addAll(items.take(visible).map(TaskHomeItem.thread));
+      final remaining = items.length - visible;
       if (remaining > 0) {
-        out.add(TaskHomeItem.more(wsKey, remaining));
+        out.add(TaskHomeItem.more(groupKey: gKey, workspaceKey: wsKey, remaining: remaining));
       }
     }
   }

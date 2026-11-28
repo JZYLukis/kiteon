@@ -5,6 +5,7 @@ import 'package:kiteon_mobile/state/file_kv_store.dart';
 import 'package:kiteon_mobile/state/host_store.dart';
 import 'package:kiteon_mobile/state/send_queue_store.dart';
 import 'package:kiteon_mobile/state/session_controller.dart';
+import 'package:kiteon_mobile/state/ui_prefs.dart';
 import 'package:kiteon_mobile/ui/conversation_pane.dart';
 import 'package:kiteon_mobile/ui/kiteon_app.dart';
 import 'package:kiteon_mobile/ui/session_controls_sheet.dart';
@@ -101,11 +102,13 @@ void main() {
       tester.view.reset();
     });
 
+    final prefs = UiPrefsController(InMemoryBlobStore());
+    addTearDown(prefs.dispose);
     final controller = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
     addTearDown(controller.dispose);
     await controller.initialize();
 
-    await tester.pumpWidget(KiteonApp(controller: controller));
+    await tester.pumpWidget(KiteonApp(controller: controller, uiPrefs: prefs));
     await tester.pumpAndSettle();
 
     await tester.scrollUntilVisible(
@@ -116,7 +119,7 @@ void main() {
     await tester.tap(find.byKey(const Key('enter_demo_btn')));
     await tester.pumpAndSettle();
 
-    // Open thread with diffs + mode + engine pill in EN
+    // Open thread with diffs + mode + engine switch icon in EN
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
     await tester.pumpAndSettle();
 
@@ -126,8 +129,8 @@ void main() {
     await tester.tap(find.byKey(const Key('confirm_handoff_btn')));
     await tester.pumpAndSettle();
 
-    // Toggle to Simplified Chinese and scroll timeline to inspect handoff divider
-    await tester.tap(find.byKey(const Key('locale_toggle_btn')));
+    // Switch to Simplified Chinese and scroll timeline to inspect handoff divider
+    await prefs.setLocale(const Locale('zh', 'CN'));
     await tester.pumpAndSettle();
     expect(controller.activeThread?.activeEngineId, equals('zcode'));
     await tester.scrollUntilVisible(

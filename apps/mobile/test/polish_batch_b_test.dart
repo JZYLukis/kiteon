@@ -14,6 +14,7 @@ import 'package:kiteon_mobile/state/host_store.dart';
 import 'package:kiteon_mobile/state/lifecycle_manager.dart';
 import 'package:kiteon_mobile/state/local_cache.dart';
 import 'package:kiteon_mobile/state/session_controller.dart';
+import 'package:kiteon_mobile/state/ui_prefs.dart';
 import 'package:kiteon_mobile/ui/kiteon_app.dart';
 
 class _DropReconnectClient extends KiteonClient {
@@ -307,11 +308,13 @@ void main() {
         addedAt: 1,
       ));
 
+      final prefs = UiPrefsController(InMemoryBlobStore());
+      addTearDown(prefs.dispose);
       final controller = SessionController(hostStore: hostStore);
       addTearDown(controller.dispose);
       await controller.initialize();
 
-      await tester.pumpWidget(KiteonApp(controller: controller));
+      await tester.pumpWidget(KiteonApp(controller: controller, uiPrefs: prefs));
       await tester.pumpAndSettle();
 
       // 1. Open Host Switcher & edit saved host name/URL in place
@@ -370,8 +373,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(composer.controller!.text, equals('Check auth tokens'));
 
-      // Toggle Simplified Chinese at 360dp @ 1.4x -> zero overflow
-      await tester.tap(find.byKey(const Key('locale_toggle_btn')));
+      // Switch to Simplified Chinese at 360dp @ 1.4x -> zero overflow
+      await prefs.setLocale(const Locale('zh', 'CN'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     },

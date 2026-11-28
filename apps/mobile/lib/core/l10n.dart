@@ -49,14 +49,27 @@ class KiteonStrings {
   String get reconnectNow => isZh ? '立即重连' : 'Reconnect';
 
   String get threadsTitle => isZh ? '会话列表' : 'Threads';
-  String get recentTab => isZh ? '近期' : 'Recent';
+  String get taskHomeSubtitle => isZh ? '任务主页' : 'Task Home';
+  String get recentTab => isZh ? '最近' : 'Recent';
   String get byWorkspaceTab => isZh ? '按工作区' : 'Workspaces';
   String get activeSection => isZh ? '进行中 / 待审批' : 'Active & Pending';
   String get recentSection => isZh ? '最近会话' : 'Recent Threads';
+  String get bucketToday => isZh ? '今天' : 'Today';
+  String get bucketYesterday => isZh ? '昨天' : 'Yesterday';
+  String get bucketThisWeek => isZh ? '本周' : 'This Week';
+  String get bucketEarlier => isZh ? '以前' : 'Earlier';
+  String itemCountLabel(int count) => isZh ? '$count 项' : '$count';
+  String get showMoreFive => isZh ? '再显示 5 个' : 'Show 5 more';
+  String get expandAllGroup => isZh ? '全部展开' : 'Show all';
   String get otherWorkspace => isZh ? '其他工作区' : 'Other Workspace';
-  String get searchTasksHint => isZh ? '搜索会话标题或工作区…' : 'Search threads or workspace…';
+  String get searchTasksTooltip => isZh ? '搜索任务' : 'Search threads';
+  String get searchTasksHint => isZh ? '搜索会话标题、工作区或引擎…' : 'Search title, workspace, or engine…';
   String get noMatchingThreads => isZh ? '没有匹配的会话' : 'No matching threads';
-  String showMoreTasks(int remaining) => isZh ? '展开其余 $remaining 条' : 'Show $remaining more';
+  String showMoreTasks(int remaining) => isZh ? '展开剩余 $remaining 项' : 'Show $remaining more';
+  String get collapseSidebarTooltip => isZh ? '收起任务列表' : 'Collapse thread list';
+  String get expandSidebarTooltip => isZh ? '展开任务列表' : 'Expand thread list';
+  String get sidebarCollapsedHint => isZh ? '任务列表已收起' : 'Thread list collapsed';
+  String get newThreadShort => isZh ? '新建' : 'New';
 
   String get newThread => isZh ? '新建会话' : 'New Thread';
   String get workspacePathLabel => isZh ? '电脑端工作区路径' : 'Host Workspace Path';
@@ -65,9 +78,11 @@ class KiteonStrings {
   String get cancel => isZh ? '取消' : 'Cancel';
   String get stopTurn => isZh ? '停止' : 'Stop';
   String get send => isZh ? '发送' : 'Send';
-  String get promptHint => isZh ? '输入编码指令…' : 'Send a coding prompt…';
-  String get selectThreadHint => isZh ? '在左侧选择或新建一条会话' : 'Select or create a thread on the left';
-  String get noThreadsYet => isZh ? '还没有会话，点击右上角 + 新建' : 'No threads yet. Tap + to create one.';
+  String get promptHint => isZh ? '发送消息' : 'Send a message';
+  String get promptHintRunning => isZh ? '运行中，发送将排队…' : 'Running — message will queue…';
+  String get promptHintSending => isZh ? '发送中…' : 'Sending…';
+  String get selectThreadHint => isZh ? '在左侧选择任务，或点「新建会话」开始' : 'Select a thread on the left or start a new one';
+  String get noThreadsYet => isZh ? '还没有会话\n点下方「新建」开始对话' : 'No threads yet.\nTap New to start coding.';
   String get thinkingLabel => isZh ? '思考过程' : 'Reasoning';
   String get permissionRequired => isZh ? '需要权限审批' : 'Permission Required';
   String get deny => isZh ? '拒绝' : 'Deny';
@@ -328,4 +343,85 @@ class KiteonStrings {
         'cancelled' => isZh ? '已取消' : 'Cancelled',
         _ => status,
       };
+
+  // Unified composer bubble, add sheet, context details, approval minimize, usage quick view
+  String get addMenuTitle => isZh ? '添加' : 'Add';
+  String get addTriggerTooltip => isZh ? '添加（图片 / 命令）' : 'Add (photo / commands)';
+  String get addPhotoLabel => isZh ? '照片' : 'Photos';
+  String get addSlashCommandLabel => isZh ? '斜杠命令' : 'Commands';
+  String statusRingTooltip(int? pct) => pct == null
+      ? (isZh ? '连接状态 · 点按看上下文' : 'Connection status · tap for context')
+      : (isZh ? '连接状态 · 上下文 $pct% · 点按看详情' : 'Connection · context $pct% · tap for details');
+  String get contextCapacityTitle => isZh ? '上下文容量' : 'Context Capacity';
+  String get expandDetailsTooltip => isZh ? '展开明细' : 'Show details';
+  String get collapseDetailsTooltip => isZh ? '收起明细' : 'Hide details';
+  String get minimizeBannerTooltip => isZh ? '暂时收起' : 'Minimize';
+  String minimizedApprovalHint(String title) =>
+      isZh ? '$title · 待处理，点击展开' : '$title · Pending, tap to expand';
+  String get copyThreadIdAction => isZh ? '复制会话 ID' : 'Copy thread ID';
+  String get threadIdCopied => isZh ? '会话 ID 已复制' : 'Thread ID copied';
+  String get moreActionsTooltip => isZh ? '更多操作' : 'More actions';
+  String get jumpTurnStartAction => isZh ? '回到本回合开始' : 'Jump to turn start';
+  String get collapseTurnOutputAction => isZh ? '收起本回合过程' : 'Collapse turn work';
+  String get expandTurnOutputAction => isZh ? '展开本回合过程' : 'Expand turn work';
+  String get thoughtLevelHeading => isZh ? '思考强度' : 'Reasoning';
+  String get thoughtLevelUnavailableHint =>
+      isZh ? '当前档不可用，已按默认档显示' : 'Current level unavailable; showing default';
+
+  String get usageQuickTitle => isZh ? '用量速览' : 'Usage';
+  String get usageQuickTooltip => isZh ? '用量速览' : 'Usage overview';
+  String usageUpdatedAt(String hhmm) => isZh ? '更新于 $hhmm' : 'Updated $hhmm';
+  String get usageRefreshTooltip => isZh ? '刷新用量' : 'Refresh usage';
+  String get usageCustomizeTooltip => isZh ? '自定义与添加额度' : 'Customize & add quotas';
+  String get usageHostSummaryTitle => isZh ? '当前主机上下文概览' : 'Host Session Context';
+  String get usageActiveThreadsLabel => isZh ? '运行中 / 待审批' : 'Active';
+  String get usageTotalThreadsLabel => isZh ? '当前会话数' : 'Threads';
+  String get usageNoActiveContextHint =>
+      isZh ? '打开任意会话后将在此展示上下文占用与引擎分布。' : 'Open a thread to inspect live context usage and engine stats here.';
+
+  String localizeModeName(String modeId, [String? fallback]) {
+    final key = modeId.trim().toLowerCase();
+    return switch (key) {
+      'build' || 'ask_before_changes' => isZh ? '变更前确认' : 'Ask before changes',
+      'edit' || 'auto_edit' => isZh ? '自动编辑' : 'Auto edit',
+      'guarded' => isZh ? '自主模式' : 'Autonomous',
+      'plan' || 'architect' => isZh ? '计划模式' : 'Plan mode',
+      'yolo' || 'full_access' || 'bypasspermissions' => isZh ? '完全访问' : 'Full access',
+      'code' => isZh ? '编码模式' : 'Code',
+      'ask' || 'read-only' || 'readonly' => isZh ? '只读问答' : 'Ask',
+      'auto' => isZh ? '自动模式' : 'Auto',
+      _ => (fallback != null && fallback.trim().isNotEmpty) ? fallback.trim() : modeId,
+    };
+  }
+
+  String localizeModeDescription(String modeId) => switch (modeId.trim().toLowerCase()) {
+        'build' || 'ask_before_changes' =>
+          isZh ? '修改文件或执行命令前先询问' : 'Ask before editing files or running commands',
+        'edit' || 'auto_edit' =>
+          isZh ? '自动编辑文件，危险命令前确认' : 'Auto-edit files, ask before risky commands',
+        'guarded' => isZh ? '自主推进，遇到风险操作时询问' : 'Work autonomously, ask on risky actions',
+        'plan' || 'architect' => isZh ? '先分析代码并输出计划，不直接改动' : 'Inspect code and propose a plan first',
+        'yolo' || 'full_access' || 'bypasspermissions' =>
+          isZh ? '减少确认次数地直接编辑与运行' : 'Edit and run with fewer confirmation prompts',
+        'code' => isZh ? '标准编码与工具执行模式' : 'Standard coding and tool execution mode',
+        'ask' || 'read-only' || 'readonly' => isZh ? '只读讨论，不修改工作区文件' : 'Read-only Q&A without file edits',
+        'auto' => isZh ? '按引擎默认策略自动决策' : 'Automatic engine policy',
+        _ => '',
+      };
+
+  String localizeThoughtLevel(String raw, [String? fallback]) {
+    final key = raw.trim().toLowerCase();
+    return switch (key) {
+      'off' || 'none' => isZh ? '关闭' : 'Off',
+      'minimal' => isZh ? '极低' : 'Minimal',
+      'low' => isZh ? '低' : 'Low',
+      'medium' || 'med' || 'standard' || 'normal' => isZh ? '标准' : 'Medium',
+      'think' => isZh ? '思考' : 'Think',
+      'high' => isZh ? '高' : 'High',
+      'xhigh' => isZh ? '极高' : 'XHigh',
+      'max' || 'ultra' => isZh ? '最高' : 'Max',
+      'on' => isZh ? '开启' : 'On',
+      _ => (fallback != null && fallback.trim().isNotEmpty) ? fallback.trim() : raw,
+    };
+  }
 }

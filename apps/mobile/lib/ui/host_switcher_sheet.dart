@@ -43,7 +43,19 @@ Future<void> showHostSwitcherSheet({
                           style: const TextStyle(fontSize: AppType.uiLg, fontWeight: FontWeight.w700),
                         ),
                       ),
-                      if (controller.isConnected && !controller.isDemoMode)
+                      if (controller.isConnected && !controller.isDemoMode) ...[
+                        IconButton(
+                          key: const Key('sheet_reconnect_sync_btn'),
+                          visualDensity: VisualDensity.compact,
+                          tooltip: strings.reconnectSync,
+                          onPressed: controller.isBusy
+                              ? null
+                              : () {
+                                  Navigator.of(sheetCtx).pop();
+                                  controller.reconnectAndSync();
+                                },
+                          icon: const Icon(Icons.sync, size: 18),
+                        ),
                         TextButton.icon(
                           key: const Key('sheet_disconnect_btn'),
                           onPressed: () {
@@ -53,6 +65,7 @@ Future<void> showHostSwitcherSheet({
                           icon: const Icon(Icons.link_off, size: 16),
                           label: Text(strings.disconnect),
                         ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 8),

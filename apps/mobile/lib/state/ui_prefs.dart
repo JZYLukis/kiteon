@@ -17,11 +17,15 @@ class UiPrefsController extends ChangeNotifier {
     bool initialCodeHighlight = true,
     bool initialAutoDrainQueue = true,
     bool initialNotificationsEnabled = true,
+    bool initialDualPaneCollapsed = false,
+    Set<String> initialHomeCollapsedGroups = const {},
   })  : _locale = initialLocale,
         _themeMode = initialThemeMode,
         _codeHighlightEnabled = initialCodeHighlight,
         _autoDrainQueue = initialAutoDrainQueue,
-        _notificationsEnabled = initialNotificationsEnabled;
+        _notificationsEnabled = initialNotificationsEnabled,
+        _dualPaneCollapsed = initialDualPaneCollapsed,
+        _homeCollapsedGroups = Set<String>.of(initialHomeCollapsedGroups);
 
   final LocalBlobStore _store;
   Locale _locale;
@@ -29,8 +33,11 @@ class UiPrefsController extends ChangeNotifier {
   bool _codeHighlightEnabled;
   bool _autoDrainQueue;
   bool _notificationsEnabled;
+  bool _dualPaneCollapsed;
+  final Set<String> _homeCollapsedGroups;
   bool _loaded = false;
   bool _disposed = false;
+  Future<void> _persistQueue = Future<void>.value();
   final Set<String> _dirtyFields = {};
 
   Locale get locale => _locale;
@@ -38,6 +45,8 @@ class UiPrefsController extends ChangeNotifier {
   bool get codeHighlightEnabled => _codeHighlightEnabled;
   bool get autoDrainQueue => _autoDrainQueue;
   bool get notificationsEnabled => _notificationsEnabled;
+  bool get dualPaneCollapsed => _dualPaneCollapsed;
+  Set<String> get homeCollapsedGroups => Set.unmodifiable(_homeCollapsedGroups);
   bool get isLoaded => _loaded;
 
   void _safeNotify() {
@@ -76,6 +85,14 @@ class UiPrefsController extends ChangeNotifier {
       }
       if (!_dirtyFields.contains('notificationsEnabled') && decoded['notificationsEnabled'] is bool) {
         _notificationsEnabled = decoded['notificationsEnabled']! as bool;
+      }
+      if (!_dirtyFields.contains('dualPaneCollapsed') && decoded['dualPaneCollapsed'] is bool) {
+        _dualPaneCollapsed = decoded['dualPaneCollapsed']! as bool;
+      }
+      if (!_dirtyFields.contains('homeCollapsedGroups') && decoded['homeCollapsedGroups'] is List) {
+        _homeCollapsedGroups
+          ..clear()
+          ..addAll((decoded['homeCollapsedGroups']! as List).whereType<String>().take(200));
       }
     } catch (_) {
       // Ignore corrupt prefs file
@@ -135,22 +152,50 @@ class UiPrefsController extends ChangeNotifier {
     await _persist();
   }
 
-  Future<void> _persist() async {
+  Future<void> setDualPaneCollapsed(bool collapsed) async {
+    if (_dualPaneCollapsed == collapsed) return;
+    _dirtyFields.add('dualPaneCollapsed');
+    _dualPaneCollapsed = collapsed;
+    _safeNotify();
+    await _persist();
+  }
+
+  Future<void> setHomeGroupCollapsed(String groupKey, bool collapsed) async {
+    final changed = collapsed
+        ? _homeCollapsedGroups.add(groupKey)
+        : _homeCollapsedGroups.remove(groupKey);
+    if (!changed) return;
+    if (_homeCollapsedGroups.length > 200) {
+      _homeCollapsedGroups.remove(_homeCollapsedGroups.first);
+    }
+    _dirtyFields.add('homeCollapsedGroups');
+    _safeNotify();
+    await _persist();
+  }
+
+  Future<void> _persist() {
     final modeStr = switch (_themeMode) {
       ThemeMode.light => 'light',
       ThemeMode.dark => 'dark',
       ThemeMode.system => 'system',
     };
-    await _store.write(
-      _kUiPrefsBlobKey,
-      jsonEncode({
-        'locale': _locale.languageCode == 'zh' ? 'zh' : 'en',
-        'themeMode': modeStr,
-        'codeHighlightEnabled': _codeHighlightEnabled,
-        'autoDrainQueue': _autoDrainQueue,
-        'notificationsEnabled': _notificationsEnabled,
-      }),
-    );
+    final payload = jsonEncode({
+      'locale': _locale.languageCode == 'zh' ? 'zh' : 'en',
+      'themeMode': modeStr,
+      'codeHighlightEnabled': _codeHighlightEnabled,
+      'autoDrainQueue': _autoDrainQueue,
+      'notificationsEnabled': _notificationsEnabled,
+      'dualPaneCollapsed': _dualPaneCollapsed,
+      'homeCollapsedGroups': _homeCollapsedGroups.toList(growable: false),
+    });
+    _persistQueue = _persistQueue.then((_) async {
+      try {
+        await _store.write(_kUiPrefsBlobKey, payload);
+      } catch (_) {
+        // Best-effort local persistence; keep in-memory UI prefs responsive.
+      }
+    });
+    return _persistQueue;
   }
 
   @override

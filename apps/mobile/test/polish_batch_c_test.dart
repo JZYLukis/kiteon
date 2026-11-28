@@ -111,8 +111,15 @@ void main() {
       expect(find.text('Custom Contrast Audit'), findsOneWidget);
       expect(controller.threads.any((t) => t.title == 'Custom Contrast Audit'), isTrue);
 
-      // 3. Switch to Simplified Chinese at 360dp @ 1.4x and verify badges & delete active/waiting thread
-      await tester.tap(find.byKey(const Key('locale_toggle_btn')));
+      // 3. Switch to Simplified Chinese via Settings at 360dp @ 1.4x and verify badges & delete active/waiting thread
+      await tester.tap(find.byKey(const Key('settings_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(
+        of: find.byKey(const Key('settings_locale_segment')),
+        matching: find.text('中文'),
+      ));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.text('草稿'), findsOneWidget);
       expect(find.text('待发 1'), findsOneWidget);

@@ -415,6 +415,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('composer_add_btn')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('attach_image_btn')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('pending_attachment_0')), findsOneWidget);

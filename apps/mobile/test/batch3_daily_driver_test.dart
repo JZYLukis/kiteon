@@ -387,7 +387,9 @@ void main() {
       equals('Draft for UI thread'),
     );
 
-    // 2. Attach image -> open ImageAnnotatorPage -> draw stroke & undo/done -> send with attachment
+    // 2. Attach image via '+' Add sheet -> open ImageAnnotatorPage -> draw stroke & undo/done -> send with attachment
+    await tester.tap(find.byKey(const Key('composer_add_btn')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('attach_image_btn')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('pending_attachment_0')), findsOneWidget);
@@ -589,13 +591,15 @@ void main() {
     // Open demo_thr_auth (waiting_permission -> isRunning == true) on 360dp @ 1.4x ZH -> zero overflow!
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_auth')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('queue_prompt_btn')), findsOneWidget);
+    // Empty draft while running shows circular Stop only; typing reveals Stop + Queue side-by-side
     expect(find.byKey(const Key('cancel_turn_btn')), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // P1-8: Draft + queued item created in Demo Mode are purged on exitDemoMode()
     await tester.enterText(find.byKey(const Key('prompt_input_field')), 'Ephemeral demo draft');
     await tester.pump();
+    expect(find.byKey(const Key('queue_prompt_btn')), findsOneWidget);
+    expect(find.byKey(const Key('cancel_turn_btn')), findsOneWidget);
     expect(drafts.draftFor('demo', 'demo_thr_auth'), equals('Ephemeral demo draft'));
 
     // Open DiffViewerPage -> lockNow() MUST occlude DiffViewerPage completely!

@@ -342,26 +342,35 @@ void main() {
     expect(find.byKey(const Key('permission_banner_perm_1')), findsNothing);
     expect(find.text('Done writing hello.txt.'), findsOneWidget);
 
-    // 5. Reconnect & Sync passes exact lastSeq without duplicating entries
+    // 5. Switch to wide dual-pane (>= 600dp) and verify side-by-side shell renders cleanly
+    tester.view.physicalSize = const Size(840, 800);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('wide_dual_pane_shell')), findsOneWidget);
+    expect(find.text('Done writing hello.txt.'), findsOneWidget);
+
+    // 6. Reconnect & Sync (via Host Switcher) passes exact lastSeq without duplicating entries
     final seqBeforeSync = controller.activeTimeline!.lastSeq;
     final entryCountBeforeSync = controller.activeTimeline!.entries.length;
-    await tester.tap(find.byKey(const Key('reconnect_sync_btn')));
+    await tester.tap(find.byKey(const Key('host_switcher_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('sheet_reconnect_sync_btn')));
     await tester.pumpAndSettle();
     expect(controller.lastError, isNull);
     expect(harness.connectCalls, equals(2));
     expect(harness.recordedAfterSeqs.last, equals(seqBeforeSync));
     expect(controller.activeTimeline!.entries.length, equals(entryCountBeforeSync));
 
-    // 6. Switch to wide dual-pane (>= 600dp) and verify side-by-side shell renders cleanly
-    tester.view.physicalSize = const Size(840, 800);
+    // 7. Bilingual toggle via Settings switches to Simplified Chinese cleanly
+    await tester.tap(find.byKey(const Key('settings_btn')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('wide_dual_pane_shell')), findsOneWidget);
-    expect(find.text('Done writing hello.txt.'), findsOneWidget);
-
-    // 7. Bilingual toggle switches to Simplified Chinese cleanly
-    await tester.tap(find.byKey(const Key('locale_toggle_btn')));
+    await tester.tap(find.descendant(
+      of: find.byKey(const Key('settings_locale_segment')),
+      matching: find.text('中文'),
+    ));
     await tester.pumpAndSettle();
-    expect(find.text('EN'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('任务主页'), findsOneWidget);
 
     // 8. Cancel an in-flight turn from the UI Stop button
     await tester.enterText(find.byKey(const Key('prompt_input_field')), 'Long running task');
