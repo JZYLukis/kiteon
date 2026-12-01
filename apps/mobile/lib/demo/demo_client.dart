@@ -30,6 +30,8 @@ class DemoKiteonClient extends KiteonClient {
   final StreamController<ThreadSummary> _threadUpdatedCtrl = StreamController<ThreadSummary>.broadcast();
   final StreamController<String> _threadDeletedCtrl = StreamController<String>.broadcast();
   final StreamController<EngineCatalog> _enginesUpdatedCtrl = StreamController<EngineCatalog>.broadcast();
+  final StreamController<WorkspaceDirectorySnapshot> _workspacesUpdatedCtrl =
+      StreamController<WorkspaceDirectorySnapshot>.broadcast();
   final StreamController<KiteonConnectionState> _stateCtrl = StreamController<KiteonConnectionState>.broadcast();
 
   final Map<String, ThreadSummary> _threads = {};
@@ -48,6 +50,8 @@ class DemoKiteonClient extends KiteonClient {
   Stream<String> get threadDeletes => _threadDeletedCtrl.stream;
   @override
   Stream<EngineCatalog> get engineUpdates => _enginesUpdatedCtrl.stream;
+  @override
+  Stream<WorkspaceDirectorySnapshot> get workspaceUpdates => _workspacesUpdatedCtrl.stream;
   @override
   Stream<KiteonConnectionState> get connectionStates => _stateCtrl.stream;
   @override
@@ -461,11 +465,56 @@ class DemoKiteonClient extends KiteonClient {
   }
 
   @override
+  Future<WorkspaceDirectorySnapshot> listWorkspaces() async {
+    _requireConnected();
+    return const WorkspaceDirectorySnapshot(supported: false);
+  }
+
+  @override
+  Future<WorkspaceDescriptor> createWorkspace({
+    required String kind,
+    String? path,
+    String? projectId,
+    String? title,
+    String? mode,
+    String? branchName,
+    String? baseBranch,
+  }) async {
+    _requireConnected();
+    throw KiteonClientException(
+      'Workspace actions are not supported in demo mode',
+      code: 'UNSUPPORTED_BY_BACKEND',
+    );
+  }
+
+  @override
+  Future<WorkspaceDescriptor> renameWorkspace({
+    required String workspaceId,
+    required String title,
+  }) async {
+    _requireConnected();
+    throw KiteonClientException(
+      'Workspace actions are not supported in demo mode',
+      code: 'UNSUPPORTED_BY_BACKEND',
+    );
+  }
+
+  @override
+  Future<void> archiveWorkspace(String workspaceId) async {
+    _requireConnected();
+    throw KiteonClientException(
+      'Workspace actions are not supported in demo mode',
+      code: 'UNSUPPORTED_BY_BACKEND',
+    );
+  }
+
+  @override
   Future<ThreadSummary> createThread({
     required String cwd,
     String? engineId,
     String? modelId,
     String? title,
+    String? workspaceId,
   }) async {
     _requireConnected();
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -561,6 +610,12 @@ class DemoKiteonClient extends KiteonClient {
       latestSeq: thread.latestSeq,
       createdAt: thread.createdAt,
       updatedAt: now,
+      projectId: thread.projectId,
+      projectName: thread.projectName,
+      workspaceId: thread.workspaceId,
+      workspaceTitle: thread.workspaceTitle,
+      workspaceKind: thread.workspaceKind,
+      branch: thread.branch,
     );
 
     _append(
@@ -597,14 +652,16 @@ class DemoKiteonClient extends KiteonClient {
   }
 
   @override
-  Future<SyncBatch> subscribeThread(String threadId, {int afterSeq = 0}) async {
+  Future<SyncBatch> subscribeThread(String threadId, {int afterSeq = 0, String? syncEpoch}) async {
     _requireConnected();
     final thread = _threads[threadId];
     if (thread == null) {
       throw KiteonClientException('Demo thread not found', code: 'THREAD_NOT_FOUND');
     }
     final all = _journals[threadId] ?? const [];
-    final missed = all.where((e) => e.seq > afterSeq).toList(growable: false);
+    final needsReset = syncEpoch != null && syncEpoch.isNotEmpty && syncEpoch != 'demo' && afterSeq > 0;
+    final effectiveAfter = needsReset ? 0 : afterSeq;
+    final missed = all.where((e) => e.seq > effectiveAfter).toList(growable: false);
     final batch = SyncBatch(
       threadId: threadId,
       thread: thread,
@@ -613,6 +670,8 @@ class DemoKiteonClient extends KiteonClient {
       latestSeq: all.isEmpty ? 0 : all.last.seq,
       pendingPermissions: List.unmodifiable(_pendingPermissions[threadId] ?? const []),
       config: _configs[threadId] ?? const SessionConfigSnapshot(),
+      syncEpoch: 'demo',
+      fullReset: needsReset,
     );
     if (!_syncCtrl.isClosed) _syncCtrl.add(batch);
     return batch;
@@ -690,6 +749,9 @@ class DemoKiteonClient extends KiteonClient {
     required String requestId,
     required String outcome,
     String? optionId,
+    Map<String, Object?>? answers,
+    Map<String, Object?>? updatedInput,
+    String? message,
   }) async {
     _requireConnected();
     final perms = _pendingPermissions[threadId];
@@ -829,15 +891,8 @@ class DemoKiteonClient extends KiteonClient {
     if (trimmed.isEmpty || trimmed.length > 160 || RegExp(r'[\x00-\x1f\x7f]').hasMatch(trimmed)) {
       throw KiteonClientException('Invalid thread title', code: 'INVALID_TITLE');
     }
-    final renamed = ThreadSummary(
-      threadId: existing.threadId,
+    final renamed = existing.copyWith(
       title: trimmed,
-      cwd: existing.cwd,
-      activeSegmentId: existing.activeSegmentId,
-      activeEngineId: existing.activeEngineId,
-      status: existing.status,
-      latestSeq: existing.latestSeq,
-      createdAt: existing.createdAt,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
     _threads[threadId] = renamed;
@@ -880,15 +935,9 @@ class DemoKiteonClient extends KiteonClient {
       payload: payload,
     );
     list.add(ev);
-    final updated = ThreadSummary(
-      threadId: thread.threadId,
-      title: thread.title,
-      cwd: thread.cwd,
-      activeSegmentId: thread.activeSegmentId,
-      activeEngineId: thread.activeEngineId,
+    final updated = thread.copyWith(
       status: status ?? thread.status,
       latestSeq: seq,
-      createdAt: thread.createdAt,
       updatedAt: now,
     );
     _threads[threadId] = updated;
@@ -990,6 +1039,7 @@ class DemoKiteonClient extends KiteonClient {
     await _threadUpdatedCtrl.close();
     await _threadDeletedCtrl.close();
     await _enginesUpdatedCtrl.close();
+    await _workspacesUpdatedCtrl.close();
     await _stateCtrl.close();
     await super.dispose();
   }

@@ -339,14 +339,67 @@ class TimelineSearchResult {
   final String? errorCode;
 }
 
+void _appendSearchableRawInput(Map<String, Object?>? rawInput, List<String> parts) {
+  if (rawInput == null || rawInput.isEmpty) return;
+  var added = 0;
+  for (final kv in rawInput.entries) {
+    if (added >= 16) break;
+    final val = kv.value;
+    if (kv.key == 'todos' && val is List) {
+      for (final item in val.take(24)) {
+        if (item is Map<Object?, Object?>) {
+          final text = (item['content'] ?? item['text'] ?? item['title'] ?? item['subject'])?.toString().trim();
+          if (text != null && text.isNotEmpty) {
+            parts.add(text.length > 300 ? text.substring(0, 300) : text);
+            added++;
+          }
+        } else if (item is String && item.trim().isNotEmpty) {
+          final trimmed = item.trim();
+          parts.add(trimmed.length > 300 ? trimmed.substring(0, 300) : trimmed);
+          added++;
+        }
+      }
+      continue;
+    }
+    if (val is String && val.trim().isNotEmpty) {
+      final trimmed = val.trim();
+      parts.add(trimmed.length > 600 ? trimmed.substring(0, 600) : trimmed);
+      added++;
+    } else if (val is List) {
+      final joined = val.whereType<String>().map((s) => s.trim()).where((s) => s.isNotEmpty).take(8).join(' ');
+      if (joined.isNotEmpty) {
+        parts.add(joined.length > 600 ? joined.substring(0, 600) : joined);
+        added++;
+      }
+    }
+  }
+}
+
 String _searchableTextForEntry(TimelineEntry entry) {
+  final sub = entry.subagent;
   final parts = <String>[
     if (entry.title != null && entry.title!.isNotEmpty) entry.title!,
+    if (entry.toolName != null && entry.toolName!.isNotEmpty) entry.toolName!,
     if (entry.thought.isNotEmpty) entry.thought,
     if (entry.text.isNotEmpty) entry.text,
+    if (entry.rawOutput != null && entry.rawOutput!.isNotEmpty) entry.rawOutput!,
+    if (sub != null) ...[
+      if (sub.agentType != null && sub.agentType!.isNotEmpty) sub.agentType!,
+      if (sub.title != null && sub.title!.isNotEmpty) sub.title!,
+      if (sub.description != null && sub.description!.isNotEmpty) sub.description!,
+      if (sub.subtitle != null && sub.subtitle!.isNotEmpty) sub.subtitle!,
+      if (sub.prompt != null && sub.prompt!.isNotEmpty) sub.prompt!,
+      if (sub.currentActivity != null && sub.currentActivity!.isNotEmpty) sub.currentActivity!,
+      if (sub.result != null && sub.result!.isNotEmpty) sub.result!,
+      for (final step in sub.steps) ...[
+        if (step.title != null && step.title!.isNotEmpty) step.title!,
+        if (step.text != null && step.text!.isNotEmpty) step.text!,
+      ],
+    ],
     ...entry.locations,
     for (final d in entry.diffs) ...[d.path, d.newText],
   ];
+  _appendSearchableRawInput(entry.rawInput, parts);
   return parts.join('\n');
 }
 

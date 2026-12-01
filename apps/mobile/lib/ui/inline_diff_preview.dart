@@ -4,12 +4,33 @@ import 'package:kiteon_client/kiteon_client.dart';
 import '../core/code_highlight.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
+import 'conversation_turn_model.dart';
 
 /// Default visible line cap for inline diff previews before displaying a
 /// "Show all N lines" toggle (A2 restrained expansion semantics).
 const int kInlineDiffCollapseLines = 24;
 
-typedef _PreparedDiffBlock = ({DiffContent diff, UnifiedDiffResult unified, List<DiffLineView> views});
+typedef _PreparedDiffBlock = ({
+  String path,
+  int additions,
+  int deletions,
+  List<DiffLineView> views,
+});
+
+bool _diffsStructurallyEqual(List<DiffContent> a, List<DiffContent> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    final da = a[i];
+    final db = b[i];
+    if (da.path != db.path ||
+        da.oldText != db.oldText ||
+        da.newText != db.newText) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /// Syntax-highlighted inline diff preview for one or more [DiffContent] entries.
 ///
@@ -55,7 +76,7 @@ class _InlineDiffPreviewState extends State<InlineDiffPreview> {
   @override
   void didUpdateWidget(covariant InlineDiffPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.diffs, widget.diffs) ||
+    if (!_diffsStructurallyEqual(oldWidget.diffs, widget.diffs) ||
         oldWidget.codeHighlightEnabled != widget.codeHighlightEnabled) {
       _recompute(_cachedBrightness ?? Theme.of(context).brightness);
     }
@@ -63,15 +84,52 @@ class _InlineDiffPreviewState extends State<InlineDiffPreview> {
 
   void _recompute(Brightness brightness) {
     _cachedBrightness = brightness;
+    final grouped = <String, ({String displayPath, List<DiffContent> diffs})>{};
+    for (final diff in widget.diffs) {
+      final norm = normalizeToolFilePath(diff.path);
+      final key = norm.isNotEmpty ? norm : diff.path.trim();
+      final existing = grouped[key];
+      if (existing == null) {
+        grouped[key] = (
+          displayPath: norm.isNotEmpty ? norm : key,
+          diffs: <DiffContent>[diff],
+        );
+      } else {
+        existing.diffs.add(diff);
+      }
+    }
+
     final next = <_PreparedDiffBlock>[];
     var total = 0;
-    for (final diff in widget.diffs) {
-      final unified = computeUnifiedDiff(diff.oldText, diff.newText);
-      final lang = widget.codeHighlightEnabled ? languageForFilePath(diff.path) : null;
-      final views = highlightDiffLines(unified.lines, lang, brightness: brightness);
-      if (views.isNotEmpty) {
-        next.add((diff: diff, unified: unified, views: views));
-        total += views.length;
+    for (final entry in grouped.values) {
+      final lang = widget.codeHighlightEnabled
+          ? languageForFilePath(entry.displayPath)
+          : null;
+      final mergedViews = <DiffLineView>[];
+      var addTotal = 0;
+      var delTotal = 0;
+      for (var i = 0; i < entry.diffs.length; i++) {
+        final diff = entry.diffs[i];
+        final unified = computeUnifiedDiff(diff.oldText, diff.newText);
+        final views =
+            highlightDiffLines(unified.lines, lang, brightness: brightness);
+        if (views.isEmpty) continue;
+        if (mergedViews.isNotEmpty) {
+          mergedViews
+              .add(DiffLineView(DiffLineKind.hunk, '@@ edit #${i + 1} @@', null));
+        }
+        addTotal += unified.additions;
+        delTotal += unified.deletions;
+        mergedViews.addAll(views);
+      }
+      if (mergedViews.isNotEmpty) {
+        next.add((
+          path: entry.displayPath,
+          additions: addTotal,
+          deletions: delTotal,
+          views: mergedViews,
+        ));
+        total += mergedViews.length;
       }
     }
     _blocks = next;
@@ -121,55 +179,94 @@ class _InlineDiffPreviewState extends State<InlineDiffPreview> {
                     return DiffLineRow(view: row);
                   }
                   final block = row as _PreparedDiffBlock;
+                  final textScale = MediaQuery.textScalerOf(context).scale(1.0);
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 4),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            block.diff.path,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: AppType.uiXs,
-                              fontFamily: 'monospace',
-                              fontWeight: FontWeight.w600,
-                              color: c.foregroundSubtle,
-                            ),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final maxW = constraints.maxWidth.isFinite
+                            ? constraints.maxWidth
+                            : 320.0;
+                        final stackMeta =
+                            maxW < 260.0 || (maxW < 340.0 && textScale >= 1.5);
+                        final pathWidget = Text(
+                          block.path,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: AppType.uiXs,
+                            fontFamily: 'monospace',
+                            fontWeight: FontWeight.w600,
+                            color: c.foregroundSubtle,
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          '+${block.unified.additions}/-${block.unified.deletions}',
+                        );
+                        final statsWidget = Text(
+                          '+${block.additions}/-${block.deletions}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: AppType.uiXs,
                             fontFamily: 'monospace',
                             color: c.foregroundSubtlest,
                           ),
-                        ),
-                        if (widget.onOpenFullDiff != null) ...[
-                          const SizedBox(width: 4),
-                          InkWell(
-                            key: Key('open_full_diff_${block.diff.path}'),
-                            borderRadius: BorderRadius.circular(AppRadius.sm),
-                            onTap: () => widget.onOpenFullDiff!(block.diff.path),
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(minHeight: 36),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-                                child: Text(
-                                  widget.strings.openFullDiff,
-                                  style: TextStyle(
-                                    fontSize: AppType.uiXs,
-                                    fontWeight: FontWeight.w600,
-                                    color: c.brandAccentBright,
+                        );
+                        final fullDiffWidget = widget.onOpenFullDiff != null
+                            ? InkWell(
+                                key: Key('open_full_diff_${block.path}'),
+                                borderRadius:
+                                    BorderRadius.circular(AppRadius.sm),
+                                onTap: () =>
+                                    widget.onOpenFullDiff!(block.path),
+                                child: ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(minHeight: 36),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 8),
+                                    child: Text(
+                                      widget.strings.openFullDiff,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: AppType.uiXs,
+                                        fontWeight: FontWeight.w600,
+                                        color: c.brandAccentBright,
+                                      ),
+                                    ),
                                   ),
                                 ),
+                              )
+                            : null;
+                        if (stackMeta) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              pathWidget,
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 2,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  statsWidget,
+                                  if (fullDiffWidget != null) fullDiffWidget,
+                                ],
                               ),
-                            ),
-                          ),
-                        ],
-                      ],
+                            ],
+                          );
+                        }
+                        return Row(
+                          children: [
+                            Expanded(child: pathWidget),
+                            const SizedBox(width: 6),
+                            Flexible(flex: 0, child: statsWidget),
+                            if (fullDiffWidget != null) ...[
+                              const SizedBox(width: 4),
+                              Flexible(flex: 0, child: fullDiffWidget),
+                            ],
+                          ],
+                        );
+                      },
                     ),
                   );
                 },

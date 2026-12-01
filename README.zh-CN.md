@@ -1,4 +1,10 @@
-# Kiteon
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/kiteon-wordmark-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/kiteon-wordmark-light.svg" />
+    <img alt="Kiteon" src="assets/brand/kiteon-wordmark-light.svg" height="44" />
+  </picture>
+</h1>
 
 [English](README.md) | 简体中文
 

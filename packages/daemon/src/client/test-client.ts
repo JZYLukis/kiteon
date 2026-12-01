@@ -250,7 +250,27 @@ export class KiteonNodeClient extends EventEmitter {
       | { type: "list_engines" }
       | { type: "probe_engine"; engineId?: string; force?: boolean }
       | { type: "list_threads" }
-      | { type: "create_thread"; cwd: string; engineId?: string; modelId?: string; title?: string }
+      | {
+          type: "create_thread";
+          cwd: string;
+          engineId?: string;
+          modelId?: string;
+          title?: string;
+          workspaceId?: string;
+        }
+      | { type: "list_workspaces" }
+      | {
+          type: "create_workspace";
+          kind: "directory" | "worktree";
+          path?: string;
+          projectId?: string;
+          title?: string;
+          mode?: "branch-off" | "checkout";
+          branchName?: string;
+          baseBranch?: string;
+        }
+      | { type: "rename_workspace"; workspaceId: string; title: string }
+      | { type: "archive_workspace"; workspaceId: string }
       | { type: "rename_thread"; threadId: string; title: string }
       | { type: "delete_thread"; threadId: string }
       | {
@@ -261,7 +281,7 @@ export class KiteonNodeClient extends EventEmitter {
           includeHandoffContext?: boolean;
           handoffNote?: string;
         }
-      | { type: "subscribe_thread"; threadId: string; afterSeq: number }
+      | { type: "subscribe_thread"; threadId: string; afterSeq: number; syncEpoch?: string }
       | { type: "unsubscribe_thread"; threadId: string }
       | {
           type: "send_prompt";
@@ -277,6 +297,9 @@ export class KiteonNodeClient extends EventEmitter {
           requestId: string;
           outcome: "selected" | "cancelled";
           optionId?: string;
+          answers?: Record<string, string | string[]>;
+          updatedInput?: Record<string, unknown>;
+          message?: string;
         }
       | { type: "set_mode"; threadId: string; modeId: string }
       | { type: "set_config_option"; threadId: string; configId: string; value: string }

@@ -150,7 +150,9 @@ class DaemonError {
   factory DaemonError.fromJson(Map<String, Object?> json) {
     return DaemonError(
       code: json['code'] is String ? json['code']! as String : 'UNKNOWN_ERROR',
-      message: json['message'] is String ? json['message']! as String : 'Unknown daemon error',
+      message: json['message'] is String
+          ? json['message']! as String
+          : 'Unknown daemon error',
     );
   }
 
@@ -183,7 +185,9 @@ class DaemonResponse {
     return DaemonResponse(
       reqId: reqId,
       ok: ok,
-      result: rawResult is Map<String, Object?> ? rawResult : _castMapOrNull(rawResult),
+      result: rawResult is Map<String, Object?>
+          ? rawResult
+          : _castMapOrNull(rawResult),
       error: rawError is Map ? DaemonError.fromJson(_castMap(rawError)) : null,
     );
   }
@@ -229,7 +233,8 @@ class EngineDescriptor {
         'id': id,
         'name': name,
         if (isDefault) 'isDefault': true,
-        if (models.isNotEmpty) 'models': models.map((m) => m.toJson()).toList(growable: false),
+        if (models.isNotEmpty)
+          'models': models.map((m) => m.toJson()).toList(growable: false),
         if (defaultModelId != null) 'defaultModelId': defaultModelId,
         if (lastModelId != null) 'lastModelId': lastModelId,
         if (modelsUpdatedAt != null) 'modelsUpdatedAt': modelsUpdatedAt,
@@ -299,13 +304,16 @@ class EngineSwitchResult {
     final rawThread = _castMapOrNull(json['thread']);
     final rawSegment = _castMapOrNull(json['segment']);
     if (rawThread == null || rawSegment == null) {
-      throw const FormatException('Missing thread or segment in switch_engine result');
+      throw const FormatException(
+          'Missing thread or segment in switch_engine result');
     }
     final rawConfig = _castMapOrNull(json['config']);
     return EngineSwitchResult(
       thread: ThreadSummary.fromJson(rawThread),
       segment: EngineSegment.fromJson(rawSegment),
-      config: rawConfig != null ? SessionConfigSnapshot.fromJson(rawConfig) : const SessionConfigSnapshot(),
+      config: rawConfig != null
+          ? SessionConfigSnapshot.fromJson(rawConfig)
+          : const SessionConfigSnapshot(),
     );
   }
 }
@@ -350,6 +358,178 @@ class EngineSegment {
 }
 
 @immutable
+class ProjectDescriptor {
+  const ProjectDescriptor({
+    required this.projectId,
+    required this.name,
+    required this.rootPath,
+    this.kind,
+  });
+
+  final String projectId;
+  final String name;
+  final String rootPath;
+  final String? kind; // directory | git | non_git
+
+  bool get isGit => kind == 'git';
+
+  Map<String, Object?> toJson() => {
+        'projectId': projectId,
+        'name': name,
+        'rootPath': rootPath,
+        if (kind != null && kind!.isNotEmpty) 'kind': kind,
+      };
+
+  factory ProjectDescriptor.fromJson(Map<String, Object?> json) {
+    final id = _reqString(json, 'projectId').trim();
+    if (id.isEmpty) throw const FormatException('Empty projectId');
+    final rootPath = _optString(json, 'rootPath') ?? '.';
+    final name = _optString(json, 'name')?.trim();
+    return ProjectDescriptor(
+      projectId: id,
+      name: (name != null && name.isNotEmpty) ? name : id,
+      rootPath: rootPath,
+      kind: _optString(json, 'kind'),
+    );
+  }
+}
+
+@immutable
+class WorkspaceDescriptor {
+  const WorkspaceDescriptor({
+    required this.workspaceId,
+    required this.title,
+    required this.cwd,
+    required this.kind,
+    this.projectId,
+    this.projectName,
+    this.branch,
+    this.pinned = false,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  final String workspaceId;
+  final String title;
+  final String cwd;
+  final String kind; // directory | worktree
+  final String? projectId;
+  final String? projectName;
+  final String? branch;
+  final bool pinned;
+  final int? createdAt;
+  final int? updatedAt;
+
+  bool get isWorktree => kind == 'worktree';
+
+  WorkspaceDescriptor copyWith({
+    String? title,
+    String? projectName,
+    String? branch,
+    bool? pinned,
+    int? updatedAt,
+  }) =>
+      WorkspaceDescriptor(
+        workspaceId: workspaceId,
+        title: title ?? this.title,
+        cwd: cwd,
+        kind: kind,
+        projectId: projectId,
+        projectName: projectName ?? this.projectName,
+        branch: branch ?? this.branch,
+        pinned: pinned ?? this.pinned,
+        createdAt: createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+      );
+
+  Map<String, Object?> toJson() => {
+        'workspaceId': workspaceId,
+        'title': title,
+        'cwd': cwd,
+        'kind': kind,
+        if (projectId != null && projectId!.isNotEmpty) 'projectId': projectId,
+        if (projectName != null && projectName!.isNotEmpty)
+          'projectName': projectName,
+        if (branch != null && branch!.isNotEmpty) 'branch': branch,
+        if (pinned) 'pinned': true,
+        if (createdAt != null) 'createdAt': createdAt,
+        if (updatedAt != null) 'updatedAt': updatedAt,
+      };
+
+  factory WorkspaceDescriptor.fromJson(Map<String, Object?> json) {
+    final id = _reqString(json, 'workspaceId').trim();
+    if (id.isEmpty) throw const FormatException('Empty workspaceId');
+    final rawKind = _optString(json, 'kind');
+    final kind = rawKind == 'worktree' ? 'worktree' : 'directory';
+    final cwd = _optString(json, 'cwd') ?? '.';
+    final title = _optString(json, 'title')?.trim();
+    return WorkspaceDescriptor(
+      workspaceId: id,
+      title: (title != null && title.isNotEmpty) ? title : id,
+      cwd: cwd,
+      kind: kind,
+      projectId: _optTrimmedString(json, 'projectId'),
+      projectName: _optTrimmedString(json, 'projectName'),
+      branch: _optTrimmedString(json, 'branch'),
+      pinned: json['pinned'] == true,
+      createdAt: _optInt(json, 'createdAt'),
+      updatedAt: _optInt(json, 'updatedAt'),
+    );
+  }
+}
+
+@immutable
+class WorkspaceDirectorySnapshot {
+  const WorkspaceDirectorySnapshot({
+    required this.supported,
+    this.projects = const [],
+    this.workspaces = const [],
+  });
+
+  final bool supported;
+  final List<ProjectDescriptor> projects;
+  final List<WorkspaceDescriptor> workspaces;
+
+  factory WorkspaceDirectorySnapshot.fromJson(
+    Map<String, Object?> json, {
+    bool defaultSupported = false,
+  }) {
+    final supported = json['supported'] is bool
+        ? json['supported']! as bool
+        : defaultSupported;
+    final rawProjects = json['projects'];
+    final projects = <ProjectDescriptor>[];
+    if (rawProjects is List) {
+      for (final item in rawProjects) {
+        if (item is! Map<Object?, Object?>) continue;
+        try {
+          projects.add(ProjectDescriptor.fromJson(_castMap(item)));
+        } on FormatException {
+          // Skip malformed project entries safely
+        }
+      }
+    }
+    final rawWorkspaces = json['workspaces'];
+    final workspaces = <WorkspaceDescriptor>[];
+    if (rawWorkspaces is List) {
+      for (final item in rawWorkspaces) {
+        if (item is! Map<Object?, Object?>) continue;
+        try {
+          workspaces.add(WorkspaceDescriptor.fromJson(_castMap(item)));
+        } on FormatException {
+          // Skip malformed workspace entries safely
+        }
+      }
+    }
+    return WorkspaceDirectorySnapshot(
+      supported: supported,
+      projects: List.unmodifiable(projects),
+      workspaces: List.unmodifiable(workspaces),
+    );
+  }
+}
+
+@immutable
 class ThreadSummary {
   const ThreadSummary({
     required this.threadId,
@@ -361,6 +541,12 @@ class ThreadSummary {
     required this.latestSeq,
     required this.createdAt,
     required this.updatedAt,
+    this.projectId,
+    this.projectName,
+    this.workspaceId,
+    this.workspaceTitle,
+    this.workspaceKind,
+    this.branch,
   });
 
   final String threadId;
@@ -372,6 +558,42 @@ class ThreadSummary {
   final int latestSeq;
   final int createdAt;
   final int updatedAt;
+  final String? projectId;
+  final String? projectName;
+  final String? workspaceId;
+  final String? workspaceTitle;
+  final String? workspaceKind; // directory | worktree
+  final String? branch;
+
+  ThreadSummary copyWith({
+    String? title,
+    String? status,
+    int? latestSeq,
+    int? updatedAt,
+    String? projectId,
+    String? projectName,
+    String? workspaceId,
+    String? workspaceTitle,
+    String? workspaceKind,
+    String? branch,
+  }) =>
+      ThreadSummary(
+        threadId: threadId,
+        title: title ?? this.title,
+        cwd: cwd,
+        activeSegmentId: activeSegmentId,
+        activeEngineId: activeEngineId,
+        status: status ?? this.status,
+        latestSeq: latestSeq ?? this.latestSeq,
+        createdAt: createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+        projectId: projectId ?? this.projectId,
+        projectName: projectName ?? this.projectName,
+        workspaceId: workspaceId ?? this.workspaceId,
+        workspaceTitle: workspaceTitle ?? this.workspaceTitle,
+        workspaceKind: workspaceKind ?? this.workspaceKind,
+        branch: branch ?? this.branch,
+      );
 
   Map<String, Object?> toJson() => {
         'threadId': threadId,
@@ -383,9 +605,23 @@ class ThreadSummary {
         'latestSeq': latestSeq,
         'createdAt': createdAt,
         'updatedAt': updatedAt,
+        if (projectId != null && projectId!.isNotEmpty) 'projectId': projectId,
+        if (projectName != null && projectName!.isNotEmpty)
+          'projectName': projectName,
+        if (workspaceId != null && workspaceId!.isNotEmpty)
+          'workspaceId': workspaceId,
+        if (workspaceTitle != null && workspaceTitle!.isNotEmpty)
+          'workspaceTitle': workspaceTitle,
+        if (workspaceKind != null && workspaceKind!.isNotEmpty)
+          'workspaceKind': workspaceKind,
+        if (branch != null && branch!.isNotEmpty) 'branch': branch,
       };
 
   factory ThreadSummary.fromJson(Map<String, Object?> json) {
+    final rawWsKind = _optString(json, 'workspaceKind');
+    final wsKind = (rawWsKind == 'directory' || rawWsKind == 'worktree')
+        ? rawWsKind
+        : null;
     return ThreadSummary(
       threadId: _reqString(json, 'threadId'),
       title: _reqString(json, 'title'),
@@ -396,6 +632,12 @@ class ThreadSummary {
       latestSeq: _reqInt(json, 'latestSeq'),
       createdAt: _reqInt(json, 'createdAt'),
       updatedAt: _reqInt(json, 'updatedAt'),
+      projectId: _optTrimmedString(json, 'projectId'),
+      projectName: _optTrimmedString(json, 'projectName'),
+      workspaceId: _optTrimmedString(json, 'workspaceId'),
+      workspaceTitle: _optTrimmedString(json, 'workspaceTitle'),
+      workspaceKind: wsKind,
+      branch: _optTrimmedString(json, 'branch'),
     );
   }
 }
@@ -449,6 +691,128 @@ class PermissionOption {
 }
 
 @immutable
+class InteractionQuestionOption {
+  const InteractionQuestionOption({
+    required this.label,
+    this.description,
+    this.value,
+    this.optionId,
+  });
+
+  final String label;
+  final String? description;
+  final String? value;
+  final String? optionId;
+
+  String get effectiveValue =>
+      (value != null && value!.trim().isNotEmpty) ? value!.trim() : label;
+
+  Map<String, Object?> toJson() => {
+        'label': label,
+        if (description != null && description!.isNotEmpty)
+          'description': description,
+        if (value != null && value!.isNotEmpty) 'value': value,
+        if (optionId != null && optionId!.isNotEmpty) 'optionId': optionId,
+      };
+
+  static InteractionQuestionOption? tryFromDynamic(Object? raw) {
+    if (raw is String) {
+      final t = raw.trim();
+      if (t.isEmpty) return null;
+      return InteractionQuestionOption(label: t);
+    }
+    if (raw is! Map<Object?, Object?>) return null;
+    final map = _castMap(raw);
+    final label = _optString(map, 'label')?.trim() ??
+        _optString(map, 'name')?.trim() ??
+        _optString(map, 'value')?.trim() ??
+        '';
+    if (label.isEmpty) return null;
+    final desc = _optString(map, 'description')?.trim();
+    final val = _optString(map, 'value')?.trim();
+    final optId = _optString(map, 'optionId')?.trim();
+    return InteractionQuestionOption(
+      label: label.length > 400 ? label.substring(0, 400) : label,
+      description: (desc != null && desc.isNotEmpty)
+          ? (desc.length > 800 ? desc.substring(0, 800) : desc)
+          : null,
+      value: (val != null && val.isNotEmpty)
+          ? (val.length > 400 ? val.substring(0, 400) : val)
+          : null,
+      optionId: (optId != null && optId.isNotEmpty)
+          ? (optId.length > 128 ? optId.substring(0, 128) : optId)
+          : null,
+    );
+  }
+}
+
+@immutable
+class InteractionQuestion {
+  const InteractionQuestion({
+    required this.question,
+    required this.options,
+    this.id,
+    this.header,
+    this.multiSelect = false,
+    this.allowOther = true,
+  });
+
+  final String? id;
+  final String? header;
+  final String question;
+  final bool multiSelect;
+  final bool allowOther;
+  final List<InteractionQuestionOption> options;
+
+  String get answerKey =>
+      (id != null && id!.trim().isNotEmpty) ? id!.trim() : question;
+
+  Map<String, Object?> toJson() => {
+        if (id != null && id!.isNotEmpty) 'id': id,
+        if (header != null && header!.isNotEmpty) 'header': header,
+        'question': question,
+        if (multiSelect) 'multiSelect': true,
+        if (!allowOther) 'allowOther': false,
+        'options': options.map((o) => o.toJson()).toList(growable: false),
+      };
+
+  static InteractionQuestion? tryFromDynamic(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return null;
+    final map = _castMap(raw);
+    final qText = _optString(map, 'question')?.trim() ??
+        _optString(map, 'prompt')?.trim() ??
+        _optString(map, 'title')?.trim() ??
+        '';
+    if (qText.isEmpty) return null;
+    final rawOpts = map['options'];
+    final opts = <InteractionQuestionOption>[];
+    if (rawOpts is List) {
+      for (final item in rawOpts.take(24)) {
+        final parsed = InteractionQuestionOption.tryFromDynamic(item);
+        if (parsed != null) opts.add(parsed);
+      }
+    }
+    final multi = map['multiSelect'] == true || map['is_multi_select'] == true;
+    final allowOther =
+        map['allowOther'] != false && map['allow_other'] != false;
+    final id = _optString(map, 'id')?.trim();
+    final header = _optString(map, 'header')?.trim();
+    return InteractionQuestion(
+      id: (id != null && id.isNotEmpty)
+          ? (id.length > 128 ? id.substring(0, 128) : id)
+          : null,
+      header: (header != null && header.isNotEmpty)
+          ? (header.length > 80 ? header.substring(0, 80) : header)
+          : null,
+      question: qText.length > 1000 ? qText.substring(0, 1000) : qText,
+      multiSelect: multi,
+      allowOther: allowOther,
+      options: List.unmodifiable(opts),
+    );
+  }
+}
+
+@immutable
 class PendingPermission {
   const PendingPermission({
     required this.requestId,
@@ -459,8 +823,12 @@ class PendingPermission {
     required this.createdAt,
     this.toolCallId,
     this.kind,
+    this.interactionType,
+    this.description,
+    this.questions = const [],
     this.locations = const [],
     this.diffs = const [],
+    this.rawInput,
   });
 
   final String requestId;
@@ -469,15 +837,69 @@ class PendingPermission {
   final String? toolCallId;
   final String title;
   final String? kind;
+  final String? interactionType; // 'permission' | 'question' | 'plan' | 'mode'
+  final String? description;
+  final List<InteractionQuestion> questions;
   final List<String> locations;
   final List<DiffContent> diffs;
+  final Map<String, Object?>? rawInput;
   final List<PermissionOption> options;
   final int createdAt;
+
+  String get effectiveInteractionType {
+    final explicit = interactionType?.trim().toLowerCase();
+    if (explicit == 'question' ||
+        explicit == 'plan' ||
+        explicit == 'mode' ||
+        explicit == 'permission') {
+      return explicit!;
+    }
+    if (questions.isNotEmpty) return 'question';
+    final lowerKind = kind?.trim().toLowerCase();
+    if (lowerKind == 'question' || lowerKind == 'plan' || lowerKind == 'mode') {
+      return lowerKind!;
+    }
+    return 'permission';
+  }
+
+  bool get isQuestion => effectiveInteractionType == 'question';
+  bool get isPlan => effectiveInteractionType == 'plan';
 
   factory PendingPermission.fromJson(Map<String, Object?> json) {
     final rawLocations = json['locations'];
     final rawDiffs = json['diffs'];
     final rawOptions = json['options'];
+    final rawQuestions = json['questions'];
+    final parsedQuestions = <InteractionQuestion>[];
+    if (rawQuestions is List) {
+      for (final item in rawQuestions.take(16)) {
+        final q = InteractionQuestion.tryFromDynamic(item);
+        if (q != null) parsedQuestions.add(q);
+      }
+    }
+    final rawDesc = _optString(json, 'description')?.trim();
+    final parsedDiffs = <DiffContent>[];
+    if (rawDiffs is List) {
+      for (final item in rawDiffs) {
+        if (item is! Map<Object?, Object?>) continue;
+        try {
+          parsedDiffs.add(DiffContent.fromJson(_castMap(item)));
+        } on FormatException {
+          // Ignore malformed individual diff entries
+        }
+      }
+    }
+    final parsedOptions = <PermissionOption>[];
+    if (rawOptions is List) {
+      for (final item in rawOptions) {
+        if (item is! Map<Object?, Object?>) continue;
+        try {
+          parsedOptions.add(PermissionOption.fromJson(_castMap(item)));
+        } on FormatException {
+          // Ignore malformed individual option entries
+        }
+      }
+    }
     return PendingPermission(
       requestId: _reqString(json, 'requestId'),
       threadId: _reqString(json, 'threadId'),
@@ -485,21 +907,19 @@ class PendingPermission {
       toolCallId: _optString(json, 'toolCallId'),
       title: _reqString(json, 'title'),
       kind: _optString(json, 'kind'),
+      interactionType: _optString(json, 'interactionType'),
+      description: (rawDesc != null && rawDesc.isNotEmpty)
+          ? (rawDesc.length > 16384
+              ? '${rawDesc.substring(0, 16384)}\n…'
+              : rawDesc)
+          : null,
+      questions: List.unmodifiable(parsedQuestions),
       locations: rawLocations is List
           ? rawLocations.whereType<String>().toList(growable: false)
           : const [],
-      diffs: rawDiffs is List
-          ? rawDiffs
-              .whereType<Map<Object?, Object?>>()
-              .map((m) => DiffContent.fromJson(_castMap(m)))
-              .toList(growable: false)
-          : const [],
-      options: rawOptions is List
-          ? rawOptions
-              .whereType<Map<Object?, Object?>>()
-              .map((m) => PermissionOption.fromJson(_castMap(m)))
-              .toList(growable: false)
-          : const [],
+      diffs: List.unmodifiable(parsedDiffs),
+      rawInput: _parseBoundedRawInput(json['rawInput']),
+      options: List.unmodifiable(parsedOptions),
       createdAt: _optInt(json, 'createdAt') ?? 0,
     );
   }
@@ -666,7 +1086,9 @@ class UsageProviderReport {
     return UsageProviderReport(
       id: _optString(json, 'id') ?? _optString(json, 'providerId') ?? '',
       providerId: _optString(json, 'providerId') ?? '',
-      displayName: _optString(json, 'displayName') ?? _optString(json, 'providerId') ?? '',
+      displayName: _optString(json, 'displayName') ??
+          _optString(json, 'providerId') ??
+          '',
       planLabel: _optString(json, 'planLabel'),
       accountLabel: _optString(json, 'accountLabel'),
       status: _optString(json, 'status') ?? 'unavailable',
@@ -678,7 +1100,10 @@ class UsageProviderReport {
               .toList(growable: false)
           : const [],
       notes: rawNotes is List
-          ? rawNotes.whereType<String>().take(maxNotesPerProvider).toList(growable: false)
+          ? rawNotes
+              .whereType<String>()
+              .take(maxNotesPerProvider)
+              .toList(growable: false)
           : const [],
       error: _optString(json, 'error'),
       fetchedAt: _optInt(json, 'fetchedAt'),
@@ -731,7 +1156,8 @@ class UsageReportSnapshot {
     required this.fetchedAt,
     required this.source,
     this.providers = const [],
-    this.localSummary = const UsageLocalSummary(activeThreads: 0, totalThreads: 0),
+    this.localSummary =
+        const UsageLocalSummary(activeThreads: 0, totalThreads: 0),
   });
 
   static const int maxProviders = 32;
@@ -783,8 +1209,10 @@ class SessionConfigSnapshot {
   Map<String, Object?> toJson() => {
         if (currentModelId != null) 'currentModelId': currentModelId,
         if (currentModeId != null) 'currentModeId': currentModeId,
-        'configOptions': configOptions.map((o) => o.toJson()).toList(growable: false),
-        'availableCommands': availableCommands.map((c) => c.toJson()).toList(growable: false),
+        'configOptions':
+            configOptions.map((o) => o.toJson()).toList(growable: false),
+        'availableCommands':
+            availableCommands.map((c) => c.toJson()).toList(growable: false),
         if (contextUsed != null) 'contextUsed': contextUsed,
         if (contextSize != null) 'contextSize': contextSize,
       };
@@ -853,6 +1281,11 @@ class SyncBatch {
     required this.latestSeq,
     required this.pendingPermissions,
     required this.config,
+    this.syncEpoch,
+    this.fullReset = false,
+    this.hasOlder = false,
+    this.historyCursor,
+    this.historyError,
   });
 
   final String threadId;
@@ -862,6 +1295,11 @@ class SyncBatch {
   final int latestSeq;
   final List<PendingPermission> pendingPermissions;
   final SessionConfigSnapshot config;
+  final String? syncEpoch;
+  final bool fullReset;
+  final bool hasOlder;
+  final String? historyCursor;
+  final String? historyError;
 
   factory SyncBatch.fromJson(Map<String, Object?> json) {
     final rawThreadVal = json['thread'];
@@ -898,8 +1336,154 @@ class SyncBatch {
       config: rawConfig is Map<Object?, Object?>
           ? SessionConfigSnapshot.fromJson(_castMap(rawConfig))
           : const SessionConfigSnapshot(),
+      syncEpoch: _optString(json, 'syncEpoch'),
+      fullReset: json['fullReset'] == true,
+      hasOlder: json['hasOlder'] == true,
+      historyCursor: _optString(json, 'historyCursor'),
     );
   }
+
+  SyncBatch withRecoveredHistory(List<EventRecord> events,
+      {ThreadSummary? latestThread}) {
+    return SyncBatch(
+      threadId: threadId,
+      thread: latestThread ?? thread,
+      segments: segments,
+      events: events,
+      latestSeq: latestSeq,
+      pendingPermissions: pendingPermissions,
+      config: config,
+      syncEpoch: syncEpoch,
+      fullReset: true,
+    );
+  }
+
+  SyncBatch withThreadSummary(ThreadSummary latestThread) {
+    final useLatest = latestThread.threadId == threadId &&
+        (latestThread.latestSeq > thread.latestSeq ||
+            (latestThread.latestSeq == thread.latestSeq &&
+                latestThread.updatedAt >= thread.updatedAt));
+    return SyncBatch(
+      threadId: threadId,
+      thread: useLatest ? latestThread : thread,
+      segments: segments,
+      events: events,
+      latestSeq: latestSeq,
+      pendingPermissions: pendingPermissions,
+      config: config,
+      syncEpoch: syncEpoch,
+      fullReset: fullReset,
+      hasOlder: hasOlder,
+      historyCursor: historyCursor,
+      historyError: historyError,
+    );
+  }
+
+  SyncBatch withHistoryError(String message) {
+    return SyncBatch(
+      threadId: threadId,
+      thread: thread,
+      segments: segments,
+      events: events,
+      latestSeq: latestSeq,
+      pendingPermissions: pendingPermissions,
+      config: config,
+      syncEpoch: syncEpoch,
+      fullReset: fullReset,
+      hasOlder: true,
+      historyCursor: historyCursor,
+      historyError: message,
+    );
+  }
+}
+
+@immutable
+class ThreadHistoryPage {
+  const ThreadHistoryPage({
+    required this.threadId,
+    required this.events,
+    required this.hasOlder,
+    this.nextCursor,
+    this.syncEpoch,
+  });
+
+  final String threadId;
+  final List<EventRecord> events;
+  final bool hasOlder;
+  final String? nextCursor;
+  final String? syncEpoch;
+
+  factory ThreadHistoryPage.fromJson(Map<String, Object?> json) {
+    final rawEvents = json['events'];
+    return ThreadHistoryPage(
+      threadId: _reqString(json, 'threadId'),
+      events: rawEvents is List
+          ? rawEvents
+              .whereType<Map<Object?, Object?>>()
+              .map((m) => EventRecord.fromJson(_castMap(m)))
+              .toList(growable: false)
+          : const [],
+      hasOlder: json['hasOlder'] == true,
+      nextCursor: _optString(json, 'nextCursor'),
+      syncEpoch: _optString(json, 'syncEpoch'),
+    );
+  }
+}
+
+Map<String, Object?>? _parseBoundedRawInput(Object? raw) {
+  if (raw is! Map<Object?, Object?>) return null;
+  final out = <String, Object?>{};
+  var count = 0;
+  for (final entry in raw.entries) {
+    if (count >= 24) break;
+    final key = entry.key?.toString().trim() ?? '';
+    if (key.isEmpty) continue;
+    final val = entry.value;
+    if (val is String) {
+      out[key] = val.length > 2048 ? '${val.substring(0, 2048)}…' : val;
+    } else if (val is num || val is bool || val == null) {
+      out[key] = val;
+    } else if (val is List) {
+      final list = <Object?>[];
+      for (final item in val.take(16)) {
+        if (item is String) {
+          list.add(item.length > 400 ? '${item.substring(0, 400)}…' : item);
+        } else if (item is num || item is bool || item == null) {
+          list.add(item);
+        } else if (item is Map<Object?, Object?>) {
+          final inner = <String, Object?>{};
+          for (final kv in item.entries.take(8)) {
+            final ik = kv.key?.toString() ?? '';
+            final iv = kv.value;
+            if (ik.isEmpty) continue;
+            if (iv is String) {
+              inner[ik] = iv.length > 300 ? '${iv.substring(0, 300)}…' : iv;
+            } else if (iv is num || iv is bool || iv == null) {
+              inner[ik] = iv;
+            }
+          }
+          if (inner.isNotEmpty)
+            list.add(Map<String, Object?>.unmodifiable(inner));
+        }
+      }
+      out[key] = List<Object?>.unmodifiable(list);
+    } else if (val is Map<Object?, Object?>) {
+      final inner = <String, Object?>{};
+      for (final kv in val.entries.take(12)) {
+        final ik = kv.key?.toString() ?? '';
+        final iv = kv.value;
+        if (ik.isEmpty) continue;
+        if (iv is String) {
+          inner[ik] = iv.length > 500 ? '${iv.substring(0, 500)}…' : iv;
+        } else if (iv is num || iv is bool || iv == null) {
+          inner[ik] = iv;
+        }
+      }
+      if (inner.isNotEmpty) out[key] = Map<String, Object?>.unmodifiable(inner);
+    }
+    count += 1;
+  }
+  return out.isEmpty ? null : Map<String, Object?>.unmodifiable(out);
 }
 
 Map<String, Object?> _castMap(Map<Object?, Object?> raw) {
@@ -926,6 +1510,13 @@ String _reqString(Map<String, Object?> json, String key) {
 String? _optString(Map<String, Object?> json, String key) {
   final v = json[key];
   return v is String ? v : null;
+}
+
+String? _optTrimmedString(Map<String, Object?> json, String key) {
+  final v = json[key];
+  if (v is! String) return null;
+  final trimmed = v.trim();
+  return trimmed.isEmpty ? null : trimmed;
 }
 
 int _reqInt(Map<String, Object?> json, String key) {

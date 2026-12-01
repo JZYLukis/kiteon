@@ -278,26 +278,93 @@ export interface SessionToolTracker {
   kindById: Map<string, string>;
 }
 
-function inferToolKind(toolName: string): string {
-  const lower = toolName.toLowerCase();
-  if (lower.includes("write") || lower.includes("edit") || lower.includes("replace")) return "edit";
-  if (lower.includes("read") || lower.includes("glob") || lower.includes("grep") || lower.includes("search")) {
-    return "read";
+function normalizeToolToken(name: string): string {
+  return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function isSubagentToolName(toolName: string): boolean {
+  const token = normalizeToolToken(toolName);
+  if (token === "taskoutput" || token === "taskstop" || token === "tasklist" || token === "taskget") {
+    return false;
   }
+  return (
+    token === "agent" ||
+    token === "task" ||
+    token === "subagent" ||
+    token === "invokesubagent" ||
+    token === "dispatchagent" ||
+    token === "createagent" ||
+    token === "spawnagent"
+  );
+}
+
+function inferToolKind(toolName: string): string {
+  const lower = toolName.trim().toLowerCase();
+  const token = normalizeToolToken(lower);
+  if (isSubagentToolName(lower)) return "subagent";
+  if (
+    token === "todowrite" ||
+    token === "todoread" ||
+    token === "updateplan" ||
+    token === "taskcreate" ||
+    token === "taskupdate"
+  ) {
+    return "todo";
+  }
+  if (token === "websearch" || (lower.includes("web") && lower.includes("search"))) return "web_search";
+  if (lower.includes("web") || lower.includes("fetch")) return "fetch";
+  if (lower.includes("write") || lower.includes("edit") || lower.includes("replace")) return "edit";
+  if (lower.includes("grep") || lower.includes("glob") || lower.includes("search")) return "search";
+  if (lower.includes("read")) return "read";
   if (lower.includes("bash") || lower.includes("shell") || lower.includes("exec") || lower.includes("terminal")) {
     return "execute";
   }
-  if (lower.includes("web") || lower.includes("fetch")) return "fetch";
   return "other";
 }
 
+function readInputString(input: Record<string, unknown> | undefined, keys: readonly string[]): string | undefined {
+  if (!input) return undefined;
+  for (const key of keys) {
+    const val = input[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return undefined;
+}
+
 function buildToolTitle(toolName: string, input: Record<string, unknown> | undefined, locations: Array<{ path: string }>): string {
+  const kind = inferToolKind(toolName);
+  if (kind === "subagent") {
+    const agentType = readInputString(input, ["subagent_type", "subAgentType", "role", "type"]);
+    const prompt = readInputString(input, ["prompt", "message", "instruction"]);
+    const firstPromptLine = prompt?.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim();
+    const desc = readInputString(input, ["description", "title", "task"]) ?? firstPromptLine;
+    const clippedDesc = desc && desc.length > 96 ? `${desc.slice(0, 93)}...` : desc;
+    if (agentType && clippedDesc) return `${agentType}: ${clippedDesc}`;
+    if (clippedDesc) return clippedDesc;
+    if (agentType) return agentType;
+    return toolName || "Agent";
+  }
   if (locations.length > 0) {
     return `${toolName} ${locations[0]!.path}`;
   }
   if (input && typeof input.command === "string" && input.command.trim().length > 0) {
     const cmd = input.command.trim().replace(/\s+/g, " ");
     return `${toolName}: ${cmd.length > 80 ? `${cmd.slice(0, 77)}...` : cmd}`;
+  }
+  const url = readInputString(input, ["url", "uri"]);
+  if (url) {
+    return `${toolName} ${url.length > 96 ? `${url.slice(0, 93)}...` : url}`;
+  }
+  const query = readInputString(input, ["query", "pattern"]);
+  if (query) {
+    const compact = query.replace(/\s+/g, " ");
+    return `${toolName}: ${compact.length > 80 ? `${compact.slice(0, 77)}...` : compact}`;
+  }
+  if (normalizeToolToken(toolName) === "taskoutput") {
+    const taskDesc = readInputString(input, ["description", "task_id", "taskId"]);
+    if (taskDesc) return `${toolName}: ${taskDesc.length > 80 ? `${taskDesc.slice(0, 77)}...` : taskDesc}`;
   }
   return toolName || "Tool";
 }
@@ -435,14 +502,18 @@ export function translateZCodeSessionEvent(
             : {};
         const success = resObj.success !== false;
         const outputText = typeof resObj.content === "string" ? resObj.content : undefined;
+        const boundedOutput = outputText ? truncateHistoryText(outputText, MAX_HISTORY_TOOL_OUTPUT_CHARS) : undefined;
         updates.push({
           sessionUpdate: "tool_call_update",
           toolCallId,
           ...(existingTitle ? { title: existingTitle } : {}),
           ...(existingKind ? { kind: existingKind } : {}),
           status: success ? "completed" : "failed",
-          ...(outputText
-            ? { content: [{ type: "content", content: { type: "text", text: outputText } }] }
+          ...(boundedOutput
+            ? {
+                content: [{ type: "content", content: { type: "text", text: boundedOutput } }],
+                rawOutput: boundedOutput,
+              }
             : {}),
         });
       }
@@ -521,10 +592,13 @@ function truncateHistoryText(text: string, maxChars: number): string {
   return `${text.slice(0, maxChars)}\n...[truncated]`;
 }
 
+const FORBIDDEN_ZCODE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function boundHistoryRawInput(input: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
   if (!input) return undefined;
   const bounded: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(input)) {
+    if (FORBIDDEN_ZCODE_KEYS.has(key)) continue;
     if (typeof val === "string") {
       bounded[key] = truncateHistoryText(val, MAX_HISTORY_RAWINPUT_FIELD_CHARS);
     } else if (typeof val === "number" || typeof val === "boolean" || val === null) {
@@ -718,10 +792,13 @@ export function translateZCodeHistoryMessages(
         const status = mapHistoryToolStatus(state?.status ?? part.status);
         const content: AcpToolContentItem[] = [...meta.diffs];
         const rawOutput = extractHistoryToolOutput(state, part);
-        if (rawOutput) {
+        const boundedOutput = rawOutput
+          ? truncateHistoryText(rawOutput, MAX_HISTORY_TOOL_OUTPUT_CHARS)
+          : undefined;
+        if (boundedOutput) {
           content.push({
             type: "content",
-            content: { type: "text", text: truncateHistoryText(rawOutput, MAX_HISTORY_TOOL_OUTPUT_CHARS) },
+            content: { type: "text", text: boundedOutput },
           });
         }
         // Omit redundant full rawInput when file diffs already carry the edit payload.
@@ -735,6 +812,7 @@ export function translateZCodeHistoryMessages(
           ...(meta.locations.length > 0 ? { locations: meta.locations } : {}),
           ...(content.length > 0 ? { content } : {}),
           ...(boundedInput ? { rawInput: boundedInput } : {}),
+          ...(boundedOutput ? { rawOutput: boundedOutput } : {}),
         });
       }
     }
@@ -861,4 +939,227 @@ export function translateAcpOutcomeToZCode(
     return { decision: "allow", behavior: "allow", approved: true, scope: "once" };
   }
   return { decision: "deny", behavior: "deny", approved: false };
+}
+
+/**
+ * Translates an inbound `interaction/requestUserInput` from `zcode app-server`
+ * into an ACP `session/request_permission` payload carrying `kind: "question"`
+ * and structured `rawInput.questions`.
+ */
+export function translateZCodeUserInputRequest(
+  sessionId: string,
+  params: Record<string, unknown>,
+): AcpPermissionRequestParams {
+  const toolCallId =
+    typeof params.toolCallId === "string" && params.toolCallId.length > 0
+      ? params.toolCallId
+      : typeof params.requestId === "string" && params.requestId.length > 0
+        ? params.requestId
+        : `zcode_question_${Date.now()}`;
+  const toolName =
+    typeof params.toolName === "string" && params.toolName.trim().length > 0
+      ? params.toolName.trim()
+      : "AskUserQuestion";
+  const input =
+    typeof params.input === "object" && params.input !== null && !Array.isArray(params.input)
+      ? (params.input as Record<string, unknown>)
+      : undefined;
+  const rawQuestions = Array.isArray(params.questions)
+    ? params.questions
+    : Array.isArray(input?.questions)
+      ? input.questions
+      : [];
+  const promptText =
+    typeof params.prompt === "string" && params.prompt.trim().length > 0
+      ? params.prompt.trim()
+      : undefined;
+
+  const firstQuestionObj =
+    rawQuestions.length > 0 &&
+    typeof rawQuestions[0] === "object" &&
+    rawQuestions[0] !== null &&
+    !Array.isArray(rawQuestions[0])
+      ? (rawQuestions[0] as Record<string, unknown>)
+      : undefined;
+  const firstQuestionTitle =
+    typeof firstQuestionObj?.question === "string" && firstQuestionObj.question.trim().length > 0
+      ? firstQuestionObj.question.trim()
+      : undefined;
+  const title =
+    typeof params.title === "string" && params.title.trim().length > 0
+      ? params.title.trim()
+      : firstQuestionTitle ?? promptText ?? toolName;
+
+  const options: AcpPermissionOption[] = [];
+  if (
+    rawQuestions.length === 1 &&
+    firstQuestionObj &&
+    firstQuestionObj.multiSelect !== true &&
+    firstQuestionObj.is_multi_select !== true
+  ) {
+    const rawOpts = Array.isArray(firstQuestionObj.options) ? firstQuestionObj.options : [];
+    for (let i = 0; i < Math.min(rawOpts.length, 24); i += 1) {
+      const opt = rawOpts[i];
+      const label =
+        typeof opt === "string"
+          ? opt.trim()
+          : typeof opt === "object" && opt !== null && !Array.isArray(opt)
+            ? (typeof (opt as Record<string, unknown>).label === "string"
+                ? ((opt as Record<string, unknown>).label as string).trim()
+                : typeof (opt as Record<string, unknown>).value === "string"
+                  ? ((opt as Record<string, unknown>).value as string).trim()
+                  : "")
+            : "";
+      if (!label) continue;
+      options.push({
+        optionId: `q:0:${i}`,
+        name: label,
+        kind: "allow_once",
+      });
+    }
+    if (options.length > 0) {
+      options.push({ optionId: "decline", name: "Decline", kind: "reject_once" });
+    }
+  }
+  if (options.length === 0) {
+    options.push(
+      { optionId: "submit", name: "Submit", kind: "allow_once" },
+      { optionId: "decline", name: "Decline", kind: "reject_once" },
+    );
+  }
+
+  const rawInput: Record<string, unknown> = {
+    ...(input ? { ...input } : {}),
+    ...(rawQuestions.length > 0 ? { questions: rawQuestions } : {}),
+    ...(promptText ? { prompt: promptText } : {}),
+  };
+
+  const content: AcpToolContentItem[] = promptText
+    ? [{ type: "content", content: { type: "text", text: promptText } }]
+    : [];
+
+  return {
+    sessionId,
+    toolCall: {
+      toolCallId,
+      title,
+      kind: "question",
+      status: "pending",
+      ...(content.length > 0 ? { content } : {}),
+      rawInput,
+    },
+    options,
+  };
+}
+
+const QUESTION_OPTION_ID_RE = /^q:(\d+):(\d+)$/;
+
+/**
+ * Translates an ACP `session/request_permission` outcome back into a ZCode
+ * `interaction/requestUserInput` response payload.
+ */
+export function translateAcpOutcomeToZCodeUserInput(
+  outcome: AcpPermissionOutcome,
+  params: Record<string, unknown>,
+  offeredOptions?: AcpPermissionOption[],
+): Record<string, unknown> {
+  if (outcome.outcome !== "selected") {
+    return {
+      decision: "deny",
+      behavior: "deny",
+      approved: false,
+      cancelled: true,
+      ...(outcome.message ? { message: outcome.message } : {}),
+    };
+  }
+
+  const matched = offeredOptions?.find((o) => o.optionId === outcome.optionId);
+  if (matched?.kind.startsWith("reject") || outcome.optionId === "decline") {
+    return {
+      decision: "deny",
+      behavior: "deny",
+      approved: false,
+      cancelled: true,
+      ...(outcome.message ? { message: outcome.message } : {}),
+    };
+  }
+
+  const origInput =
+    typeof params.input === "object" && params.input !== null && !Array.isArray(params.input)
+      ? (params.input as Record<string, unknown>)
+      : undefined;
+  const rawQuestions = Array.isArray(params.questions)
+    ? params.questions
+    : Array.isArray(origInput?.questions)
+      ? origInput.questions
+      : [];
+
+  const answers: Record<string, string> = {};
+  if (outcome.answers) {
+    for (const [k, v] of Object.entries(outcome.answers)) {
+      if (FORBIDDEN_ZCODE_KEYS.has(k) || k.length === 0) continue;
+      if (typeof v === "string") {
+        answers[k] = v;
+      } else if (Array.isArray(v)) {
+        answers[k] = v.filter((item) => typeof item === "string" && item.trim().length > 0).join(", ");
+      }
+    }
+  }
+
+  if (Object.keys(answers).length === 0) {
+    const m = QUESTION_OPTION_ID_RE.exec(outcome.optionId);
+    if (m) {
+      const qi = Number(m[1]);
+      const oi = Number(m[2]);
+      const qObj =
+        qi >= 0 && qi < rawQuestions.length && typeof rawQuestions[qi] === "object" && rawQuestions[qi] !== null
+          ? (rawQuestions[qi] as Record<string, unknown>)
+          : undefined;
+      const qKey =
+        typeof qObj?.id === "string" && qObj.id.trim().length > 0
+          ? qObj.id.trim()
+          : typeof qObj?.question === "string" && qObj.question.trim().length > 0
+            ? qObj.question.trim()
+            : `q${qi}`;
+      const qOpts = Array.isArray(qObj?.options) ? qObj.options : [];
+      const chosen = oi >= 0 && oi < qOpts.length ? qOpts[oi] : undefined;
+      const val =
+        typeof chosen === "string"
+          ? chosen.trim()
+          : typeof chosen === "object" && chosen !== null
+            ? (typeof (chosen as Record<string, unknown>).value === "string"
+                ? ((chosen as Record<string, unknown>).value as string).trim()
+                : typeof (chosen as Record<string, unknown>).label === "string"
+                  ? ((chosen as Record<string, unknown>).label as string).trim()
+                  : matched?.name ?? outcome.optionId)
+            : matched?.name ?? outcome.optionId;
+      if (!FORBIDDEN_ZCODE_KEYS.has(qKey)) {
+        answers[qKey] = val;
+      }
+    }
+  }
+
+  const safeCopy = (src: Record<string, unknown> | undefined): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    if (!src) return out;
+    for (const [k, v] of Object.entries(src)) {
+      if (FORBIDDEN_ZCODE_KEYS.has(k)) continue;
+      out[k] = v;
+    }
+    return out;
+  };
+  const updatedInput: Record<string, unknown> = {
+    ...safeCopy(origInput),
+    ...safeCopy(outcome.updatedInput),
+    ...(Object.keys(answers).length > 0 ? { answers } : {}),
+  };
+
+  return {
+    decision: "allow",
+    behavior: "allow",
+    approved: true,
+    submitted: true,
+    answers,
+    updatedInput,
+  };
 }

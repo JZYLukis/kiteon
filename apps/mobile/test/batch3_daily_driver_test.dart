@@ -30,11 +30,14 @@ final Uint8List _kValidPngBytes = Uint8List.fromList(
 );
 
 void main() {
-  test('DirectoryBlobStore writes atomically, prevents path traversal, and sweeps orphaned .tmp files', () async {
+  test(
+      'DirectoryBlobStore writes atomically, prevents path traversal, and sweeps orphaned .tmp files',
+      () async {
     final tmpDir = await Directory.systemTemp.createTemp('kiteon_blob_test_');
     try {
       final store = DirectoryBlobStore(directoryProvider: () async => tmpDir);
-      final orphanTmp = File('${tmpDir.path}${Platform.pathSeparator}stale.123.tmp');
+      final orphanTmp =
+          File('${tmpDir.path}${Platform.pathSeparator}stale.123.tmp');
       await orphanTmp.writeAsString('partial');
       expect(await orphanTmp.exists(), isTrue);
 
@@ -59,7 +62,9 @@ void main() {
     }
   });
 
-  test('LocalCache SWR sanitizes running/waiting statuses offline and replaces preview on live sync', () async {
+  test(
+      'LocalCache SWR sanitizes running/waiting statuses offline and replaces preview on live sync',
+      () async {
     final blob = InMemoryBlobStore();
     final cache = LocalCache(blob, debounce: Duration.zero);
     await cache.init();
@@ -80,6 +85,32 @@ void main() {
       segmentId: 'seg_1',
       kind: 'user_message',
       payload: {'text': 'Cached user prompt'},
+    ));
+    tl.applyEvent(const EventRecord(
+      seq: 2,
+      ts: 2,
+      threadId: 'demo_thr_auth',
+      segmentId: 'seg_1',
+      kind: 'tool_call',
+      payload: {
+        'toolCallId': 'tc_sub_cached',
+        'name': 'Agent',
+        'kind': 'subagent',
+        'title': 'Explore: Cached subagent',
+        'status': 'in_progress',
+        'subagent': {
+          'id': 'sub_cached_1',
+          'status': 'in_progress',
+          'steps': [
+            {
+              'id': 'st1',
+              'kind': 'tool',
+              'title': 'Read a.dart',
+              'status': 'in_progress'
+            },
+          ],
+        },
+      },
     ));
     await cache.saveNow(
       hostKey: host.daemonIdentityPub,
@@ -108,7 +139,8 @@ void main() {
     final controller = SessionController(
       hostStore: hostStore,
       localCache: cache,
-      clientFactory: (opts) => _TrackingDemoClient(opts, onSubscribeAfterSeq: recordedAfterSeqs.add),
+      clientFactory: (opts) =>
+          _TrackingDemoClient(opts, onSubscribeAfterSeq: recordedAfterSeqs.add),
     );
     await controller.initialize(autoConnect: false);
 
@@ -118,7 +150,13 @@ void main() {
     expect(controller.threads.first.status, equals('idle'));
     await controller.selectThread('demo_thr_auth');
     expect(controller.activeTimeline?.isCachedPreview, isTrue);
-    expect(controller.activeTimeline?.entries.first.text, equals('Cached user prompt'));
+    expect(controller.activeTimeline?.entries.first.text,
+        equals('Cached user prompt'));
+    // Flash P1-4 regression: offline cached tool/subagent/step statuses must not stay stuck in_progress
+    final cachedSub = controller.activeTimeline!.entries[1];
+    expect(cachedSub.status, isNull);
+    expect(cachedSub.subagent?.status, isNull);
+    expect(cachedSub.subagent?.steps.single.status, isNull);
 
     // Connecting live replaces cached preview authoritatively using afterSeq: 0
     final ok = await controller.connectSavedHost(host);
@@ -131,7 +169,9 @@ void main() {
     cache.dispose();
   });
 
-  test('AppLockController salted iterated PIN lock enforces 5-attempt 30s cooldown and resume re-lock', () async {
+  test(
+      'AppLockController salted iterated PIN lock enforces 5-attempt 30s cooldown and resume re-lock',
+      () async {
     var now = DateTime(2026, 11, 27, 10, 0, 0);
     final kv = InMemoryKeyValueStore();
     final lock = AppLockController(
@@ -158,9 +198,11 @@ void main() {
 
     // 4 wrong attempts -> invalidPin; 5th -> 30s cooldown (persisted across restart — P1-3!)
     for (var i = 0; i < 4; i++) {
-      expect(reloaded.verifyAndUnlock('000000'), equals(PinUnlockStatus.invalidPin));
+      expect(reloaded.verifyAndUnlock('000000'),
+          equals(PinUnlockStatus.invalidPin));
     }
-    expect(reloaded.verifyAndUnlock('000000'), equals(PinUnlockStatus.cooldownActive));
+    expect(reloaded.verifyAndUnlock('000000'),
+        equals(PinUnlockStatus.cooldownActive));
     expect(reloaded.isInCooldown, isTrue);
     await Future<void>.delayed(const Duration(milliseconds: 10));
 
@@ -168,16 +210,19 @@ void main() {
     final restarted = AppLockController(kv, clock: () => now);
     await restarted.load();
     expect(restarted.isInCooldown, isTrue);
-    expect(restarted.verifyAndUnlock('246810'), equals(PinUnlockStatus.cooldownActive));
+    expect(restarted.verifyAndUnlock('246810'),
+        equals(PinUnlockStatus.cooldownActive));
     restarted.dispose();
 
     // Even correct PIN is rejected during cooldown
-    expect(reloaded.verifyAndUnlock('246810'), equals(PinUnlockStatus.cooldownActive));
+    expect(reloaded.verifyAndUnlock('246810'),
+        equals(PinUnlockStatus.cooldownActive));
 
     // Advance 31 seconds -> cooldown lifted -> correct PIN unlocks
     now = now.add(const Duration(seconds: 31));
     expect(reloaded.isInCooldown, isFalse);
-    expect(reloaded.verifyAndUnlock('246810'), equals(PinUnlockStatus.unlocked));
+    expect(
+        reloaded.verifyAndUnlock('246810'), equals(PinUnlockStatus.unlocked));
     expect(reloaded.isLocked, isFalse);
 
     // Short background (<30s) does not relock; >=30s relocks on resume
@@ -199,7 +244,8 @@ void main() {
     reloaded.dispose();
   });
 
-  test('MobileLifecycleManager grace-window background disconnect, reconnect, and foreground notification suppression',
+  test(
+      'MobileLifecycleManager grace-window background disconnect, reconnect, and foreground notification suppression',
       () async {
     final blob = InMemoryBlobStore();
     final cache = LocalCache(blob);
@@ -289,7 +335,8 @@ void main() {
 
     // Tapping notification switches selected thread (host-scoped payload decoded cleanly)
     notifBackend.simulateTap(
-      const NotificationTarget(threadId: 'demo_thr_auth', hostKey: 'pub_life_1').encode(),
+      const NotificationTarget(threadId: 'demo_thr_auth', hostKey: 'pub_life_1')
+          .encode(),
     );
     await Future<void>.delayed(const Duration(milliseconds: 10));
     expect(controller.selectedThreadId, equals('demo_thr_auth'));
@@ -312,11 +359,15 @@ void main() {
     appLock.dispose();
   });
 
-  testWidgets('Per-thread drafts, offline SendQueue + QueueStrip edit & auto-drain, and image attachment + annotation',
+  testWidgets(
+      'Per-thread drafts, offline SendQueue + QueueStrip edit & auto-drain, and image attachment + annotation',
       (tester) async {
     expect(detectAllowedImageMime(_kValidPngBytes), equals('image/png'));
-    expect(detectAllowedImageMime(Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0])), equals('image/jpeg'));
-    expect(detectAllowedImageMime(Uint8List.fromList(utf8.encode('<svg></svg>'))), isNull);
+    expect(detectAllowedImageMime(Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0])),
+        equals('image/jpeg'));
+    expect(
+        detectAllowedImageMime(Uint8List.fromList(utf8.encode('<svg></svg>'))),
+        isNull);
 
     final blob = InMemoryBlobStore();
     final drafts = DraftStore(blob, debounce: Duration.zero);
@@ -368,22 +419,30 @@ void main() {
     // 1. Per-thread drafts survive switching threads back and forth
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('prompt_input_field')), 'Draft for UI thread');
+    await tester.enterText(
+        find.byKey(const Key('prompt_input_field')), 'Draft for UI thread');
     await tester.pump();
 
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_docs')));
     await tester.pumpAndSettle();
     expect(
-      tester.widget<TextField>(find.byKey(const Key('prompt_input_field'))).controller!.text,
+      tester
+          .widget<TextField>(find.byKey(const Key('prompt_input_field')))
+          .controller!
+          .text,
       isEmpty,
     );
-    await tester.enterText(find.byKey(const Key('prompt_input_field')), 'Draft for Docs thread');
+    await tester.enterText(
+        find.byKey(const Key('prompt_input_field')), 'Draft for Docs thread');
     await tester.pump();
 
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
     await tester.pumpAndSettle();
     expect(
-      tester.widget<TextField>(find.byKey(const Key('prompt_input_field'))).controller!.text,
+      tester
+          .widget<TextField>(find.byKey(const Key('prompt_input_field')))
+          .controller!
+          .text,
       equals('Draft for UI thread'),
     );
 
@@ -399,7 +458,8 @@ void main() {
     expect(find.byKey(const Key('annotator_canvas')), findsOneWidget);
     await tester.tap(find.byKey(const Key('annotator_tool_arrow')));
     await tester.pump();
-    await tester.drag(find.byKey(const Key('annotator_canvas')), const Offset(40, 30));
+    await tester.drag(
+        find.byKey(const Key('annotator_canvas')), const Offset(40, 30));
     await tester.pump();
     await tester.tap(find.byKey(const Key('annotator_undo_btn')));
     await tester.pump();
@@ -418,30 +478,37 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.isConnected, isFalse);
 
-    await tester.enterText(find.byKey(const Key('prompt_input_field')), 'Queued offline fix');
+    await tester.enterText(
+        find.byKey(const Key('prompt_input_field')), 'Queued offline fix');
     await tester.tap(find.byKey(const Key('queue_prompt_btn')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('send_queue_strip')), findsOneWidget);
     expect(find.text('Queued offline fix'), findsOneWidget);
 
-    final queuedId = queue.itemsFor(host.daemonIdentityPub, 'demo_thr_docs').first.id;
+    final queuedId =
+        queue.itemsFor(host.daemonIdentityPub, 'demo_thr_docs').first.id;
     await tester.tap(find.byKey(Key('queue_edit_$queuedId')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('send_queue_strip')), findsNothing);
     expect(
-      tester.widget<TextField>(find.byKey(const Key('prompt_input_field'))).controller!.text,
+      tester
+          .widget<TextField>(find.byKey(const Key('prompt_input_field')))
+          .controller!
+          .text,
       equals('Queued offline fix'),
     );
 
     // Re-queue and reconnect -> auto-drains automatically!
     await tester.tap(find.byKey(const Key('queue_prompt_btn')));
     await tester.pumpAndSettle();
-    expect(queue.itemsFor(host.daemonIdentityPub, 'demo_thr_docs').length, equals(1));
+    expect(queue.itemsFor(host.daemonIdentityPub, 'demo_thr_docs').length,
+        equals(1));
 
     await controller.reconnectAndSync();
     await tester.pumpAndSettle();
     expect(queue.itemsFor(host.daemonIdentityPub, 'demo_thr_docs'), isEmpty);
-    expect(find.textContaining('Demo reply for: "Queued offline fix"'), findsOneWidget);
+    expect(find.textContaining('Demo reply for: "Queued offline fix"'),
+        findsOneWidget);
 
     controller.dispose();
     drafts.dispose();
@@ -449,7 +516,8 @@ void main() {
     prefs.dispose();
   });
 
-  testWidgets('SettingsPage configures theme, language, highlight toggle, PIN lock -> AppLockGate, and Licenses',
+  testWidgets(
+      'SettingsPage configures conversation display, appearance, PIN lock, and Licenses',
       (tester) async {
     final blob = InMemoryBlobStore();
     final prefs = UiPrefsController(blob);
@@ -482,9 +550,54 @@ void main() {
     await tester.pumpAndSettle();
     expect(prefs.codeHighlightEnabled, isFalse);
 
+    await tester.tap(find.byKey(const Key('settings_follow_streaming_switch')));
+    await tester.pumpAndSettle();
+    expect(prefs.followStreamingOutput, isFalse);
+
+    await tester.scrollUntilVisible(
+        find.byKey(const Key('settings_tool_details_dropdown')), 100);
+    await tester.tap(find.byKey(const Key('settings_tool_details_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Expand All').last);
+    await tester.pumpAndSettle();
+    expect(prefs.toolDetailsDisplayMode, ToolDetailsDisplayMode.expanded);
+
+    await tester.scrollUntilVisible(
+        find.byKey(const Key('settings_group_tools_switch')), 100);
+    await tester.tap(find.byKey(const Key('settings_group_tools_switch')));
+    await tester.pumpAndSettle();
+    expect(prefs.groupConsecutiveTools, isFalse);
+
+    final reloadedPrefs = UiPrefsController(blob);
+    await reloadedPrefs.load();
+    expect(reloadedPrefs.followStreamingOutput, isFalse);
+    expect(
+        reloadedPrefs.toolDetailsDisplayMode, ToolDetailsDisplayMode.expanded);
+    expect(reloadedPrefs.groupConsecutiveTools, isFalse);
+    reloadedPrefs.dispose();
+
+    await prefs.setLocale(const Locale('zh', 'CN'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('对话与流式输出'), -100);
+    expect(find.text('对话与流式输出'), findsOneWidget);
+    expect(find.text('工具详情默认显示'), findsOneWidget);
+    tester.view.physicalSize = const Size(360, 740);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.4;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+        find.byKey(const Key('settings_group_tools_switch')), 100);
+    expect(tester.takeException(), isNull);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.0;
+    tester.view.physicalSize = const Size(412, 860);
+    await prefs.setLocale(const Locale('en'));
+    await tester.pumpAndSettle();
+
     // Enable PIN lock (1357) and Lock Now -> AppLockGate blocks access until unlocked
-    await tester.scrollUntilVisible(find.byKey(const Key('settings_enable_pin_btn')), 150);
-    await tester.ensureVisible(find.byKey(const Key('settings_enable_pin_btn')));
+    await tester.scrollUntilVisible(
+        find.byKey(const Key('settings_enable_pin_btn')), 150);
+    await tester
+        .ensureVisible(find.byKey(const Key('settings_enable_pin_btn')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('settings_enable_pin_btn')));
     await tester.pumpAndSettle();
@@ -498,7 +611,8 @@ void main() {
     await tester.pumpAndSettle();
     // P0-1 regression: AppLockGate in MaterialApp.builder covers pushed SettingsPage route!
     expect(find.byKey(const Key('app_lock_screen')), findsOneWidget);
-    expect(find.byKey(const Key('settings_code_highlight_switch')), findsNothing);
+    expect(
+        find.byKey(const Key('settings_code_highlight_switch')), findsNothing);
 
     // Wrong PIN shows error; right PIN unlocks directly back to SettingsPage
     await tester.enterText(find.byKey(const Key('app_lock_pin_field')), '9999');
@@ -523,7 +637,8 @@ void main() {
     expect(tester.takeException(), isNull);
 
     // Open-Source Licenses page opens cleanly
-    await tester.scrollUntilVisible(find.byKey(const Key('settings_licenses_tile')), 150);
+    await tester.scrollUntilVisible(
+        find.byKey(const Key('settings_licenses_tile')), 150);
     await tester.ensureVisible(find.byKey(const Key('settings_licenses_tile')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('settings_licenses_tile')));
@@ -541,8 +656,10 @@ void main() {
     // P0-2: Keychain read error in AppLockController.load() must NOT hang KiteonApp on spinner
     final throwingStore = _ThrowingKeyValueStore();
     final resilientLock = AppLockController(throwingStore);
-    final bootCtrl = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
-    await tester.pumpWidget(KiteonApp(controller: bootCtrl, appLock: resilientLock));
+    final bootCtrl =
+        SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
+    await tester
+        .pumpWidget(KiteonApp(controller: bootCtrl, appLock: resilientLock));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('enter_demo_btn')), findsOneWidget);
     bootCtrl.dispose();
@@ -570,7 +687,8 @@ void main() {
 
     await tester.pumpWidget(
       MediaQuery(
-        data: const MediaQueryData(size: Size(360, 740), textScaler: TextScaler.linear(1.4)),
+        data: const MediaQueryData(
+            size: Size(360, 740), textScaler: TextScaler.linear(1.4)),
         child: KiteonApp(
           controller: controller,
           initialLocale: const Locale('zh', 'CN'),
@@ -598,11 +716,13 @@ void main() {
     expect(tester.takeException(), isNull);
 
     // P1-8: Draft + queued item created in Demo Mode are purged on exitDemoMode()
-    await tester.enterText(find.byKey(const Key('prompt_input_field')), 'Ephemeral demo draft');
+    await tester.enterText(
+        find.byKey(const Key('prompt_input_field')), 'Ephemeral demo draft');
     await tester.pump();
     expect(find.byKey(const Key('queue_prompt_btn')), findsOneWidget);
     expect(find.byKey(const Key('cancel_turn_btn')), findsOneWidget);
-    expect(drafts.draftFor('demo', 'demo_thr_auth'), equals('Ephemeral demo draft'));
+    expect(drafts.draftFor('demo', 'demo_thr_auth'),
+        equals('Ephemeral demo draft'));
 
     // Open DiffViewerPage -> lockNow() MUST occlude DiffViewerPage completely!
     await tester.tap(find.byKey(const Key('open_thread_diffs_btn')));
@@ -622,7 +742,8 @@ void main() {
 
     // Notification tap while locked is deferred until unlock
     notifBackend.simulateTap(
-      const NotificationTarget(threadId: 'demo_thr_docs', hostKey: 'demo').encode(),
+      const NotificationTarget(threadId: 'demo_thr_docs', hostKey: 'demo')
+          .encode(),
     );
     await tester.pump();
     expect(controller.selectedThreadId, equals('demo_thr_auth'));
@@ -643,7 +764,9 @@ void main() {
     appLock.dispose();
   });
 
-  test('P1-6 regression: _maybeDrainQueue requeues prompt on TURN_IN_PROGRESS without data loss', () async {
+  test(
+      'P1-6 regression: _maybeDrainQueue requeues prompt on TURN_IN_PROGRESS without data loss',
+      () async {
     final blob = InMemoryBlobStore();
     final queue = SendQueueStore(blob);
     final kv = InMemoryKeyValueStore();
@@ -666,11 +789,13 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     await controller.selectThread('demo_thr_docs');
     await controller.enqueuePrompt('Must not be lost on TURN_IN_PROGRESS');
-    expect(queue.itemsFor(host.daemonIdentityPub, 'demo_thr_docs').length, equals(1));
+    expect(queue.itemsFor(host.daemonIdentityPub, 'demo_thr_docs').length,
+        equals(1));
 
     await controller.triggerQueueDrain('demo_thr_docs');
     // Prompt was rejected pre-execution with TURN_IN_PROGRESS -> still safely at front of queue!
-    expect(queue.itemsFor(host.daemonIdentityPub, 'demo_thr_docs').length, equals(1));
+    expect(queue.itemsFor(host.daemonIdentityPub, 'demo_thr_docs').length,
+        equals(1));
     expect(
       queue.itemsFor(host.daemonIdentityPub, 'demo_thr_docs').first.text,
       equals('Must not be lost on TURN_IN_PROGRESS'),
@@ -680,14 +805,18 @@ void main() {
     queue.dispose();
   });
 
-  test('AnnotationStroke appends normalized [0..1] pen paths vs 2-point arrow/rect bounds cleanly', () {
+  test(
+      'AnnotationStroke appends normalized [0..1] pen paths vs 2-point arrow/rect bounds cleanly',
+      () {
     const pen = AnnotationStroke(
       tool: AnnotationTool.pen,
       color: Colors.red,
       strokeWidth: 3,
       points: [Offset(0.1, 0.2)],
     );
-    final pen2 = pen.appendPoint(const Offset(0.5, 0.5)).appendPoint(const Offset(1.5, -0.2));
+    final pen2 = pen
+        .appendPoint(const Offset(0.5, 0.5))
+        .appendPoint(const Offset(1.5, -0.2));
     expect(pen2.points.length, equals(3));
     expect(pen2.points.last, equals(const Offset(1.0, 0.0)));
 
@@ -697,8 +826,11 @@ void main() {
       strokeWidth: 3,
       points: [Offset(0.2, 0.3)],
     );
-    final rect2 = rect.appendPoint(const Offset(0.5, 0.5)).appendPoint(const Offset(0.8, 0.9));
-    expect(rect2.points, equals([const Offset(0.2, 0.3), const Offset(0.8, 0.9)]));
+    final rect2 = rect
+        .appendPoint(const Offset(0.5, 0.5))
+        .appendPoint(const Offset(0.8, 0.9));
+    expect(
+        rect2.points, equals([const Offset(0.2, 0.3), const Offset(0.8, 0.9)]));
 
     // Verify KiteonStrings localization parity for Batch 3 strings
     const zh = KiteonStrings(true);
@@ -710,7 +842,8 @@ void main() {
     expect(KiteonTheme.light().brightness, equals(Brightness.light));
   });
 
-  test('Cross-phase audit: AppLock fail-closed on unreadable configured lock, rollback on write failure, cooldown clamp, NotificationService pre-init enable, and removeSavedHost cancels in-flight connect',
+  test(
+      'Cross-phase audit: AppLock fail-closed on unreadable configured lock, rollback on write failure, cooldown clamp, NotificationService pre-init enable, and removeSavedHost cancels in-flight connect',
       () async {
     // 1. Fail-closed when hintStore confirms PIN was previously configured and secure store throws
     final hintBlob = InMemoryBlobStore();
@@ -760,10 +893,12 @@ void main() {
         'salt': toBase64Url(Uint8List(16)),
         'digest': toBase64Url(Uint8List(32)),
         'failedAttempts': 0,
-        'cooldownUntilMs': now.add(const Duration(days: 30)).millisecondsSinceEpoch,
+        'cooldownUntilMs':
+            now.add(const Duration(days: 30)).millisecondsSinceEpoch,
       }),
     );
-    final clampedLock = AppLockController(farFutureKv, clock: () => now, onScreenSecurityChanged: (_) {});
+    final clampedLock = AppLockController(farFutureKv,
+        clock: () => now, onScreenSecurityChanged: (_) {});
     await clampedLock.load();
     expect(clampedLock.remainingCooldown.inSeconds, lessThanOrEqualTo(30));
     clampedLock.dispose();
@@ -811,7 +946,8 @@ void main() {
     slowController.dispose();
   });
 
-  testWidgets('Cross-phase audit: ImageAnnotatorPage 360dp @ 1.4x EN/ZH has zero overflow & AppLockGate shows privacy shield and retry state',
+  testWidgets(
+      'Cross-phase audit: ImageAnnotatorPage 360dp @ 1.4x EN/ZH has zero overflow & AppLockGate shows privacy shield and retry state',
       (tester) async {
     tester.view.physicalSize = const Size(360, 740);
     tester.view.devicePixelRatio = 1.0;
@@ -820,7 +956,8 @@ void main() {
     for (final isZh in [false, true]) {
       await tester.pumpWidget(
         MediaQuery(
-          data: const MediaQueryData(size: Size(360, 740), textScaler: TextScaler.linear(1.4)),
+          data: const MediaQueryData(
+              size: Size(360, 740), textScaler: TextScaler.linear(1.4)),
           child: MaterialApp(
             theme: KiteonTheme.light(),
             home: ImageAnnotatorPage(
@@ -843,8 +980,10 @@ void main() {
       hintStore: hintBlob,
       onScreenSecurityChanged: (_) {},
     );
-    final ctrl = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
-    await tester.pumpWidget(KiteonApp(key: const ValueKey('retry_app'), controller: ctrl, appLock: errLock));
+    final ctrl =
+        SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
+    await tester.pumpWidget(KiteonApp(
+        key: const ValueKey('retry_app'), controller: ctrl, appLock: errLock));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('app_lock_screen')), findsOneWidget);
     expect(find.byKey(const Key('app_lock_retry_btn')), findsOneWidget);
@@ -857,7 +996,10 @@ void main() {
     final veilLock = AppLockController(kv, onScreenSecurityChanged: (_) {});
     await veilLock.enablePin('1357');
     final veilCtrl = SessionController(hostStore: HostStore(kv));
-    await tester.pumpWidget(KiteonApp(key: const ValueKey('veil_app'), controller: veilCtrl, appLock: veilLock));
+    await tester.pumpWidget(KiteonApp(
+        key: const ValueKey('veil_app'),
+        controller: veilCtrl,
+        appLock: veilLock));
     await tester.pumpAndSettle();
     // Unlock cold-start lock
     await tester.enterText(find.byKey(const Key('app_lock_pin_field')), '1357');
@@ -883,7 +1025,8 @@ class _WriteFailingKeyValueStore implements SecureKeyValueStore {
   Future<String?> read(String key) async => null;
 
   @override
-  Future<void> write(String key, String value) async => throw StateError('Keychain write rejected');
+  Future<void> write(String key, String value) async =>
+      throw StateError('Keychain write rejected');
 
   @override
   Future<void> delete(String key) async {}
@@ -905,9 +1048,11 @@ class _TrackingDemoClient extends DemoKiteonClient {
   final void Function(int afterSeq) onSubscribeAfterSeq;
 
   @override
-  Future<SyncBatch> subscribeThread(String threadId, {int afterSeq = 0}) {
+  Future<SyncBatch> subscribeThread(String threadId,
+      {int afterSeq = 0, String? syncEpoch}) {
     onSubscribeAfterSeq(afterSeq);
-    return super.subscribeThread(threadId, afterSeq: afterSeq);
+    return super
+        .subscribeThread(threadId, afterSeq: afterSeq, syncEpoch: syncEpoch);
   }
 }
 
@@ -921,13 +1066,15 @@ class _TurnInProgressDemoClient extends DemoKiteonClient {
     List<PromptImageAttachment> attachments = const [],
     String? clientMessageId,
   }) async {
-    throw KiteonClientException('Turn already in progress', code: 'TURN_IN_PROGRESS');
+    throw KiteonClientException('Turn already in progress',
+        code: 'TURN_IN_PROGRESS');
   }
 }
 
 class _ThrowingKeyValueStore implements SecureKeyValueStore {
   @override
-  Future<String?> read(String key) async => throw StateError('Keychain temporarily unavailable');
+  Future<String?> read(String key) async =>
+      throw StateError('Keychain temporarily unavailable');
 
   @override
   Future<void> write(String key, String value) async {}

@@ -57,3 +57,42 @@ Adopt a **Turn-Grouped Document Flow** with progressive disclosure in `apps/mobi
 
 - **Positive**: Dramatically higher information density and visual calm on mobile screens; multi-step turns read like a coherent engineering log while running and condense cleanly to results + diffs once done; zero daemon or wire-protocol breaking changes (derived cleanly from existing `EventRecord.ts` and ACP `tool_call.kind`).
 - **Trade-off**: `TimelineEntry` in `kiteon_client` gains optional nullable metadata (`ts`, `thoughtEndedAt`, `completedAt`, `toolKind`) that remains fully backward-compatible with older cached snapshots.
+
+---
+
+## Amendment (2026-11-29) — Inline Subagent Visibility & Cross-Category Tool Merging
+
+Real-world multi-agent sessions exposed two streaming density gaps:
+1. Subagent tool calls (`Agent` / `Task` / `sub_agent` / Paseo `provider_subagents`) rendered as opaque single-line wrench rows with no visibility into role, live progress, nested steps, prompt, or output.
+2. Grouping only strictly same-kind consecutive tools fragmented alternating shell/web/file/search/todo runs into 10+ rows.
+
+Updated rules:
+1. **Cross-category quiet tool merging**: Contiguous runs of ≥ 2 non-diff, non-failed, non-subagent tools merge into one collapsible activity row summarizing fine-grained action buckets (e.g., `查阅 6 网页 · 2 文件 · 搜索 3 次 · 运行 14 命令` / `6 pages · 2 files · 3 searches · 14 cmds`), keyed stably by the first entry's `id@seq` so streaming growth preserves manual expansion state. Individual tool rows also support tap-to-expand for structured inputs, todo checklists, and bounded outputs.
+2. **Dedicated inline subagent rows (`SubagentRow` + `SubagentDetailSheet`)**: Subagent calls are never swallowed into generic tool groups. Each renders with a left status rail, role badge, headline, live step count, and 1-line live activity preview; tapping expands an inline scrollable drawer (steps, summarized sub-tools, prompt, output) with a one-tap full-height modal sheet for inspecting long timelines. On Paseo hosts, `PaseoBridgeBackend` hydrates and subscribes to `provider_subagents` timelines automatically and merges them onto the corresponding `toolCallId`.
+
+---
+
+## Amendment (2026-11-29) — Smart Tool Details & Bottom-Following Preferences
+
+Three concrete usage scenarios drive this refinement:
+1. A reader already at the latest entry follows streaming output continuously; an upward drag immediately pauses following so historical reading is never yanked back to the bottom.
+2. A turn containing many successful file edits opens as compact one-line summaries with diff totals, not a screen full of code. Failed/denied tools still auto-expand in the default smart mode.
+3. Search matches and explicit per-entry expansion choices take priority over global defaults and are never collapsed by a preference rebuild.
+
+Updated rules:
+1. **Persisted conversation display controls**: `UiPrefsController` stores follow-streaming (default on), tool-details mode (`smart` / `collapsed` / `expanded`, default `smart`), and consecutive-tool grouping (default on). Grouping eligibility is unchanged: edits, failures, and subagents remain standalone. Per-entry expansion maps remain owned by `ConversationPane` for the current thread/view session.
+2. **Expansion precedence**: temporary search reveal > explicit per-entry manual choice > selected global mode. Smart mode expands only failed/denied tool details; successful edit/diff rows remain visible outside a collapsed turn as compact headers with `+N/-N`, revealing code only on demand. Collapse-all and expand-all do not erase manual choices.
+3. **Bottom-following contract**: initial hydrated-thread alignment and explicit send/reply/jump-to-latest actions always target the latest entry, even when automatic following is disabled. Streaming follow uses post-frame non-animated alignment plus bounded settling across the `300 ms` height-animation window and scroll-metrics corrections, avoiding overlapping `animateTo` calls. Direct user scrolling cancels pending programmatic alignment; when follow is disabled, actual post-layout distance controls jump-to-latest visibility.
+
+---
+
+## Amendment (2026-11-29) — Unified Edit & Optional Failure Grouping + Collapsed-Turn Change Summaries
+
+Real-world multi-edit turns showed two remaining density bottlenecks:
+1. Excluding every `Edit` / `Write` call from tool grouping left long edit runs and interleaved `Read -> Edit -> Command` workflows fragmented into dozens of unmerged rows.
+2. In collapsed completed turns, hoisting every diff-bearing tool individually outside the turn header spilled repeated per-edit rows above the final reply even when multiple edits targeted the same file.
+
+Updated rules:
+1. **Edits merge into contiguous tool-activity groups**: `ToolActionBucket.fileEdit` joins cross-category grouping in `buildTurnWorkUnits` alongside read/search/web/terminal/todo calls, displaying combined `+N -M` diff totals inline (`Edited N files (M edits)` for pure edit runs, `M edits` in mixed runs). **Subagents always remain standalone.**
+2. **Failed calls merge by default (configurable in Settings)**: `UiPrefsController.groupFailedTools` (default `true`, toggled under Settings when consecutive grouping is enabled) folds failed/denied/cancelled calls into contiguous runs with a visible destructive failure count badge (`N failed`) while keeping failed child details auto-expanded in `smart` mode once the group opens. Disabling `groupFailedTools` restores standalone failed tool rows.
+3. **Collapsed-turn change summary (`TurnDiffSummaryGroupRow`)**: Outside a collapsed completed turn, a single diff-bearing edit remains a compact 1-line `QuietToolRow`; `>= 2` diff-bearing edits (when consecutive grouping is enabled) merge into one collapsible summary row showing distinct file count, edit count, failure badge (if any), and total `+N -M`. When all edits target a single file, one tap expands its merged `InlineDiffPreview`; across multiple files, expanding reveals one per-file row that opens its merged inline diff on demand. In-session search auto-reveals matching summaries and files without mutating manual collapse state.

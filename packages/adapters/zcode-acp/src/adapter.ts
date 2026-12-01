@@ -31,10 +31,12 @@ import {
   SessionToolTracker,
   TranslatedSessionConfig,
   translateAcpOutcomeToZCode,
+  translateAcpOutcomeToZCodeUserInput,
   translateAcpPromptBlocks,
   translateZCodeHistoryMessages,
   translateZCodePermissionRequest,
   translateZCodeSessionEvent,
+  translateZCodeUserInputRequest,
 } from "./translator.js";
 import { ZCodeAppServerClient, ZCodeModelRef, ZCodeSessionSnapshot } from "./zcode-client.js";
 
@@ -150,6 +152,20 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
       return translateAcpOutcomeToZCode(outcome, acpReq.options);
     });
 
+    client.setUserInputHandler(async (params) => {
+      const sessionId =
+        typeof params.sessionId === "string" && params.sessionId.length > 0
+          ? params.sessionId
+          : this.findFirstRunningSessionId();
+      const session = sessionId ? this.sessions.get(sessionId) : undefined;
+      if (!session || !this.ctx) {
+        return { decision: "deny", behavior: "deny", approved: false, cancelled: true };
+      }
+      const acpReq = translateZCodeUserInputRequest(session.sessionId, params);
+      const outcome = await this.ctx.requestPermission(acpReq);
+      return translateAcpOutcomeToZCodeUserInput(outcome, params, acpReq.options);
+    });
+
     client.start();
     this.client = client;
     return client;
@@ -171,10 +187,13 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
   }
 
   private findFirstRunningSessionId(): string | undefined {
+    const running: string[] = [];
     for (const session of this.sessions.values()) {
-      if (session.activeTurn) return session.sessionId;
+      if (session.activeTurn) running.push(session.sessionId);
     }
-    return this.sessions.keys().next().value;
+    if (running.length === 1) return running[0];
+    if (running.length > 1) return undefined;
+    return this.sessions.size === 1 ? this.sessions.keys().next().value : undefined;
   }
 
   private handleZCodeNotification(method: string, params: Record<string, unknown>): void {

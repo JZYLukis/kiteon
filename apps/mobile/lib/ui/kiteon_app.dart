@@ -14,6 +14,7 @@ import '../state/host_store.dart';
 import '../state/lifecycle_manager.dart';
 import '../state/local_cache.dart';
 import '../state/network_monitor.dart';
+import '../state/read_state_store.dart';
 import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
 import 'app_lock_gate.dart';
@@ -46,10 +47,11 @@ class KiteonApp extends StatefulWidget {
     this.externalQuotaClient,
     this.localCache,
     this.draftStore,
+    this.readStateStore,
     this.notifications,
     this.networkMonitor,
     this.onPickImage,
-    this.backgroundDisconnectGrace = const Duration(seconds: 75),
+    this.backgroundDisconnectGrace = const Duration(seconds: 180),
   });
 
   final SessionController controller;
@@ -63,6 +65,7 @@ class KiteonApp extends StatefulWidget {
   final ExternalQuotaClient? externalQuotaClient;
   final LocalCache? localCache;
   final DraftStore? draftStore;
+  final ThreadReadStore? readStateStore;
   final NotificationService? notifications;
   final NetworkMonitor? networkMonitor;
   final ImagePickerCallback? onPickImage;
@@ -83,9 +86,13 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
   late final bool _ownsLocalCache;
   late final DraftStore _draftStore;
   late final bool _ownsDraftStore;
+  late final ThreadReadStore _readStateStore;
   late final NotificationService _notifications;
   late final MobileLifecycleManager _lifecycle;
   NotificationTarget? _pendingNotificationTarget;
+  late bool _rootInitialized;
+  late bool _rootLockLoaded;
+  late bool _rootShowTaskHome;
 
   @override
   void initState() {
@@ -104,20 +111,30 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
     _ownsAppLock = widget.appLock == null;
     _appLock = widget.appLock ?? AppLockController(InMemoryKeyValueStore());
     _ownsExternalQuotaStore = widget.externalQuotaStore == null;
-    _externalQuotaStore =
-        widget.externalQuotaStore ?? ExternalQuotaStore(InMemoryKeyValueStore());
+    _externalQuotaStore = widget.externalQuotaStore ??
+        ExternalQuotaStore(InMemoryKeyValueStore());
     _ownsLocalCache = widget.localCache == null;
     _localCache = widget.localCache ?? LocalCache(InMemoryBlobStore());
     _ownsDraftStore = widget.draftStore == null;
-    _draftStore = widget.draftStore ?? widget.controller.draftStore ?? DraftStore(InMemoryBlobStore());
-    _notifications = widget.notifications ?? NotificationService(InMemoryNotificationBackend());
+    _draftStore = widget.draftStore ??
+        widget.controller.draftStore ??
+        DraftStore(InMemoryBlobStore());
+    _readStateStore = widget.readStateStore ?? widget.controller.readStateStore;
+    _notifications = widget.notifications ??
+        NotificationService(InMemoryNotificationBackend());
+    _notifications.setIsZh(_prefs.locale.languageCode.toLowerCase() == 'zh');
 
+    _rootInitialized = widget.controller.isInitialized;
+    _rootLockLoaded = _appLock.isLoaded;
+    _rootShowTaskHome = widget.controller.shouldShowTaskHome;
+    widget.controller.addListener(_syncRootRouteState);
     _prefs.addListener(_syncNotificationPreference);
-    _appLock.addListener(_flushPendingNotificationIfReady);
+    _appLock.addListener(_onAppLockChanged);
     _lifecycle = MobileLifecycleManager(
       sessionController: widget.controller,
       localCache: _localCache,
       draftStore: _draftStore,
+      readStateStore: _readStateStore,
       appLock: _appLock,
       notifications: _notifications,
       networkMonitor: widget.networkMonitor,
@@ -133,35 +150,37 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
   }
 
   Future<void> _bootstrap() async {
-    try {
-      await _prefs.load();
-    } catch (_) {
-      // Non-fatal preference load failure
-    }
-    try {
-      await _appLock.load();
-    } catch (_) {
-      // Non-fatal lock load failure; never hang cold boot
-    }
-    try {
-      await _externalQuotaStore.load();
-    } catch (_) {
-      // Non-fatal external quota store load failure
-    }
-    try {
-      _notifications.setEnabled(_prefs.notificationsEnabled);
-      await _notifications.initialize(onSelectTarget: _handleNotificationTarget);
-    } catch (_) {
-      // Non-fatal notification init failure
-    }
-    await widget.controller.initialize(autoConnect: widget.autoConnectOnStart);
+    // Load external quota keys in the background so OS secure storage reads for
+    // the optional Usage sheet never block cold boot or initial reconnect.
+    unawaited(_externalQuotaStore.load().catchError((Object _) {}));
+
+    final prefsFuture = _prefs.load().catchError((Object _) {}).then((_) {
+      try {
+        _notifications.setEnabled(_prefs.notificationsEnabled);
+        _notifications.setIsZh(_prefs.locale.languageCode.toLowerCase() == 'zh');
+        unawaited(
+          _notifications
+              .initialize(onSelectTarget: _handleNotificationTarget)
+              .catchError((Object _) {}),
+        );
+      } catch (_) {
+        // Non-fatal notification init failure
+      }
+    });
+    final lockFuture = _appLock.load().catchError((Object _) {});
+    final controllerFuture =
+        widget.controller.initialize(autoConnect: widget.autoConnectOnStart);
+
+    await Future.wait<void>([prefsFuture, lockFuture, controllerFuture]);
     if (mounted) {
       _flushPendingNotificationIfReady();
     }
   }
 
   void _handleNotificationTarget(NotificationTarget target) {
-    if (_appLock.isLocked || !widget.controller.isInitialized) {
+    if (!_appLock.isLoaded ||
+        _appLock.isLocked ||
+        !widget.controller.isInitialized) {
       _pendingNotificationTarget = target;
       return;
     }
@@ -169,7 +188,9 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
   }
 
   void _flushPendingNotificationIfReady() {
-    if (_appLock.isLocked || !widget.controller.isInitialized) return;
+    if (!_appLock.isLoaded ||
+        _appLock.isLocked ||
+        !widget.controller.isInitialized) return;
     final target = _pendingNotificationTarget;
     if (target == null) return;
     _pendingNotificationTarget = null;
@@ -178,27 +199,67 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
 
   void _applyNotificationTarget(NotificationTarget target) {
     final activeHost = widget.controller.activeHostKey;
-    if (target.hostKey != null && activeHost != null && target.hostKey != activeHost) {
+    if (target.hostKey != null &&
+        activeHost != null &&
+        target.hostKey != activeHost) {
       return;
     }
     unawaited(widget.controller.selectThread(target.threadId));
   }
 
+  void _syncRootRouteState() {
+    final nextInit = widget.controller.isInitialized;
+    final nextLock = _appLock.isLoaded;
+    final nextHome = widget.controller.shouldShowTaskHome;
+    if (nextInit == _rootInitialized &&
+        nextLock == _rootLockLoaded &&
+        nextHome == _rootShowTaskHome) {
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _rootInitialized = nextInit;
+        _rootLockLoaded = nextLock;
+        _rootShowTaskHome = nextHome;
+      });
+    }
+  }
+
+  void _onAppLockChanged() {
+    _syncRootRouteState();
+    _flushPendingNotificationIfReady();
+  }
+
+  @override
+  void didUpdateWidget(covariant KiteonApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_syncRootRouteState);
+      widget.controller.addListener(_syncRootRouteState);
+      _rootInitialized = widget.controller.isInitialized;
+      _rootLockLoaded = _appLock.isLoaded;
+      _rootShowTaskHome = widget.controller.shouldShowTaskHome;
+    }
+  }
+
   void _syncNotificationPreference() {
     _notifications.setEnabled(_prefs.notificationsEnabled);
+    _notifications.setIsZh(_prefs.locale.languageCode.toLowerCase() == 'zh');
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _lifecycle.detach();
+    widget.controller.removeListener(_syncRootRouteState);
     _prefs.removeListener(_syncNotificationPreference);
-    _appLock.removeListener(_flushPendingNotificationIfReady);
+    _appLock.removeListener(_onAppLockChanged);
     if (_ownsPrefs) _prefs.dispose();
     if (_ownsAppLock) _appLock.dispose();
     if (_ownsExternalQuotaStore) _externalQuotaStore.dispose();
     if (_ownsLocalCache) _localCache.dispose();
-    if (_ownsDraftStore && widget.controller.draftStore == null) _draftStore.dispose();
+    if (_ownsDraftStore && widget.controller.draftStore == null)
+      _draftStore.dispose();
     super.dispose();
   }
 
@@ -251,40 +312,44 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
             child: child ?? const SizedBox.shrink(),
           ),
           home: Builder(
-            builder: (navContext) => ListenableBuilder(
-              listenable: Listenable.merge([widget.controller, _appLock]),
-              builder: (context, _) {
-                final ctrl = widget.controller;
-                if (!ctrl.isInitialized || !_appLock.isLoaded) {
-                  return const Scaffold(
-                    body: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-                  );
-                }
-                if (!ctrl.shouldShowTaskHome) {
-                  return PairingPage(
-                    controller: ctrl,
-                    strings: strings,
-                    onToggleLocale: _prefs.toggleLocale,
-                    onToggleTheme: () => _prefs.toggleThemeMode(
-                      WidgetsBinding.instance.platformDispatcher.platformBrightness,
-                    ),
-                    qrScannerSurfaceBuilder: widget.qrScannerSurfaceBuilder,
-                  );
-                }
-                return TaskHomeShell(
+            builder: (navContext) {
+              final ctrl = widget.controller;
+              if (!_rootInitialized || !_rootLockLoaded) {
+                return const Scaffold(
+                  body: Center(
+                      child: CircularProgressIndicator(strokeWidth: 2)),
+                );
+              }
+              if (!_rootShowTaskHome) {
+                return PairingPage(
                   controller: ctrl,
                   strings: strings,
-                  uiPrefs: _prefs,
-                  codeHighlightEnabled: _prefs.codeHighlightEnabled,
-                  autoDrainQueue: _prefs.autoDrainQueue,
-                  onToggleAutoDrain: () => _prefs.setAutoDrainQueue(!_prefs.autoDrainQueue),
-                  onOpenSettings: () => _openSettings(navContext),
-                  onOpenUsage: () => _openUsage(navContext),
-                  onPickImage: widget.onPickImage,
+                  onToggleLocale: _prefs.toggleLocale,
+                  onToggleTheme: () => _prefs.toggleThemeMode(
+                    WidgetsBinding
+                        .instance.platformDispatcher.platformBrightness,
+                  ),
                   qrScannerSurfaceBuilder: widget.qrScannerSurfaceBuilder,
                 );
-              },
-            ),
+              }
+              return TaskHomeShell(
+                controller: ctrl,
+                strings: strings,
+                uiPrefs: _prefs,
+                codeHighlightEnabled: _prefs.codeHighlightEnabled,
+                followStreamingOutput: _prefs.followStreamingOutput,
+                toolDetailsDisplayMode: _prefs.toolDetailsDisplayMode,
+                groupConsecutiveTools: _prefs.groupConsecutiveTools,
+                groupFailedTools: _prefs.groupFailedTools,
+                autoDrainQueue: _prefs.autoDrainQueue,
+                onToggleAutoDrain: () =>
+                    _prefs.setAutoDrainQueue(!_prefs.autoDrainQueue),
+                onOpenSettings: () => _openSettings(navContext),
+                onOpenUsage: () => _openUsage(navContext),
+                onPickImage: widget.onPickImage,
+                qrScannerSurfaceBuilder: widget.qrScannerSurfaceBuilder,
+              );
+            },
           ),
         );
       },

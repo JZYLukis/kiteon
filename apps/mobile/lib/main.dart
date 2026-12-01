@@ -9,6 +9,7 @@ import 'state/file_kv_store.dart';
 import 'state/host_store.dart';
 import 'state/local_cache.dart';
 import 'state/network_monitor.dart';
+import 'state/read_state_store.dart';
 import 'state/send_queue_store.dart';
 import 'state/session_controller.dart';
 import 'state/ui_prefs.dart';
@@ -49,17 +50,22 @@ void main() {
   final localCache = LocalCache(blobStore);
   final draftStore = DraftStore(blobStore);
   final sendQueueStore = SendQueueStore(blobStore);
+  final readStateStore = ThreadReadStore(blobStore);
   final uiPrefs = UiPrefsController(blobStore);
   final appLock = AppLockController(secureStore, hintStore: blobStore);
   final externalQuotaStore = ExternalQuotaStore(secureStore);
   final notifications = NotificationService(FlutterLocalNotificationBackend());
+  final networkMonitor = PlatformNetworkMonitor();
 
   final controller = SessionController(
     hostStore: HostStore(secureStore),
     localCache: localCache,
     draftStore: draftStore,
     sendQueueStore: sendQueueStore,
+    readStateStore: readStateStore,
     notificationService: notifications,
+    networkMonitor: networkMonitor,
+    streamNotifyThrottle: const Duration(milliseconds: 32),
     isAutoDrainEnabled: () => uiPrefs.autoDrainQueue,
   );
   runApp(
@@ -70,8 +76,9 @@ void main() {
       externalQuotaStore: externalQuotaStore,
       localCache: localCache,
       draftStore: draftStore,
+      readStateStore: readStateStore,
       notifications: notifications,
-      networkMonitor: PlatformNetworkMonitor(),
+      networkMonitor: networkMonitor,
       autoConnectOnStart: true,
     ),
   );

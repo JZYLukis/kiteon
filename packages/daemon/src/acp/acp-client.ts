@@ -33,6 +33,9 @@ export interface JsonRpcNotification {
 export interface AcpPermissionOutcome {
   outcome: "selected" | "cancelled";
   optionId?: string;
+  answers?: Record<string, string | string[]>;
+  updatedInput?: Record<string, unknown>;
+  message?: string;
 }
 
 export type PermissionRequestHandler = (
@@ -216,10 +219,20 @@ export class AcpClient extends EventEmitter {
       try {
         const outcome = await this.permissionHandler(req.params ?? {});
         if (this.closed || !this.proc) return;
+        const hasStructuredAnswer = Boolean(outcome.answers || outcome.updatedInput);
         const wireOutcome =
-          outcome.outcome === "selected" && outcome.optionId
-            ? { outcome: "selected", optionId: outcome.optionId }
-            : { outcome: "cancelled" };
+          outcome.outcome === "selected" && (outcome.optionId || hasStructuredAnswer)
+            ? {
+                outcome: "selected",
+                optionId: outcome.optionId || "submitted",
+                ...(outcome.answers ? { answers: outcome.answers } : {}),
+                ...(outcome.updatedInput ? { updatedInput: outcome.updatedInput } : {}),
+                ...(outcome.message ? { message: outcome.message } : {}),
+              }
+            : {
+                outcome: "cancelled",
+                ...(outcome.message ? { message: outcome.message } : {}),
+              };
         this.trySendRaw({
           jsonrpc: "2.0",
           id: req.id,

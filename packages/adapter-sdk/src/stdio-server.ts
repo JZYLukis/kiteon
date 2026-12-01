@@ -348,23 +348,83 @@ export class StdioAcpServer {
       return;
     }
 
+    const forbiddenKeys = new Set(["__proto__", "constructor", "prototype"]);
+    const sanitizeObj = (val: unknown, depth: number): unknown => {
+      if (depth > 12) return undefined;
+      if (Array.isArray(val)) return val.map((item) => sanitizeObj(item, depth + 1));
+      if (isRecord(val)) {
+        const clean: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(val)) {
+          if (forbiddenKeys.has(k)) continue;
+          clean[k] = sanitizeObj(v, depth + 1);
+        }
+        return clean;
+      }
+      return val;
+    };
+    const parseExtra = (src: Record<string, unknown>) => {
+      let answers: Record<string, string | string[]> | undefined;
+      if (isRecord(src.answers)) {
+        const cleanAnswers: Record<string, string | string[]> = {};
+        for (const [k, v] of Object.entries(src.answers)) {
+          if (forbiddenKeys.has(k) || k.length === 0) continue;
+          if (typeof v === "string" && v.trim().length > 0) {
+            cleanAnswers[k] = v;
+          } else if (Array.isArray(v)) {
+            const list = v.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+            if (list.length > 0) cleanAnswers[k] = list;
+          }
+        }
+        if (Object.keys(cleanAnswers).length > 0) answers = cleanAnswers;
+      }
+      let updatedInput: Record<string, unknown> | undefined;
+      if (isRecord(src.updatedInput)) {
+        const cleaned = sanitizeObj(src.updatedInput, 0) as Record<string, unknown>;
+        if (Object.keys(cleaned).length > 0) updatedInput = cleaned;
+      }
+      const message = typeof src.message === "string" && src.message.trim().length > 0 ? src.message.trim() : undefined;
+      return {
+        ...(answers ? { answers } : {}),
+        ...(updatedInput ? { updatedInput } : {}),
+        ...(message ? { message } : {}),
+      };
+    };
+
     const rawOutcome = msg.result.outcome;
     if (isRecord(rawOutcome)) {
-      if (rawOutcome.outcome === "selected" && typeof rawOutcome.optionId === "string" && rawOutcome.optionId.length > 0) {
-        entry.resolve({ outcome: "selected", optionId: rawOutcome.optionId });
-        return;
+      const extra = { ...parseExtra(msg.result), ...parseExtra(rawOutcome) };
+      if (rawOutcome.outcome === "selected") {
+        const optionId =
+          typeof rawOutcome.optionId === "string" && rawOutcome.optionId.length > 0
+            ? rawOutcome.optionId
+            : extra.answers || extra.updatedInput
+              ? "submitted"
+              : "";
+        if (optionId.length > 0) {
+          entry.resolve({ outcome: "selected", optionId, ...extra });
+          return;
+        }
       }
-      entry.resolve({ outcome: "cancelled" });
+      entry.resolve({ outcome: "cancelled", ...(extra.message ? { message: extra.message } : {}) });
       return;
     }
 
     // Fallback for flattened `{ outcome: "selected", optionId }` clients
-    if (msg.result.outcome === "selected" && typeof msg.result.optionId === "string" && msg.result.optionId.length > 0) {
-      entry.resolve({ outcome: "selected", optionId: msg.result.optionId });
-      return;
+    const flatExtra = parseExtra(msg.result);
+    if (msg.result.outcome === "selected") {
+      const optionId =
+        typeof msg.result.optionId === "string" && msg.result.optionId.length > 0
+          ? msg.result.optionId
+          : flatExtra.answers || flatExtra.updatedInput
+            ? "submitted"
+            : "";
+      if (optionId.length > 0) {
+        entry.resolve({ outcome: "selected", optionId, ...flatExtra });
+        return;
+      }
     }
 
-    entry.resolve({ outcome: "cancelled" });
+    entry.resolve({ outcome: "cancelled", ...(flatExtra.message ? { message: flatExtra.message } : {}) });
   }
 
   private async handleNotification(method: string, params: Record<string, unknown>): Promise<void> {

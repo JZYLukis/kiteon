@@ -5,6 +5,7 @@ import '../core/error_format.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
+import 'kiteon_logo.dart';
 import 'motion.dart';
 import 'qr_scan_page.dart';
 
@@ -152,7 +153,16 @@ class _PairingPageState extends State<PairingPage> {
         final displayedError = widget.isModal ? _modalError : ctrl.lastError;
         return Scaffold(
           appBar: AppBar(
-            title: Text(widget.isModal ? s.addHost : s.appTitle, style: const TextStyle(fontWeight: FontWeight.w700)),
+            title: widget.isModal
+                ? Text(s.addHost, style: const TextStyle(fontWeight: FontWeight.w700))
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const KiteonLogo(key: Key('pairing_appbar_logo'), size: 22),
+                      const SizedBox(width: 8),
+                      Text(s.appTitle, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    ],
+                  ),
             actions: [
               if (widget.onToggleTheme != null)
                 IconButton(
@@ -201,13 +211,14 @@ class _PairingPageState extends State<PairingPage> {
                         Row(
                           children: [
                             Container(
-                              width: 36,
-                              height: 36,
+                              width: 38,
+                              height: 38,
                               decoration: BoxDecoration(
-                                color: c.brandAccent.withValues(alpha: AppAlpha.light),
+                                color: c.accent,
                                 borderRadius: BorderRadius.circular(AppRadius.sm),
                               ),
-                              child: Icon(Icons.lock_outline, color: c.brandAccentBright, size: 20),
+                              alignment: Alignment.center,
+                              child: const KiteonLogo(key: Key('pairing_card_logo'), size: 22),
                             ),
                             const SizedBox(width: 12),
                             Expanded(

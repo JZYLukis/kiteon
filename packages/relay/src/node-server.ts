@@ -246,12 +246,18 @@ export class KiteonRelayServer {
           rejectUpgrade(socket, 503, "Too Many Pending Daemon Handshakes");
           return;
         }
+        if ("setNoDelay" in socket && typeof socket.setNoDelay === "function") {
+          socket.setNoDelay(true);
+        }
         daemonWss.handleUpgrade(req, socket, head, (ws) => {
           this.handleDaemonSocket(ws, route.channelId);
         });
         return;
       }
 
+      if ("setNoDelay" in socket && typeof socket.setNoDelay === "function") {
+        socket.setNoDelay(true);
+      }
       clientWss.handleUpgrade(req, socket, head, (ws) => {
         this.handleClientSocket(ws, route.channelId);
       });
@@ -389,7 +395,25 @@ export class KiteonRelayServer {
     try {
       ws.close(closeCode, sanitizeCloseReason(message));
     } catch {
-      // ignore
+      try {
+        ws.terminate();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    if (ws.readyState !== WebSocket.CLOSED) {
+      const killTimer = setTimeout(() => {
+        if (ws.readyState !== WebSocket.CLOSED) {
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+        }
+      }, 250);
+      killTimer.unref();
+      ws.once("close", () => clearTimeout(killTimer));
     }
   }
 
@@ -404,6 +428,7 @@ export class KiteonRelayServer {
 
     const challengeBytes = randomBytes(NONCE_BYTES);
     let authenticated = false;
+    let closed = false;
     let activeChannel: ActiveChannel | null = null;
     let authSettled = false;
 
@@ -416,10 +441,34 @@ export class KiteonRelayServer {
       this.pendingAuthTimers.delete(authTimer);
     };
 
-    const authTimer = setTimeout(() => {
+    const failDaemon = (
+      code: RelayErrorFrame["code"],
+      message: string,
+      closeCode: number,
+    ): void => {
+      if (closed) return;
+      closed = true;
       releasePending();
-      if (!authenticated && ws.readyState === WebSocket.OPEN) {
-        this.sendRelayErrorAndClose(ws, "AUTH_TIMEOUT", "Daemon authentication timed out", 1008);
+      if (activeChannel && this.channels.get(channelId) === activeChannel) {
+        this.channels.delete(channelId);
+        for (const clientWs of activeChannel.clients.values()) {
+          try {
+            clientWs.close(1001, "Daemon disconnected");
+          } catch {
+            // ignore
+          }
+        }
+        activeChannel.clients.clear();
+        activeChannel = null;
+      }
+      this.sendRelayErrorAndClose(ws, code, message, closeCode);
+    };
+
+    const authTimer = setTimeout(() => {
+      if (!authenticated && !closed) {
+        failDaemon("AUTH_TIMEOUT", "Daemon authentication timed out", 1008);
+      } else {
+        releasePending();
       }
     }, this.authTimeoutMs);
     this.pendingAuthTimers.add(authTimer);
@@ -432,6 +481,7 @@ export class KiteonRelayServer {
     try {
       ws.send(JSON.stringify(challengeFrame));
     } catch {
+      closed = true;
       releasePending();
       try {
         ws.terminate();
@@ -442,15 +492,14 @@ export class KiteonRelayServer {
     }
 
     ws.on("message", (data, isBinary) => {
+      if (closed || ws.readyState !== WebSocket.OPEN) return;
       if (isBinary) {
-        releasePending();
-        this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Binary frames are not supported", 1003);
+        failDaemon("INVALID_FRAME", "Binary frames are not supported", 1003);
         return;
       }
 
       if (!authenticated && rawDataByteLength(data) > MAX_PRE_AUTH_FRAME_BYTES) {
-        releasePending();
-        this.sendRelayErrorAndClose(ws, "LIMIT_EXCEEDED", "Pre-auth control frame exceeds size limit", 1009);
+        failDaemon("LIMIT_EXCEEDED", "Pre-auth control frame exceeds size limit", 1009);
         return;
       }
 
@@ -458,33 +507,31 @@ export class KiteonRelayServer {
       try {
         frame = JSON.parse(rawDataToUtf8(data));
       } catch {
-        releasePending();
-        this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Malformed JSON control frame", 1008);
+        failDaemon("INVALID_FRAME", "Malformed JSON control frame", 1008);
         return;
       }
 
       if (!isRecord(frame) || typeof frame.type !== "string") {
-        releasePending();
-        this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Missing frame type", 1008);
+        failDaemon("INVALID_FRAME", "Missing frame type", 1008);
         return;
       }
 
       if (!authenticated) {
         releasePending();
         if (frame.type !== "relay_auth") {
-          this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Expected relay_auth frame", 1008);
+          failDaemon("INVALID_FRAME", "Expected relay_auth frame", 1008);
           return;
         }
         if (frame.v !== PROTOCOL_VERSION) {
-          this.sendRelayErrorAndClose(ws, "UNSUPPORTED_VERSION", "Unsupported relay protocol version", 1008);
+          failDaemon("UNSUPPORTED_VERSION", "Unsupported relay protocol version", 1008);
           return;
         }
         if (!this.verifyAccessToken(frame.accessToken)) {
-          this.sendRelayErrorAndClose(ws, "UNAUTHORIZED", "Invalid or missing relay access token", 1008);
+          failDaemon("UNAUTHORIZED", "Invalid or missing relay access token", 1008);
           return;
         }
         if (typeof frame.daemonIdentityPub !== "string" || typeof frame.sig !== "string") {
-          this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Missing daemonIdentityPub or sig", 1008);
+          failDaemon("INVALID_FRAME", "Missing daemonIdentityPub or sig", 1008);
           return;
         }
 
@@ -494,25 +541,25 @@ export class KiteonRelayServer {
           pubBytes = fromBase64Url(frame.daemonIdentityPub, KEY_BYTES);
           sigBytes = fromBase64Url(frame.sig, SIGNATURE_BYTES);
         } catch {
-          this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Malformed daemonIdentityPub or sig encoding", 1008);
+          failDaemon("INVALID_FRAME", "Malformed daemonIdentityPub or sig encoding", 1008);
           return;
         }
 
         const expectedChannelId = computeRelayChannelId(pubBytes);
         if (!timingSafeEqualBytes(Buffer.from(expectedChannelId, "utf8"), Buffer.from(channelId, "utf8"))) {
-          this.sendRelayErrorAndClose(ws, "CHANNEL_MISMATCH", "Daemon identity does not match channelId", 1008);
+          failDaemon("CHANNEL_MISMATCH", "Daemon identity does not match channelId", 1008);
           return;
         }
 
         if (!verifyRelayDaemonAuth(channelId, challengeBytes, sigBytes, pubBytes)) {
-          this.sendRelayErrorAndClose(ws, "INVALID_SIGNATURE", "Daemon challenge signature verification failed", 1008);
+          failDaemon("INVALID_SIGNATURE", "Daemon challenge signature verification failed", 1008);
           return;
         }
 
         // Re-check channel cap at install time (prevents race across concurrent auths)
         const existing = this.channels.get(channelId);
         if (!existing && this.channels.size >= this.maxChannels) {
-          this.sendRelayErrorAndClose(ws, "LIMIT_EXCEEDED", "Relay active channel limit reached", 1013);
+          failDaemon("LIMIT_EXCEEDED", "Relay active channel limit reached", 1013);
           return;
         }
 
@@ -550,9 +597,11 @@ export class KiteonRelayServer {
         try {
           ws.send(JSON.stringify(readyFrame));
         } catch {
+          closed = true;
           if (this.channels.get(channelId) === activeChannel) {
             this.channels.delete(channelId);
           }
+          activeChannel = null;
           try {
             ws.terminate();
           } catch {
@@ -569,11 +618,11 @@ export class KiteonRelayServer {
       switch (frame.type) {
         case "data": {
           if (typeof frame.connId !== "string" || typeof frame.payload !== "string") {
-            this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Malformed data frame", 1008);
+            failDaemon("INVALID_FRAME", "Malformed data frame", 1008);
             return;
           }
           if (Buffer.byteLength(frame.payload, "utf8") > this.maxClientPayloadBytes) {
-            this.sendRelayErrorAndClose(ws, "LIMIT_EXCEEDED", "Forwarded payload exceeds relay size limit", 1009);
+            failDaemon("LIMIT_EXCEEDED", "Forwarded payload exceeds relay size limit", 1009);
             return;
           }
           const clientWs = channel.clients.get(frame.connId);
@@ -608,7 +657,7 @@ export class KiteonRelayServer {
         }
         case "close": {
           if (typeof frame.connId !== "string") {
-            this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Malformed close frame", 1008);
+            failDaemon("INVALID_FRAME", "Malformed close frame", 1008);
             return;
           }
           const clientWs = channel.clients.get(frame.connId);
@@ -624,7 +673,7 @@ export class KiteonRelayServer {
         }
         case "ping": {
           if (typeof frame.ts !== "number" || !Number.isFinite(frame.ts)) {
-            this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "ping requires finite numeric ts", 1008);
+            failDaemon("INVALID_FRAME", "ping requires finite numeric ts", 1008);
             return;
           }
           const pong: RelayPongFrame = { type: "pong", ts: frame.ts };
@@ -634,12 +683,13 @@ export class KiteonRelayServer {
         case "pong":
           return;
         default:
-          this.sendRelayErrorAndClose(ws, "INVALID_FRAME", `Unsupported daemon relay frame: ${frame.type}`, 1008);
+          failDaemon("INVALID_FRAME", `Unsupported daemon relay frame: ${frame.type}`, 1008);
           return;
       }
     });
 
     ws.on("close", () => {
+      closed = true;
       releasePending();
       if (activeChannel && this.channels.get(channelId) === activeChannel) {
         this.channels.delete(channelId);
@@ -695,12 +745,20 @@ export class KiteonRelayServer {
     this.sendDaemonFrame(channel.daemonWs, openFrame);
 
     ws.on("message", (data, isBinary) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
       if (isBinary) {
+        channel.clients.delete(connId);
         try {
           ws.close(1003, "Binary frames are not supported");
         } catch {
           // ignore
         }
+        this.sendDaemonFrame(channel.daemonWs, {
+          type: "close",
+          connId,
+          code: 1003,
+          reason: "binary_not_supported",
+        });
         return;
       }
       if (channel.daemonWs.readyState !== WebSocket.OPEN || !channel.clients.has(connId)) {

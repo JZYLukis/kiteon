@@ -27,6 +27,16 @@ import 'motion.dart';
         surface: colors.destructive.withValues(alpha: AppAlpha.light),
         label: strings.statusError,
       ),
+    'completed_unread' => (
+        color: colors.success,
+        surface: colors.success.withValues(alpha: AppAlpha.light),
+        label: strings.statusCompleted,
+      ),
+    'completed' => (
+        color: colors.idleTask,
+        surface: colors.idleTaskSurface,
+        label: strings.statusCompleted,
+      ),
     _ => (
         color: colors.idleTask,
         surface: colors.idleTaskSurface,
@@ -40,6 +50,8 @@ Widget threadStatusIcon(String status, Color color, {double size = 11}) {
     'running' => RunningPulseDot(color: color, size: size),
     'waiting_permission' => Icon(Icons.front_hand_outlined, size: size, color: color),
     'error' => Icon(Icons.error_outline, size: size, color: color),
+    'completed_unread' || 'completed' =>
+      Icon(Icons.check_circle_outline, size: size, color: color),
     _ => Icon(Icons.schedule, size: size, color: color),
   };
 }

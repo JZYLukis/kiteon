@@ -123,11 +123,11 @@ class AppThemeSpec extends ThemeExtension<AppThemeSpec> {
       borderHover: Color(0x260D0D0D),
       brand: Color(0xFF000000),
       onBrand: Color(0xFFFFFFFF),
-      brandAccent: Color(0xFF134CFF),
-      brandAccentBright: Color(0xFF134CFF),
+      brandAccent: Color(0xFF0F766E),
+      brandAccentBright: Color(0xFF0F766E),
       onBrandAccent: Color(0xFFFFFFFF),
       secondary: Color(0xFFE6E6E6),
-      accent: Color(0xFFEBF4FF),
+      accent: Color(0xFFE9F8F5),
       foreground: Color(0xFF262626),
       foregroundSubtle: Color(0xC7262626),
       foregroundSubtlest: Color(0xAB262626),
@@ -165,11 +165,11 @@ class AppThemeSpec extends ThemeExtension<AppThemeSpec> {
       borderHover: Color(0x26FFFFFF),
       brand: Color(0xFFFFFFFF),
       onBrand: Color(0xFF000000),
-      brandAccent: Color(0xFF4099FF),
-      brandAccentBright: Color(0xFF7FB4FF),
-      onBrandAccent: Color(0xFF001D3D),
+      brandAccent: Color(0xFF14B8A6),
+      brandAccentBright: Color(0xFF2DD4BF),
+      onBrandAccent: Color(0xFF032220),
       secondary: Color(0xFF363636),
-      accent: Color(0xFF001D3D),
+      accent: Color(0xFF0A2E2B),
       foreground: Color(0xFFD4D4D4),
       foregroundSubtle: Color(0xC7D4D4D4),
       foregroundSubtlest: Color(0xBFD4D4D4),
@@ -180,7 +180,7 @@ class AppThemeSpec extends ThemeExtension<AppThemeSpec> {
       linkBlue: Color(0xFF4099FF),
       idleTask: Color(0xFFB0B7C3),
       idleTaskSurface: Color(0x14FFFFFF),
-      interactionAskSurface: Color(0xFF001D3D),
+      interactionAskSurface: Color(0xFF0F2542),
       interactionAskForeground: Color(0xFF80BEEF),
       interactionConfirmSurface: Color(0x2946BF72),
       interactionConfirmForeground: Color(0xFF87D9A4),
@@ -261,16 +261,16 @@ ThemeData buildKiteonTheme([Brightness brightness = Brightness.light]) {
       surfaceDim: isDark ? c.background : null,
       surfaceBright: isDark ? c.card : null,
       surfaceContainerLowest: isDark ? c.background : const Color(0xFFFFFFFF),
-      surfaceContainerLow: isDark ? c.header : const Color(0xFFF6F8FF),
-      surfaceContainer: isDark ? c.card : const Color(0xFFF1F4FF),
-      surfaceContainerHigh: isDark ? c.card : const Color(0xFFECF1FF),
-      surfaceContainerHighest: isDark ? c.selected : const Color(0xFFE8EDFF),
+      surfaceContainerLow: isDark ? c.header : const Color(0xFFF6F7F7),
+      surfaceContainer: isDark ? c.card : const Color(0xFFF2F4F4),
+      surfaceContainerHigh: isDark ? c.card : const Color(0xFFECEFEF),
+      surfaceContainerHighest: isDark ? c.selected : const Color(0xFFE7ECEB),
       surfaceTint: Colors.transparent,
-      secondaryContainer: isDark ? c.accent : const Color(0xFFE8EDFF),
+      secondaryContainer: c.accent,
       onSecondaryContainer: isDark ? c.brandAccentBright : c.brandAccent,
-      inverseSurface: isDark ? c.card : const Color(0xFF2B313C),
+      inverseSurface: isDark ? c.card : const Color(0xFF262B2B),
       onInverseSurface: isDark ? c.foreground : const Color(0xFFFFFFFF),
-      inversePrimary: isDark ? c.brandAccent : const Color(0xFF9DB9FF),
+      inversePrimary: isDark ? c.brandAccent : const Color(0xFF5EEAD4),
     ),
     canvasColor: c.card,
     textTheme: base.textTheme.apply(bodyColor: c.foreground, displayColor: c.foreground),
@@ -280,7 +280,7 @@ ThemeData buildKiteonTheme([Brightness brightness = Brightness.light]) {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.card)),
     ),
     bottomSheetTheme: BottomSheetThemeData(
-      backgroundColor: isDark ? c.card : const Color(0xFFF6F8FF),
+      backgroundColor: isDark ? c.card : const Color(0xFFFAFAFA),
       dragHandleColor: c.foregroundSubtle,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.card)),
@@ -339,7 +339,7 @@ ThemeData buildKiteonTheme([Brightness brightness = Brightness.light]) {
             return Colors.transparent;
           }
           if (states.contains(WidgetState.selected)) {
-            return isDark ? c.accent : const Color(0xFFE8EDFF);
+            return c.accent;
           }
           return Colors.transparent;
         }),
@@ -355,7 +355,7 @@ ThemeData buildKiteonTheme([Brightness brightness = Brightness.light]) {
       ),
     ),
     chipTheme: base.chipTheme.copyWith(
-      selectedColor: isDark ? c.accent : const Color(0xFFE8EDFF),
+      selectedColor: c.accent,
       checkmarkColor: isDark ? c.brandAccentBright : c.brandAccent,
       side: BorderSide(color: c.border),
       labelStyle: TextStyle(
@@ -388,7 +388,10 @@ ThemeData buildKiteonTheme([Brightness brightness = Brightness.light]) {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(AppRadius.sm),
-        borderSide: BorderSide(color: c.brandAccent, width: 1.5),
+        borderSide: BorderSide(
+          color: isDark ? c.brandAccent.withValues(alpha: 0.65) : c.brandAccent,
+          width: 1.5,
+        ),
       ),
     ),
     extensions: [spec],

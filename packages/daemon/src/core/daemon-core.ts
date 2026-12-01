@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  compactDiffTexts,
   ConfigOption,
   ConfigOptionValue,
   DaemonMessage,
@@ -9,6 +10,9 @@ import {
   EngineDescriptor,
   EngineSegment,
   EventRecord,
+  InteractionQuestion,
+  InteractionQuestionOption,
+  InteractionType,
   normalizeAgentPath,
   PendingPermission,
   PermissionOption,
@@ -17,13 +21,19 @@ import {
   SessionConfigSnapshot,
   SlashCommandInfo,
   ThreadEventKind,
+  ThreadHistoryPage,
   ThreadSummary,
   toHostOsPath,
   UsageReportSnapshot,
 } from "@kiteon/protocol";
 import { AcpClient, AcpEngineConfig, AcpPermissionOutcome, JsonRpcNotification } from "../acp/acp-client.js";
 import { EventJournal, IdentityAndTrustStore } from "../store/event-journal.js";
-import { ClientSubscriber, KiteonSessionBackend, ThreadSyncBatchMessage } from "./backend.js";
+import {
+  ClientSubscriber,
+  KiteonSessionBackend,
+  PermissionReplyExtra,
+  ThreadSyncBatchMessage,
+} from "./backend.js";
 import { buildHandoffContext } from "./handoff.js";
 import { DaemonIdentityHost, IssuedPairingToken, KiteonDaemonIdentityHost } from "./identity-host.js";
 
@@ -715,7 +725,12 @@ export class DaemonCore implements KiteonSessionBackend {
     return runtime;
   }
 
-  subscribeThread(threadId: string, afterSeq: number, sub: ClientSubscriber): ThreadSyncBatchMessage {
+  subscribeThread(
+    threadId: string,
+    afterSeq: number,
+    sub: ClientSubscriber,
+    clientSyncEpoch?: string,
+  ): ThreadSyncBatchMessage {
     const thread = this.journal.getThread(threadId);
     if (!thread || this.deletingThreads.has(threadId)) {
       const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
@@ -729,7 +744,18 @@ export class DaemonCore implements KiteonSessionBackend {
     }
     set.add(sub);
 
-    const rawEvents = this.journal.readEventsAfter(threadId, afterSeq);
+    const syncEpoch = `acp:${this.identityStore.daemonId}:${thread.createdAt}`;
+    let effectiveAfterSeq = afterSeq;
+    let fullReset = false;
+    if (
+      afterSeq > 0 &&
+      clientSyncEpoch !== undefined &&
+      (clientSyncEpoch !== syncEpoch || afterSeq > thread.latestSeq)
+    ) {
+      effectiveAfterSeq = 0;
+      fullReset = true;
+    }
+
     const segments = this.journal.getSegments(threadId);
     const runtime = this.runtimes.get(threadId);
     const pendingPermissions = runtime
@@ -746,11 +772,25 @@ export class DaemonCore implements KiteonSessionBackend {
         latestSeq: thread.latestSeq,
         pendingPermissions,
         config,
+        syncEpoch,
+        fullReset: true,
+        hasOlder: true,
+        historyCursor: "1",
       }),
       "utf8",
     );
-    const eventBudgetBytes = Math.max(0, MAX_SYNC_BATCH_JSON_BYTES - baseOverheadBytes);
-    const events = boundSyncBatchEvents(rawEvents, eventBudgetBytes);
+    const eventBudgetBytes = Math.max(64 * 1024, MAX_SYNC_BATCH_JSON_BYTES - baseOverheadBytes);
+    const page = this.journal.readEventPageBefore(
+      threadId,
+      Number.MAX_SAFE_INTEGER,
+      eventBudgetBytes,
+      effectiveAfterSeq,
+    );
+    const events = boundSyncBatchEvents(page.events, eventBudgetBytes);
+    const hasOlder = page.hasOlder || events.length < page.events.length;
+    if (clientSyncEpoch !== undefined && effectiveAfterSeq > 0 && hasOlder) {
+      fullReset = true;
+    }
 
     return {
       type: "sync_batch",
@@ -761,6 +801,44 @@ export class DaemonCore implements KiteonSessionBackend {
       latestSeq: thread.latestSeq,
       pendingPermissions,
       config,
+      syncEpoch,
+      ...(fullReset ? { fullReset: true } : {}),
+      ...(hasOlder && events.length > 0 ? { hasOlder: true, historyCursor: String(events[0]!.seq) } : {}),
+    };
+  }
+
+  getThreadHistory(threadId: string, historyCursor: string, clientSyncEpoch?: string): ThreadHistoryPage {
+    const thread = this.journal.getThread(threadId);
+    if (!thread || this.deletingThreads.has(threadId)) {
+      const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+      err.code = "THREAD_NOT_FOUND";
+      throw err;
+    }
+    const syncEpoch = `acp:${this.identityStore.daemonId}:${thread.createdAt}`;
+    if (clientSyncEpoch !== undefined && clientSyncEpoch !== syncEpoch) {
+      const err = new Error("Timeline changed while reading older history") as Error & { code?: string };
+      err.code = "SYNC_EPOCH_CHANGED";
+      throw err;
+    }
+    const beforeSeq = Number(historyCursor);
+    if (!Number.isSafeInteger(beforeSeq) || beforeSeq <= 0 || historyCursor !== String(beforeSeq)) {
+      const err = new Error("Invalid native history cursor") as Error & { code?: string };
+      err.code = "INVALID_HISTORY_CURSOR";
+      throw err;
+    }
+    const page = this.journal.readEventPageBefore(
+      threadId,
+      beforeSeq,
+      MAX_SYNC_BATCH_JSON_BYTES - 64 * 1024,
+    );
+    const events = boundSyncBatchEvents(page.events, MAX_SYNC_BATCH_JSON_BYTES - 64 * 1024);
+    const hasOlder = page.hasOlder || events.length < page.events.length;
+    return {
+      threadId,
+      events,
+      hasOlder,
+      ...(hasOlder && events.length > 0 ? { nextCursor: String(events[0]!.seq) } : {}),
+      syncEpoch,
     };
   }
 
@@ -919,6 +997,7 @@ export class DaemonCore implements KiteonSessionBackend {
     outcome: "selected" | "cancelled",
     optionId: string | undefined,
     resolvedByClientId: string,
+    extra?: PermissionReplyExtra,
   ): { resolved: true } {
     const runtime = this.runtimes.get(threadId);
     if (!runtime) {
@@ -936,9 +1015,31 @@ export class DaemonCore implements KiteonSessionBackend {
       throw err;
     }
 
+    const hasStructuredAnswer = Boolean(
+      (extra?.answers && Object.keys(extra.answers).length > 0) ||
+        (extra?.updatedInput && Object.keys(extra.updatedInput).length > 0),
+    );
     if (outcome === "selected") {
-      const validOption = pending.info.options.some((o) => o.optionId === optionId);
-      if (!validOption) {
+      if (optionId !== undefined && optionId.length > 0) {
+        const matchedOpt = pending.info.options.find((o) => o.optionId === optionId);
+        const validOption = pending.info.options.length === 0 ? hasStructuredAnswer : Boolean(matchedOpt);
+        if (!validOption) {
+          const err = new Error(`Invalid optionId: ${String(optionId)}`) as Error & { code?: string };
+          err.code = "INVALID_OPTION";
+          throw err;
+        }
+        if (
+          matchedOpt &&
+          hasStructuredAnswer &&
+          (matchedOpt.kind.toLowerCase().startsWith("reject") || matchedOpt.kind.toLowerCase().startsWith("deny"))
+        ) {
+          const err = new Error(`Cannot combine reject optionId "${optionId}" with structured answers`) as Error & {
+            code?: string;
+          };
+          err.code = "INVALID_OPTION";
+          throw err;
+        }
+      } else if (!hasStructuredAnswer) {
         const err = new Error(`Invalid optionId: ${String(optionId)}`) as Error & { code?: string };
         err.code = "INVALID_OPTION";
         throw err;
@@ -946,7 +1047,13 @@ export class DaemonCore implements KiteonSessionBackend {
     }
 
     runtime.pendingPermissions.delete(requestId);
-    pending.resolve({ outcome, ...(optionId ? { optionId } : {}) });
+    pending.resolve({
+      outcome,
+      ...(optionId ? { optionId } : {}),
+      ...(extra?.answers ? { answers: extra.answers } : {}),
+      ...(extra?.updatedInput ? { updatedInput: extra.updatedInput } : {}),
+      ...(extra?.message ? { message: extra.message } : {}),
+    });
 
     this.appendAndBroadcast(threadId, runtime.segmentId, "permission_resolved", {
       requestId,
@@ -1279,10 +1386,36 @@ export class DaemonCore implements KiteonSessionBackend {
 
         const locations = extractNormalizedLocations(toolCall.locations);
         const diffs = extractNormalizedDiffs(toolCall.content);
-        const boundedRawInput =
+        const rawInputObj =
           toolCall.rawInput && typeof toolCall.rawInput === "object" && !Array.isArray(toolCall.rawInput)
-            ? (boundToolIoValue(toolCall.rawInput) as Record<string, unknown> | undefined)
+            ? (toolCall.rawInput as Record<string, unknown>)
             : undefined;
+        const boundedRawInput = rawInputObj
+          ? (boundToolIoValue(rawInputObj) as Record<string, unknown> | undefined)
+          : undefined;
+        const rawContentText = extractToolContentText(toolCall.content);
+        const description =
+          rawContentText && rawContentText.trim().length > 0
+            ? truncateByUtf8Bytes(rawContentText.trim(), 16 * 1024)
+            : typeof toolCall.description === "string" && toolCall.description.trim().length > 0
+              ? truncateByUtf8Bytes(toolCall.description.trim(), 16 * 1024)
+              : undefined;
+        const questions = extractStructuredQuestionsFromInput(rawInputObj, options);
+        const rawKind = typeof toolCall.kind === "string" ? toolCall.kind.trim().toLowerCase() : "";
+        const rawNameToken =
+          typeof toolCall.name === "string" ? toolCall.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "") : "";
+        const interactionType: InteractionType =
+          rawKind === "question" ||
+          questions.length > 0 ||
+          rawNameToken === "askquestion" ||
+          rawNameToken === "askuserquestion" ||
+          rawNameToken === "requestuserinput"
+            ? "question"
+            : rawKind === "plan" || rawNameToken === "exitplanmode"
+              ? "plan"
+              : rawKind === "mode"
+                ? "mode"
+                : "permission";
 
         const info: PendingPermission = {
           requestId,
@@ -1291,6 +1424,9 @@ export class DaemonCore implements KiteonSessionBackend {
           ...(typeof toolCall.toolCallId === "string" ? { toolCallId: toolCall.toolCallId } : {}),
           title: typeof toolCall.title === "string" ? toolCall.title : String(toolCall.name ?? "Permission required"),
           ...(typeof toolCall.kind === "string" ? { kind: toolCall.kind } : {}),
+          interactionType,
+          ...(description ? { description } : {}),
+          ...(questions.length > 0 ? { questions } : {}),
           ...(locations.length > 0 ? { locations } : {}),
           ...(diffs.length > 0 ? { diffs } : {}),
           ...(boundedRawInput ? { rawInput: boundedRawInput } : {}),
@@ -1354,7 +1490,14 @@ export class DaemonCore implements KiteonSessionBackend {
       case "tool_call_update": {
         const locations = extractNormalizedLocations(update.locations);
         const diffs = extractNormalizedDiffs(update.content);
+        const contentText = extractToolContentText(update.content);
         const rawTitle = typeof update.title === "string" ? update.title : undefined;
+        const effectiveRawOutput =
+          update.rawOutput !== undefined ? boundToolIoValue(update.rawOutput) : contentText;
+        const boundedSubagent =
+          update.subagent && typeof update.subagent === "object" && !Array.isArray(update.subagent)
+            ? boundSubagentPayload(update.subagent as Record<string, unknown>)
+            : undefined;
         const payload: Record<string, unknown> = {
           toolCallId: String(update.toolCallId ?? ""),
           ...(typeof update.name === "string" ? { name: update.name } : {}),
@@ -1366,7 +1509,8 @@ export class DaemonCore implements KiteonSessionBackend {
           ...(update.rawInput && typeof update.rawInput === "object"
             ? { rawInput: boundToolIoValue(update.rawInput) }
             : {}),
-          ...(update.rawOutput !== undefined ? { rawOutput: boundToolIoValue(update.rawOutput) } : {}),
+          ...(effectiveRawOutput !== undefined ? { rawOutput: effectiveRawOutput } : {}),
+          ...(boundedSubagent !== undefined ? { subagent: boundedSubagent } : {}),
         };
         this.appendAndBroadcast(
           runtime.threadId,
@@ -1532,11 +1676,12 @@ function extractNormalizedLocations(rawLocations: unknown): string[] {
 
 const MAX_TOOL_IO_JSON_BYTES = 128 * 1024;
 const MAX_LIVE_CHUNK_UTF8_BYTES = 512 * 1024;
-const MAX_DIFF_TEXT_UTF8_BYTES = 512 * 1024;
-const MAX_TOTAL_DIFFS_UTF8_BYTES = 1536 * 1024;
-// Keep sync_batch plaintext well below the 12 MiB LAN/Relay ciphertext frame cap
-// (base64 AES-256-GCM expansion is ~1.34x plaintext size).
-const MAX_SYNC_BATCH_JSON_BYTES = 6 * 1024 * 1024;
+const MAX_DIFF_TEXT_UTF8_BYTES = 64 * 1024;
+const MAX_TOTAL_DIFFS_UTF8_BYTES = 256 * 1024;
+// Keep sync_batch plaintext compact (2 MiB -> ~2.68 MiB base64 AES-256-GCM) so
+// mobile clients decrypt rapidly and rapid tab switches stay well below socket
+// backpressure caps on both LAN and Blind Relay paths.
+const MAX_SYNC_BATCH_JSON_BYTES = 2 * 1024 * 1024;
 
 function truncateByUtf8Bytes(text: string, maxBytes: number): string {
   if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
@@ -1611,11 +1756,113 @@ function boundToolIoValue(value: unknown): unknown {
   };
 }
 
+function boundSubagentStep(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const s = raw as Record<string, unknown>;
+  const id = typeof s.id === "string" ? truncateByUtf8Bytes(s.id, 120) : "";
+  const kind = typeof s.kind === "string" ? truncateByUtf8Bytes(s.kind, 32) : "";
+  if (!id || !kind) return undefined;
+  return {
+    id,
+    kind,
+    ...(typeof s.title === "string" && s.title.trim() ? { title: truncateByUtf8Bytes(s.title, 200) } : {}),
+    ...(typeof s.toolKind === "string" && s.toolKind.trim() ? { toolKind: truncateByUtf8Bytes(s.toolKind, 32) } : {}),
+    ...(typeof s.status === "string" && s.status.trim() ? { status: truncateByUtf8Bytes(s.status, 40) } : {}),
+    ...(typeof s.text === "string" && s.text.trim() ? { text: truncateByUtf8Bytes(s.text, 600) } : {}),
+    ...(typeof s.ts === "number" && Number.isFinite(s.ts) ? { ts: s.ts } : {}),
+  };
+}
+
+export function boundSubagentPayload(sub: Record<string, unknown>): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    ...(typeof sub.id === "string" && sub.id.trim() ? { id: truncateByUtf8Bytes(sub.id, 120) } : {}),
+    ...(typeof sub.parentSubagentId === "string" && sub.parentSubagentId.trim()
+      ? { parentSubagentId: truncateByUtf8Bytes(sub.parentSubagentId, 120) }
+      : {}),
+    ...(typeof sub.agentType === "string" && sub.agentType.trim()
+      ? { agentType: truncateByUtf8Bytes(sub.agentType, 80) }
+      : {}),
+    ...(typeof sub.title === "string" && sub.title.trim() ? { title: truncateByUtf8Bytes(sub.title, 256) } : {}),
+    ...(typeof sub.description === "string" && sub.description.trim()
+      ? { description: truncateByUtf8Bytes(sub.description, 320) }
+      : {}),
+    ...(typeof sub.subtitle === "string" && sub.subtitle.trim()
+      ? { subtitle: truncateByUtf8Bytes(sub.subtitle, 240) }
+      : {}),
+    ...(typeof sub.status === "string" && sub.status.trim() ? { status: truncateByUtf8Bytes(sub.status, 40) } : {}),
+    ...(typeof sub.currentActivity === "string" && sub.currentActivity.trim()
+      ? { currentActivity: truncateByUtf8Bytes(sub.currentActivity, 240) }
+      : {}),
+    ...(typeof sub.stepCount === "number" && Number.isFinite(sub.stepCount) && sub.stepCount >= 0
+      ? { stepCount: Math.floor(sub.stepCount) }
+      : {}),
+    ...(typeof sub.startedAt === "number" && Number.isFinite(sub.startedAt) ? { startedAt: sub.startedAt } : {}),
+    ...(typeof sub.updatedAt === "number" && Number.isFinite(sub.updatedAt) ? { updatedAt: sub.updatedAt } : {}),
+  };
+
+  const full: Record<string, unknown> = {
+    ...base,
+    ...(typeof sub.prompt === "string" && sub.prompt.trim()
+      ? { prompt: truncateByUtf8Bytes(sub.prompt, 4_096) }
+      : {}),
+    ...(typeof sub.result === "string" && sub.result.trim()
+      ? { result: truncateByUtf8Bytes(sub.result, 6_144) }
+      : {}),
+  };
+  let wasTruncated = sub.truncated === true;
+  if (Array.isArray(sub.steps)) {
+    const sliced = sub.steps.length > 40 ? sub.steps.slice(-40) : sub.steps;
+    if (sub.steps.length > 40) wasTruncated = true;
+    const boundedSteps = sliced
+      .map(boundSubagentStep)
+      .filter((s): s is Record<string, unknown> => s !== undefined);
+    if (boundedSteps.length > 0) {
+      full.steps = boundedSteps;
+    }
+  }
+  if (wasTruncated) {
+    full.truncated = true;
+  }
+
+  let byteLen = MAX_TOOL_IO_JSON_BYTES + 1;
+  try {
+    byteLen = Buffer.byteLength(JSON.stringify(full), "utf8");
+  } catch {
+    return { ...base, truncated: true };
+  }
+  if (byteLen <= MAX_TOOL_IO_JSON_BYTES) {
+    return full;
+  }
+  const compactSteps = Array.isArray(full.steps) ? (full.steps as Record<string, unknown>[]).slice(-8) : [];
+  return {
+    ...base,
+    ...(compactSteps.length > 0 ? { steps: compactSteps } : {}),
+    ...(typeof full.result === "string" ? { result: truncateByUtf8Bytes(full.result, 2_048) } : {}),
+    truncated: true,
+  };
+}
+
 function compactOversizedEventForSync(ev: EventRecord, maxBytes: number): EventRecord {
   const payload: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(ev.payload)) {
     if (k === "rawInput" || k === "rawOutput") {
       payload[k] = { truncated: true, reason: "omitted_oversized_sync_payload" };
+    } else if (k === "subagent" && v && typeof v === "object" && !Array.isArray(v)) {
+      const sub = v as Record<string, unknown>;
+      payload[k] = {
+        ...(typeof sub.id === "string" ? { id: sub.id } : {}),
+        ...(typeof sub.parentSubagentId === "string" ? { parentSubagentId: sub.parentSubagentId } : {}),
+        ...(typeof sub.agentType === "string" ? { agentType: sub.agentType } : {}),
+        ...(typeof sub.title === "string" ? { title: truncateByUtf8Bytes(sub.title, 256) } : {}),
+        ...(typeof sub.description === "string" ? { description: truncateByUtf8Bytes(sub.description, 256) } : {}),
+        ...(typeof sub.subtitle === "string" ? { subtitle: truncateByUtf8Bytes(sub.subtitle, 200) } : {}),
+        ...(typeof sub.status === "string" ? { status: sub.status } : {}),
+        ...(typeof sub.currentActivity === "string"
+          ? { currentActivity: truncateByUtf8Bytes(sub.currentActivity, 200) }
+          : {}),
+        ...(typeof sub.stepCount === "number" ? { stepCount: sub.stepCount } : {}),
+        truncated: true,
+      };
     } else if (typeof v === "string" && Buffer.byteLength(v, "utf8") > 32 * 1024) {
       payload[k] = truncateByUtf8Bytes(v, 32 * 1024);
     } else if (k === "locations" && Array.isArray(v)) {
@@ -1687,6 +1934,109 @@ function boundSyncBatchEvents(events: EventRecord[], maxBytes: number): EventRec
   return selectedReversed;
 }
 
+function extractStructuredQuestionsFromInput(
+  rawInput: Record<string, unknown> | undefined,
+  options: readonly PermissionOption[],
+): InteractionQuestion[] {
+  if (!rawInput || !Array.isArray(rawInput.questions)) return [];
+  const parsed: InteractionQuestion[] = [];
+  for (const item of rawInput.questions.slice(0, 16)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const qText =
+      typeof obj.question === "string" && obj.question.trim().length > 0
+        ? obj.question.trim()
+        : typeof obj.prompt === "string" && obj.prompt.trim().length > 0
+          ? obj.prompt.trim()
+          : "";
+    if (!qText) continue;
+    const authoritativeOptionIds = new Set(options.map((o) => o.optionId));
+    const parsedOpts: InteractionQuestionOption[] = [];
+    if (Array.isArray(obj.options)) {
+      for (const opt of obj.options.slice(0, 24)) {
+        if (typeof opt === "string" && opt.trim().length > 0) {
+          parsedOpts.push({ label: truncateByUtf8Bytes(opt.trim(), 400) });
+        } else if (opt && typeof opt === "object" && !Array.isArray(opt)) {
+          const o = opt as Record<string, unknown>;
+          const label =
+            typeof o.label === "string" && o.label.trim().length > 0
+              ? o.label.trim()
+              : typeof o.name === "string" && o.name.trim().length > 0
+                ? o.name.trim()
+                : typeof o.value === "string" && o.value.trim().length > 0
+                  ? o.value.trim()
+                  : "";
+          if (!label) continue;
+          const desc = typeof o.description === "string" && o.description.trim().length > 0 ? o.description.trim() : undefined;
+          const val = typeof o.value === "string" && o.value.trim().length > 0 ? o.value.trim() : undefined;
+          const rawOptId = typeof o.optionId === "string" && o.optionId.trim().length > 0 ? o.optionId.trim() : undefined;
+          const optId = rawOptId && authoritativeOptionIds.has(rawOptId) ? rawOptId : undefined;
+          parsedOpts.push({
+            label: truncateByUtf8Bytes(label, 400),
+            ...(desc ? { description: truncateByUtf8Bytes(desc, 800) } : {}),
+            ...(val ? { value: truncateByUtf8Bytes(val, 400) } : {}),
+            ...(optId ? { optionId: truncateByUtf8Bytes(optId, 128) } : {}),
+          });
+        }
+      }
+    }
+    const id = typeof obj.id === "string" && obj.id.trim().length > 0 ? truncateByUtf8Bytes(obj.id.trim(), 128) : undefined;
+    const header =
+      typeof obj.header === "string" && obj.header.trim().length > 0
+        ? truncateByUtf8Bytes(obj.header.trim(), 80)
+        : undefined;
+    const multiSelect = obj.multiSelect === true || obj.is_multi_select === true;
+    const allowOther = obj.allowOther !== false && obj.allow_other !== false;
+    parsed.push({
+      ...(id ? { id } : {}),
+      ...(header ? { header } : {}),
+      question: truncateByUtf8Bytes(qText, 1000),
+      ...(multiSelect ? { multiSelect: true } : {}),
+      ...(!allowOther ? { allowOther: false } : {}),
+      options: parsedOpts,
+    });
+  }
+
+  // Bind structured optionIds from permission options when matching `q:<qIdx>:<optIdx>` or `repaseo:q:<qIdx>:<optIdx>`.
+  if (parsed.length > 0 && options.length > 0) {
+    for (let qi = 0; qi < parsed.length; qi += 1) {
+      const q = parsed[qi]!;
+      for (let oi = 0; oi < q.options.length; oi += 1) {
+        const opt = q.options[oi]!;
+        if (opt.optionId) continue;
+        const matched = options.find(
+          (po) => po.optionId === `q:${qi}:${oi}` || po.optionId === `repaseo:q:${qi}:${oi}`,
+        );
+        if (matched) {
+          opt.optionId = matched.optionId;
+        }
+      }
+    }
+  }
+  return parsed;
+}
+
+function extractToolContentText(rawContent: unknown): string | undefined {
+  if (!Array.isArray(rawContent)) return undefined;
+  const parts: string[] = [];
+  let totalBytes = 0;
+  for (const item of rawContent) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (obj.type === "content" && obj.content && typeof obj.content === "object") {
+      const inner = obj.content as Record<string, unknown>;
+      if (inner.type === "text" && typeof inner.text === "string" && inner.text.length > 0) {
+        const remaining = MAX_TOOL_IO_JSON_BYTES - totalBytes;
+        if (remaining <= 0) break;
+        const piece = truncateByUtf8Bytes(inner.text, remaining);
+        parts.push(piece);
+        totalBytes += Buffer.byteLength(piece, "utf8") + 1;
+      }
+    }
+  }
+  return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
 function extractNormalizedDiffs(rawContent: unknown): DiffContent[] {
   if (!Array.isArray(rawContent)) return [];
   const diffs: DiffContent[] = [];
@@ -1695,9 +2045,16 @@ function extractNormalizedDiffs(rawContent: unknown): DiffContent[] {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
     if (obj.type === "diff" && typeof obj.path === "string" && typeof obj.newText === "string") {
+      const compacted = compactDiffTexts(
+        typeof obj.oldText === "string" ? obj.oldText : undefined,
+        obj.newText,
+        { contextLines: 5, maxChars: 16_384 },
+      );
       const oldText =
-        typeof obj.oldText === "string" ? truncateByUtf8Bytes(obj.oldText, MAX_DIFF_TEXT_UTF8_BYTES) : undefined;
-      const newText = truncateByUtf8Bytes(obj.newText, MAX_DIFF_TEXT_UTF8_BYTES);
+        compacted.oldText !== undefined
+          ? truncateByUtf8Bytes(compacted.oldText, MAX_DIFF_TEXT_UTF8_BYTES)
+          : undefined;
+      const newText = truncateByUtf8Bytes(compacted.newText, MAX_DIFF_TEXT_UTF8_BYTES);
       const addedBytes =
         (oldText !== undefined ? Buffer.byteLength(oldText, "utf8") : 0) + Buffer.byteLength(newText, "utf8");
       if (diffs.length > 0 && totalBytes + addedBytes > MAX_TOTAL_DIFFS_UTF8_BYTES) {

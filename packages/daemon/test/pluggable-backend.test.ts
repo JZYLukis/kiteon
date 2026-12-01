@@ -14,11 +14,15 @@ import {
   KEY_BYTES,
   SessionConfigSnapshot,
   ThreadSummary,
+  ThreadHistoryPage,
+  WorkspaceDescriptor,
+  WorkspaceDirectorySnapshot,
 } from "@kiteon/protocol";
 import { KiteonRelayServer } from "@kiteon/relay";
 import {
   ClientSubscriber,
   createDaemonError,
+  CreateWorkspaceOptions,
   DaemonCore,
   DaemonIdentityHost,
   DEFAULT_PASEO_DAEMON_URL,
@@ -120,7 +124,13 @@ class MockAsyncBridgeBackend extends DaemonIdentityHost implements KiteonSession
     return Array.from(this.threads.values());
   }
 
-  async createThread(cwd: string, engineId = "bridge-engine", title = "New Bridge"): Promise<ThreadSummary> {
+  async createThread(
+    cwd: string,
+    engineId = "bridge-engine",
+    title = "New Bridge",
+    _modelId?: string,
+    workspaceId?: string,
+  ): Promise<ThreadSummary> {
     const now = Date.now();
     const t: ThreadSummary = {
       threadId: `thr_${this.threads.size + 1}`,
@@ -132,11 +142,17 @@ class MockAsyncBridgeBackend extends DaemonIdentityHost implements KiteonSession
       latestSeq: 0,
       createdAt: now,
       updatedAt: now,
+      ...(workspaceId ? { workspaceId } : {}),
     };
     this.threads.set(t.threadId, t);
     this.events.set(t.threadId, []);
     return t;
   }
+
+  listWorkspaces?: () => Promise<WorkspaceDirectorySnapshot> | WorkspaceDirectorySnapshot;
+  createWorkspace?: (options: CreateWorkspaceOptions) => Promise<WorkspaceDescriptor>;
+  renameWorkspace?: (workspaceId: string, title: string) => Promise<WorkspaceDescriptor>;
+  archiveWorkspace?: (workspaceId: string) => Promise<{ archived: true; workspaceId: string }>;
 
   async renameThread(threadId: string, title: string): Promise<ThreadSummary> {
     const t = this.threads.get(threadId);
@@ -191,6 +207,15 @@ class MockAsyncBridgeBackend extends DaemonIdentityHost implements KiteonSession
         availableCommands: [],
       },
     };
+  }
+
+  getThreadHistory(threadId: string, historyCursor: string): ThreadHistoryPage {
+    const beforeSeq = Number(historyCursor);
+    if (!Number.isSafeInteger(beforeSeq) || beforeSeq <= 0) {
+      throw createDaemonError("INVALID_HISTORY_CURSOR", "Invalid history cursor");
+    }
+    const events = (this.events.get(threadId) ?? []).filter((event) => event.seq < beforeSeq);
+    return { threadId, events, hasOlder: false };
   }
 
   unsubscribeThread(threadId: string, sub: ClientSubscriber): void {
@@ -528,4 +553,262 @@ test("parseDaemonCliArgs parses --backend paseo, env overrides, and rejects inva
   assert.throws(() => parseDaemonCliArgs(["--backend", "unknown"], {}), /Invalid --backend/);
   assert.throws(() => parseDaemonCliArgs([], { KITEON_BACKEND: "invalid" }), /Invalid KITEON_BACKEND/);
   assert.throws(() => parseDaemonCliArgs(["--backend", "paseo", "--paseo-url", "http://127.0.0.1:6767"], {}));
+});
+
+test("ADR 0006: session router degrades gracefully on native ACP and routes workspace RPCs on capable backends", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-ws-router-"));
+  const clientIdentity = generateIdentityKeyPair();
+  try {
+    // 1. Native ACP DaemonCore: list_workspaces returns supported: false; mutations return UNSUPPORTED_BY_BACKEND
+    const acpCore = new DaemonCore({ dataDir, daemonName: "ACP Host" });
+    const acpServer = new KiteonWsServer(acpCore, { host: "127.0.0.1", port: 0 });
+    const acpAddr = await acpServer.start();
+    const pairToken = acpCore.issuePairingToken();
+    const acpClient = new KiteonNodeClient({
+      url: `ws://127.0.0.1:${acpAddr.port}${acpAddr.wsPath}`,
+      clientId: "mobile-ws-1",
+      clientIdentity,
+      pinnedDaemonIdentityPub: acpCore.identityStore.identityPublicKeyBase64Url,
+      pairingToken: pairToken.token,
+    });
+    try {
+      await acpClient.connect();
+      const wsRes = await acpClient.request({ type: "list_workspaces" });
+      assert.equal(wsRes.ok, true);
+      assert.equal(wsRes.result?.supported, false);
+      assert.deepEqual(wsRes.result?.projects, []);
+      assert.deepEqual(wsRes.result?.workspaces, []);
+
+      const createFail = await acpClient.request({
+        type: "create_workspace",
+        kind: "directory",
+        path: "/workspace/demo",
+      });
+      assert.equal(createFail.ok, false);
+      assert.equal(createFail.error?.code, "UNSUPPORTED_BY_BACKEND");
+
+      const renameFail = await acpClient.request({
+        type: "rename_workspace",
+        workspaceId: "ws_1",
+        title: "Renamed",
+      });
+      assert.equal(renameFail.ok, false);
+      assert.equal(renameFail.error?.code, "UNSUPPORTED_BY_BACKEND");
+
+      const archiveFail = await acpClient.request({
+        type: "archive_workspace",
+        workspaceId: "ws_1",
+      });
+      assert.equal(archiveFail.ok, false);
+      assert.equal(archiveFail.error?.code, "UNSUPPORTED_BY_BACKEND");
+    } finally {
+      await acpClient.close();
+      await acpServer.close();
+      await acpCore.shutdown();
+    }
+
+    // 2. Capable backend: list_workspaces, create_workspace, rename_workspace, archive_workspace & create_thread(workspaceId)
+    const bridge = new MockAsyncBridgeBackend(dataDir, "Capable Host");
+    const workspaces = new Map<string, WorkspaceDescriptor>([
+      [
+        "ws_main",
+        {
+          workspaceId: "ws_main",
+          title: "main",
+          cwd: "/workspace/demo",
+          projectId: "proj_demo",
+          projectName: "Demo Project",
+          kind: "directory",
+          branch: "main",
+        },
+      ],
+    ]);
+    let createdThreadWorkspaceId: string | undefined;
+    bridge.createThread = async (cwd, engineId, title, _modelId, workspaceId) => {
+      createdThreadWorkspaceId = workspaceId;
+      const now = Date.now();
+      return {
+        threadId: "thr_in_ws",
+        title: title ?? "Tab 2",
+        cwd,
+        activeSegmentId: "seg_2",
+        activeEngineId: engineId ?? "bridge-engine",
+        status: "idle",
+        latestSeq: 0,
+        createdAt: now,
+        updatedAt: now,
+        ...(workspaceId ? { workspaceId } : {}),
+      };
+    };
+    bridge.listWorkspaces = async () => ({
+      supported: true,
+      projects: [{ projectId: "proj_demo", name: "Demo Project", rootPath: "/workspace/demo", kind: "git" }],
+      workspaces: Array.from(workspaces.values()),
+    });
+    bridge.createWorkspace = async (opts) => {
+      const ws: WorkspaceDescriptor = {
+        workspaceId: "ws_wt_1",
+        title: opts.title ?? opts.branchName ?? "worktree",
+        cwd: opts.path ?? "/workspace/demo-wt",
+        projectId: opts.projectId ?? "proj_demo",
+        projectName: "Demo Project",
+        kind: opts.kind,
+        ...(opts.branchName ? { branch: opts.branchName } : {}),
+      };
+      workspaces.set(ws.workspaceId, ws);
+      return ws;
+    };
+    bridge.renameWorkspace = async (wsId, title) => {
+      const prev = workspaces.get(wsId)!;
+      const updated: WorkspaceDescriptor = { ...prev, title };
+      workspaces.set(wsId, updated);
+      return updated;
+    };
+    bridge.archiveWorkspace = async (wsId) => {
+      workspaces.delete(wsId);
+      return { archived: true as const, workspaceId: wsId };
+    };
+
+    const bridgeServer = new KiteonWsServer(bridge, { host: "127.0.0.1", port: 0 });
+    const bridgeAddr = await bridgeServer.start();
+    const bridgeClient = new KiteonNodeClient({
+      url: `ws://127.0.0.1:${bridgeAddr.port}${bridgeAddr.wsPath}`,
+      clientId: "mobile-ws-1",
+      clientIdentity,
+      pinnedDaemonIdentityPub: bridge.identityStore.identityPublicKeyBase64Url,
+    });
+    try {
+      await bridgeClient.connect();
+      const listed = await bridgeClient.request({ type: "list_workspaces" });
+      assert.equal(listed.ok, true);
+      assert.equal(listed.result?.supported, true);
+      assert.equal((listed.result?.workspaces as unknown[]).length, 1);
+
+      const createdWs = await bridgeClient.request({
+        type: "create_workspace",
+        kind: "worktree",
+        projectId: "proj_demo",
+        mode: "branch-off",
+        branchName: "feat/tabs",
+        baseBranch: "origin/main",
+      });
+      assert.equal(createdWs.ok, true);
+      assert.equal((createdWs.result?.workspace as { workspaceId: string }).workspaceId, "ws_wt_1");
+
+      const renamedWs = await bridgeClient.request({
+        type: "rename_workspace",
+        workspaceId: "ws_wt_1",
+        title: "Tabs Feature",
+      });
+      assert.equal(renamedWs.ok, true);
+      assert.equal((renamedWs.result?.workspace as { title: string }).title, "Tabs Feature");
+
+      const createdThread = await bridgeClient.request({
+        type: "create_thread",
+        cwd: "/workspace/demo-wt",
+        workspaceId: "ws_wt_1",
+        title: "Tab in Worktree",
+      });
+      assert.equal(createdThread.ok, true);
+      assert.equal(createdThreadWorkspaceId, "ws_wt_1");
+
+      const archived = await bridgeClient.request({
+        type: "archive_workspace",
+        workspaceId: "ws_wt_1",
+      });
+      assert.equal(archived.ok, true);
+      assert.equal(archived.result?.archived, true);
+    } finally {
+      await bridgeClient.close();
+      await bridgeServer.close();
+      await bridge.shutdown();
+    }
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("KiteonSessionRouter does not HOL-block concurrent read RPCs or other threads behind a slow subscribe_thread", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-router-hol-"));
+  try {
+    const bridge = new MockAsyncBridgeBackend(dataDir);
+    const second = await bridge.createThread("/workspace/demo", "bridge-engine", "Fast Thread");
+
+    let releaseSlowSub!: () => void;
+    let enteredSlowSub = false;
+    const origSubscribe = bridge.subscribeThread.bind(bridge);
+    bridge.subscribeThread = async (threadId, afterSeq, sub) => {
+      if (threadId === "thr_bridge_1") {
+        enteredSlowSub = true;
+        await new Promise<void>((r) => {
+          releaseSlowSub = r;
+        });
+      }
+      return origSubscribe(threadId, afterSeq, sub);
+    };
+
+    const server = new KiteonWsServer(bridge, { host: "127.0.0.1", port: 0 });
+    const addr = await server.start();
+    const clientIdentity = generateIdentityKeyPair();
+    bridge.identityStore.registerPairedClient({
+      clientId: "mobile-hol-1",
+      clientIdentityPub: Buffer.from(clientIdentity.publicKey).toString("base64url"),
+      label: "Phone",
+      pairedAt: Date.now(),
+    });
+    const client = new KiteonNodeClient({
+      url: `ws://127.0.0.1:${addr.port}${addr.wsPath}`,
+      clientId: "mobile-hol-1",
+      clientIdentity,
+      pinnedDaemonIdentityPub: bridge.identityStore.identityPublicKeyBase64Url,
+    });
+    try {
+      await client.connect();
+
+      // Kick off slow subscribe_thread on thr_bridge_1 without awaiting it yet
+      const slowSubPromise = client.request({
+        type: "subscribe_thread",
+        threadId: "thr_bridge_1",
+        afterSeq: 0,
+      });
+      // Queue unsubscribe for the same slow thread: must execute AFTER slow subscribe finishes
+      const unsubSlowPromise = client.request({
+        type: "unsubscribe_thread",
+        threadId: "thr_bridge_1",
+      });
+      const deadline = Date.now() + 2_000;
+      while (!enteredSlowSub && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.equal(enteredSlowSub, true);
+
+      // While thr_bridge_1 is stalled, subscribing to a different thread AND listing threads must complete immediately!
+      const fastBatchPromise = waitForClientMessage(
+        client,
+        (m) => m.type === "sync_batch" && m.threadId === second.threadId,
+        2_000,
+      );
+      const [fastSubRes, listRes, fastBatch] = await Promise.all([
+        client.request({ type: "subscribe_thread", threadId: second.threadId, afterSeq: 0 }),
+        client.request({ type: "list_threads" }),
+        fastBatchPromise,
+      ]);
+      assert.equal(fastSubRes.ok, true);
+      assert.equal(listRes.ok, true);
+      assert.equal(fastBatch.type, "sync_batch");
+
+      // Release slow thread; per-thread ordering guarantees unsubscribe runs after subscribe, leaving 0 subscribers on thr_bridge_1
+      releaseSlowSub();
+      const [slowRes, unsubRes] = await Promise.all([slowSubPromise, unsubSlowPromise]);
+      assert.equal(slowRes.ok, true);
+      assert.equal(unsubRes.ok, true);
+      assert.equal(bridge.subscriptions.get("thr_bridge_1")?.size ?? 0, 0);
+    } finally {
+      await client.close();
+      await server.close();
+      await bridge.shutdown();
+    }
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });

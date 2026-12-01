@@ -6,13 +6,17 @@ import test from "node:test";
 import { WebSocket, WebSocketServer } from "ws";
 import {
   computeHandshakeTranscript,
+  computeSharedSecret,
   DaemonMessage,
+  deriveTransportKeys,
+  EncryptedChannel,
   EventRecord,
   fromBase64Url,
   generateEphemeralKeyPair,
   generateIdentityKeyPair,
   KEY_BYTES,
   NONCE_BYTES,
+  parseEncryptedEnvelope,
   parsePairingUri,
   parseServerHello,
   PROTOCOL_VERSION,
@@ -32,6 +36,7 @@ import {
   RelayUplinkClient,
   renderPairingQr,
 } from "../src/index.js";
+import { boundSubagentPayload } from "../src/core/daemon-core.js";
 import { KiteonRelayServer, ObservedRelayFrame } from "@kiteon/relay";
 
 const FAKE_AGENT_PATH = path.resolve(import.meta.dirname, "../../test/fake-acp-agent.mjs");
@@ -1482,6 +1487,49 @@ test("Round 1 audit: EventJournal repairs truncated/unterminated JSONL, sync_bat
         );
         assert.ok(syncMsg.events.length > 0 && syncMsg.events.length < 18);
         assert.equal(syncMsg.events[syncMsg.events.length - 1]!.seq, syncMsg.latestSeq);
+        assert.equal((syncMsg as typeof syncMsg & { hasOlder?: boolean }).hasOlder, true);
+        let cursor = (syncMsg as typeof syncMsg & { historyCursor?: string }).historyCursor;
+        assert.ok(cursor, "A truncated tail must expose an older-history cursor");
+
+        const recovered = new Map<number, (typeof syncMsg.events)[number]>();
+        for (const event of syncMsg.events) recovered.set(event.seq, event);
+        const pagingCore = core as unknown as {
+          getThreadHistory(threadId: string, historyCursor: string, syncEpoch?: string): {
+            events: Array<(typeof syncMsg.events)[number]>;
+            hasOlder: boolean;
+            nextCursor?: string;
+          };
+        };
+        let pages = 0;
+        const originalReadFileSync = fs.readFileSync;
+        fs.readFileSync = ((file: fs.PathLike, ...args: unknown[]) => {
+          if (file === jsonlPath) {
+            throw new Error("History paging must not re-read the whole journal");
+          }
+          return Reflect.apply(originalReadFileSync, fs, [file, ...args]) as unknown;
+        }) as typeof fs.readFileSync;
+        try {
+          const indexedOffsets = (core.journal as unknown as {
+            seqOffsets: Map<string, Map<number, number>>;
+          }).seqOffsets;
+          indexedOffsets.clear(); // Simulate a cold daemon with no in-memory offset index.
+          const replay = core.subscribeThread("thr_repair", 0, { clientId: "c1", send() {} });
+          assert.equal(replay.hasOlder, true);
+          while (cursor) {
+            assert.ok(
+              indexedOffsets.get("thr_repair")?.has(Number(cursor)),
+              "Every page boundary must be indexed to avoid rescanning the newer suffix",
+            );
+            const page = pagingCore.getThreadHistory("thr_repair", cursor, syncMsg.syncEpoch);
+            for (const event of page.events) recovered.set(event.seq, event);
+            cursor = page.hasOlder ? page.nextCursor : undefined;
+            pages += 1;
+            assert.ok(pages < 20, "History paging must make progress");
+          }
+        } finally {
+          fs.readFileSync = originalReadFileSync;
+        }
+        assert.deepEqual(Array.from(recovered.keys()).sort((a, b) => a - b), Array.from({ length: 18 }, (_, i) => i + 1));
       }
 
       // 3. AcpClient concurrent close() returns same promise and exits cleanly
@@ -2047,5 +2095,421 @@ test("Engine model catalog: startup probe caches models across restart, create_t
     await shrinkCore.shutdown();
     fs.rmSync(shrinkDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
     fs.rmSync(shrinkWsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
+});
+
+test("Flash P2-6: boundSubagentPayload bounds oversized subagent payloads while preserving SubagentInfo metadata", () => {
+  const oversizedSteps = Array.from({ length: 65 }, (_, i) => ({
+    id: `step-${i}`,
+    kind: "tool",
+    title: `Read file_${i}.ts`,
+    toolKind: "read",
+    status: "completed",
+    text: "A".repeat(4_000),
+  }));
+  const bounded = boundSubagentPayload({
+    id: "sub-oversized-1",
+    agentType: "Explore",
+    title: "Explore",
+    description: "Deep audit across workspace",
+    status: "completed",
+    currentActivity: "Read file_64.ts",
+    stepCount: 65,
+    prompt: "P".repeat(12_000),
+    result: "R".repeat(20_000),
+    steps: oversizedSteps,
+  });
+
+  assert.equal(bounded.id, "sub-oversized-1");
+  assert.equal(bounded.agentType, "Explore");
+  assert.equal(bounded.description, "Deep audit across workspace");
+  assert.equal(bounded.status, "completed");
+  assert.equal(bounded.stepCount, 65);
+  assert.equal(bounded.truncated, true);
+  assert.ok(Array.isArray(bounded.steps) && bounded.steps.length <= 40 && bounded.steps.length > 0);
+  assert.ok(Buffer.byteLength(JSON.stringify(bounded), "utf8") <= 128 * 1024);
+});
+
+test("DaemonCore + ACP end-to-end: structured question card metadata and answers round-trip", async () => {
+  const dataDir = makeTempDir("kiteon-qcard-data-");
+  const wsDir = makeTempDir("kiteon-qcard-ws-");
+  const core = new DaemonCore({
+    dataDir,
+    daemonName: "Question Host",
+    engines: [{ id: "fake", command: process.execPath, args: [FAKE_AGENT_PATH] }],
+    defaultEngineId: "fake",
+  });
+  const server = new KiteonWsServer(core, { host: "127.0.0.1", port: 0 });
+  const addr = await server.start();
+  const url = `ws://127.0.0.1:${addr.port}${addr.wsPath}`;
+
+  try {
+    const pair = core.issuePairingToken(60_000);
+    const parsed = parsePairingUri(pair.buildUri(url));
+    const client = new KiteonNodeClient({
+      url: parsed.url,
+      clientId: "q-client",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: parsed.daemonIdentityPub,
+      pairingToken: parsed.pairingToken,
+    });
+    await client.connect();
+
+    const created = await client.request({ type: "create_thread", cwd: wsDir });
+    assert.equal(created.ok, true);
+    const threadId = (created.result!.thread as { threadId: string }).threadId;
+    await client.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+
+    const permP = waitForMessage(client, (m) => m.type === "event" && m.event.kind === "permission_request");
+    const msgP = waitForMessage(client, (m) => m.type === "event" && m.event.kind === "message_chunk");
+    const doneP = waitForMessage(client, (m) => m.type === "event" && m.event.kind === "turn_completed");
+
+    await client.request({ type: "send_prompt", threadId, text: "[QUESTION] ask color" });
+
+    const permEv = (await permP) as Extract<DaemonMessage, { type: "event" }>;
+    const payload = permEv.event.payload;
+    assert.equal(payload.interactionType, "question");
+    assert.equal(payload.description, "Choose one accent.");
+    const questions = payload.questions as Array<{
+      header?: string;
+      question: string;
+      options: Array<{ label: string; optionId?: string }>;
+    }>;
+    assert.equal(questions.length, 1);
+    assert.equal(questions[0]!.header, "Color");
+    assert.equal(questions[0]!.options[1]!.optionId, "q:0:1");
+
+    // Flash P3-15 regression: combining a reject optionId ("decline") with answers is rejected
+    const badCombo = await client.request({
+      type: "reply_permission",
+      threadId,
+      requestId: String(payload.requestId),
+      outcome: "selected",
+      optionId: "decline",
+      answers: { "Pick a color": "Blue" },
+    });
+    assert.equal(badCombo.ok, false);
+    assert.equal(badCombo.error?.code, "INVALID_OPTION");
+
+    const replyRes = await client.request({
+      type: "reply_permission",
+      threadId,
+      requestId: String(payload.requestId),
+      outcome: "selected",
+      answers: { "Pick a color": "Blue" },
+    });
+    assert.equal(replyRes.ok, true);
+
+    const msgEv = (await msgP) as Extract<DaemonMessage, { type: "event" }>;
+    assert.equal(
+      msgEv.event.payload.text,
+      'Question outcome=selected answers={"Pick a color":"Blue"}',
+    );
+    await doneP;
+    await client.close();
+  } finally {
+    await server.close();
+    await core.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
+});
+
+test("Incremental syncEpoch protocol & RelayUplinkClient silent-pong keepalive termination", async () => {
+  const { dataDir, wsDir, core, server, wsUrl } = await setupTestDaemon();
+  let silentRelayWss: WebSocketServer | null = null;
+  let silentUplink: RelayUplinkClient | null = null;
+
+  try {
+    const pair = core.issuePairingToken(60_000);
+    const parsed = parsePairingUri(pair.buildUri(wsUrl));
+    const client = new KiteonNodeClient({
+      url: parsed.url,
+      clientId: "sync-epoch-client",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: parsed.daemonIdentityPub,
+      pairingToken: parsed.pairingToken,
+    });
+    await client.connect();
+
+    const created = await client.request({ type: "create_thread", cwd: wsDir });
+    const threadId = (created.result!.thread as { threadId: string }).threadId;
+
+    // 1. Initial subscribe returns syncEpoch and fullReset unset
+    const b1P = waitForMessage(client, (m) => m.type === "sync_batch" && m.threadId === threadId);
+    await client.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+    const b1 = (await b1P) as Extract<DaemonMessage, { type: "sync_batch" }>;
+    assert.ok(typeof b1.syncEpoch === "string" && b1.syncEpoch.startsWith("acp:"));
+    assert.equal(b1.fullReset, undefined);
+
+    // Run a turn so thread advances latestSeq
+    const doneP = waitForMessage(client, (m) => m.type === "event" && m.event.kind === "turn_completed");
+    await client.request({ type: "send_prompt", threadId, text: "hello incremental" });
+    await doneP;
+    const latestAfterTurn = core.journal.getThread(threadId)!.latestSeq;
+    assert.ok(latestAfterTurn > b1.latestSeq);
+
+    // 2. Re-subscribe with matching syncEpoch & afterSeq = latestAfterTurn -> 0 delta events, no fullReset
+    const b2P = waitForMessage(client, (m) => m.type === "sync_batch" && m.threadId === threadId);
+    await client.request({
+      type: "subscribe_thread",
+      threadId,
+      afterSeq: latestAfterTurn,
+      syncEpoch: b1.syncEpoch,
+    });
+    const b2 = (await b2P) as Extract<DaemonMessage, { type: "sync_batch" }>;
+    assert.equal(b2.events.length, 0);
+    assert.equal(b2.syncEpoch, b1.syncEpoch);
+    assert.equal(b2.fullReset, undefined);
+
+    // 3. Re-subscribe with stale/mismatched syncEpoch -> returns full history with fullReset=true
+    const b3P = waitForMessage(client, (m) => m.type === "sync_batch" && m.threadId === threadId);
+    await client.request({
+      type: "subscribe_thread",
+      threadId,
+      afterSeq: latestAfterTurn,
+      syncEpoch: "acp:stale-daemon:0",
+    });
+    const b3 = (await b3P) as Extract<DaemonMessage, { type: "sync_batch" }>;
+    assert.equal(b3.fullReset, true);
+    assert.equal(b3.syncEpoch, b1.syncEpoch);
+    assert.ok(b3.events.length >= 2, "Expected full journal replay on syncEpoch mismatch");
+
+    // 4. Re-subscribe with matching syncEpoch but afterSeq > latestSeq -> fullReset=true
+    const b4P = waitForMessage(client, (m) => m.type === "sync_batch" && m.threadId === threadId);
+    await client.request({
+      type: "subscribe_thread",
+      threadId,
+      afterSeq: latestAfterTurn + 50,
+      syncEpoch: b1.syncEpoch,
+    });
+    const b4 = (await b4P) as Extract<DaemonMessage, { type: "sync_batch" }>;
+    assert.equal(b4.fullReset, true);
+    assert.ok(b4.events.length >= 2);
+    await client.close();
+
+    // 5. RelayUplinkClient keepalive arms pongTimer after ws.send flush and terminates when relay drops pongs
+    silentRelayWss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((res) => silentRelayWss!.once("listening", () => res()));
+    const silentAddr = silentRelayWss.address();
+    assert.ok(silentAddr && typeof silentAddr === "object");
+
+    let sawPing = false;
+    let closedByTimeout = false;
+    silentRelayWss.on("connection", (ws, req) => {
+      const channelId = (req.url ?? "").split("/").pop() ?? "";
+      ws.send(JSON.stringify({ type: "relay_challenge", v: PROTOCOL_VERSION, challenge: toBase64Url(randomBytes(32)) }));
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as { type?: string };
+        if (msg.type === "relay_auth") {
+          ws.send(JSON.stringify({ type: "relay_ready", v: PROTOCOL_VERSION, channelId }));
+        } else if (msg.type === "ping") {
+          sawPing = true;
+          // Intentionally drop pong to verify keepalive timeout terminates dead uplink
+        }
+      });
+      ws.on("close", () => {
+        closedByTimeout = true;
+      });
+    });
+
+    const statuses: string[] = [];
+    silentUplink = new RelayUplinkClient({
+      core,
+      relayBaseUrl: `ws://127.0.0.1:${silentAddr.port}`,
+      keepaliveIntervalMs: 80,
+      keepaliveTimeoutMs: 120,
+      reconnectDelaysMs: [5_000],
+      onStatusChange: (s) => statuses.push(s),
+    });
+    silentUplink.start();
+    await silentUplink.waitUntilConnected(3_000);
+
+    const deadline = Date.now() + 2_000;
+    while ((!sawPing || !closedByTimeout) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(sawPing, true, "Expected RelayUplinkClient to send keepalive ping");
+    assert.equal(closedByTimeout, true, "Expected dead relay without pong to trigger uplink termination");
+  } finally {
+    if (silentUplink) await silentUplink.stop().catch(() => {});
+    if (silentRelayWss) await new Promise<void>((res) => silentRelayWss!.close(() => res()));
+    await server.close();
+    await core.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
+});
+
+test("P2 pipelined fast-start: daemon handles encrypted requests immediately behind client_auth over LAN and Relay, and rejects pipelined frames on invalid auth", async () => {
+  const dataDir = makeTempDir("kiteon-p2-pipe-data-");
+  const wsDir = makeTempDir("kiteon-p2-pipe-ws-");
+  const core = new DaemonCore({
+    dataDir,
+    daemonName: "P2 Pipeline Host",
+    engines: [{ id: "agy", name: "Antigravity (agy)", command: process.execPath, args: [FAKE_AGENT_PATH] }],
+    defaultEngineId: "agy",
+  });
+  const server = new KiteonWsServer(core, { host: "127.0.0.1", port: 0 });
+  const relay = new KiteonRelayServer({ host: "127.0.0.1", port: 0 });
+  let uplink: RelayUplinkClient | undefined;
+
+  try {
+    const addr = await server.start();
+    const relayAddr = await relay.start();
+    uplink = new RelayUplinkClient({
+      core,
+      router: server.sessionRouter,
+      relayBaseUrl: relayAddr.baseUrl,
+    });
+    uplink.start();
+    await uplink.waitUntilConnected(5_000);
+
+    const lanUrl = `ws://127.0.0.1:${addr.port}${addr.wsPath}`;
+    const relayClientUrl = uplink.clientUrl;
+    const dpk = core.identityStore.identityPublicKeyBase64Url;
+
+    // Seed one thread first via normal pairing so reconnect pipelining can also subscribe to it.
+    const clientIdentity = generateIdentityKeyPair();
+    const pairTok = core.issuePairingToken(60_000).token;
+    const setupClient = new KiteonNodeClient({
+      url: lanUrl,
+      clientId: "phone-p2",
+      clientIdentity,
+      pinnedDaemonIdentityPub: dpk,
+      pairingToken: pairTok,
+    });
+    await setupClient.connect();
+    const created = await setupClient.request({ type: "create_thread", cwd: wsDir, title: "Pipelined Thread" });
+    assert.equal(created.ok, true);
+    const threadId = (created.result!.thread as { threadId: string }).threadId;
+    await setupClient.close();
+
+    // Helper: run raw WS handshake and pipeline 4 encrypted RPCs right behind client_auth (0ms wait for server_ready).
+    const runPipelinedConnect = async (targetUrl: string, corruptSig = false) => {
+      const ws = new WebSocket(targetUrl);
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      const clientEph = generateEphemeralKeyPair();
+      const clientNonce = randomBytes(NONCE_BYTES);
+      const receivedRaw: Record<string, unknown>[] = [];
+      let encChannel: EncryptedChannel | null = null;
+      const decryptedMsgs: DaemonMessage[] = [];
+      let closed = false;
+
+      const done = new Promise<void>((resolve) => {
+        ws.on("close", () => {
+          closed = true;
+          resolve();
+        });
+        ws.on("message", (raw) => {
+          const obj = JSON.parse(raw.toString()) as Record<string, unknown>;
+          receivedRaw.push(obj);
+          if (obj.type === "server_hello") {
+            const hello = parseServerHello(obj);
+            const daemonIdentityPub = fromBase64Url(hello.daemonIdentityPub, KEY_BYTES);
+            const daemonEphPub = fromBase64Url(hello.daemonEphPub, KEY_BYTES);
+            const daemonNonce = fromBase64Url(hello.daemonNonce, NONCE_BYTES);
+            const transcriptHash = computeHandshakeTranscript({
+              clientIdentityPub: clientIdentity.publicKey,
+              daemonIdentityPub,
+              clientEphPub: clientEph.publicKey,
+              daemonEphPub,
+              clientNonce,
+              daemonNonce,
+              clientId: "phone-p2",
+              clientLabel: "P2 Test",
+            });
+            const shared = computeSharedSecret(clientEph.privateKey, daemonEphPub);
+            const keys = deriveTransportKeys(shared, transcriptHash);
+            encChannel = new EncryptedChannel("client", keys);
+            const sig = signHandshake("client", transcriptHash, clientIdentity.privateKey);
+            if (corruptSig) {
+              sig[0] = (sig[0]! ^ 0xff) & 0xff;
+            }
+            // Send client_auth AND 4 encrypted frames in ONE burst without waiting for server_ready!
+            ws.send(
+              JSON.stringify({
+                type: "client_auth",
+                v: PROTOCOL_VERSION,
+                clientSig: toBase64Url(sig),
+              }),
+            );
+            ws.send(JSON.stringify(encChannel.encryptJson({ type: "list_threads", reqId: "p_thr" })));
+            ws.send(JSON.stringify(encChannel.encryptJson({ type: "list_engines", reqId: "p_eng" })));
+            ws.send(JSON.stringify(encChannel.encryptJson({ type: "list_workspaces", reqId: "p_ws" })));
+            ws.send(
+              JSON.stringify(
+                encChannel.encryptJson({ type: "subscribe_thread", reqId: "p_sub", threadId, afterSeq: 0 }),
+              ),
+            );
+          } else if (obj.type === "enc" && encChannel) {
+            const env = parseEncryptedEnvelope(obj);
+            decryptedMsgs.push(encChannel.decryptJson(env) as DaemonMessage);
+            const gotAll =
+              decryptedMsgs.some((m) => m.type === "response" && m.reqId === "p_thr") &&
+              decryptedMsgs.some((m) => m.type === "response" && m.reqId === "p_eng") &&
+              decryptedMsgs.some((m) => m.type === "response" && m.reqId === "p_ws") &&
+              decryptedMsgs.some((m) => m.type === "response" && m.reqId === "p_sub") &&
+              decryptedMsgs.some((m) => m.type === "sync_batch" && m.threadId === threadId);
+            if (gotAll) {
+              ws.close(1000, "done");
+            }
+          }
+        });
+      });
+
+      ws.send(
+        JSON.stringify({
+          type: "client_hello",
+          v: PROTOCOL_VERSION,
+          clientId: "phone-p2",
+          clientLabel: "P2 Test",
+          clientIdentityPub: toBase64Url(clientIdentity.publicKey),
+          clientEphPub: toBase64Url(clientEph.publicKey),
+          clientNonce: toBase64Url(clientNonce),
+        }),
+      );
+
+      await Promise.race([
+        done,
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Pipelined test timed out")), 5_000)),
+      ]);
+      return { receivedRaw, decryptedMsgs, closed };
+    };
+
+    // 1. Valid pipelined fast-start over direct LAN
+    const lanRes = await runPipelinedConnect(lanUrl);
+    assert.equal(lanRes.receivedRaw[0]?.type, "server_hello");
+    assert.equal(lanRes.receivedRaw[1]?.type, "server_ready", "server_ready must precede all encrypted responses");
+    assert.ok(lanRes.decryptedMsgs.some((m) => m.type === "response" && m.reqId === "p_thr" && m.ok));
+    assert.ok(lanRes.decryptedMsgs.some((m) => m.type === "response" && m.reqId === "p_eng" && m.ok));
+    assert.ok(lanRes.decryptedMsgs.some((m) => m.type === "response" && m.reqId === "p_ws" && m.ok));
+    assert.ok(lanRes.decryptedMsgs.some((m) => m.type === "response" && m.reqId === "p_sub" && m.ok));
+    assert.ok(lanRes.decryptedMsgs.some((m) => m.type === "sync_batch" && m.threadId === threadId));
+
+    // 2. Valid pipelined fast-start over zero-knowledge Blind Relay
+    const relayRes = await runPipelinedConnect(relayClientUrl);
+    assert.equal(relayRes.receivedRaw[0]?.type, "server_hello");
+    assert.equal(relayRes.receivedRaw[1]?.type, "server_ready");
+    assert.ok(relayRes.decryptedMsgs.some((m) => m.type === "response" && m.reqId === "p_thr" && m.ok));
+    assert.ok(relayRes.decryptedMsgs.some((m) => m.type === "sync_batch" && m.threadId === threadId));
+
+    // 3. Invalid client_auth + pipelined enc frames -> MUST reject and NEVER execute or reply to any enc frame!
+    const badRes = await runPipelinedConnect(lanUrl, true);
+    assert.equal(badRes.closed, true);
+    assert.equal(badRes.receivedRaw[0]?.type, "server_hello");
+    assert.equal(badRes.receivedRaw[1]?.type, "handshake_error");
+    assert.equal(badRes.receivedRaw[1]?.code, "INVALID_SIGNATURE");
+    assert.equal(badRes.decryptedMsgs.length, 0, "Daemon must never decrypt or answer pipelined frames after bad auth");
+  } finally {
+    if (uplink) await uplink.stop().catch(() => {});
+    await relay.stop().catch(() => {});
+    await server.close();
+    await core.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });

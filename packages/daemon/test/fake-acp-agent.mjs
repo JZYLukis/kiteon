@@ -249,6 +249,50 @@ rl.on("line", (raw) => {
             },
           },
         });
+      } else if (text.includes("[QUESTION]")) {
+        const qResp = await sendServerReq("session/request_permission", {
+          sessionId,
+          toolCall: {
+            toolCallId: "tc_q1",
+            name: "AskUserQuestion",
+            kind: "question",
+            title: "Pick a color",
+            content: [{ type: "content", content: { type: "text", text: "Choose one accent." } }],
+            rawInput: {
+              questions: [
+                {
+                  header: "Color",
+                  question: "Pick a color",
+                  multiSelect: false,
+                  options: [
+                    { label: "Red", description: "Warm accent" },
+                    { label: "Blue", description: "Cool accent" },
+                  ],
+                },
+              ],
+            },
+          },
+          options: [
+            { optionId: "q:0:0", name: "Red", kind: "allow_once" },
+            { optionId: "q:0:1", name: "Blue", kind: "allow_once" },
+            { optionId: "decline", name: "Decline", kind: "reject_once" },
+          ],
+        });
+        const outObj = qResp?.result?.outcome ?? {};
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: `Question outcome=${outObj.outcome ?? "unknown"} answers=${JSON.stringify(outObj.answers ?? {})}`,
+              },
+            },
+          },
+        });
       } else if (text.includes("[SLOW]")) {
         send({
           jsonrpc: "2.0",

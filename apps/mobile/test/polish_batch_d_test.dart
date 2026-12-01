@@ -60,7 +60,7 @@ class _StreamingWaitClient extends KiteonClient {
   Future<EngineCatalog> listEngines() async => const EngineCatalog(engines: [], defaultEngineId: '');
 
   @override
-  Future<SyncBatch> subscribeThread(String threadId, {int afterSeq = 0}) async {
+  Future<SyncBatch> subscribeThread(String threadId, {int afterSeq = 0, String? syncEpoch}) async {
     return const SyncBatch(
       threadId: 'thr_wait',
       thread: _runningThread,

@@ -114,6 +114,35 @@ export interface EngineSegment {
   handoffFromEngineId?: string;
 }
 
+export type WorkspaceKind = "directory" | "worktree";
+export type ProjectKind = "directory" | "git" | "non_git";
+
+export interface ProjectDescriptor {
+  projectId: string;
+  name: string;
+  rootPath: string;
+  kind?: ProjectKind;
+}
+
+export interface WorkspaceDescriptor {
+  workspaceId: string;
+  title: string;
+  cwd: string;
+  projectId?: string;
+  projectName?: string;
+  kind: WorkspaceKind;
+  branch?: string;
+  pinned?: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface WorkspaceDirectorySnapshot {
+  supported: boolean;
+  projects: ProjectDescriptor[];
+  workspaces: WorkspaceDescriptor[];
+}
+
 export interface ThreadSummary {
   threadId: string;
   title: string;
@@ -124,6 +153,14 @@ export interface ThreadSummary {
   latestSeq: number;
   createdAt: number;
   updatedAt: number;
+  // Optional hierarchy metadata populated by workspace-capable backends (e.g. Paseo).
+  // Native ACP omits these fields so clients degrade cleanly to cwd-based grouping.
+  projectId?: string;
+  projectName?: string;
+  workspaceId?: string;
+  workspaceTitle?: string;
+  workspaceKind?: WorkspaceKind;
+  branch?: string;
 }
 
 export interface DiffContent {
@@ -138,6 +175,24 @@ export interface PermissionOption {
   kind: string; // allow_once | allow_always | reject_once | reject_always | other
 }
 
+export type InteractionType = "permission" | "question" | "plan" | "mode";
+
+export interface InteractionQuestionOption {
+  label: string;
+  description?: string;
+  value?: string;
+  optionId?: string;
+}
+
+export interface InteractionQuestion {
+  id?: string;
+  header?: string;
+  question: string;
+  multiSelect?: boolean;
+  allowOther?: boolean;
+  options: InteractionQuestionOption[];
+}
+
 export interface PendingPermission {
   requestId: string;
   threadId: string;
@@ -145,6 +200,9 @@ export interface PendingPermission {
   toolCallId?: string;
   title: string;
   kind?: string;
+  interactionType?: InteractionType;
+  description?: string;
+  questions?: InteractionQuestion[];
   locations?: string[];
   diffs?: DiffContent[];
   rawInput?: Record<string, unknown>;
@@ -249,7 +307,29 @@ export type ClientMessage =
   | { type: "list_engines"; reqId: string }
   | { type: "probe_engine"; reqId: string; engineId?: string; force?: boolean }
   | { type: "list_threads"; reqId: string }
-  | { type: "create_thread"; reqId: string; cwd: string; engineId?: string; modelId?: string; title?: string }
+  | {
+      type: "create_thread";
+      reqId: string;
+      cwd: string;
+      engineId?: string;
+      modelId?: string;
+      title?: string;
+      workspaceId?: string;
+    }
+  | { type: "list_workspaces"; reqId: string }
+  | {
+      type: "create_workspace";
+      reqId: string;
+      kind: WorkspaceKind;
+      path?: string;
+      projectId?: string;
+      title?: string;
+      mode?: "branch-off" | "checkout";
+      branchName?: string;
+      baseBranch?: string;
+    }
+  | { type: "rename_workspace"; reqId: string; workspaceId: string; title: string }
+  | { type: "archive_workspace"; reqId: string; workspaceId: string }
   | { type: "rename_thread"; reqId: string; threadId: string; title: string }
   | { type: "delete_thread"; reqId: string; threadId: string }
   | {
@@ -261,7 +341,14 @@ export type ClientMessage =
       includeHandoffContext?: boolean;
       handoffNote?: string;
     }
-  | { type: "subscribe_thread"; reqId: string; threadId: string; afterSeq: number }
+  | { type: "subscribe_thread"; reqId: string; threadId: string; afterSeq: number; syncEpoch?: string }
+  | {
+      type: "get_thread_history";
+      reqId: string;
+      threadId: string;
+      cursor: string;
+      syncEpoch?: string;
+    }
   | { type: "unsubscribe_thread"; reqId: string; threadId: string }
   | {
       type: "send_prompt";
@@ -279,10 +366,21 @@ export type ClientMessage =
       requestId: string;
       outcome: "selected" | "cancelled";
       optionId?: string;
+      answers?: Record<string, string | string[]>;
+      updatedInput?: Record<string, unknown>;
+      message?: string;
     }
   | { type: "set_mode"; reqId: string; threadId: string; modeId: string }
   | { type: "set_config_option"; reqId: string; threadId: string; configId: string; value: string }
   | { type: "get_usage"; reqId: string; forceRefresh?: boolean };
+
+export interface ThreadHistoryPage {
+  threadId: string;
+  events: EventRecord[];
+  hasOlder: boolean;
+  nextCursor?: string;
+  syncEpoch?: string;
+}
 
 export type DaemonMessage =
   | { type: "pong"; reqId?: string; ts: number; serverTs: number }
@@ -302,11 +400,16 @@ export type DaemonMessage =
       latestSeq: number;
       pendingPermissions: PendingPermission[];
       config: SessionConfigSnapshot;
+      syncEpoch?: string;
+      fullReset?: boolean;
+      hasOlder?: boolean;
+      historyCursor?: string;
     }
   | { type: "event"; event: EventRecord }
   | { type: "thread_updated"; thread: ThreadSummary }
   | { type: "thread_deleted"; threadId: string }
-  | { type: "engines_updated"; engines: EngineDescriptor[]; defaultEngineId: string };
+  | { type: "engines_updated"; engines: EngineDescriptor[]; defaultEngineId: string }
+  | { type: "workspaces_updated"; projects: ProjectDescriptor[]; workspaces: WorkspaceDescriptor[] };
 
 // ---------------------------------------------------------------------------
 // Pairing URI Payload

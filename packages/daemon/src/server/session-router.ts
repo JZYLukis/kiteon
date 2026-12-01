@@ -23,7 +23,7 @@ import {
   toBase64Url,
   verifyHandshake,
 } from "@kiteon/protocol";
-import { ClientSubscriber, KiteonSessionBackend } from "../core/backend.js";
+import { ClientSubscriber, createDaemonError, KiteonSessionBackend } from "../core/backend.js";
 
 export interface KiteonTransportSocket {
   readonly isOpen: boolean;
@@ -91,11 +91,11 @@ export class KiteonSessionRouter {
   constructor(core: KiteonSessionBackend, options: KiteonSessionRouterOptions = {}) {
     this.core = core;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
-    this.preHelloTimeoutMs = Math.min(options.preHelloTimeoutMs ?? 3_000, this.handshakeTimeoutMs);
+    this.preHelloTimeoutMs = Math.min(options.preHelloTimeoutMs ?? 8_000, this.handshakeTimeoutMs);
     this.maxBufferedBytes = options.maxBufferedBytes ?? 16 * 1024 * 1024;
     this.maxConnections = options.maxConnections ?? 32;
     this.maxPendingHandshakes = options.maxPendingHandshakes ?? 16;
-    this.maxPendingHandshakesPerIp = options.maxPendingHandshakesPerIp ?? 2;
+    this.maxPendingHandshakesPerIp = options.maxPendingHandshakesPerIp ?? 4;
     this.maxPendingRelayHandshakes =
       options.maxPendingRelayHandshakes ?? Math.min(8, Math.max(4, Math.floor(this.maxPendingHandshakes / 2)));
     this.maxHandshakesPerMinutePerIp = options.maxHandshakesPerMinutePerIp ?? 30;
@@ -230,9 +230,14 @@ export class KiteonSessionRouter {
     let channel: EncryptedChannel | null = null;
     let subscriber: ClientSubscriber | null = null;
     let countedAsPending = true;
-    let msgQueue: Promise<void> = Promise.resolve();
+    // Serialize thread-scoped mutations/subscriptions per threadId (and workspace
+    // mutations on their own lane) instead of one connection-wide FIFO so slow
+    // thread hydration or usage/probe queries never HOL-block switching tabs or
+    // initial directory fetches.
+    const threadQueues = new Map<string, Promise<void>>();
+    let workspaceQueue: Promise<void> = Promise.resolve();
     // Tracks unstarted queued send_prompt calls per thread so fast-lane cancel_turn
-    // cannot overtake and miss a prompt still waiting in msgQueue.
+    // cannot overtake and miss a prompt still waiting in that thread's queue.
     const queuedPromptsByThread = new Map<string, Set<{ cancelled: boolean }>>();
     this.pendingHandshakeCount += 1;
     if (isRelay) {
@@ -273,6 +278,7 @@ export class KiteonSessionRouter {
         }
       }
       queuedPromptsByThread.clear();
+      threadQueues.clear();
       if (subscriber) {
         const subToRemove = subscriber;
         subscriber = null;
@@ -481,25 +487,34 @@ export class KiteonSessionRouter {
           return;
         }
         const activeSub = subscriber;
-        const msgType =
+        const msgObj =
           decrypted && typeof decrypted === "object"
-            ? (decrypted as Record<string, unknown>).type
+            ? (decrypted as Record<string, unknown>)
             : undefined;
+        const msgType = msgObj?.type;
         const isAlive = () => phase === "established" && sock.isOpen;
-        // Dispatch latency-sensitive control messages immediately so pings,
-        // turn cancellations, and permission approvals are never HOL-blocked
-        // behind slow ACP session startup or prompt RPCs.
-        if (msgType === "ping" || msgType === "cancel_turn" || msgType === "reply_permission") {
-          void this.handleClientMessage(decrypted, activeSub, isAlive, queuedPromptsByThread).catch(() => {
-            // Errors are already reported back via encrypted response frames
-          });
-        } else {
-          let queuedPromptToken: { cancelled: boolean } | undefined;
-          let queuedPromptThreadId: string | undefined;
-          if (msgType === "send_prompt" && decrypted && typeof decrypted === "object") {
-            const tid = (decrypted as Record<string, unknown>).threadId;
-            if (typeof tid === "string" && tid.length > 0) {
-              queuedPromptThreadId = tid;
+        const isThreadScopedQueued =
+          msgType === "subscribe_thread" ||
+          msgType === "unsubscribe_thread" ||
+          msgType === "send_prompt" ||
+          msgType === "rename_thread" ||
+          msgType === "delete_thread" ||
+          msgType === "switch_engine" ||
+          msgType === "set_mode" ||
+          msgType === "set_config_option";
+        const isWorkspaceMutation =
+          msgType === "create_workspace" ||
+          msgType === "rename_workspace" ||
+          msgType === "archive_workspace" ||
+          (msgType === "create_thread" &&
+            typeof msgObj?.workspaceId === "string" &&
+            msgObj.workspaceId.trim().length > 0);
+
+        if (isThreadScopedQueued) {
+          const tid = typeof msgObj?.threadId === "string" ? msgObj.threadId : "";
+          if (tid.length > 0) {
+            let queuedPromptToken: { cancelled: boolean } | undefined;
+            if (msgType === "send_prompt") {
               queuedPromptToken = { cancelled: false };
               let set = queuedPromptsByThread.get(tid);
               if (!set) {
@@ -508,29 +523,56 @@ export class KiteonSessionRouter {
               }
               set.add(queuedPromptToken);
             }
-          }
-          msgQueue = msgQueue
-            .then(() => {
-              if (queuedPromptThreadId && queuedPromptToken) {
-                const set = queuedPromptsByThread.get(queuedPromptThreadId);
-                set?.delete(queuedPromptToken);
-                if (set && set.size === 0) {
-                  queuedPromptsByThread.delete(queuedPromptThreadId);
+            const prev = threadQueues.get(tid) ?? Promise.resolve();
+            const next = prev
+              .then(() => {
+                if (queuedPromptToken) {
+                  const set = queuedPromptsByThread.get(tid);
+                  set?.delete(queuedPromptToken);
+                  if (set && set.size === 0) {
+                    queuedPromptsByThread.delete(tid);
+                  }
                 }
+                if (!isAlive()) return;
+                return this.handleClientMessage(
+                  decrypted,
+                  activeSub,
+                  isAlive,
+                  queuedPromptsByThread,
+                  queuedPromptToken,
+                );
+              })
+              .catch(() => {
+                // Errors are already reported back via encrypted response frames
+              });
+            const tail = next.finally(() => {
+              if (threadQueues.get(tid) === tail) {
+                threadQueues.delete(tid);
               }
+            });
+            threadQueues.set(tid, tail);
+            return;
+          }
+        }
+
+        if (isWorkspaceMutation) {
+          workspaceQueue = workspaceQueue
+            .then(() => {
               if (!isAlive()) return;
-              return this.handleClientMessage(
-                decrypted,
-                activeSub,
-                isAlive,
-                queuedPromptsByThread,
-                queuedPromptToken,
-              );
+              return this.handleClientMessage(decrypted, activeSub, isAlive, queuedPromptsByThread);
             })
             .catch(() => {
               // Errors are already reported back via encrypted response frames
             });
+          return;
         }
+
+        // Dispatch control frames (ping, cancel_turn, reply_permission), read/discovery
+        // queries (list_threads, list_engines, list_workspaces, probe_engine, get_usage),
+        // create_thread, and malformed frames concurrently without HOL blocking.
+        void this.handleClientMessage(decrypted, activeSub, isAlive, queuedPromptsByThread).catch(() => {
+          // Errors are already reported back via encrypted response frames
+        });
       }
     });
   }
@@ -598,12 +640,86 @@ export class KiteonSessionRouter {
           return;
         }
         case "create_thread": {
-          const thread = await this.core.createThread(msg.cwd, msg.engineId, msg.title, msg.modelId);
+          const thread = await this.core.createThread(
+            msg.cwd,
+            msg.engineId,
+            msg.title,
+            msg.modelId,
+            msg.workspaceId,
+          );
           sub.send({
             type: "response",
             reqId: msg.reqId,
             ok: true,
             result: { thread },
+          });
+          return;
+        }
+        case "list_workspaces": {
+          const directory = this.core.listWorkspaces
+            ? await this.core.listWorkspaces()
+            : { supported: false, projects: [], workspaces: [] };
+          sub.send({
+            type: "response",
+            reqId: msg.reqId,
+            ok: true,
+            result: { ...directory },
+          });
+          return;
+        }
+        case "create_workspace": {
+          if (!this.core.createWorkspace) {
+            throw createDaemonError(
+              "UNSUPPORTED_BY_BACKEND",
+              "Workspace creation is not supported by this backend",
+            );
+          }
+          const workspace = await this.core.createWorkspace({
+            kind: msg.kind,
+            ...(msg.path !== undefined ? { path: msg.path } : {}),
+            ...(msg.projectId !== undefined ? { projectId: msg.projectId } : {}),
+            ...(msg.title !== undefined ? { title: msg.title } : {}),
+            ...(msg.mode !== undefined ? { mode: msg.mode } : {}),
+            ...(msg.branchName !== undefined ? { branchName: msg.branchName } : {}),
+            ...(msg.baseBranch !== undefined ? { baseBranch: msg.baseBranch } : {}),
+          });
+          sub.send({
+            type: "response",
+            reqId: msg.reqId,
+            ok: true,
+            result: { workspace },
+          });
+          return;
+        }
+        case "rename_workspace": {
+          if (!this.core.renameWorkspace) {
+            throw createDaemonError(
+              "UNSUPPORTED_BY_BACKEND",
+              "Workspace renaming is not supported by this backend",
+            );
+          }
+          const workspace = await this.core.renameWorkspace(msg.workspaceId, msg.title);
+          sub.send({
+            type: "response",
+            reqId: msg.reqId,
+            ok: true,
+            result: { workspace },
+          });
+          return;
+        }
+        case "archive_workspace": {
+          if (!this.core.archiveWorkspace) {
+            throw createDaemonError(
+              "UNSUPPORTED_BY_BACKEND",
+              "Workspace archiving is not supported by this backend",
+            );
+          }
+          const result = await this.core.archiveWorkspace(msg.workspaceId);
+          sub.send({
+            type: "response",
+            reqId: msg.reqId,
+            ok: true,
+            result,
           });
           return;
         }
@@ -642,7 +758,7 @@ export class KiteonSessionRouter {
           return;
         }
         case "subscribe_thread": {
-          const batch = await this.core.subscribeThread(msg.threadId, msg.afterSeq, sub);
+          const batch = await this.core.subscribeThread(msg.threadId, msg.afterSeq, sub, msg.syncEpoch);
           // Guard against socket closing mid-async subscription hydration so backend
           // subscriber sets never retain disconnected sockets.
           if (!isAlive()) {
@@ -659,6 +775,16 @@ export class KiteonSessionRouter {
             reqId: msg.reqId,
             ok: true,
             result: { subscribed: true, threadId: msg.threadId },
+          });
+          return;
+        }
+        case "get_thread_history": {
+          const page = await this.core.getThreadHistory(msg.threadId, msg.cursor, msg.syncEpoch);
+          sub.send({
+            type: "response",
+            reqId: msg.reqId,
+            ok: true,
+            result: { ...page },
           });
           return;
         }
@@ -706,12 +832,21 @@ export class KiteonSessionRouter {
           return;
         }
         case "reply_permission": {
+          const extra =
+            msg.answers || msg.updatedInput || msg.message
+              ? {
+                  ...(msg.answers ? { answers: msg.answers } : {}),
+                  ...(msg.updatedInput ? { updatedInput: msg.updatedInput } : {}),
+                  ...(msg.message ? { message: msg.message } : {}),
+                }
+              : undefined;
           const result = await this.core.replyPermission(
             msg.threadId,
             msg.requestId,
             msg.outcome,
             msg.optionId,
             sub.clientId,
+            extra,
           );
           sub.send({ type: "response", reqId: msg.reqId, ok: true, result });
           return;

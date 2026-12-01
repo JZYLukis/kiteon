@@ -88,11 +88,13 @@ class DirectoryBlobStore implements LocalBlobStore {
         completer.completeError(err, st);
       }
     });
-    _locks[key] = next.catchError((Object _) {}).whenComplete(() {
-      if (identical(_locks[key], next)) {
+    late final Future<void> tail;
+    tail = next.catchError((Object _) {}).whenComplete(() {
+      if (identical(_locks[key], tail)) {
         _locks.remove(key);
       }
     });
+    _locks[key] = tail;
     return completer.future;
   }
 

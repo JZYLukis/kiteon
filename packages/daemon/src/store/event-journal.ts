@@ -597,6 +597,82 @@ export class EventJournal {
     return result;
   }
 
+  readEventPageBefore(
+    threadId: string,
+    beforeSeq: number,
+    maxBytes: number,
+    afterSeq = 0,
+  ): { events: EventRecord[]; hasOlder: boolean } {
+    const filePath = this.eventsFilePath(threadId);
+    if (!fs.existsSync(filePath) || beforeSeq <= 1 || afterSeq >= beforeSeq) {
+      return { events: [], hasOlder: false };
+    }
+    const record = this.records.get(threadId);
+    if (record && afterSeq >= record.summary.latestSeq) return { events: [], hasOlder: false };
+    let offsetMap = this.seqOffsets.get(threadId);
+    if (!offsetMap) {
+      offsetMap = new Map();
+      this.seqOffsets.set(threadId, offsetMap);
+    }
+    const indexedOffsets = offsetMap;
+    const knownEndOffset = indexedOffsets.get(beforeSeq);
+    let endOffset = knownEndOffset ?? fs.statSync(filePath).size;
+    const byteBudget = Math.max(64 * 1024, maxBytes);
+    const selectedReversed: EventRecord[] = [];
+    let usedBytes = 0;
+    let hasOlder = false;
+    let reachedAfterSeq = false;
+    let remainder: Buffer = Buffer.alloc(0);
+
+    const consumeLine = (rawLine: Buffer, absoluteStart: number): boolean => {
+      const line = rawLine.toString("utf8").trim();
+      if (!line) return true;
+      try {
+        const parsed = JSON.parse(line) as EventRecord;
+        if (typeof parsed.seq !== "number") return true;
+        indexedOffsets.set(parsed.seq, absoluteStart);
+        if (indexedOffsets.size > 4096) {
+          const firstKey = indexedOffsets.keys().next().value;
+          if (firstKey !== undefined) indexedOffsets.delete(firstKey);
+        }
+        if (parsed.seq >= beforeSeq) return true;
+        if (parsed.seq <= afterSeq) {
+          reachedAfterSeq = true;
+          return false;
+        }
+        const bytes = rawLine.length + 1;
+        if (selectedReversed.length > 0 && usedBytes + bytes > byteBudget) {
+          hasOlder = true;
+          return false;
+        }
+        selectedReversed.push(parsed);
+        usedBytes += bytes;
+        return true;
+      } catch {
+        return true;
+      }
+    };
+
+    while (endOffset > 0 && !hasOlder && !reachedAfterSeq) {
+      const startOffset = Math.max(0, endOffset - 256 * 1024);
+      const chunk = this.readFileSliceBuffer(filePath, startOffset, endOffset - startOffset);
+      const buf = remainder.length > 0 ? Buffer.concat([chunk, remainder]) : chunk;
+      let lineEnd = buf.length;
+      for (let i = buf.length - 1; i >= 0; i -= 1) {
+        if (buf[i] !== 0x0a) continue;
+        if (!consumeLine(buf.subarray(i + 1, lineEnd), startOffset + i + 1)) break;
+        lineEnd = i;
+      }
+      remainder = buf.subarray(0, lineEnd);
+      endOffset = startOffset;
+    }
+    if (!hasOlder && !reachedAfterSeq && endOffset === 0 && remainder.length > 0) {
+      consumeLine(remainder, 0);
+    }
+    selectedReversed.reverse();
+    return { events: selectedReversed, hasOlder };
+  }
+
   /**
    * Reads a bounded trailing byte window of the JSONL event log so handoff
    * context generation stays O(1) in memory/CPU even on very large threads.

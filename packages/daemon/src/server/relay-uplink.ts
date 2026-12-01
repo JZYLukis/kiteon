@@ -194,6 +194,8 @@ export class RelayUplinkClient {
   private authTimer: NodeJS.Timeout | null = null;
   private keepaliveTimer: NodeJS.Timeout | null = null;
   private pongTimer: NodeJS.Timeout | null = null;
+  private sendStallTimer: NodeJS.Timeout | null = null;
+  private pingInFlight = false;
   private readonly virtualSockets = new Map<string, RelayVirtualSocket>();
   private readonly readyWaiters: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
 
@@ -345,6 +347,11 @@ export class RelayUplinkClient {
       clearTimeout(this.pongTimer);
       this.pongTimer = null;
     }
+    if (this.sendStallTimer) {
+      clearInterval(this.sendStallTimer);
+      this.sendStallTimer = null;
+    }
+    this.pingInFlight = false;
   }
 
   private closeAllVirtualSockets(): void {
@@ -391,12 +398,17 @@ export class RelayUplinkClient {
       }
     }, this.authTimeoutMs);
 
+    ws.on("open", () => {
+      const rawSock = (ws as unknown as { _socket?: { setNoDelay?: (noDelay?: boolean) => void } })._socket;
+      rawSock?.setNoDelay?.(true);
+    });
+
     ws.on("error", () => {
       // Handled uniformly in close listener
     });
 
     ws.on("message", (rawData, isBinary) => {
-      if (this.ws !== ws) return;
+      if (this.ws !== ws || this.stopped || ws.readyState !== WebSocket.OPEN) return;
       if (isBinary) {
         try {
           ws.close(1003, "Binary frames are not supported");
@@ -406,9 +418,14 @@ export class RelayUplinkClient {
         return;
       }
 
+      this.pingInFlight = false;
       if (this.pongTimer) {
         clearTimeout(this.pongTimer);
         this.pongTimer = null;
+      }
+      if (this.sendStallTimer) {
+        clearInterval(this.sendStallTimer);
+        this.sendStallTimer = null;
       }
 
       let frame: unknown;
@@ -606,31 +623,111 @@ export class RelayUplinkClient {
 
   private startKeepalive(ws: WebSocket): void {
     if (this.keepaliveIntervalMs <= 0) return;
+    const readBytesWritten = (): number | undefined => {
+      const sock = (ws as unknown as { _socket?: { bytesWritten?: unknown } })._socket;
+      return typeof sock?.bytesWritten === "number" ? sock.bytesWritten : undefined;
+    };
     this.keepaliveTimer = setInterval(() => {
       if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+      if (this.pingInFlight) return;
+
+      this.pingInFlight = true;
       const pingFrame: RelayPingFrame = { type: "ping", ts: Date.now() };
-      try {
-        ws.send(JSON.stringify(pingFrame));
-      } catch {
+      let flushed = false;
+      let lastBuffered = ws.bufferedAmount;
+      let lastBytesWritten = readBytesWritten();
+      const startedAt = Date.now();
+      const stallCheckMs = Math.max(50, this.keepaliveTimeoutMs);
+      const maxFlushMs = Math.max(this.keepaliveTimeoutMs * 6, 60_000);
+
+      // Watchdog while queued outbound frames drain before the ping hits the wire:
+      // measure real kernel socket bytesWritten progress (or buffer drain) so
+      // concurrent active writes never trigger false disconnects, while genuinely
+      // stalled/blackholed sockets still terminate cleanly.
+      if (this.sendStallTimer) {
+        clearInterval(this.sendStallTimer);
+        this.sendStallTimer = null;
+      }
+      const stallTimer = setInterval(() => {
+        if (flushed || this.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+          clearInterval(stallTimer);
+          if (this.sendStallTimer === stallTimer) {
+            this.sendStallTimer = null;
+          }
+          return;
+        }
+        const currentBuffered = ws.bufferedAmount;
+        const currentBytesWritten = readBytesWritten();
+        const bytesAdvanced =
+          currentBytesWritten !== undefined &&
+          lastBytesWritten !== undefined &&
+          currentBytesWritten > lastBytesWritten;
+        const bufferDrained = currentBuffered < lastBuffered;
+        if ((bytesAdvanced || bufferDrained) && Date.now() - startedAt < maxFlushMs) {
+          lastBuffered = currentBuffered;
+          lastBytesWritten = currentBytesWritten;
+          return;
+        }
+        clearInterval(stallTimer);
+        if (this.sendStallTimer === stallTimer) {
+          this.sendStallTimer = null;
+        }
+        this.pingInFlight = false;
         try {
           ws.terminate();
         } catch {
           // ignore
         }
-        return;
-      }
-      if (!this.pongTimer) {
-        this.pongTimer = setTimeout(() => {
-          this.pongTimer = null;
-          if (this.ws === ws) {
+      }, stallCheckMs);
+      stallTimer.unref();
+      this.sendStallTimer = stallTimer;
+
+      try {
+        ws.send(JSON.stringify(pingFrame), (err) => {
+          flushed = true;
+          clearInterval(stallTimer);
+          if (this.ws !== ws) return;
+          if (this.sendStallTimer === stallTimer) {
+            this.sendStallTimer = null;
+          }
+          if (err) {
+            this.pingInFlight = false;
             try {
               ws.terminate();
             } catch {
               // ignore
             }
+            return;
           }
-        }, this.keepaliveTimeoutMs);
-        this.pongTimer.unref();
+          // An inbound relay frame may already have proved liveness while flushing
+          if (!this.pingInFlight) return;
+          if (!this.pongTimer) {
+            this.pongTimer = setTimeout(() => {
+              this.pongTimer = null;
+              this.pingInFlight = false;
+              if (this.ws === ws) {
+                try {
+                  ws.terminate();
+                } catch {
+                  // ignore
+                }
+              }
+            }, this.keepaliveTimeoutMs);
+            this.pongTimer.unref();
+          }
+        });
+      } catch {
+        flushed = true;
+        clearInterval(stallTimer);
+        if (this.sendStallTimer === stallTimer) {
+          this.sendStallTimer = null;
+        }
+        this.pingInFlight = false;
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
       }
     }, this.keepaliveIntervalMs);
     this.keepaliveTimer.unref();

@@ -209,12 +209,14 @@ class NotificationService {
   bool _initialized = false;
   bool _enabled = true;
   bool _isForeground = true;
+  bool _isZh = false;
   bool _permissionsRequested = false;
   final Set<String> _notifiedKeys = {};
   void Function(NotificationTarget target)? _onSelectTarget;
 
   bool get isForeground => _isForeground;
   bool get isEnabled => _enabled;
+  bool get isZh => _isZh;
 
   Future<void> initialize({void Function(NotificationTarget target)? onSelectTarget}) async {
     _onSelectTarget = onSelectTarget;
@@ -249,6 +251,10 @@ class NotificationService {
     _isForeground = foreground;
   }
 
+  void setIsZh(bool isZh) {
+    _isZh = isZh;
+  }
+
   void setOnSelectTarget(void Function(NotificationTarget target)? handler) {
     _onSelectTarget = handler;
   }
@@ -269,19 +275,29 @@ class NotificationService {
     required String threadTitle,
     required String permissionTitle,
     String? hostKey,
+    String? dedupToken,
   }) async {
     if (!_enabled || _isForeground) return;
-    final dedupKey = 'perm:${hostKey ?? ''}:$requestId';
+    final token = (dedupToken != null && dedupToken.isNotEmpty)
+        ? dedupToken
+        : requestId;
+    final dedupKey = 'perm:${hostKey ?? ''}:$token';
     if (!_rememberKey(dedupKey)) return;
-    final cleanThread = threadTitle.trim().isEmpty ? 'Kiteon' : threadTitle.trim();
-    final cleanPerm = permissionTitle.trim().isEmpty ? 'Approval requested' : permissionTitle.trim();
+    final cleanThread =
+        threadTitle.trim().isEmpty ? 'Kiteon' : threadTitle.trim();
+    final cleanPerm = permissionTitle.trim().isEmpty
+        ? (_isZh ? '等待你的确认' : 'Approval requested')
+        : permissionTitle.trim();
     await _backend.show(
       id: _stableId(dedupKey),
-      title: 'Approval required · $cleanThread',
+      title: _isZh
+          ? '需要确认 · $cleanThread'
+          : 'Approval required · $cleanThread',
       body: cleanPerm,
       channelId: 'kiteon_approvals',
-      channelName: 'Permission Approvals',
-      payload: NotificationTarget(threadId: threadId, hostKey: hostKey).encode(),
+      channelName: _isZh ? '权限审批' : 'Permission Approvals',
+      payload:
+          NotificationTarget(threadId: threadId, hostKey: hostKey).encode(),
     );
   }
 
@@ -291,19 +307,30 @@ class NotificationService {
     required String threadTitle,
     required String stopReason,
     String? hostKey,
+    String? dedupToken,
   }) async {
     if (!_enabled || _isForeground) return;
-    if (stopReason == 'cancelled') return;
-    final dedupKey = 'turn:${hostKey ?? ''}:$threadId:$seq';
+    final normalizedStop = stopReason.trim().toLowerCase();
+    if (normalizedStop == 'cancelled' || normalizedStop == 'canceled') return;
+    final token = (dedupToken != null && dedupToken.isNotEmpty)
+        ? dedupToken
+        : '$seq';
+    final dedupKey = 'turn:${hostKey ?? ''}:$threadId:$token';
     if (!_rememberKey(dedupKey)) return;
-    final cleanThread = threadTitle.trim().isEmpty ? 'Kiteon' : threadTitle.trim();
+    final cleanThread =
+        threadTitle.trim().isEmpty ? 'Kiteon' : threadTitle.trim();
     await _backend.show(
       id: _stableId(dedupKey),
-      title: 'Task completed · $cleanThread',
-      body: 'Agent finished its turn and is ready for review.',
+      title: _isZh
+          ? '任务已完成 · $cleanThread'
+          : 'Task completed · $cleanThread',
+      body: _isZh
+          ? 'Agent 已完成本轮处理，点击查看结果。'
+          : 'Agent finished its turn and is ready for review.',
       channelId: 'kiteon_updates',
-      channelName: 'Task Updates',
-      payload: NotificationTarget(threadId: threadId, hostKey: hostKey).encode(),
+      channelName: _isZh ? '任务动态' : 'Task Updates',
+      payload:
+          NotificationTarget(threadId: threadId, hostKey: hostKey).encode(),
     );
   }
 

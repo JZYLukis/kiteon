@@ -7,12 +7,13 @@ import '../notify/notification_service.dart';
 import 'draft_store.dart';
 import 'local_cache.dart';
 import 'network_monitor.dart';
+import 'read_state_store.dart';
 import 'session_controller.dart';
 
 /// Coordinates mobile foreground/background lifecycle and OS network switches:
 /// - On background (`paused` / `hidden`): flushes SWR cache and drafts, enables
 ///   background local notifications, records lock timestamp, and schedules a
-///   grace-window disconnect (default 75s) to preserve battery without
+///   grace-window disconnect (default 180s) to preserve battery without
 ///   discarding the user's open thread or scroll context.
 /// - On foreground (`resumed`): cancels pending background disconnect, suppresses
 ///   local notifications, evaluates PIN re-lock grace, and automatically triggers
@@ -26,9 +27,10 @@ class MobileLifecycleManager with WidgetsBindingObserver {
     required this.draftStore,
     required this.appLock,
     required this.notifications,
+    this.readStateStore,
     this.networkMonitor,
-    this.backgroundDisconnectGrace = const Duration(seconds: 75),
-    this.networkChangeDebounce = const Duration(milliseconds: 600),
+    this.backgroundDisconnectGrace = const Duration(seconds: 180),
+    this.networkChangeDebounce = const Duration(milliseconds: 250),
   });
 
   final SessionController sessionController;
@@ -36,6 +38,7 @@ class MobileLifecycleManager with WidgetsBindingObserver {
   final DraftStore draftStore;
   final AppLockController appLock;
   final NotificationService notifications;
+  final ThreadReadStore? readStateStore;
   final NetworkMonitor? networkMonitor;
   final Duration backgroundDisconnectGrace;
   final Duration networkChangeDebounce;
@@ -46,6 +49,7 @@ class MobileLifecycleManager with WidgetsBindingObserver {
   bool _attached = false;
   bool _disconnectedForBackground = false;
   bool _isBackgrounded = false;
+  bool _networkChangedWhileBackgrounded = false;
 
   bool get isBackgrounded => _isBackgrounded;
   bool get hasPendingBackgroundDisconnect => _bgDisconnectTimer?.isActive ?? false;
@@ -54,31 +58,52 @@ class MobileLifecycleManager with WidgetsBindingObserver {
     if (_attached) return;
     _attached = true;
     sessionController.addListener(_onSessionChanged);
+    appLock.addListener(_syncAppLockVisibility);
     WidgetsBinding.instance.addObserver(this);
     _networkSub = networkMonitor?.changes.listen(_onNetworkEvent);
+    _syncAppLockVisibility();
   }
 
   void detach() {
     if (!_attached) return;
     _attached = false;
     sessionController.removeListener(_onSessionChanged);
+    appLock.removeListener(_syncAppLockVisibility);
     _bgDisconnectTimer?.cancel();
     _bgDisconnectTimer = null;
     _networkDebounceTimer?.cancel();
     _networkDebounceTimer = null;
+    _networkChangedWhileBackgrounded = false;
     unawaited(_networkSub?.cancel());
     _networkSub = null;
     WidgetsBinding.instance.removeObserver(this);
   }
 
+  void _syncAppLockVisibility() {
+    final locked = appLock.isLocked;
+    sessionController.setContentLocked(locked);
+    notifications.setForeground(!_isBackgrounded && !locked);
+  }
+
   void _onNetworkEvent(NetworkChangeEvent event) {
-    if (!_attached || _isBackgrounded) return;
+    if (!_attached) return;
+    if (_isBackgrounded) {
+      if (event == NetworkChangeEvent.changed ||
+          event == NetworkChangeEvent.lost) {
+        _networkChangedWhileBackgrounded = true;
+      }
+      return;
+    }
     if (event != NetworkChangeEvent.changed) return;
     _networkDebounceTimer?.cancel();
     _networkDebounceTimer = Timer(networkChangeDebounce, () {
       _networkDebounceTimer = null;
       if (!_attached || _isBackgrounded) return;
-      unawaited(sessionController.handleNetworkChanged());
+      unawaited(
+        sessionController.handleNetworkChanged(
+          transport: networkMonitor?.currentTransport,
+        ),
+      );
     });
   }
 
@@ -119,13 +144,22 @@ class MobileLifecycleManager with WidgetsBindingObserver {
       case AppLifecycleState.hidden:
         if (_isBackgrounded) return;
         _isBackgrounded = true;
-        _networkDebounceTimer?.cancel();
-        _networkDebounceTimer = null;
+        if (_networkDebounceTimer != null) {
+          _networkDebounceTimer!.cancel();
+          _networkDebounceTimer = null;
+          _networkChangedWhileBackgrounded = true;
+        }
+        sessionController.recordKnownNetworkTransport(
+          networkMonitor?.currentTransport,
+        );
         sessionController.setForegrounded(false);
         notifications.setForeground(false);
         appLock.onAppBackgrounded();
         unawaited(localCache.flushAll());
         unawaited(draftStore.flush());
+        if (readStateStore != null) {
+          unawaited(readStateStore!.flush());
+        }
 
         _bgDisconnectTimer?.cancel();
         if (!sessionController.isDemoMode && sessionController.isConnected) {
@@ -137,13 +171,28 @@ class MobileLifecycleManager with WidgetsBindingObserver {
         _isBackgrounded = false;
         _bgDisconnectTimer?.cancel();
         _bgDisconnectTimer = null;
-        sessionController.setForegrounded(true);
-        notifications.setForeground(true);
+        // Evaluate PIN re-lock grace BEFORE marking content foregrounded so a
+        // lock-screen resume never clears active unread dots or suppresses OS alerts.
         appLock.onAppResumed();
+        _syncAppLockVisibility();
+        sessionController.setForegrounded(true);
+        final networkChangedWhileBg = _networkChangedWhileBackgrounded;
+        _networkChangedWhileBackgrounded = false;
+        final transportChangedWhileBg =
+            sessionController.syncNetworkTransportOnResume(
+          networkMonitor?.currentTransport,
+          networkChangedWhileBackgrounded: networkChangedWhileBg,
+        );
 
         final shouldReconnect = sessionController.canResumeReconnect;
         _disconnectedForBackground = false;
-        if (shouldReconnect) {
+        if (networkChangedWhileBg || transportChangedWhileBg) {
+          unawaited(
+            sessionController.handleNetworkChanged(
+              transport: networkMonitor?.currentTransport,
+            ),
+          );
+        } else if (shouldReconnect) {
           unawaited(sessionController.reconnectAndSync());
         }
         break;

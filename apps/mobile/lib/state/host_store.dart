@@ -187,7 +187,31 @@ class HostStore {
           throw HostStoreException('Stored device identity is missing required fields');
         }
         final seed = fromBase64Url(seedStr, expectedBytes: kiteonKeyBytes);
+        final pubStr = decoded['pub'];
+        if (pubStr != null) {
+          if (pubStr is! String || pubStr.isEmpty) {
+            throw HostStoreException('Stored device identity has invalid public key');
+          }
+          final pub = fromBase64Url(pubStr, expectedBytes: kiteonKeyBytes);
+          return DeviceIdentityRecord(
+            clientId: clientId,
+            keyPair: RawKeyPair(publicKey: pub, privateKey: seed),
+          );
+        }
         final kp = await ed25519KeyPairFromSeed(seed);
+        // Backfill cached public key best-effort so future cold boots skip Ed25519 derivation.
+        unawaited(
+          _kv
+              .write(
+                _identityKey,
+                jsonEncode({
+                  'clientId': clientId,
+                  'seed': kp.privateKeyBase64Url,
+                  'pub': kp.publicKeyBase64Url,
+                }),
+              )
+              .catchError((Object _) {}),
+        );
         return DeviceIdentityRecord(clientId: clientId, keyPair: kp);
       } catch (err) {
         if (err is HostStoreException) rethrow;
@@ -200,7 +224,11 @@ class HostStore {
     final clientId = 'mobile_$idSuffix';
     await _kv.write(
       _identityKey,
-      jsonEncode({'clientId': clientId, 'seed': kp.privateKeyBase64Url}),
+      jsonEncode({
+        'clientId': clientId,
+        'seed': kp.privateKeyBase64Url,
+        'pub': kp.publicKeyBase64Url,
+      }),
     );
     return DeviceIdentityRecord(clientId: clientId, keyPair: kp);
   }

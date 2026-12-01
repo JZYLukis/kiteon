@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:kiteon_client/kiteon_client.dart';
@@ -12,6 +13,7 @@ import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/send_queue_store.dart';
 import '../state/session_controller.dart';
+import '../state/ui_prefs.dart';
 import 'brand_logo.dart';
 import 'conversation_composer.dart';
 import 'conversation_search.dart';
@@ -19,12 +21,13 @@ import 'conversation_turn_model.dart';
 import 'conversation_turn_widgets.dart';
 import 'diff_viewer_page.dart';
 import 'image_annotator_page.dart';
-import 'inline_diff_preview.dart';
+import 'interaction_cards.dart';
 import 'motion.dart';
 import 'queue_strip.dart';
 import 'session_controls_sheet.dart';
 import 'slash_command_menu.dart';
 import 'task_home_model.dart';
+import 'workspace_tab_dropdown.dart';
 
 @immutable
 class PickedImageData {
@@ -54,7 +57,10 @@ String? detectAllowedImageMime(Uint8List bytes) {
       bytes[7] == 0x0A) {
     return 'image/png';
   }
-  if (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+  if (bytes.length >= 3 &&
+      bytes[0] == 0xFF &&
+      bytes[1] == 0xD8 &&
+      bytes[2] == 0xFF) {
     return 'image/jpeg';
   }
   if (bytes.length >= 12 &&
@@ -94,15 +100,20 @@ String _normLocationPath(String raw) {
   return norm;
 }
 
-bool _isRootedLocationPath(String norm) => norm.startsWith('/') || RegExp(r'^[a-z]:/').hasMatch(norm);
+bool _isRootedLocationPath(String norm) =>
+    norm.startsWith('/') || RegExp(r'^[a-z]:/').hasMatch(norm);
 
 /// Returns [locations] not already represented by a file header in [diffs].
 /// Suffix matching is restricted to absolute-vs-relative pairs so distinct
 /// sibling files sharing a filename are never hidden.
-List<String> filterLocationsNotCoveredByDiffs(List<String> locations, List<DiffContent> diffs) {
+List<String> filterLocationsNotCoveredByDiffs(
+    List<String> locations, List<DiffContent> diffs) {
   if (locations.isEmpty) return const [];
   if (diffs.isEmpty) return locations;
-  final diffPaths = diffs.map((d) => _normLocationPath(d.path)).where((p) => p.isNotEmpty).toList(growable: false);
+  final diffPaths = diffs
+      .map((d) => _normLocationPath(d.path))
+      .where((p) => p.isNotEmpty)
+      .toList(growable: false);
   if (diffPaths.isEmpty) return locations;
   return locations.where((loc) {
     final normLoc = _normLocationPath(loc);
@@ -142,11 +153,21 @@ class ConversationPane extends StatefulWidget {
     required this.showBackButton,
     this.hostLabel,
     this.codeHighlightEnabled = true,
+    this.followStreamingOutput = true,
+    this.toolDetailsDisplayMode = ToolDetailsDisplayMode.smart,
+    this.groupConsecutiveTools = true,
+    this.groupFailedTools = true,
     this.autoDrainQueue = true,
     this.onToggleAutoDrain,
     this.onPickImage,
     this.onRenameThread,
     this.onDeleteThread,
+    this.onCreateTabInWorkspace,
+    this.onRenameWorkspace,
+    this.onArchiveWorkspace,
+    this.tabDropdownOpen,
+    this.onTabDropdownOpenChanged,
+    this.now,
   });
 
   final SessionController controller;
@@ -155,11 +176,21 @@ class ConversationPane extends StatefulWidget {
   final bool showBackButton;
   final String? hostLabel;
   final bool codeHighlightEnabled;
+  final bool followStreamingOutput;
+  final ToolDetailsDisplayMode toolDetailsDisplayMode;
+  final bool groupConsecutiveTools;
+  final bool groupFailedTools;
   final bool autoDrainQueue;
   final VoidCallback? onToggleAutoDrain;
   final ImagePickerCallback? onPickImage;
   final ValueChanged<ThreadSummary>? onRenameThread;
   final ValueChanged<ThreadSummary>? onDeleteThread;
+  final ValueChanged<WorkspaceDescriptor>? onCreateTabInWorkspace;
+  final ValueChanged<WorkspaceDescriptor>? onRenameWorkspace;
+  final ValueChanged<WorkspaceDescriptor>? onArchiveWorkspace;
+  final bool? tabDropdownOpen;
+  final ValueChanged<bool>? onTabDropdownOpenChanged;
+  final DateTime? now;
 
   @override
   State<ConversationPane> createState() => _ConversationPaneState();
@@ -198,15 +229,26 @@ class _ConversationPaneState extends State<ConversationPane> {
   final Map<String, bool> _toolOpenMap = {};
   final Map<String, bool> _toolGroupOpenMap = {};
   final Map<String, bool> _reasoningOpenMap = {};
+  final Set<String> _searchDismissedKeys = {};
+  final Map<String, Set<String>> _dismissedTimelineQuestionsByThread = {};
+  int _dismissedTimelineQuestionVersion = 0;
   Timer? _searchRefineTimer;
 
   static const double _orbSize = 40.0;
   static const double _orbMargin = 12.0;
 
   bool _searchOpen = false;
+  bool _localTabDropdownOpen = false;
   bool _useRegex = false;
   String _searchQuery = '';
   int _activeMatchPos = 0;
+
+  bool get _tabDropdownOpen => widget.tabDropdownOpen ?? _localTabDropdownOpen;
+
+  void _setTabDropdownOpen(bool open) {
+    _localTabDropdownOpen = open;
+    widget.onTabDropdownOpenChanged?.call(open);
+  }
 
   bool _contextCardOpen = false;
   Offset? _fabDragging;
@@ -219,12 +261,46 @@ class _ConversationPaneState extends State<ConversationPane> {
 
   bool _pinnedToBottom = true;
   bool _animatingToBottom = false;
+  int _bottomAnimationGeneration = 0;
+  bool _bottomAlignScheduled = false;
+  bool _bottomAlignPending = false;
+  bool _explicitBottomAlign = false;
+  int _bottomAlignSettlePasses = 0;
+  bool _pinnedSyncScheduled = false;
+  bool _userScrollActive = false;
+  Timer? _layoutSettleTimer;
+  double? _lastObservedMaxScrollExtent;
+  bool _unfollowedGrowthActive = false;
+  Timer? _unfollowedGrowthTimer;
+  GlobalKey? _unfollowedAnchorKey;
+  double? _unfollowedAnchorTopDy;
+  double _pendingUnfollowedFallbackDelta = 0.0;
+  bool _unfollowedCompScheduled = false;
   String? _trackedThreadId;
+  String? _trackedWorkspaceId;
   int _trackedSeq = 0;
+  int _trackedEarliestSeq = 0;
+  int _trackedResetGeneration = 0;
+  bool _trackedHadEntries = false;
+  bool _latchedFullViewport = false;
+  bool _suppressFallbackExtentGrowth = false;
+  int _programmaticScrollDepth = 0;
+  int _lastListItemCount = 0;
+  int _lastOlderHeaderCount = 0;
+  String? _lastAutoOlderLoadThreadId;
+  String? _lastAutoOlderLoadCursor;
+  DateTime? _lastAutoOlderLoadAt;
+  String? _failedAutoOlderLoadThreadId;
+  String? _failedAutoOlderLoadCursor;
+  final GlobalKey _listViewportKey = GlobalKey();
   final Map<String, GlobalKey> _entryKeys = {};
+  ThreadTimelineState? _cachedEntryKeyTimeline;
+  int _cachedEntryKeyRev = -1;
+  int _cachedEntryKeyLen = -1;
+  Map<int, String> _cachedEntryKeyIds = const {};
   final Map<String, ({int sig, int add, int del})> _diffTotalsCache = {};
 
-  List<TimelineEntry>? _cachedSearchEntries;
+  ThreadTimelineState? _cachedSearchTimeline;
   int _cachedSearchSeq = -1;
   int _cachedSearchLen = -1;
   String _cachedSearchQuery = '';
@@ -233,6 +309,31 @@ class _ConversationPaneState extends State<ConversationPane> {
       const TimelineSearchResult(matchingEntryIndices: [], totalMatches: 0);
   Set<int> _cachedMatchIndexSet = const <int>{};
 
+  // Memoized timeline derivations to avoid redundant O(N) scans on unrelated
+  // SessionController updates (e.g. background threads or host usage refreshes).
+  ThreadTimelineState? _cachedDiffsTimeline;
+  int _cachedDiffsSeq = -1;
+  int _cachedDiffsEntryLen = -1;
+  bool _cachedDiffsCachedPreview = false;
+  int _cachedDiffsPermSig = -1;
+  List<DiffContent> _cachedDiffsResult = const [];
+
+  ThreadTimelineState? _cachedDisplayTimeline;
+  int _cachedDisplaySeq = -1;
+  int _cachedDisplayEntryLen = -1;
+  bool _cachedDisplayCachedPreview = false;
+  bool _cachedDisplayIsRunning = false;
+  bool _cachedDisplayWaitingPerm = false;
+  List<ConversationDisplayItem> _cachedDisplayItems = const [];
+
+  ThreadTimelineState? _cachedQuestionTimeline;
+  int _cachedQuestionSeq = -1;
+  int _cachedQuestionEntryLen = -1;
+  bool _cachedQuestionCachedPreview = false;
+  int _cachedQuestionDismissedVersion = -1;
+  Set<String>? _cachedQuestionDismissedKeys;
+  UnansweredTimelineQuestion? _cachedQuestionResult;
+
   @override
   void initState() {
     super.initState();
@@ -240,8 +341,14 @@ class _ConversationPaneState extends State<ConversationPane> {
     widget.controller.addListener(_onControllerChanged);
     widget.promptController.addListener(_onPromptChanged);
     _trackedThreadId = widget.controller.selectedThreadId;
-    _trackedSeq = widget.controller.activeTimeline?.lastSeq ?? 0;
+    _trackedWorkspaceId = widget.controller.selectedWorkspaceId;
+    final activeTl = widget.controller.activeTimeline;
+    _trackedSeq = activeTl?.lastSeq ?? 0;
+    _trackedEarliestSeq = activeTl?.earliestLoadedSeq ?? 0;
+    _trackedResetGeneration = activeTl?.resetGeneration ?? 0;
+    _trackedHadEntries = (activeTl?.entryCount ?? 0) > 0;
     _restoreDraftForThread(_trackedThreadId);
+    _captureInitialExtentBaseline();
   }
 
   @override
@@ -255,20 +362,39 @@ class _ConversationPaneState extends State<ConversationPane> {
       oldWidget.controller.removeListener(_onControllerChanged);
       widget.controller.addListener(_onControllerChanged);
       final nextThreadId = widget.controller.selectedThreadId;
-      final nextSeq = widget.controller.activeTimeline?.lastSeq ?? 0;
-      if (nextThreadId != _trackedThreadId) {
+      final nextWorkspaceId = widget.controller.selectedWorkspaceId;
+      final activeTl = widget.controller.activeTimeline;
+      final nextSeq = activeTl?.lastSeq ?? 0;
+      if (nextThreadId != _trackedThreadId ||
+          nextWorkspaceId != _trackedWorkspaceId) {
+        _trackedWorkspaceId = nextWorkspaceId;
         _resetThreadViewState(nextThreadId, nextSeq);
       } else {
         _trackedSeq = nextSeq;
+        _trackedEarliestSeq = activeTl?.earliestLoadedSeq ?? 0;
+        _trackedResetGeneration = activeTl?.resetGeneration ?? 0;
+        _trackedHadEntries = (activeTl?.entryCount ?? 0) > 0;
       }
+    }
+    if (!oldWidget.followStreamingOutput &&
+        widget.followStreamingOutput &&
+        _pinnedToBottom) {
+      _scheduleBottomAlign();
+    } else if (oldWidget.followStreamingOutput &&
+        !widget.followStreamingOutput) {
+      _bottomAlignSettlePasses = 0;
+      _schedulePinnedSync();
     }
   }
 
   @override
   void dispose() {
     _searchRefineTimer?.cancel();
+    _layoutSettleTimer?.cancel();
+    _unfollowedGrowthTimer?.cancel();
     widget.promptController.removeListener(_onPromptChanged);
     widget.controller.removeListener(_onControllerChanged);
+    _bottomAnimationGeneration++;
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _searchController.dispose();
@@ -281,7 +407,8 @@ class _ConversationPaneState extends State<ConversationPane> {
     final hostKey = widget.controller.activeHostKey;
     final threadId = widget.controller.selectedThreadId;
     if (hostKey == null || threadId == null) return;
-    widget.controller.draftStore?.setDraft(hostKey, threadId, widget.promptController.text);
+    widget.controller.draftStore
+        ?.setDraft(hostKey, threadId, widget.promptController.text);
   }
 
   void _restoreDraftForThread(String? threadId) {
@@ -304,18 +431,51 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   void _invalidateSearchCache() {
-    _cachedSearchEntries = null;
+    _cachedSearchTimeline = null;
     _cachedSearchSeq = -1;
     _cachedSearchLen = -1;
     _cachedSearchQuery = '';
-    _cachedSearchResult = const TimelineSearchResult(matchingEntryIndices: [], totalMatches: 0);
+    _cachedSearchResult =
+        const TimelineSearchResult(matchingEntryIndices: [], totalMatches: 0);
     _cachedMatchIndexSet = const <int>{};
+    _cachedDiffsTimeline = null;
+    _cachedDiffsSeq = -1;
+    _cachedDiffsEntryLen = -1;
+    _cachedDiffsPermSig = -1;
+    _cachedDiffsResult = const [];
+    _cachedDisplayTimeline = null;
+    _cachedDisplaySeq = -1;
+    _cachedDisplayEntryLen = -1;
+    _cachedDisplayItems = const [];
+    _cachedQuestionTimeline = null;
+    _cachedQuestionSeq = -1;
+    _cachedQuestionEntryLen = -1;
+    _cachedQuestionDismissedVersion = -1;
+    _cachedQuestionDismissedKeys = null;
+    _cachedQuestionResult = null;
+    _cachedEntryKeyTimeline = null;
+    _cachedEntryKeyRev = -1;
+    _cachedEntryKeyLen = -1;
+    _cachedEntryKeyIds = const {};
   }
 
   void _resetThreadViewState(String? threadId, int seq) {
+    final activeTl = widget.controller.activeTimeline;
     _trackedThreadId = threadId;
+    _trackedWorkspaceId = widget.controller.selectedWorkspaceId;
     _trackedSeq = seq;
+    _trackedEarliestSeq = activeTl?.earliestLoadedSeq ?? 0;
+    _trackedResetGeneration = activeTl?.resetGeneration ?? 0;
+    _trackedHadEntries = (activeTl?.entryCount ?? 0) > 0;
+    _latchedFullViewport = false;
+    _suppressFallbackExtentGrowth = false;
+    _lastAutoOlderLoadThreadId = null;
+    _lastAutoOlderLoadCursor = null;
+    _lastAutoOlderLoadAt = null;
+    _failedAutoOlderLoadThreadId = null;
+    _failedAutoOlderLoadCursor = null;
     _searchOpen = false;
+    _setTabDropdownOpen(false);
     _searchQuery = '';
     _searchController.clear();
     _activeMatchPos = 0;
@@ -332,56 +492,311 @@ class _ConversationPaneState extends State<ConversationPane> {
     _toolOpenMap.clear();
     _toolGroupOpenMap.clear();
     _reasoningOpenMap.clear();
+    _searchDismissedKeys.clear();
     _pendingAttachments.clear();
     _entryKeys.clear();
     _diffTotalsCache.clear();
     _invalidateSearchCache();
     _pinnedToBottom = true;
+    _bottomAnimationGeneration++;
+    _animatingToBottom = false;
+    _explicitBottomAlign = false;
+    _bottomAlignPending = false;
+    _bottomAlignSettlePasses = 0;
+    _userScrollActive = false;
+    _layoutSettleTimer?.cancel();
+    _unfollowedGrowthTimer?.cancel();
+    _unfollowedGrowthActive = false;
+    _unfollowedAnchorKey = null;
+    _unfollowedAnchorTopDy = null;
+    _pendingUnfollowedFallbackDelta = 0.0;
+    _lastObservedMaxScrollExtent = null;
     // Restore prompt draft synchronously before any IME/user edit can land on the new thread
     _restoreDraftForThread(threadId);
+    _captureInitialExtentBaseline();
+  }
+
+  void _captureInitialExtentBaseline() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _scrollToBottom(animate: false);
+      if (!mounted || !_scrollController.hasClients) return;
+      _lastObservedMaxScrollExtent ??=
+          _scrollController.position.maxScrollExtent;
     });
+  }
+
+  ({GlobalKey key, double topDy})? _captureVisibleAnchor() {
+    // Pick the currently-mounted entry intersecting the visible list viewport
+    // closest to the bottom (largest topDy) so off-screen cacheExtent items
+    // below the fold are never anchored.
+    double? vpTop;
+    double? vpBottom;
+    final vpRo = _listViewportKey.currentContext?.findRenderObject();
+    if (vpRo is RenderBox && vpRo.attached && vpRo.hasSize) {
+      vpTop = vpRo.localToGlobal(Offset.zero).dy;
+      vpBottom = vpTop + vpRo.size.height;
+    }
+
+    GlobalKey? bestKey;
+    double bestTopDy = double.negativeInfinity;
+    for (final key in _entryKeys.values) {
+      final ro = key.currentContext?.findRenderObject();
+      if (ro is RenderBox && ro.attached && ro.hasSize) {
+        final topDy = ro.localToGlobal(Offset.zero).dy;
+        final bottomDy = topDy + ro.size.height;
+        if (vpTop != null &&
+            vpBottom != null &&
+            (bottomDy <= vpTop || topDy >= vpBottom)) {
+          continue;
+        }
+        if (topDy > bestTopDy) {
+          bestTopDy = topDy;
+          bestKey = key;
+        }
+      }
+    }
+    if (bestKey == null) return null;
+    return (key: bestKey, topDy: bestTopDy);
+  }
+
+  bool _shouldCompactTopAlign(
+    List<ConversationDisplayItem> items,
+    double viewportWidth,
+    double viewportHeight, {
+    required double textScale,
+    bool hasOlderHeader = false,
+    bool showWorkingRow = false,
+  }) {
+    if (items.isEmpty) return true;
+    if (_latchedFullViewport) return false;
+    if (items.length > 10 || viewportHeight <= 0) {
+      _latchedFullViewport = true;
+      return false;
+    }
+    if (_scrollController.hasClients &&
+        _scrollController.position.maxScrollExtent > 0.5) {
+      _latchedFullViewport = true;
+      return false;
+    }
+    final effWidth = viewportWidth > 0 ? viewportWidth : 360.0;
+    final charsPerLine =
+        math.max(18, ((effWidth - 56.0) / (8.2 * textScale)).floor());
+    final lineHeight = 20.0 * textScale;
+    var estHeight = (hasOlderHeader ? 64.0 : 24.0) +
+        (showWorkingRow ? 36.0 * textScale : 0.0);
+    final threshold = viewportHeight * 0.85;
+    int estimateTextLines(String text) =>
+        text.isEmpty ? 0 : '\n'.allMatches(text).length + 1 + (text.length ~/ charsPerLine);
+
+    for (final item in items) {
+      switch (item) {
+        case SegmentDividerDisplayItem():
+          estHeight += 40.0 * textScale;
+        case UserMessageDisplayItem(:final item):
+          final lines = math.max(1, estimateTextLines(item.entry.text));
+          estHeight += 44.0 +
+              lines * lineHeight +
+              item.entry.attachments.length * 84.0;
+        case TurnWorkDisplayItem():
+          final expandable = item.hasCollapsibleWork;
+          final isExpanded = !expandable ||
+              (item.isRunning
+                  ? !(_turnLiveCollapsedMap[item.turnKey] ?? false)
+                  : (_turnOpenMap[item.turnKey] ?? item.defaultOpen));
+          if (expandable) {
+            estHeight += 36.0 * textScale;
+          }
+          if (!isExpanded) {
+            final reply = item.visibleReply;
+            if (reply != null) {
+              estHeight += 24.0 + estimateTextLines(reply.entry.text) * lineHeight;
+            }
+          } else {
+            for (final e in item.entries) {
+              final entry = e.entry;
+              if (entry.thought.isNotEmpty) {
+                final thoughtOpen =
+                    _reasoningOpenMap[timelineEntryStateKey(entry)] ??
+                        item.isRunning;
+                estHeight += thoughtOpen
+                    ? (28.0 + estimateTextLines(entry.thought) * lineHeight)
+                    : 32.0 * textScale;
+              }
+              if (entry.text.isNotEmpty) {
+                estHeight += 20.0 + estimateTextLines(entry.text) * lineHeight;
+              }
+              if (entry.kind == TimelineEntryKind.toolCall) {
+                estHeight += 36.0 * textScale +
+                    entry.diffs.length * 180.0 +
+                    (entry.subagent != null ? 56.0 : 0.0) +
+                    (entry.rawOutput != null && entry.rawOutput!.isNotEmpty
+                        ? 48.0
+                        : 0.0);
+              }
+              if (estHeight >= threshold) {
+                _latchedFullViewport = true;
+                return false;
+              }
+            }
+          }
+      }
+      if (estHeight >= threshold) {
+        _latchedFullViewport = true;
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _withProgrammaticJump(VoidCallback action) {
+    _programmaticScrollDepth += 1;
+    try {
+      action();
+    } finally {
+      _programmaticScrollDepth = math.max(0, _programmaticScrollDepth - 1);
+    }
+  }
+
+  Future<void> _runProgrammaticScrollFuture(Future<void> future) {
+    _programmaticScrollDepth += 1;
+    return future.whenComplete(() {
+      _programmaticScrollDepth = math.max(0, _programmaticScrollDepth - 1);
+    });
+  }
+
+  void _clearUnfollowedGrowthTracking() {
+    _unfollowedGrowthActive = false;
+    _unfollowedGrowthTimer?.cancel();
+    _unfollowedAnchorKey = null;
+    _unfollowedAnchorTopDy = null;
+    _pendingUnfollowedFallbackDelta = 0.0;
   }
 
   void _onControllerChanged() {
     if (!mounted) return;
     final threadId = widget.controller.selectedThreadId;
-    final seq = widget.controller.activeTimeline?.lastSeq ?? 0;
+    final workspaceId = widget.controller.selectedWorkspaceId;
+    final tl = widget.controller.activeTimeline;
+    final seq = tl?.lastSeq ?? 0;
     if (threadId != _trackedThreadId) {
       setState(() => _resetThreadViewState(threadId, seq));
       return;
     }
-    if (seq > _trackedSeq) {
-      _trackedSeq = seq;
-      if (_pinnedToBottom) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _pinnedToBottom) _scrollToBottom(animate: true);
-        });
+    if (workspaceId != _trackedWorkspaceId) {
+      _trackedWorkspaceId = workspaceId;
+      if (_tabDropdownOpen) {
+        setState(() => _setTabDropdownOpen(false));
       }
+    }
+    final earliestSeq = tl?.earliestLoadedSeq ?? 0;
+    final resetGen = tl?.resetGeneration ?? 0;
+    final hasEntriesNow = (tl?.entryCount ?? 0) > 0;
+    if (resetGen != _trackedResetGeneration) {
+      _trackedResetGeneration = resetGen;
+      _trackedSeq = seq;
+      _trackedEarliestSeq = earliestSeq;
+      _trackedHadEntries = hasEntriesNow;
+      _suppressFallbackExtentGrowth = false;
+      _clearUnfollowedGrowthTracking();
+      _lastObservedMaxScrollExtent = null;
+      _schedulePinnedSync();
+      _scheduleLayoutSettle();
+      return;
+    }
+    if (earliestSeq > 0 &&
+        _trackedEarliestSeq > 0 &&
+        earliestSeq < _trackedEarliestSeq) {
+      _trackedEarliestSeq = earliestSeq;
+      _suppressFallbackExtentGrowth = true;
+      _pendingUnfollowedFallbackDelta = 0.0;
+      _lastObservedMaxScrollExtent = null;
+      // Clear only after the next layout + post-frame compensation pass drains
+      // (a single post-frame callback would fire FIFO before ScrollMetricsNotification).
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _suppressFallbackExtentGrowth = false;
+          if (mounted && _scrollController.hasClients) {
+            _lastObservedMaxScrollExtent =
+                _scrollController.position.maxScrollExtent;
+          }
+        });
+      });
+    } else if (_trackedEarliestSeq == 0 && earliestSeq > 0) {
+      _trackedEarliestSeq = earliestSeq;
+    }
+    if (seq > _trackedSeq) {
+      final wasInitialEmptyLoad = !_trackedHadEntries;
+      _trackedSeq = seq;
+      _trackedHadEntries = hasEntriesNow;
+      if (wasInitialEmptyLoad) {
+        _clearUnfollowedGrowthTracking();
+        _lastObservedMaxScrollExtent = null;
+        _schedulePinnedSync();
+      } else if (!_userScrollActive &&
+          _pinnedToBottom &&
+          widget.followStreamingOutput) {
+        _clearUnfollowedGrowthTracking();
+        if (!_animatingToBottom &&
+            _scrollController.hasClients &&
+            _scrollController.position.pixels > 0.5) {
+          _scheduleBottomAlign();
+        }
+      } else if (!_explicitBottomAlign && !_animatingToBottom) {
+        // Keep the reader's viewport stationary on new bottom-edge streaming
+        // growth when auto-follow is disabled or the user scrolled up.
+        if (_scrollController.hasClients &&
+            _lastObservedMaxScrollExtent == null) {
+          _lastObservedMaxScrollExtent =
+              _scrollController.position.maxScrollExtent;
+        }
+        final existingAnchorRo =
+            _unfollowedAnchorKey?.currentContext?.findRenderObject();
+        if (existingAnchorRo is! RenderBox ||
+            !existingAnchorRo.attached ||
+            !existingAnchorRo.hasSize) {
+          final snap = _captureVisibleAnchor();
+          _unfollowedAnchorKey = snap?.key;
+          _unfollowedAnchorTopDy = snap?.topDy;
+        }
+        _unfollowedGrowthActive = true;
+        _unfollowedGrowthTimer?.cancel();
+        _unfollowedGrowthTimer = Timer(const Duration(milliseconds: 450), () {
+          _unfollowedGrowthActive = false;
+          _unfollowedAnchorKey = null;
+          _unfollowedAnchorTopDy = null;
+          _pendingUnfollowedFallbackDelta = 0.0;
+        });
+        _scheduleUnfollowedGrowthCompensation(0.0);
+        _schedulePinnedSync();
+      }
+      _scheduleLayoutSettle();
+    } else if (_trackedHadEntries != hasEntriesNow) {
+      _trackedHadEntries = hasEntriesNow;
     }
   }
 
   ({TimelineSearchResult result, Set<int> indexSet}) _memoizedSearch(
+    ThreadTimelineState? timeline,
     List<TimelineEntry> entries,
-    int timelineSeq,
   ) {
     if (!_searchOpen || _searchQuery.trim().isEmpty) {
       return (
-        result: const TimelineSearchResult(matchingEntryIndices: [], totalMatches: 0),
+        result: const TimelineSearchResult(
+            matchingEntryIndices: [], totalMatches: 0),
         indexSet: const <int>{},
       );
     }
-    if (identical(_cachedSearchEntries, entries) &&
-        _cachedSearchSeq == timelineSeq &&
+    final timelineRev = timeline?.revision ?? 0;
+    if (identical(_cachedSearchTimeline, timeline) &&
+        _cachedSearchSeq == timelineRev &&
         _cachedSearchLen == entries.length &&
         _cachedSearchQuery == _searchQuery &&
         _cachedSearchUseRegex == _useRegex) {
       return (result: _cachedSearchResult, indexSet: _cachedMatchIndexSet);
     }
-    final res = searchTimelineEntries(entries, _searchQuery, useRegex: _useRegex);
-    _cachedSearchEntries = entries;
-    _cachedSearchSeq = timelineSeq;
+    final res =
+        searchTimelineEntries(entries, _searchQuery, useRegex: _useRegex);
+    _cachedSearchTimeline = timeline;
+    _cachedSearchSeq = timelineRev;
     _cachedSearchLen = entries.length;
     _cachedSearchQuery = _searchQuery;
     _cachedSearchUseRegex = _useRegex;
@@ -399,7 +814,8 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (hit != null && hit.sig == sig) {
       return (add: hit.add, del: hit.del);
     }
-    final totals = entry.diffs.fold<({int add, int del})>((add: 0, del: 0), (acc, d) {
+    final totals =
+        entry.diffs.fold<({int add, int del})>((add: 0, del: 0), (acc, d) {
       final u = computeUnifiedDiff(d.oldText, d.newText);
       return (add: acc.add + u.additions, del: acc.del + u.deletions);
     });
@@ -410,23 +826,257 @@ class _ConversationPaneState extends State<ConversationPane> {
     return totals;
   }
 
-  String _entryKeyId(TimelineEntry entry, int index) => '${entry.kind.name}:${entry.id}:$index';
+  void _refreshEntryKeyIds(
+      ThreadTimelineState? timeline, List<TimelineEntry> entries) {
+    final rev = timeline?.revision ?? 0;
+    if (identical(_cachedEntryKeyTimeline, timeline) &&
+        _cachedEntryKeyRev == rev &&
+        _cachedEntryKeyLen == entries.length) {
+      return;
+    }
+    final counts = <String, int>{};
+    final out = <int, String>{};
+    for (var i = 0; i < entries.length; i++) {
+      final e = entries[i];
+      final base = '${e.kind.name}:${e.id}:${e.seq}';
+      final occ = counts[base] ?? 0;
+      counts[base] = occ + 1;
+      out[i] = occ == 0 ? base : '$base#$occ';
+    }
+    _cachedEntryKeyTimeline = timeline;
+    _cachedEntryKeyRev = rev;
+    _cachedEntryKeyLen = entries.length;
+    _cachedEntryKeyIds = out;
+  }
+
+  String _entryKeyId(TimelineEntry entry, int index) =>
+      _cachedEntryKeyIds[index] ??
+      '${entry.kind.name}:${entry.id}:${entry.seq}';
+
+  bool _isMetricsAtBottom(ScrollMetrics m) => m.pixels <= 80.0;
 
   void _onScroll() {
     if (!_scrollController.hasClients) return;
     final pos = _scrollController.position;
-    final atBottom = (pos.maxScrollExtent - pos.pixels) <= 80.0;
-    // Never unpin purely from streaming growth mid-programmatic scroll animation.
-    if (!atBottom && _animatingToBottom) return;
-    if (atBottom != _pinnedToBottom) {
-      setState(() => _pinnedToBottom = atBottom);
+    final atBottom = _isMetricsAtBottom(pos);
+    // A programmatic animation may legitimately pass through an away-from-bottom
+    // offset. Direct user scroll notifications cancel that guard explicitly.
+    if (!atBottom && (_animatingToBottom || _explicitBottomAlign)) return;
+    _setPinnedToBottom(atBottom);
+    if (pos.maxScrollExtent <= 0 || pos.pixels < pos.maxScrollExtent - 180.0) {
+      _failedAutoOlderLoadThreadId = null;
+      _failedAutoOlderLoadCursor = null;
     }
+    if (_programmaticScrollDepth > 0 || !widget.controller.isConnected) return;
+    final tid = widget.controller.selectedThreadId;
+    final tl = widget.controller.activeTimeline;
+    final nearTopTrigger = pos.maxScrollExtent > 80.0
+        ? (!atBottom && pos.pixels >= pos.maxScrollExtent - 160.0)
+        : (pos.maxScrollExtent > 0 &&
+            pos.pixels > 0.5 &&
+            pos.pixels >= pos.maxScrollExtent - 8.0);
+    if (tid != null &&
+        tl != null &&
+        !tl.isCachedPreview &&
+        tl.hasOlderHistory &&
+        nearTopTrigger &&
+        !widget.controller.isLoadingOlderHistory(tid)) {
+      final now = DateTime.now();
+      final cursor = tl.olderHistoryCursor ?? '';
+      final failedSame = _failedAutoOlderLoadThreadId == tid &&
+          _failedAutoOlderLoadCursor == cursor;
+      final sameAttempt = _lastAutoOlderLoadThreadId == tid &&
+          _lastAutoOlderLoadCursor == cursor &&
+          _lastAutoOlderLoadAt != null &&
+          now.difference(_lastAutoOlderLoadAt!) < const Duration(seconds: 3);
+      if (!failedSame && !sameAttempt) {
+        unawaited(
+          widget.controller.loadOlderHistory(tid).then((loaded) {
+            if (!mounted) return;
+            _lastAutoOlderLoadThreadId = tid;
+            _lastAutoOlderLoadCursor = cursor;
+            _lastAutoOlderLoadAt = DateTime.now();
+            if (!loaded &&
+                widget.controller.activeTimeline?.olderHistoryCursor == cursor) {
+              _failedAutoOlderLoadThreadId = tid;
+              _failedAutoOlderLoadCursor = cursor;
+            }
+          }),
+        );
+      }
+    }
+  }
+
+  void _setPinnedToBottom(bool pinned) {
+    if (!mounted || pinned == _pinnedToBottom) return;
+    setState(() => _pinnedToBottom = pinned);
+  }
+
+  void _schedulePinnedSync() {
+    if (_pinnedSyncScheduled) return;
+    _pinnedSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pinnedSyncScheduled = false;
+      if (!mounted || !_scrollController.hasClients) return;
+      final pos = _scrollController.position;
+      final atBottom = _isMetricsAtBottom(pos);
+      if (atBottom || (!_animatingToBottom && !_explicitBottomAlign)) {
+        _setPinnedToBottom(atBottom);
+      }
+    });
+  }
+
+  void _handleDirectUserScroll(ScrollMetrics metrics) {
+    // User intent always wins over an in-flight programmatic animation or a
+    // queued initial/streaming alignment.
+    _bottomAnimationGeneration++;
+    _animatingToBottom = false;
+    _explicitBottomAlign = false;
+    _bottomAlignPending = false;
+    _bottomAlignSettlePasses = 0;
+    _layoutSettleTimer?.cancel();
+    _clearUnfollowedGrowthTracking();
+    _lastObservedMaxScrollExtent = metrics.maxScrollExtent;
+    _setPinnedToBottom(_isMetricsAtBottom(metrics));
+  }
+
+  void _finishDirectUserScroll(ScrollMetrics metrics) {
+    if (!_userScrollActive) return;
+    _userScrollActive = false;
+    _lastObservedMaxScrollExtent = metrics.maxScrollExtent;
+    _schedulePinnedSync();
+    if (_isMetricsAtBottom(metrics) && widget.followStreamingOutput) {
+      _clearUnfollowedGrowthTracking();
+      if (metrics.pixels > 0.5) {
+        _scheduleBottomAlign();
+      }
+    }
+  }
+
+  void _scheduleUnfollowedGrowthCompensation(double fallbackDelta) {
+    if (fallbackDelta > 0.5) {
+      _pendingUnfollowedFallbackDelta += fallbackDelta;
+    }
+    if (_unfollowedCompScheduled) return;
+    _unfollowedCompScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _unfollowedCompScheduled = false;
+      final fallbackShift = _pendingUnfollowedFallbackDelta;
+      _pendingUnfollowedFallbackDelta = 0.0;
+      if (!mounted ||
+          !_scrollController.hasClients ||
+          _userScrollActive ||
+          _explicitBottomAlign ||
+          _animatingToBottom ||
+          !_unfollowedGrowthActive) {
+        return;
+      }
+      if (widget.followStreamingOutput && _pinnedToBottom) return;
+
+      final pos = _scrollController.position;
+      final prevMax = _lastObservedMaxScrollExtent;
+      final extentDelta =
+          prevMax != null ? (pos.maxScrollExtent - prevMax) : 0.0;
+
+      double shift = 0.0;
+      final anchorKey = _unfollowedAnchorKey;
+      final expectedTopDy = _unfollowedAnchorTopDy;
+      final ro = anchorKey?.currentContext?.findRenderObject();
+      if (ro is RenderBox && ro.attached && ro.hasSize && expectedTopDy != null) {
+        // Exact pixel shift of the anchored visible item's top edge — immune
+        // to lazy ListView.builder maxScrollExtent estimation swings.
+        final curTopDy = ro.localToGlobal(Offset.zero).dy;
+        shift = expectedTopDy - curTopDy;
+      } else if (!_suppressFallbackExtentGrowth) {
+        // Anchor was pushed off-screen above the viewport by a single-frame
+        // chunk larger than viewport height; fall back to measured extent growth.
+        final fallback = math.max(fallbackShift, extentDelta);
+        if (fallback > 0.5) {
+          shift = fallback;
+        }
+      }
+
+      if (shift > 0.5) {
+        final target = (pos.pixels + shift).clamp(0.0, pos.maxScrollExtent);
+        if ((target - pos.pixels).abs() > 0.5) {
+          _withProgrammaticJump(() => _scrollController.jumpTo(target));
+        }
+      }
+      _lastObservedMaxScrollExtent = _scrollController.position.maxScrollExtent;
+      _setPinnedToBottom(_isMetricsAtBottom(_scrollController.position));
+    });
+  }
+
+  void _scheduleLayoutSettle() {
+    if (_explicitBottomAlign) {
+      _scheduleExplicitBottomSettle();
+      return;
+    }
+    _layoutSettleTimer?.cancel();
+    _layoutSettleTimer = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted || _userScrollActive) return;
+      if (_bottomAlignPending ||
+          (_pinnedToBottom && widget.followStreamingOutput)) {
+        if (_scrollController.hasClients &&
+            _scrollController.position.pixels > 0.5) {
+          _scheduleBottomAlign(settlePasses: 1);
+        }
+      } else {
+        _schedulePinnedSync();
+      }
+    });
+  }
+
+  void _scheduleExplicitBottomSettle() {
+    _layoutSettleTimer?.cancel();
+    _layoutSettleTimer = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted || _userScrollActive) return;
+      _explicitBottomAlign = false;
+      _scheduleBottomAlign(force: true, settlePasses: 1);
+    });
+  }
+
+  void _scheduleBottomAlign({bool force = false, int settlePasses = 0}) {
+    if (_userScrollActive) return;
+    if (force) {
+      _bottomAlignPending = true;
+    }
+    _bottomAlignSettlePasses = math.max(_bottomAlignSettlePasses, settlePasses);
+    if (!_bottomAlignPending &&
+        (!_pinnedToBottom || !widget.followStreamingOutput)) {
+      return;
+    }
+    if (_bottomAlignScheduled) return;
+    _bottomAlignScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _bottomAlignScheduled = false;
+      if (!mounted || !_scrollController.hasClients || _userScrollActive) {
+        return;
+      }
+      if (!_bottomAlignPending &&
+          (!_pinnedToBottom || !widget.followStreamingOutput)) {
+        return;
+      }
+
+      // With reverse: true, offset 0.0 is the exact bottom edge.
+      _scrollToBottom(animate: false);
+      if (_bottomAlignSettlePasses > 0) {
+        _bottomAlignSettlePasses--;
+        _scheduleBottomAlign();
+      } else if (_bottomAlignPending && !_explicitBottomAlign) {
+        _bottomAlignPending = false;
+      }
+    });
   }
 
   void _scrollToBottom({bool animate = true}) {
     if (!_scrollController.hasClients) return;
-    final target = _scrollController.position.maxScrollExtent;
+    _clearUnfollowedGrowthTracking();
+    const target = 0.0;
     if (animate && !MediaQuery.disableAnimationsOf(context)) {
+      final generation = ++_bottomAnimationGeneration;
+      _explicitBottomAlign = true;
+      _bottomAlignPending = true;
       _animatingToBottom = true;
       unawaited(
         _scrollController
@@ -436,23 +1086,135 @@ class _ConversationPaneState extends State<ConversationPane> {
               curve: Curves.easeOutCubic,
             )
             .catchError((Object _) {})
-            .whenComplete(() => _animatingToBottom = false),
+            .whenComplete(() {
+          if (!mounted || generation != _bottomAnimationGeneration) return;
+          _animatingToBottom = false;
+          _explicitBottomAlign = false;
+          _bottomAlignPending = false;
+          _layoutSettleTimer?.cancel();
+          if (_scrollController.hasClients) {
+            if (_scrollController.position.pixels > 0.5) {
+              _scrollController.jumpTo(target);
+            }
+            _lastObservedMaxScrollExtent =
+                _scrollController.position.maxScrollExtent;
+          }
+          _setPinnedToBottom(true);
+        }),
       );
     } else {
-      _scrollController.jumpTo(target);
+      _bottomAnimationGeneration++;
+      _animatingToBottom = false;
+      if (_scrollController.position.pixels != target) {
+        _scrollController.jumpTo(target);
+      }
+      _lastObservedMaxScrollExtent = _scrollController.position.maxScrollExtent;
+      _setPinnedToBottom(true);
+      if (_explicitBottomAlign) _scheduleExplicitBottomSettle();
     }
   }
 
-  List<DiffContent> _collectThreadDiffs(ThreadTimelineState? timeline) {
+  List<DiffContent> _collectThreadDiffs(
+    ThreadTimelineState? timeline,
+    List<TimelineEntry> entries,
+    List<PendingPermission> pendingPermissions,
+  ) {
     if (timeline == null) return const [];
+    final seq = timeline.revision;
+    final entryLen = entries.length;
+    final cachedPreview = timeline.isCachedPreview;
+    final permSig = pendingPermissions.isEmpty
+        ? 0
+        : Object.hashAll(
+            pendingPermissions
+                .map((p) => Object.hash(p.requestId, p.diffs.length)),
+          );
+    if (identical(_cachedDiffsTimeline, timeline) &&
+        _cachedDiffsSeq == seq &&
+        _cachedDiffsEntryLen == entryLen &&
+        _cachedDiffsCachedPreview == cachedPreview &&
+        _cachedDiffsPermSig == permSig) {
+      return _cachedDiffsResult;
+    }
     final out = <DiffContent>[];
-    for (final e in timeline.entries) {
+    for (final e in entries) {
       if (e.diffs.isNotEmpty) out.addAll(e.diffs);
     }
-    for (final p in timeline.pendingPermissions) {
+    for (final p in pendingPermissions) {
       if (p.diffs.isNotEmpty) out.addAll(p.diffs);
     }
+    _cachedDiffsTimeline = timeline;
+    _cachedDiffsSeq = seq;
+    _cachedDiffsEntryLen = entryLen;
+    _cachedDiffsCachedPreview = cachedPreview;
+    _cachedDiffsPermSig = permSig;
+    _cachedDiffsResult = out;
     return out;
+  }
+
+  List<ConversationDisplayItem> _memoizedDisplayItems(
+    ThreadTimelineState? timeline,
+    List<TimelineEntry> entries, {
+    required bool isRunning,
+    required bool isWaitingPerm,
+  }) {
+    if (entries.isEmpty) return const [];
+    final seq = timeline?.revision ?? 0;
+    final entryLen = entries.length;
+    final cachedPreview = timeline?.isCachedPreview ?? false;
+    if (identical(_cachedDisplayTimeline, timeline) &&
+        _cachedDisplaySeq == seq &&
+        _cachedDisplayEntryLen == entryLen &&
+        _cachedDisplayCachedPreview == cachedPreview &&
+        _cachedDisplayIsRunning == isRunning &&
+        _cachedDisplayWaitingPerm == isWaitingPerm) {
+      return _cachedDisplayItems;
+    }
+    final items = buildConversationDisplayItems(
+      entries,
+      threadIsRunning: isRunning,
+      waitingPermission: isWaitingPerm,
+    );
+    _cachedDisplayTimeline = timeline;
+    _cachedDisplaySeq = seq;
+    _cachedDisplayEntryLen = entryLen;
+    _cachedDisplayCachedPreview = cachedPreview;
+    _cachedDisplayIsRunning = isRunning;
+    _cachedDisplayWaitingPerm = isWaitingPerm;
+    _cachedDisplayItems = items;
+    return items;
+  }
+
+  UnansweredTimelineQuestion? _memoizedTimelineQuestion(
+    ThreadTimelineState? timeline,
+    List<TimelineEntry> entries,
+    Set<String> dismissedKeys,
+  ) {
+    if (timeline == null || entries.isEmpty) return null;
+    final seq = timeline.revision;
+    final entryLen = entries.length;
+    final cachedPreview = timeline.isCachedPreview;
+    final dismissedVer = _dismissedTimelineQuestionVersion;
+    if (identical(_cachedQuestionTimeline, timeline) &&
+        _cachedQuestionSeq == seq &&
+        _cachedQuestionEntryLen == entryLen &&
+        _cachedQuestionCachedPreview == cachedPreview &&
+        _cachedQuestionDismissedVersion == dismissedVer &&
+        identical(_cachedQuestionDismissedKeys, dismissedKeys)) {
+      return _cachedQuestionResult;
+    }
+    final card = extractUnansweredTimelineQuestion(
+      entries,
+      dismissedKeys: dismissedKeys,
+    );
+    _cachedQuestionTimeline = timeline;
+    _cachedQuestionSeq = seq;
+    _cachedQuestionEntryLen = entryLen;
+    _cachedQuestionCachedPreview = cachedPreview;
+    _cachedQuestionDismissedVersion = dismissedVer;
+    _cachedQuestionDismissedKeys = dismissedKeys;
+    _cachedQuestionResult = card;
+    return card;
   }
 
   void _openFullDiff(List<DiffContent> diffs, {String? initialPath}) {
@@ -476,7 +1238,12 @@ class _ConversationPaneState extends State<ConversationPane> {
     final origHostKey = ctrl.activeHostKey;
     final origThreadId = thread.threadId;
     final res = await showModalBottomSheet<
-        ({String engineId, String? modelId, bool includeHandoffContext, String handoffNote})>(
+        ({
+          String engineId,
+          String? modelId,
+          bool includeHandoffContext,
+          String handoffNote
+        })>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
@@ -552,7 +1319,8 @@ class _ConversationPaneState extends State<ConversationPane> {
             children: [
               Text(
                 s.addMenuTitle,
-                style: const TextStyle(fontSize: AppType.uiLg, fontWeight: FontWeight.w700),
+                style: const TextStyle(
+                    fontSize: AppType.uiLg, fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 14),
               Wrap(
@@ -598,7 +1366,8 @@ class _ConversationPaneState extends State<ConversationPane> {
     for (var i = displayItems.length - 1; i >= 0; i--) {
       final item = displayItems[i];
       if (item is TurnWorkDisplayItem) {
-        int? startIdx = item.entries.isNotEmpty ? item.entries.first.index : null;
+        int? startIdx =
+            item.entries.isNotEmpty ? item.entries.first.index : null;
         if (i > 0 && displayItems[i - 1] is UserMessageDisplayItem) {
           startIdx = (displayItems[i - 1] as UserMessageDisplayItem).item.index;
         }
@@ -614,16 +1383,43 @@ class _ConversationPaneState extends State<ConversationPane> {
     return (turn: null, jumpEntryIdx: null);
   }
 
-  bool _isTurnExpanded(TurnWorkDisplayItem turn) {
+  bool _activeMatchIsThought(List<TimelineEntry> entries, int activeEntryIdx) {
+    return activeEntryIdx >= 0 &&
+        activeEntryIdx < entries.length &&
+        entries[activeEntryIdx].thought.trim().isNotEmpty &&
+        _searchQuery.trim().isNotEmpty &&
+        searchTimelineEntries(
+              [
+                TimelineEntry(
+                  id: entries[activeEntryIdx].id,
+                  seq: entries[activeEntryIdx].seq,
+                  kind: entries[activeEntryIdx].kind,
+                  thought: entries[activeEntryIdx].thought,
+                ),
+              ],
+              _searchQuery,
+              useRegex: _useRegex,
+            ).totalMatches >
+            0;
+  }
+
+  bool _isTurnExpanded(TurnWorkDisplayItem turn, {bool searchReveal = false}) {
+    if (searchReveal) return true;
     if (turn.isRunning) {
       return !(_turnLiveCollapsedMap[turn.turnKey] ?? false);
     }
     return _turnOpenMap[turn.turnKey] ?? turn.defaultOpen;
   }
 
-  void _toggleTurnFromQuickAction(TurnWorkDisplayItem turn) {
-    final nextExpanded = !_isTurnExpanded(turn);
+  void _toggleTurnFromQuickAction(
+    TurnWorkDisplayItem turn, {
+    bool searchReveal = false,
+  }) {
+    final nextExpanded = !_isTurnExpanded(turn, searchReveal: searchReveal);
     setState(() {
+      if (searchReveal && !nextExpanded) {
+        _searchDismissedKeys.add('turn::${turn.turnKey}');
+      }
       if (turn.isRunning) {
         final collapsed = !nextExpanded;
         _turnLiveCollapsedMap[turn.turnKey] = collapsed;
@@ -638,53 +1434,90 @@ class _ConversationPaneState extends State<ConversationPane> {
     });
   }
 
+  double? _estimateTargetOffsetForEntry(
+    List<TimelineEntry> entries,
+    List<ConversationDisplayItem> displayItems,
+    int entryIdx,
+  ) {
+    if (!_scrollController.hasClients) return null;
+    final totalItems = _lastListItemCount > 0
+        ? _lastListItemCount
+        : (_lastOlderHeaderCount + displayItems.length);
+    if (totalItems <= 1) return null;
+    final displayIdx = displayItemIndexForEntry(displayItems, entryIdx);
+    // Reversed list: rawIdx 0 (_LoadOlderHistoryRow when shown) is at
+    // revIdx = totalItems - 1 (maxScrollExtent); newest item is at revIdx = 0.
+    final double frac;
+    if (displayIdx >= 0) {
+      final rawIdx = _lastOlderHeaderCount + displayIdx;
+      final revIdx = (totalItems - 1 - rawIdx).clamp(0, totalItems - 1);
+      frac = revIdx / (totalItems - 1);
+    } else if (entries.length > 1) {
+      frac = (entries.length - 1 - entryIdx) / (entries.length - 1);
+    } else {
+      frac = 0.0;
+    }
+    final maxExtent = _scrollController.position.maxScrollExtent;
+    return (maxExtent * frac).clamp(0.0, maxExtent);
+  }
+
   void _jumpToEntry(
     List<TimelineEntry> entries,
     List<ConversationDisplayItem> displayItems,
     int entryIdx,
   ) {
     if (entryIdx < 0 || entryIdx >= entries.length) return;
+    _clearUnfollowedGrowthTracking();
     final keyId = _entryKeyId(entries[entryIdx], entryIdx);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final ctx = _entryKeys[keyId]?.currentContext;
     if (ctx != null) {
-      Scrollable.ensureVisible(
-        ctx,
-        duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 220),
-        alignment: 0.08,
+      unawaited(
+        _runProgrammaticScrollFuture(
+          Scrollable.ensureVisible(
+            ctx,
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 220),
+            alignment: 0.92,
+          ),
+        ),
       );
       return;
     }
-    if (!_scrollController.hasClients || displayItems.length <= 1) return;
-    final displayIdx = displayItemIndexForEntry(displayItems, entryIdx);
-    final frac = displayIdx >= 0
-        ? (displayIdx / (displayItems.length - 1))
-        : (entries.length > 1 ? entryIdx / (entries.length - 1) : 0.0);
-    final target = (_scrollController.position.maxScrollExtent * frac).clamp(
-      0.0,
-      _scrollController.position.maxScrollExtent,
-    );
+    final target = _estimateTargetOffsetForEntry(entries, displayItems, entryIdx);
+    if (target == null) return;
     void refine() {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final mountedCtx = _entryKeys[keyId]?.currentContext;
         if (mountedCtx != null) {
-          Scrollable.ensureVisible(
-            mountedCtx,
-            duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 160),
-            alignment: 0.08,
+          unawaited(
+            _runProgrammaticScrollFuture(
+              Scrollable.ensureVisible(
+                mountedCtx,
+                duration: reduceMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 160),
+                alignment: 0.92,
+              ),
+            ),
           );
         }
       });
     }
 
     if (reduceMotion) {
-      _scrollController.jumpTo(target);
+      _withProgrammaticJump(() => _scrollController.jumpTo(target));
       refine();
     } else {
-      _scrollController
-          .animateTo(target, duration: const Duration(milliseconds: 220), curve: Curves.easeOut)
-          .whenComplete(refine);
+      unawaited(
+        _runProgrammaticScrollFuture(
+          _scrollController.animateTo(target,
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOut),
+        ).whenComplete(refine),
+      );
     }
   }
 
@@ -696,6 +1529,20 @@ class _ConversationPaneState extends State<ConversationPane> {
     final ctxInfo = _latestTurnContext(displayItems);
     final turn = ctxInfo.turn;
     final jumpIdx = ctxInfo.jumpEntryIdx;
+    var searchReveal = false;
+    if (turn != null && _searchOpen && _searchQuery.trim().isNotEmpty) {
+      final indices = _cachedSearchResult.matchingEntryIndices;
+      if (indices.isNotEmpty) {
+        final activePos = _activeMatchPos.clamp(0, indices.length - 1);
+        final activeEntryIdx = indices[activePos];
+        searchReveal = turn.shouldRevealForSearch(
+              activeEntryIdx,
+              activeMatchInThought:
+                  _activeMatchIsThought(entries, activeEntryIdx),
+            ) &&
+            !_searchDismissedKeys.contains('turn::${turn.turnKey}');
+      }
+    }
     if (jumpIdx == null && (turn == null || !turn.hasCollapsibleWork)) return;
     unawaited(HapticFeedback.mediumImpact().catchError((Object _) {}));
     showModalBottomSheet<void>(
@@ -723,15 +1570,22 @@ class _ConversationPaneState extends State<ConversationPane> {
                 key: const Key('quick_action_toggle_turn_work'),
                 dense: true,
                 leading: Icon(
-                  _isTurnExpanded(turn) ? Icons.unfold_less : Icons.unfold_more,
+                  _isTurnExpanded(turn, searchReveal: searchReveal)
+                      ? Icons.unfold_less
+                      : Icons.unfold_more,
                   size: 19,
                 ),
                 title: Text(
-                  _isTurnExpanded(turn) ? s.collapseTurnOutputAction : s.expandTurnOutputAction,
+                  _isTurnExpanded(turn, searchReveal: searchReveal)
+                      ? s.collapseTurnOutputAction
+                      : s.expandTurnOutputAction,
                 ),
                 onTap: () {
                   Navigator.of(sheetCtx).pop();
-                  _toggleTurnFromQuickAction(turn);
+                  _toggleTurnFromQuickAction(
+                    turn,
+                    searchReveal: searchReveal,
+                  );
                 },
               ),
             const SizedBox(height: 8),
@@ -781,7 +1635,8 @@ class _ConversationPaneState extends State<ConversationPane> {
               clipBehavior: Clip.none,
               children: [
                 Center(
-                  child: Icon(Icons.arrow_downward, size: 18, color: c.foreground),
+                  child:
+                      Icon(Icons.arrow_downward, size: 18, color: c.foreground),
                 ),
                 Positioned(
                   right: 1,
@@ -794,7 +1649,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                       shape: BoxShape.circle,
                       border: Border.all(color: c.card, width: 1),
                     ),
-                    child: Icon(Icons.more_horiz, size: 10, color: c.foregroundSubtle),
+                    child: Icon(Icons.more_horiz,
+                        size: 10, color: c.foregroundSubtle),
                   ),
                 ),
               ],
@@ -838,7 +1694,8 @@ class _ConversationPaneState extends State<ConversationPane> {
         _fabDragStartPos = null;
         _fabLongPressTriggered = false;
         if (dragged != null) {
-          final snapRight = (dragged.dx + _orbSize / 2) >= viewport.maxWidth / 2;
+          final snapRight =
+              (dragged.dx + _orbSize / 2) >= viewport.maxWidth / 2;
           setState(() {
             _fabDragging = null;
             _fabSnapRight = snapRight;
@@ -934,7 +1791,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                             color: Colors.black.withValues(alpha: 0.65),
                             borderRadius: BorderRadius.circular(4),
                           ),
-                          child: const Icon(Icons.edit, size: 11, color: Colors.white),
+                          child: const Icon(Icons.edit,
+                              size: 11, color: Colors.white),
                         ),
                       ),
                     ],
@@ -985,28 +1843,47 @@ class _ConversationPaneState extends State<ConversationPane> {
     // Defer until after the current setState frame has mounted any newly
     // auto-revealed collapsed turn / tool group / reasoning body.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos) return;
+      if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos)
+        return;
+      _clearUnfollowedGrowthTracking();
+      _bottomAnimationGeneration++;
+      _animatingToBottom = false;
+      _explicitBottomAlign = false;
+      _bottomAlignPending = false;
+      _bottomAlignSettlePasses = 0;
+      _layoutSettleTimer?.cancel();
       final reduceMotion = MediaQuery.disableAnimationsOf(context);
 
       void ensureNow({required bool allowPostExpandRefine}) {
         final ctx = _entryKeys[keyId]?.currentContext;
         if (ctx != null) {
-          Scrollable.ensureVisible(
-            ctx,
-            duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 220),
-            alignment: 0.25,
+          unawaited(
+            _runProgrammaticScrollFuture(
+              Scrollable.ensureVisible(
+                ctx,
+                duration: reduceMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 220),
+                alignment: 0.72,
+              ),
+            ),
           );
         }
         if (allowPostExpandRefine && !reduceMotion) {
           _searchRefineTimer?.cancel();
           _searchRefineTimer = Timer(const Duration(milliseconds: 320), () {
-            if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos) return;
+            if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos)
+              return;
             final settledCtx = _entryKeys[keyId]?.currentContext;
             if (settledCtx != null) {
-              Scrollable.ensureVisible(
-                settledCtx,
-                duration: const Duration(milliseconds: 140),
-                alignment: 0.25,
+              unawaited(
+                _runProgrammaticScrollFuture(
+                  Scrollable.ensureVisible(
+                    settledCtx,
+                    duration: const Duration(milliseconds: 140),
+                    alignment: 0.72,
+                  ),
+                ),
               );
             }
           });
@@ -1018,33 +1895,46 @@ class _ConversationPaneState extends State<ConversationPane> {
         return;
       }
 
-      if (_scrollController.hasClients && displayItems.length > 1) {
-        final displayIdx = displayItemIndexForEntry(displayItems, entryIdx);
-        final frac = displayIdx >= 0
-            ? (displayIdx / (displayItems.length - 1))
-            : (entries.length > 1 ? entryIdx / (entries.length - 1) : 0.0);
-        final target = (_scrollController.position.maxScrollExtent * frac).clamp(
-          0.0,
-          _scrollController.position.maxScrollExtent,
-        );
-        void refineVisible() {
+      double? computeTarget() =>
+          _estimateTargetOffsetForEntry(entries, displayItems, entryIdx);
+      final initialTarget = computeTarget();
+      if (initialTarget != null) {
+        void refineVisible(int remainingHops) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos) return;
+            if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos)
+              return;
+            if (_entryKeys[keyId]?.currentContext != null) {
+              ensureNow(allowPostExpandRefine: true);
+              return;
+            }
+            if (remainingHops > 0 && _scrollController.hasClients) {
+              final nextTarget = computeTarget();
+              if (nextTarget != null &&
+                  (nextTarget - _scrollController.position.pixels).abs() >
+                      24.0) {
+                _withProgrammaticJump(
+                    () => _scrollController.jumpTo(nextTarget));
+                refineVisible(remainingHops - 1);
+                return;
+              }
+            }
             ensureNow(allowPostExpandRefine: true);
           });
         }
 
         if (reduceMotion) {
-          _scrollController.jumpTo(target);
-          refineVisible();
+          _withProgrammaticJump(() => _scrollController.jumpTo(initialTarget));
+          refineVisible(2);
         } else {
-          _scrollController
-              .animateTo(
-                target,
+          unawaited(
+            _runProgrammaticScrollFuture(
+              _scrollController.animateTo(
+                initialTarget,
                 duration: const Duration(milliseconds: 220),
                 curve: Curves.easeOut,
-              )
-              .whenComplete(refineVisible);
+              ),
+            ).whenComplete(() => refineVisible(2)),
+          );
         }
       }
     });
@@ -1107,7 +1997,8 @@ class _ConversationPaneState extends State<ConversationPane> {
               title: Text(s.copyPromptAction),
               onTap: () {
                 Navigator.of(sheetCtx).pop();
-                Clipboard.setData(ClipboardData(text: promptText)).catchError((Object _) {});
+                Clipboard.setData(ClipboardData(text: promptText))
+                    .catchError((Object _) {});
                 _showNotice(s.promptCopied);
               },
             ),
@@ -1144,7 +2035,8 @@ class _ConversationPaneState extends State<ConversationPane> {
           _showNotice(s.attachmentUnsupportedError);
           return;
         }
-        picked = PickedImageData(bytes: bytes, mimeType: detected, fileName: xfile.name);
+        picked = PickedImageData(
+            bytes: bytes, mimeType: detected, fileName: xfile.name);
       }
     } catch (_) {
       return;
@@ -1157,7 +2049,9 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
 
     final detectedMime = detectAllowedImageMime(picked.bytes) ??
-        (allowedImageMimeTypes.contains(picked.mimeType) ? picked.mimeType : null);
+        (allowedImageMimeTypes.contains(picked.mimeType)
+            ? picked.mimeType
+            : null);
     if (detectedMime == null) {
       _showNotice(s.attachmentUnsupportedError);
       return;
@@ -1239,14 +2133,16 @@ class _ConversationPaneState extends State<ConversationPane> {
     final hasAtts = _pendingAttachments.isNotEmpty;
     if (!hasText && !hasAtts) return;
 
-    final protocolAtts =
-        _pendingAttachments.map((a) => a.toProtocolAttachment()).toList(growable: false);
+    final protocolAtts = _pendingAttachments
+        .map((a) => a.toProtocolAttachment())
+        .toList(growable: false);
     final hostKey = widget.controller.activeHostKey;
     final threadId = widget.controller.selectedThreadId;
 
     setState(() => _sending = true);
     try {
-      final ok = await widget.controller.sendPrompt(text, attachments: protocolAtts);
+      final ok =
+          await widget.controller.sendPrompt(text, attachments: protocolAtts);
       if (ok) {
         // Always clear persisted draft and matching promptController even if the
         // user navigated back before sendPrompt resolved.
@@ -1282,12 +2178,14 @@ class _ConversationPaneState extends State<ConversationPane> {
     final hasText = text.trim().isNotEmpty;
     final hasAtts = _pendingAttachments.isNotEmpty;
     if (!hasText && !hasAtts) return;
-    final protocolAtts =
-        _pendingAttachments.map((a) => a.toProtocolAttachment()).toList(growable: false);
+    final protocolAtts = _pendingAttachments
+        .map((a) => a.toProtocolAttachment())
+        .toList(growable: false);
     final hostKey = widget.controller.activeHostKey;
     final threadId = widget.controller.selectedThreadId;
 
-    final queued = await widget.controller.enqueuePrompt(text, attachments: protocolAtts);
+    final queued =
+        await widget.controller.enqueuePrompt(text, attachments: protocolAtts);
     if (queued == null) {
       if (mounted) {
         _showNotice(widget.strings.queueFullError);
@@ -1342,20 +2240,81 @@ class _ConversationPaneState extends State<ConversationPane> {
     });
   }
 
+  void _markTimelineQuestionDismissed(String? threadId, String dismissKey) {
+    final tid = threadId ?? '';
+    if (tid.isEmpty) return;
+    if (_dismissedTimelineQuestionsByThread.length >= 64 &&
+        !_dismissedTimelineQuestionsByThread.containsKey(tid)) {
+      _dismissedTimelineQuestionsByThread
+          .remove(_dismissedTimelineQuestionsByThread.keys.first);
+    }
+    final set =
+        _dismissedTimelineQuestionsByThread.putIfAbsent(tid, () => <String>{});
+    if (set.length >= 64) {
+      set.remove(set.first);
+    }
+    set.add(dismissKey);
+    _dismissedTimelineQuestionVersion += 1;
+  }
+
+  Future<void> _submitTimelineQuestionReply(
+      String dismissKey, String replyText) async {
+    if (_sending) return;
+    final trimmed = replyText.trim();
+    if (trimmed.isEmpty) return;
+    final hostKey = widget.controller.activeHostKey;
+    final threadId = widget.controller.selectedThreadId;
+
+    setState(() => _sending = true);
+    try {
+      final ok = await widget.controller.sendPrompt(trimmed);
+      if (ok && mounted) {
+        unawaited(HapticFeedback.lightImpact());
+        final stillSameThread = widget.controller.activeHostKey == hostKey &&
+            widget.controller.selectedThreadId == threadId;
+        if (stillSameThread) {
+          setState(() {
+            _markTimelineQuestionDismissed(threadId, dismissKey);
+            _pinnedToBottom = true;
+          });
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _scrollToBottom(animate: true);
+          });
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _sending = false);
+      }
+    }
+  }
+
   Future<void> _replyPermission({
     required String requestId,
     required String outcome,
     String? optionId,
+    Map<String, Object?>? answers,
+    Map<String, Object?>? updatedInput,
+    String? message,
   }) async {
     if (_replyingRequestIds.contains(requestId)) return;
     unawaited(HapticFeedback.lightImpact());
     setState(() => _replyingRequestIds.add(requestId));
     try {
-      await widget.controller.replyPermission(
+      final ok = await widget.controller.replyPermission(
         requestId: requestId,
         outcome: outcome,
         optionId: optionId,
+        answers: answers,
+        updatedInput: updatedInput,
+        message: message,
       );
+      if (!ok && mounted) {
+        final err = widget.controller.lastError;
+        if (err != null && err.trim().isNotEmpty) {
+          _showNotice(err.trim());
+        }
+      }
     } finally {
       if (mounted) {
         setState(() => _replyingRequestIds.remove(requestId));
@@ -1371,22 +2330,30 @@ class _ConversationPaneState extends State<ConversationPane> {
     final timeline = ctrl.activeTimeline;
     final thread = ctrl.activeThread;
     final entries = timeline?.entries ?? const <TimelineEntry>[];
-    final effectiveStatus =
-        (timeline != null && !timeline.isCachedPreview) ? timeline.status : thread?.status;
-    final isRunning = effectiveStatus == 'running' || effectiveStatus == 'waiting_permission';
+    final pendingPermissions =
+        timeline?.pendingPermissions ?? const <PendingPermission>[];
+    _refreshEntryKeyIds(timeline, entries);
+    final effectiveStatus = (timeline != null && !timeline.isCachedPreview)
+        ? timeline.status
+        : thread?.status;
+    final isRunning =
+        effectiveStatus == 'running' || effectiveStatus == 'waiting_permission';
 
-    final allDiffs = _collectThreadDiffs(timeline);
-    final memoSearch = _memoizedSearch(entries, timeline?.lastSeq ?? 0);
+    final allDiffs = _collectThreadDiffs(timeline, entries, pendingPermissions);
+    final memoSearch = _memoizedSearch(timeline, entries);
     final searchResult = memoSearch.result;
     final matchIndices = searchResult.matchingEntryIndices;
-    final clampedPos = matchIndices.isEmpty ? 0 : _activeMatchPos.clamp(0, matchIndices.length - 1);
+    final clampedPos = matchIndices.isEmpty
+        ? 0
+        : _activeMatchPos.clamp(0, matchIndices.length - 1);
     final activeEntryIdx = matchIndices.isEmpty ? -1 : matchIndices[clampedPos];
     final matchIndexSet = memoSearch.indexSet;
     final modeId = timeline?.config.currentModeId?.trim();
     final ctxUsed = timeline?.config.contextUsed;
     final ctxSize = timeline?.config.contextSize;
     final hasContextMeter = ctxUsed != null && ctxSize != null && ctxSize > 0;
-    final contextRatio = hasContextMeter ? (ctxUsed / ctxSize).clamp(0.0, 1.0) : null;
+    final contextRatio =
+        hasContextMeter ? (ctxUsed / ctxSize).clamp(0.0, 1.0) : null;
     final modeOpt = timeline?.config.configOptions
         .where((o) => o.category == 'mode' || o.id == 'mode')
         .firstOrNull;
@@ -1397,14 +2364,16 @@ class _ConversationPaneState extends State<ConversationPane> {
         ? s.localizeModeName(modeId, matchedModeName)
         : '';
     final composerModelShortName = timeline != null
-        ? formatShortModelName(timeline.config.currentModelId, timeline.config.configOptions)
+        ? formatShortModelName(
+            timeline.config.currentModelId, timeline.config.configOptions)
         : '';
     final composerThoughtLabel = timeline != null
         ? formatShortThoughtLevel(timeline.config.configOptions, s)
         : null;
-    final effectiveModelId = (timeline?.config.currentModelId?.trim().isNotEmpty == true)
-        ? timeline!.config.currentModelId!.trim()
-        : (thread?.activeEngineId ?? '');
+    final effectiveModelId =
+        (timeline?.config.currentModelId?.trim().isNotEmpty == true)
+            ? timeline!.config.currentModelId!.trim()
+            : (thread?.activeEngineId ?? '');
     final composerBrandAsset = effectiveModelId.isNotEmpty
         ? (brandLogoAsset(effectiveModelId) ??
             (thread != null ? brandLogoAsset(thread.activeEngineId) : null))
@@ -1412,49 +2381,71 @@ class _ConversationPaneState extends State<ConversationPane> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final composerOuterBg = isDark ? c.background : c.header;
 
+    final activeWorkspace = ctrl.activeWorkspace;
+    final workspaceTabs = ctrl.activeWorkspaceThreads;
+    final isEmptyWorkspaceMode = thread == null && activeWorkspace != null;
     final headerTitle = (timeline?.title.trim().isNotEmpty == true)
         ? timeline!.title.trim()
-        : (thread != null ? threadDisplayTitle(thread, fallback: s.otherWorkspace) : '');
+        : (thread != null
+            ? threadDisplayTitle(thread, fallback: s.otherWorkspace)
+            : (activeWorkspace?.title ?? ''));
 
+    final isThreadLoading =
+        thread != null && ctrl.isThreadLoading(thread.threadId);
+    final showLoadingSkeleton =
+        thread != null && entries.isEmpty && isThreadLoading;
     final showStarterCard = thread != null &&
+        !isThreadLoading &&
         !isRunning &&
         timeline != null &&
         !timeline.isCachedPreview &&
+        !timeline.hasOlderHistory &&
         timeline.lastSeq >= thread.latestSeq &&
         entries.every((e) => e.kind == TimelineEntryKind.segmentDivider);
-    final hasPerms = timeline != null && timeline.pendingPermissions.isNotEmpty;
+    final showOlderHistoryHeader = thread != null &&
+        timeline != null &&
+        !timeline.isCachedPreview &&
+        timeline.hasOlderHistory;
+    final olderHeaderCount = showOlderHistoryHeader ? 1 : 0;
+    final isLoadingOlder =
+        thread != null && ctrl.isLoadingOlderHistory(thread.threadId);
+    final hasPerms = pendingPermissions.isNotEmpty;
+    final dismissedThreadId = thread?.threadId ?? timeline?.threadId;
+    final threadDismissedKeys = dismissedThreadId != null
+        ? (_dismissedTimelineQuestionsByThread[dismissedThreadId] ??
+            const <String>{})
+        : const <String>{};
+    final unansweredTimelineQuestion = (!hasPerms &&
+            ctrl.isConnected &&
+            timeline != null &&
+            !timeline.isCachedPreview &&
+            !isRunning)
+        ? _memoizedTimelineQuestion(timeline, entries, threadDismissedKeys)
+        : null;
+    final hasInteractionBanner = hasPerms || unansweredTimelineQuestion != null;
     final isWaitingPerm = hasPerms || effectiveStatus == 'waiting_permission';
-    final displayItems = buildConversationDisplayItems(
+    final displayItems = _memoizedDisplayItems(
+      timeline,
       entries,
-      threadIsRunning: isRunning,
-      waitingPermission: isWaitingPerm,
+      isRunning: isRunning,
+      isWaitingPerm: isWaitingPerm,
     );
-    final hasActiveTurnWork =
-        displayItems.isNotEmpty && displayItems.last is TurnWorkDisplayItem && (displayItems.last as TurnWorkDisplayItem).isRunning;
+    final hasActiveTurnWork = displayItems.isNotEmpty &&
+        displayItems.last is TurnWorkDisplayItem &&
+        (displayItems.last as TurnWorkDisplayItem).isRunning;
     final showWorkingRow = ctrl.isConnected &&
         timeline != null &&
         !timeline.isCachedPreview &&
         effectiveStatus == 'running' &&
         !hasPerms &&
         !hasActiveTurnWork;
-    final activeMatchInThought = activeEntryIdx >= 0 &&
-        activeEntryIdx < entries.length &&
-        entries[activeEntryIdx].thought.trim().isNotEmpty &&
-        _searchQuery.trim().isNotEmpty &&
-        searchTimelineEntries(
-          [
-            TimelineEntry(
-              id: entries[activeEntryIdx].id,
-              seq: entries[activeEntryIdx].seq,
-              kind: entries[activeEntryIdx].kind,
-              thought: entries[activeEntryIdx].thought,
-            ),
-          ],
-          _searchQuery,
-          useRegex: _useRegex,
-        ).totalMatches >
-            0;
-    final listItemCount = displayItems.length + (showStarterCard ? 1 : 0) + (showWorkingRow ? 1 : 0);
+    final activeMatchInThought = _activeMatchIsThought(entries, activeEntryIdx);
+    final listItemCount = olderHeaderCount +
+        displayItems.length +
+        (showStarterCard ? 1 : 0) +
+        (showWorkingRow ? 1 : 0);
+    _lastListItemCount = listItemCount;
+    _lastOlderHeaderCount = olderHeaderCount;
 
     return LayoutBuilder(
       builder: (context, paneConstraints) {
@@ -1465,34 +2456,52 @@ class _ConversationPaneState extends State<ConversationPane> {
             ? paneConstraints.maxHeight
             : MediaQuery.sizeOf(context).height;
         final isNarrowHeader = paneWidth < 440;
-        final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0);
+        final textScale =
+            MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0);
         final headerScale = math.min(1.4, textScale);
         final isCachedPreview = timeline != null && timeline.isCachedPreview;
-        final headerReserve = (widget.showBackButton || thread != null ? 56.0 * headerScale : 0.0) +
-            (_searchOpen ? (52.0 + (searchResult.errorCode != null ? 24.0 : 0.0)) * headerScale : 0.0);
+        final headerReserve =
+            (widget.showBackButton || thread != null || activeWorkspace != null
+                    ? 56.0 * headerScale
+                    : 0.0) +
+                (_searchOpen
+                    ? (52.0 + (searchResult.errorCode != null ? 24.0 : 0.0)) *
+                        headerScale
+                    : 0.0);
         final queuedNow = (ctrl.sendQueueStore != null &&
                 ctrl.activeHostKey != null &&
                 ctrl.selectedThreadId != null)
-            ? ctrl.sendQueueStore!.itemsFor(ctrl.activeHostKey!, ctrl.selectedThreadId!)
+            ? ctrl.sendQueueStore!
+                .itemsFor(ctrl.activeHostKey!, ctrl.selectedThreadId!)
             : const <QueuedPrompt>[];
         final hasQueue = queuedNow.isNotEmpty;
         // Divide remaining vertical height strictly across QueueStrip,
         // PermissionBanner, and the unified Composer block so tight viewports +
         // IME + 1.4x text scale never overflow the root Column.
-        final availableBottom = math.max(0.0, paneHeight - headerReserve - 20.0);
-        final prefQueue = hasQueue ? math.min(148.0, math.max(56.0, availableBottom * 0.28)) : 0.0;
-        final permCap = paneHeight >= 700 ? 360.0 : 280.0;
-        final prefPerm = hasPerms
-            ? math.min(permCap, math.max(64.0, (availableBottom - prefQueue) * (hasQueue ? 0.44 : 0.52)))
+        final availableBottom =
+            math.max(0.0, paneHeight - headerReserve - 20.0);
+        final prefQueue = hasQueue
+            ? math.min(148.0, math.max(56.0, availableBottom * 0.28))
             : 0.0;
-        final prefComposerOuter = math.min(360.0, math.max(96.0, availableBottom - prefQueue - prefPerm));
+        final permCap = paneHeight >= 700 ? 360.0 : 280.0;
+        final prefPerm = hasInteractionBanner
+            ? math.min(
+                permCap,
+                math.max(64.0,
+                    (availableBottom - prefQueue) * (hasQueue ? 0.44 : 0.52)))
+            : 0.0;
+        final prefComposerOuter = math.min(
+            360.0, math.max(96.0, availableBottom - prefQueue - prefPerm));
         final totalPref = prefQueue + prefPerm + prefComposerOuter;
-        final scale = (totalPref > availableBottom && totalPref > 0) ? (availableBottom / totalPref) : 1.0;
+        final scale = (totalPref > availableBottom && totalPref > 0)
+            ? (availableBottom / totalPref)
+            : 1.0;
 
         final maxQueueHeight = prefQueue * scale;
         final maxPermHeight = prefPerm * scale;
         final composerOuterBudget = prefComposerOuter * scale;
-        final maxSlashHeight = math.min(180.0, math.max(48.0, composerOuterBudget - 128.0));
+        final maxSlashHeight =
+            math.min(180.0, math.max(48.0, composerOuterBudget - 128.0));
         final nonTimelineBudget = availableBottom;
 
         final cleanHostLabel = widget.hostLabel?.trim() ?? '';
@@ -1503,486 +2512,1020 @@ class _ConversationPaneState extends State<ConversationPane> {
                 : thread.activeEngineId);
 
         return Column(
-      children: [
-        if (widget.showBackButton || thread != null)
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: c.header,
-              border: Border(bottom: BorderSide(color: c.border)),
-            ),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 52),
-              child: Padding(
-                padding: EdgeInsets.symmetric(horizontal: isNarrowHeader ? 6 : 10, vertical: 6),
-                child: Row(
-                  children: [
-                    if (widget.showBackButton)
-                      IconButton(
-                        key: const Key('back_to_threads_btn'),
-                        visualDensity: VisualDensity.compact,
-                        constraints: BoxConstraints(
-                          minWidth: isNarrowHeader ? 32 : 36,
-                          minHeight: 34,
-                        ),
-                        padding: EdgeInsets.zero,
-                        icon: const Icon(Icons.arrow_back, size: 19),
-                        tooltip: s.backToThreads,
-                        onPressed: () => ctrl.selectThread(null),
-                      ),
-                    Expanded(
-                      child: Padding(
-                        padding: EdgeInsets.only(left: widget.showBackButton ? 2 : 4),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              headerTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiBase),
+          children: [
+            if (widget.showBackButton ||
+                thread != null ||
+                activeWorkspace != null)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: c.header,
+                  border: Border(bottom: BorderSide(color: c.border)),
+                ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 52),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                        horizontal: isNarrowHeader ? 6 : 10, vertical: 6),
+                    child: Row(
+                      children: [
+                        if (widget.showBackButton)
+                          IconButton(
+                            key: const Key('back_to_threads_btn'),
+                            visualDensity: VisualDensity.compact,
+                            constraints: BoxConstraints(
+                              minWidth: isNarrowHeader ? 32 : 36,
+                              minHeight: 34,
                             ),
-                            if (isCachedPreview || headerSubtitle.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 1),
-                                child: Row(
-                                  children: [
-                                    if (ctrl.isConnected && isRunning && !hasPerms && timeline != null && !isCachedPreview) ...[
-                                      RunningPulseDot(
-                                        key: const Key('header_running_pulse'),
-                                        color: c.running,
-                                        size: 8,
-                                      ),
-                                      const SizedBox(width: 5),
-                                    ] else if (cleanHostLabel.isNotEmpty && !isCachedPreview) ...[
-                                      Icon(Icons.computer, size: 11, color: c.foregroundSubtlest),
-                                      const SizedBox(width: 4),
-                                    ],
-                                    Expanded(
-                                      child: Text(
-                                        isCachedPreview ? s.cachedPreviewBadge : headerSubtitle,
-                                        key: isCachedPreview ? const Key('cached_preview_badge') : null,
+                            padding: EdgeInsets.zero,
+                            icon: const Icon(Icons.arrow_back, size: 19),
+                            tooltip: s.backToThreads,
+                            onPressed: () => ctrl.selectThread(null),
+                          ),
+                        Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.only(
+                                left: widget.showBackButton ? 2 : 4),
+                            child: activeWorkspace != null
+                                ? WorkspaceHeaderTrigger(
+                                    title: headerTitle,
+                                    workspace: activeWorkspace,
+                                    tabs: workspaceTabs,
+                                    activeThreadId: thread?.threadId,
+                                    expanded: _tabDropdownOpen,
+                                    isCachedPreview: isCachedPreview,
+                                    isCurrentRunning: isRunning,
+                                    showRunningPulse: ctrl.isConnected &&
+                                        isRunning &&
+                                        !hasPerms &&
+                                        timeline != null &&
+                                        !isCachedPreview,
+                                    engineId: thread?.activeEngineId,
+                                    unreadThreadIds: ctrl.unreadThreadIds,
+                                    strings: s,
+                                    onTap: () {
+                                      FocusManager.instance.primaryFocus
+                                          ?.unfocus();
+                                      final nextOpen = !_tabDropdownOpen;
+                                      setState(() {
+                                        _setTabDropdownOpen(nextOpen);
+                                        if (nextOpen) {
+                                          _searchOpen = false;
+                                          _contextCardOpen = false;
+                                        }
+                                      });
+                                    },
+                                  )
+                                : Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        headerTitle,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: AppType.uiBase,
+                                        ),
                                       ),
+                                      if (isCachedPreview ||
+                                          headerSubtitle.isNotEmpty)
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 1),
+                                          child: Row(
+                                            children: [
+                                              if (ctrl.isConnected &&
+                                                  isRunning &&
+                                                  !hasPerms &&
+                                                  timeline != null &&
+                                                  !isCachedPreview) ...[
+                                                RunningPulseDot(
+                                                  key: const Key(
+                                                      'header_running_pulse'),
+                                                  color: c.running,
+                                                  size: 8,
+                                                ),
+                                                const SizedBox(width: 5),
+                                              ] else if (cleanHostLabel
+                                                      .isNotEmpty &&
+                                                  !isCachedPreview) ...[
+                                                Icon(
+                                                  Icons.computer,
+                                                  size: 11,
+                                                  color: c.foregroundSubtlest,
+                                                ),
+                                                const SizedBox(width: 4),
+                                              ],
+                                              Expanded(
+                                                child: Text(
+                                                  isCachedPreview
+                                                      ? s.cachedPreviewBadge
+                                                      : headerSubtitle,
+                                                  key: isCachedPreview
+                                                      ? const Key(
+                                                          'cached_preview_badge')
+                                                      : null,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: AppType.uiXs,
+                                                    color: c.foregroundSubtlest,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                          ),
+                        ),
+                        if (!isEmptyWorkspaceMode)
+                          IconButton(
+                            key: const Key('toggle_search_btn'),
+                            visualDensity: VisualDensity.compact,
+                            constraints: BoxConstraints(
+                              minWidth: isNarrowHeader ? 32 : 34,
+                              minHeight: 34,
+                            ),
+                            padding: EdgeInsets.zero,
+                            tooltip: s.searchInThread,
+                            icon: Icon(
+                              Icons.search,
+                              size: 19,
+                              color: _searchOpen
+                                  ? c.brandAccentBright
+                                  : c.foregroundSubtle,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                _searchOpen = !_searchOpen;
+                                _searchDismissedKeys.clear();
+                                if (_searchOpen) {
+                                  _setTabDropdownOpen(false);
+                                } else {
+                                  _searchQuery = '';
+                                  _searchController.clear();
+                                  _activeMatchPos = 0;
+                                }
+                              });
+                            },
+                          ),
+                        if (!isEmptyWorkspaceMode && allDiffs.isNotEmpty)
+                          IconButton(
+                            key: const Key('open_thread_diffs_btn'),
+                            visualDensity: VisualDensity.compact,
+                            constraints: BoxConstraints(
+                              minWidth: isNarrowHeader ? 32 : 34,
+                              minHeight: 34,
+                            ),
+                            padding: EdgeInsets.zero,
+                            tooltip: s.fullDiffTitle,
+                            icon: Icon(Icons.difference_outlined,
+                                size: 19, color: c.foregroundSubtle),
+                            onPressed: () => _openFullDiff(allDiffs),
+                          ),
+                        if (thread != null && ctrl.availableEngines.length >= 2)
+                          IconButton(
+                            key: const Key('engine_picker_btn'),
+                            visualDensity: VisualDensity.compact,
+                            constraints: BoxConstraints(
+                              minWidth: isNarrowHeader ? 32 : 34,
+                              minHeight: 34,
+                            ),
+                            padding: EdgeInsets.zero,
+                            tooltip: s.switchEngineTitle,
+                            icon: ctrl.isSwitchingEngine
+                                ? SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 1.8,
+                                      color: c.brandAccentBright,
                                     ),
-                                  ],
+                                  )
+                                : Icon(
+                                    Icons.swap_horiz,
+                                    size: 19,
+                                    color: ctrl.isConnected && !isRunning
+                                        ? c.foregroundSubtle
+                                        : c.foregroundSubtlest,
+                                  ),
+                            onPressed: (!ctrl.isConnected ||
+                                    ctrl.isSwitchingEngine)
+                                ? null
+                                : () {
+                                    if (isRunning) {
+                                      _showNotice(s.engineBusyHint);
+                                      return;
+                                    }
+                                    unawaited(_openEngineHandoffSheet(thread));
+                                  },
+                          ),
+                        if (thread != null)
+                          PopupMenuButton<String>(
+                            key: const Key('conversation_more_menu'),
+                            tooltip: s.moreActionsTooltip,
+                            padding: EdgeInsets.zero,
+                            icon: Icon(Icons.more_vert,
+                                size: 19, color: c.foregroundSubtle),
+                            onSelected: (action) {
+                              if (action == 'rename') {
+                                widget.onRenameThread?.call(thread);
+                              } else if (action == 'copy_id') {
+                                Clipboard.setData(
+                                        ClipboardData(text: thread.threadId))
+                                    .catchError((Object _) {});
+                                _showNotice(s.threadIdCopied);
+                              } else if (action == 'delete') {
+                                widget.onDeleteThread?.call(thread);
+                              }
+                            },
+                            itemBuilder: (menuCtx) {
+                              final mc = menuCtx.colors;
+                              final canMutate =
+                                  ctrl.isConnected && !ctrl.isBusy;
+                              return [
+                                if (widget.onRenameThread != null)
+                                  PopupMenuItem<String>(
+                                    value: 'rename',
+                                    enabled: canMutate,
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.edit_outlined,
+                                            size: 17),
+                                        const SizedBox(width: 10),
+                                        Text(s.renameThreadAction),
+                                      ],
+                                    ),
+                                  ),
+                                PopupMenuItem<String>(
+                                  value: 'copy_id',
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.copy_outlined, size: 17),
+                                      const SizedBox(width: 10),
+                                      Text(s.copyThreadIdAction),
+                                    ],
+                                  ),
+                                ),
+                                if (widget.onDeleteThread != null)
+                                  PopupMenuItem<String>(
+                                    value: 'delete',
+                                    enabled: canMutate,
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.delete_outline,
+                                          size: 17,
+                                          color: canMutate
+                                              ? mc.destructive
+                                              : mc.foregroundSubtlest,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          s.deleteThreadAction,
+                                          style: TextStyle(
+                                            color: canMutate
+                                                ? mc.destructive
+                                                : mc.foregroundSubtlest,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ];
+                            },
+                          )
+                        else if (isEmptyWorkspaceMode)
+                          PopupMenuButton<String>(
+                            key: const Key('empty_workspace_more_menu'),
+                            tooltip: s.moreActionsTooltip,
+                            padding: EdgeInsets.zero,
+                            icon: Icon(Icons.more_vert,
+                                size: 19, color: c.foregroundSubtle),
+                            onSelected: (action) {
+                              if (action == 'new_tab') {
+                                widget.onCreateTabInWorkspace
+                                    ?.call(activeWorkspace);
+                              } else if (action == 'rename') {
+                                widget.onRenameWorkspace?.call(activeWorkspace);
+                              } else if (action == 'copy_path') {
+                                Clipboard.setData(ClipboardData(
+                                        text: activeWorkspace.cwd))
+                                    .catchError((Object _) {});
+                                _showNotice(s.workspacePathCopied);
+                              } else if (action == 'archive') {
+                                widget.onArchiveWorkspace
+                                    ?.call(activeWorkspace);
+                              }
+                            },
+                            itemBuilder: (menuCtx) {
+                              final mc = menuCtx.colors;
+                              final canMutate =
+                                  ctrl.isConnected && !ctrl.isBusy;
+                              return [
+                                if (widget.onCreateTabInWorkspace != null)
+                                  PopupMenuItem<String>(
+                                    value: 'new_tab',
+                                    enabled: canMutate,
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.add_comment_outlined,
+                                            size: 17),
+                                        const SizedBox(width: 10),
+                                        Text(s.newTabAction),
+                                      ],
+                                    ),
+                                  ),
+                                if (widget.onRenameWorkspace != null)
+                                  PopupMenuItem<String>(
+                                    value: 'rename',
+                                    enabled: canMutate,
+                                    child: Row(
+                                      children: [
+                                        const Icon(
+                                            Icons.drive_file_rename_outline,
+                                            size: 17),
+                                        const SizedBox(width: 10),
+                                        Text(s.renameWorkspaceAction),
+                                      ],
+                                    ),
+                                  ),
+                                PopupMenuItem<String>(
+                                  value: 'copy_path',
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.copy_outlined, size: 17),
+                                      const SizedBox(width: 10),
+                                      Text(s.copyWorkspacePathAction),
+                                    ],
+                                  ),
+                                ),
+                                if (widget.onArchiveWorkspace != null)
+                                  PopupMenuItem<String>(
+                                    value: 'archive',
+                                    enabled: canMutate,
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.archive_outlined,
+                                          size: 17,
+                                          color: canMutate
+                                              ? mc.destructive
+                                              : mc.foregroundSubtlest,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          s.archiveWorkspaceAction,
+                                          style: TextStyle(
+                                            color: canMutate
+                                                ? mc.destructive
+                                                : mc.foregroundSubtlest,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ];
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, stackBox) {
+                  final availH = stackBox.maxHeight.isFinite
+                      ? stackBox.maxHeight
+                      : math.max(0.0, paneHeight - headerReserve);
+                  final dropdownMaxHeight = math.min(
+                      360.0, math.min(availH, math.max(120.0, availH * 0.72)));
+                  return Stack(
+                    children: [
+                      if (isEmptyWorkspaceMode)
+                        EmptyWorkspaceView(
+                          workspace: activeWorkspace,
+                          canMutate: ctrl.isConnected && !ctrl.isBusy,
+                          strings: s,
+                          onCreateTab: () => widget.onCreateTabInWorkspace
+                              ?.call(activeWorkspace),
+                          onRenameWorkspace: widget.onRenameWorkspace != null
+                              ? () => widget.onRenameWorkspace
+                                  ?.call(activeWorkspace)
+                              : null,
+                          onArchiveWorkspace: widget.onArchiveWorkspace != null
+                              ? () => widget.onArchiveWorkspace
+                                  ?.call(activeWorkspace)
+                              : null,
+                        )
+                      else
+                        Column(
+                          children: [
+                            if (_searchOpen)
+                              ConversationSearchBar(
+                                controller: _searchController,
+                                strings: s,
+                                useRegex: _useRegex,
+                                activeMatchPosition: clampedPos,
+                                matchCount: matchIndices.length,
+                                errorCode: searchResult.errorCode,
+                                onChanged: (q) => setState(() {
+                                  _searchQuery = q;
+                                  _activeMatchPos = 0;
+                                  _searchDismissedKeys.clear();
+                                }),
+                                onToggleRegex: () => setState(() {
+                                  _useRegex = !_useRegex;
+                                  _activeMatchPos = 0;
+                                  _searchDismissedKeys.clear();
+                                }),
+                                onPrev: () {
+                                  if (matchIndices.isEmpty) return;
+                                  final nextPos =
+                                      (clampedPos - 1 + matchIndices.length) %
+                                          matchIndices.length;
+                                  setState(() {
+                                    _activeMatchPos = nextPos;
+                                    _searchDismissedKeys.clear();
+                                  });
+                                  _scrollToEntryIndex(entries, displayItems,
+                                      matchIndices[nextPos], nextPos);
+                                },
+                                onNext: () {
+                                  if (matchIndices.isEmpty) return;
+                                  final nextPos =
+                                      (clampedPos + 1) % matchIndices.length;
+                                  setState(() {
+                                    _activeMatchPos = nextPos;
+                                    _searchDismissedKeys.clear();
+                                  });
+                                  _scrollToEntryIndex(entries, displayItems,
+                                      matchIndices[nextPos], nextPos);
+                                },
+                                onClose: () {
+                                  _searchRefineTimer?.cancel();
+                                  setState(() {
+                                    _searchOpen = false;
+                                    _searchQuery = '';
+                                    _searchController.clear();
+                                    _activeMatchPos = 0;
+                                    _searchDismissedKeys.clear();
+                                  });
+                                },
+                              ),
+                            if (isThreadLoading && entries.isNotEmpty)
+                              SizedBox(
+                                key: const Key('conversation_syncing_bar'),
+                                height: 2,
+                                child: LinearProgressIndicator(
+                                  minHeight: 2,
+                                  backgroundColor: c.borderFaint,
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                      c.brandAccentBright),
                                 ),
                               ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      key: const Key('toggle_search_btn'),
-                      visualDensity: VisualDensity.compact,
-                      constraints: BoxConstraints(
-                        minWidth: isNarrowHeader ? 32 : 34,
-                        minHeight: 34,
-                      ),
-                      padding: EdgeInsets.zero,
-                      tooltip: s.searchInThread,
-                      icon: Icon(
-                        Icons.search,
-                        size: 19,
-                        color: _searchOpen ? c.brandAccentBright : c.foregroundSubtle,
-                      ),
-                      onPressed: () {
-                        setState(() {
-                          _searchOpen = !_searchOpen;
-                          if (!_searchOpen) {
-                            _searchQuery = '';
-                            _searchController.clear();
-                            _activeMatchPos = 0;
-                          }
-                        });
-                      },
-                    ),
-                    if (allDiffs.isNotEmpty)
-                      IconButton(
-                        key: const Key('open_thread_diffs_btn'),
-                        visualDensity: VisualDensity.compact,
-                        constraints: BoxConstraints(
-                          minWidth: isNarrowHeader ? 32 : 34,
-                          minHeight: 34,
-                        ),
-                        padding: EdgeInsets.zero,
-                        tooltip: s.fullDiffTitle,
-                        icon: Icon(Icons.difference_outlined, size: 19, color: c.foregroundSubtle),
-                        onPressed: () => _openFullDiff(allDiffs),
-                      ),
-                    if (thread != null && ctrl.availableEngines.length >= 2)
-                      IconButton(
-                        key: const Key('engine_picker_btn'),
-                        visualDensity: VisualDensity.compact,
-                        constraints: BoxConstraints(
-                          minWidth: isNarrowHeader ? 32 : 34,
-                          minHeight: 34,
-                        ),
-                        padding: EdgeInsets.zero,
-                        tooltip: s.switchEngineTitle,
-                        icon: ctrl.isSwitchingEngine
-                            ? SizedBox(
-                                width: 15,
-                                height: 15,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.8,
-                                  color: c.brandAccentBright,
+                            Expanded(
+                              child: showLoadingSkeleton
+                                  ? _ConversationLoadingSkeleton(strings: s)
+                                  : LayoutBuilder(
+                                      builder: (context, viewportConstraints) {
+                                        return GestureDetector(
+                                          behavior: HitTestBehavior.translucent,
+                                          onTap: _contextCardOpen
+                                              ? () => setState(() =>
+                                                  _contextCardOpen = false)
+                                              : null,
+                                          onVerticalDragEnd: (_) =>
+                                              _promptFocusNode.unfocus(),
+                                          child: Stack(
+                                            key: _listViewportKey,
+                                            children: [
+                                              NotificationListener<
+                                                  ScrollMetricsNotification>(
+                                                onNotification: (notification) {
+                                                  if (notification.depth != 0 ||
+                                                      notification
+                                                              .metrics.axis !=
+                                                          Axis.vertical) {
+                                                    return false;
+                                                  }
+                                                  final m =
+                                                      notification.metrics;
+                                                  final prevMax =
+                                                      _lastObservedMaxScrollExtent;
+                                                  final curMax =
+                                                      m.maxScrollExtent;
+                                                  _lastObservedMaxScrollExtent =
+                                                      curMax;
+                                                  final delta = prevMax != null
+                                                      ? (curMax - prevMax)
+                                                      : 0.0;
+
+                                                  if (_userScrollActive) {
+                                                    _schedulePinnedSync();
+                                                  } else if (_animatingToBottom) {
+                                                    // Let smooth animateTo(0.0) finish; its completion
+                                                    // callback aligns any residual growth.
+                                                    return false;
+                                                  } else if (_unfollowedGrowthActive &&
+                                                      !_explicitBottomAlign &&
+                                                      delta > 0.5 &&
+                                                      (!widget
+                                                              .followStreamingOutput ||
+                                                          !_pinnedToBottom)) {
+                                                    // Compensate bottom-edge streaming growth so the
+                                                    // visible lines stay stationary and the jump orb appears.
+                                                    _scheduleUnfollowedGrowthCompensation(
+                                                        _suppressFallbackExtentGrowth
+                                                            ? 0.0
+                                                            : delta);
+                                                  } else if (_bottomAlignPending ||
+                                                      (_pinnedToBottom &&
+                                                          widget
+                                                              .followStreamingOutput)) {
+                                                    if (m.pixels > 0.5) {
+                                                      _scheduleBottomAlign();
+                                                    } else {
+                                                      _schedulePinnedSync();
+                                                    }
+                                                  } else {
+                                                    // Includes disabled-follow growth and content shrink:
+                                                    // derive orb visibility from actual post-layout metrics.
+                                                    _schedulePinnedSync();
+                                                  }
+                                                  return false;
+                                                },
+                                                child: NotificationListener<
+                                                    ScrollNotification>(
+                                                  onNotification:
+                                                      (notification) {
+                                                    // Ignore nested horizontal code blocks or inline diff scrollers
+                                                    if (notification.depth !=
+                                                            0 ||
+                                                        notification
+                                                                .metrics.axis !=
+                                                            Axis.vertical) {
+                                                      return false;
+                                                    }
+                                                    final m =
+                                                        notification.metrics;
+                                                    if (notification
+                                                            is ScrollStartNotification &&
+                                                        notification
+                                                                .dragDetails !=
+                                                            null) {
+                                                      _userScrollActive = true;
+                                                      _handleDirectUserScroll(
+                                                          m);
+                                                    } else if (notification
+                                                            is ScrollUpdateNotification &&
+                                                        notification
+                                                                .dragDetails !=
+                                                            null) {
+                                                      _userScrollActive = true;
+                                                      _handleDirectUserScroll(
+                                                          m);
+                                                    } else if (notification
+                                                        is ScrollEndNotification) {
+                                                      _finishDirectUserScroll(
+                                                          m);
+                                                    } else if (notification
+                                                        is UserScrollNotification) {
+                                                      if (notification
+                                                              .direction !=
+                                                          ScrollDirection
+                                                              .idle) {
+                                                        _userScrollActive =
+                                                            true;
+                                                        _handleDirectUserScroll(
+                                                            m);
+                                                      } else {
+                                                        // Programmatic animateTo also emits idle on completion;
+                                                        // only close an actually active user scroll here.
+                                                        _finishDirectUserScroll(
+                                                            m);
+                                                      }
+                                                    }
+                                                    return false;
+                                                  },
+                                                  child: Align(
+                                                    alignment:
+                                                        Alignment.topCenter,
+                                                    child: ListView.builder(
+                                                      key: ValueKey(
+                                                          'conv_list_${thread?.threadId ?? 'none'}'),
+                                                      reverse: true,
+                                                      shrinkWrap:
+                                                          _shouldCompactTopAlign(
+                                                        displayItems,
+                                                        viewportConstraints
+                                                            .maxWidth,
+                                                        viewportConstraints
+                                                            .maxHeight,
+                                                        textScale: textScale,
+                                                        hasOlderHeader:
+                                                            showOlderHistoryHeader,
+                                                        showWorkingRow:
+                                                            showWorkingRow,
+                                                      ),
+                                                      controller:
+                                                          _scrollController,
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                          horizontal: 14,
+                                                          vertical: 12),
+                                                      itemCount: listItemCount,
+                                                      itemBuilder:
+                                                          (context, revIdx) {
+                                                        final rawIdx =
+                                                            listItemCount -
+                                                                1 -
+                                                                revIdx;
+                                                        if (showOlderHistoryHeader &&
+                                                            rawIdx == 0) {
+                                                          return _LoadOlderHistoryRow(
+                                                            loading:
+                                                                isLoadingOlder,
+                                                            enabled:
+                                                                ctrl.isConnected,
+                                                            strings: s,
+                                                            onTap: () {
+                                                              _failedAutoOlderLoadThreadId =
+                                                                  null;
+                                                              _failedAutoOlderLoadCursor =
+                                                                  null;
+                                                              unawaited(
+                                                                ctrl.loadOlderHistory(
+                                                                    thread
+                                                                        .threadId),
+                                                              );
+                                                            },
+                                                          );
+                                                        }
+                                                        final idx = rawIdx -
+                                                            olderHeaderCount;
+                                                        if (showStarterCard &&
+                                                            idx ==
+                                                                displayItems
+                                                                    .length) {
+                                                          return _EmptyThreadStarter(
+                                                            thread: thread,
+                                                            commands: timeline
+                                                                .config
+                                                                .availableCommands,
+                                                            strings: s,
+                                                            onSelectCommand:
+                                                                (cmd) {
+                                                              unawaited(HapticFeedback
+                                                                  .selectionClick());
+                                                              _insertIntoComposer(
+                                                                  '/${cmd.name.trim()} ',
+                                                                  prependIfNonEmpty:
+                                                                      true);
+                                                            },
+                                                          );
+                                                        }
+                                                        if (showWorkingRow &&
+                                                            idx ==
+                                                                displayItems
+                                                                        .length +
+                                                                    (showStarterCard
+                                                                        ? 1
+                                                                        : 0)) {
+                                                          return _WorkingIndicatorRow(
+                                                              strings: s);
+                                                        }
+                                                        final displayItem =
+                                                            displayItems[idx];
+                                                        return Padding(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .only(
+                                                                  bottom: 14),
+                                                          child:
+                                                              _buildDisplayItem(
+                                                            displayItem:
+                                                                displayItem,
+                                                            matchIndexSet:
+                                                                matchIndexSet,
+                                                            activeEntryIdx:
+                                                                activeEntryIdx,
+                                                            activeMatchInThought:
+                                                                activeMatchInThought,
+                                                            allDiffs: allDiffs,
+                                                          ),
+                                                        );
+                                                      },
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                              if (!_pinnedToBottom &&
+                                                  entries.isNotEmpty)
+                                                _buildDraggableJumpOrb(
+                                                  context: context,
+                                                  entries: entries,
+                                                  displayItems: displayItems,
+                                                  viewport: viewportConstraints,
+                                                ),
+                                            ],
+                                          ),
+                                        );
+                                      },
+                                    ),
+                            ),
+                            if (timeline != null &&
+                                timeline.pendingPermissions.isNotEmpty)
+                              SlideIn(
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxHeight: maxPermHeight,
+                                  ),
+                                  child: SingleChildScrollView(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: timeline.pendingPermissions
+                                          .map(
+                                            (perm) => InteractionBanner(
+                                              key: ValueKey(
+                                                  'perm_widget_${perm.requestId}'),
+                                              permission: perm,
+                                              strings: s,
+                                              busy: _replyingRequestIds
+                                                  .contains(perm.requestId),
+                                              codeHighlightEnabled:
+                                                  widget.codeHighlightEnabled,
+                                              maxDiffHeight:
+                                                  (maxPermHeight - 128.0)
+                                                      .clamp(100.0, 220.0),
+                                              onOpenFullDiff: (path) =>
+                                                  _openFullDiff(allDiffs,
+                                                      initialPath: path),
+                                              onSelect: (optId) =>
+                                                  _replyPermission(
+                                                requestId: perm.requestId,
+                                                outcome: 'selected',
+                                                optionId: optId,
+                                              ),
+                                              onSubmitAnswers: (answers,
+                                                      {optionId}) =>
+                                                  _replyPermission(
+                                                requestId: perm.requestId,
+                                                outcome: 'selected',
+                                                optionId: optionId,
+                                                answers: answers,
+                                              ),
+                                              onCancel: () => _replyPermission(
+                                                requestId: perm.requestId,
+                                                outcome: 'cancelled',
+                                              ),
+                                            ),
+                                          )
+                                          .toList(growable: false),
+                                    ),
+                                  ),
                                 ),
                               )
-                            : Icon(
-                                Icons.swap_horiz,
-                                size: 19,
-                                color: ctrl.isConnected && !isRunning
-                                    ? c.foregroundSubtle
-                                    : c.foregroundSubtlest,
-                              ),
-                        onPressed: (!ctrl.isConnected || ctrl.isSwitchingEngine)
-                            ? null
-                            : () {
-                                if (isRunning) {
-                                  _showNotice(s.engineBusyHint);
-                                  return;
-                                }
-                                unawaited(_openEngineHandoffSheet(thread));
-                              },
-                      ),
-                    if (thread != null)
-                      PopupMenuButton<String>(
-                        key: const Key('conversation_more_menu'),
-                        tooltip: s.moreActionsTooltip,
-                        padding: EdgeInsets.zero,
-                        icon: Icon(Icons.more_vert, size: 19, color: c.foregroundSubtle),
-                        onSelected: (action) {
-                          if (action == 'rename') {
-                            widget.onRenameThread?.call(thread);
-                          } else if (action == 'copy_id') {
-                            Clipboard.setData(ClipboardData(text: thread.threadId))
-                                .catchError((Object _) {});
-                            _showNotice(s.threadIdCopied);
-                          } else if (action == 'delete') {
-                            widget.onDeleteThread?.call(thread);
-                          }
-                        },
-                        itemBuilder: (menuCtx) {
-                          final mc = menuCtx.colors;
-                          final canMutate = ctrl.isConnected && !ctrl.isBusy;
-                          return [
-                            if (widget.onRenameThread != null)
-                              PopupMenuItem<String>(
-                                value: 'rename',
-                                enabled: canMutate,
-                                child: Row(
-                                  children: [
-                                    const Icon(Icons.edit_outlined, size: 17),
-                                    const SizedBox(width: 10),
-                                    Text(s.renameThreadAction),
-                                  ],
+                            else if (unansweredTimelineQuestion != null)
+                              SlideIn(
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxHeight: maxPermHeight,
+                                  ),
+                                  child: SingleChildScrollView(
+                                    child: TimelineQuestionBanner(
+                                      key: ValueKey(
+                                          'timeline_q_${unansweredTimelineQuestion.dismissKey}'),
+                                      questionCard: unansweredTimelineQuestion,
+                                      strings: s,
+                                      busy: _sending,
+                                      onSubmitPrompt: (replyText) {
+                                        unawaited(
+                                          _submitTimelineQuestionReply(
+                                            unansweredTimelineQuestion
+                                                .dismissKey,
+                                            replyText,
+                                          ),
+                                        );
+                                      },
+                                      onDismiss: () {
+                                        setState(() {
+                                          _markTimelineQuestionDismissed(
+                                            thread?.threadId,
+                                            unansweredTimelineQuestion
+                                                .dismissKey,
+                                          );
+                                        });
+                                      },
+                                    ),
+                                  ),
                                 ),
                               ),
-                            PopupMenuItem<String>(
-                              value: 'copy_id',
-                              child: Row(
-                                children: [
-                                  const Icon(Icons.copy_outlined, size: 17),
-                                  const SizedBox(width: 10),
-                                  Text(s.copyThreadIdAction),
-                                ],
+                            if (ctrl.sendQueueStore != null &&
+                                ctrl.activeHostKey != null &&
+                                ctrl.selectedThreadId != null)
+                              ListenableBuilder(
+                                listenable: ctrl.sendQueueStore!,
+                                builder: (context, _) {
+                                  final queued = ctrl.sendQueueStore!.itemsFor(
+                                      ctrl.activeHostKey!,
+                                      ctrl.selectedThreadId!);
+                                  if (queued.isEmpty)
+                                    return const SizedBox.shrink();
+                                  final boundedHeight = hasQueue
+                                      ? maxQueueHeight
+                                      : math.min(
+                                          148.0,
+                                          math.max(
+                                              56.0, nonTimelineBudget * 0.28));
+                                  return ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                        maxHeight: boundedHeight),
+                                    child: QueueStrip(
+                                      items: queued,
+                                      autoDrainEnabled: widget.autoDrainQueue,
+                                      strings: s,
+                                      maxListHeight:
+                                          math.max(24.0, boundedHeight - 48.0),
+                                      onToggleAutoDrain: () {
+                                        widget.onToggleAutoDrain?.call();
+                                        if (!widget.autoDrainQueue) {
+                                          // Turning auto-drain ON immediately checks whether active thread is idle.
+                                          WidgetsBinding.instance
+                                              .addPostFrameCallback((_) {
+                                            if (mounted)
+                                              unawaited(
+                                                  ctrl.triggerQueueDrain());
+                                          });
+                                        }
+                                      },
+                                      onEditItem: _editQueuedPrompt,
+                                      onRemoveItem: (id) =>
+                                          ctrl.sendQueueStore!.remove(id),
+                                    ),
+                                  );
+                                },
                               ),
-                            ),
-                            if (widget.onDeleteThread != null)
-                              PopupMenuItem<String>(
-                                value: 'delete',
-                                enabled: canMutate,
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      Icons.delete_outline,
-                                      size: 17,
-                                      color: canMutate ? mc.destructive : mc.foregroundSubtlest,
+                            ColoredBox(
+                              color: composerOuterBg,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                    maxHeight:
+                                        math.max(0.0, composerOuterBudget)),
+                                child: SafeArea(
+                                  top: false,
+                                  child: SingleChildScrollView(
+                                    reverse: true,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        if (timeline != null &&
+                                            timeline.config.availableCommands
+                                                .isNotEmpty)
+                                          Padding(
+                                            padding: const EdgeInsets.fromLTRB(
+                                                12, 4, 12, 0),
+                                            child: ValueListenableBuilder<
+                                                TextEditingValue>(
+                                              valueListenable:
+                                                  widget.promptController,
+                                              builder: (context, val, _) {
+                                                final matches =
+                                                    filterSlashCommands(
+                                                  val.text,
+                                                  timeline
+                                                      .config.availableCommands,
+                                                );
+                                                return SlashCommandMenu(
+                                                  matches: matches,
+                                                  strings: s,
+                                                  maxHeight: maxSlashHeight,
+                                                  onSelect: (cmd) {
+                                                    unawaited(HapticFeedback
+                                                        .selectionClick());
+                                                    _insertIntoComposer(
+                                                        '/${cmd.name.trim()} ');
+                                                  },
+                                                );
+                                              },
+                                            ),
+                                          ),
+                                        if (_contextCardOpen &&
+                                            timeline != null &&
+                                            thread != null)
+                                          ComposerContextDetailsCard(
+                                            strings: s,
+                                            config: timeline.config,
+                                            engineId: thread.activeEngineId,
+                                            workspaceCwd: thread.cwd,
+                                          ),
+                                        if (timeline != null && thread != null)
+                                          ComposerInfoRow(
+                                            strings: s,
+                                            connected: ctrl.isConnected,
+                                            contextUsed: ctxUsed,
+                                            contextSize: ctxSize,
+                                            modeId: modeId,
+                                            modeLabel: localizedModeLabel,
+                                            onModeTap: () =>
+                                                _openModePicker(thread),
+                                          ),
+                                        UnifiedComposerBar(
+                                          controller: widget.promptController,
+                                          focusNode: _promptFocusNode,
+                                          strings: s,
+                                          connected: ctrl.isConnected,
+                                          running: isRunning,
+                                          sending: _sending,
+                                          hasAttachments:
+                                              _pendingAttachments.isNotEmpty,
+                                          canQueue: ctrl.sendQueueStore != null,
+                                          statusColor:
+                                              _composerStatusColor(ctrl, c),
+                                          statusProgress: contextRatio,
+                                          onStatusTap: (timeline != null &&
+                                                  thread != null)
+                                              ? () => setState(() =>
+                                                  _contextCardOpen =
+                                                      !_contextCardOpen)
+                                              : null,
+                                          modelLabel: composerModelShortName,
+                                          thoughtSubLabel: composerThoughtLabel,
+                                          modelBrandAsset: composerBrandAsset,
+                                          onModelTap: thread != null
+                                              ? () =>
+                                                  _openSessionControls(thread)
+                                              : null,
+                                          attachmentsBar:
+                                              _buildPendingAttachmentsBar(c),
+                                          onAddTap: _showAddSheet,
+                                          onSend: () => unawaited(_submitPrompt(
+                                              widget.promptController.text)),
+                                          onQueue: () => unawaited(
+                                              _queueCurrentPrompt(widget
+                                                  .promptController.text)),
+                                          onStop: () => ctrl.cancelTurn(),
+                                        ),
+                                      ],
                                     ),
-                                    const SizedBox(width: 10),
-                                    Text(
-                                      s.deleteThreadAction,
-                                      style: TextStyle(
-                                        color: canMutate ? mc.destructive : mc.foregroundSubtlest,
-                                      ),
-                                    ),
-                                  ],
+                                  ),
                                 ),
                               ),
-                          ];
-                        },
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        if (_searchOpen)
-          ConversationSearchBar(
-            controller: _searchController,
-            strings: s,
-            useRegex: _useRegex,
-            activeMatchPosition: clampedPos,
-            matchCount: matchIndices.length,
-            errorCode: searchResult.errorCode,
-            onChanged: (q) => setState(() {
-              _searchQuery = q;
-              _activeMatchPos = 0;
-            }),
-            onToggleRegex: () => setState(() {
-              _useRegex = !_useRegex;
-              _activeMatchPos = 0;
-            }),
-            onPrev: () {
-              if (matchIndices.isEmpty) return;
-              final nextPos = (clampedPos - 1 + matchIndices.length) % matchIndices.length;
-              setState(() => _activeMatchPos = nextPos);
-              _scrollToEntryIndex(entries, displayItems, matchIndices[nextPos], nextPos);
-            },
-            onNext: () {
-              if (matchIndices.isEmpty) return;
-              final nextPos = (clampedPos + 1) % matchIndices.length;
-              setState(() => _activeMatchPos = nextPos);
-              _scrollToEntryIndex(entries, displayItems, matchIndices[nextPos], nextPos);
-            },
-            onClose: () {
-              _searchRefineTimer?.cancel();
-              setState(() {
-                _searchOpen = false;
-                _searchQuery = '';
-                _searchController.clear();
-                _activeMatchPos = 0;
-              });
-            },
-          ),
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, viewportConstraints) {
-              return GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: _contextCardOpen ? () => setState(() => _contextCardOpen = false) : null,
-                onVerticalDragEnd: (_) => _promptFocusNode.unfocus(),
-                child: Stack(
-                  children: [
-                    NotificationListener<ScrollNotification>(
-                      onNotification: (notification) {
-                        // Ignore nested horizontal code blocks or inline diff scrollers
-                        if (notification.depth != 0 || notification.metrics.axis != Axis.vertical) {
-                          return false;
-                        }
-                        final m = notification.metrics;
-                        final atBottom = (m.maxScrollExtent - m.pixels) <= 80.0;
-                        if (notification is ScrollMetricsNotification) {
-                          // Content shrink can re-pin to bottom; never unpin purely from streaming growth
-                          if (atBottom && !_pinnedToBottom) {
-                            WidgetsBinding.instance.addPostFrameCallback((_) {
-                              if (mounted && !_pinnedToBottom) {
-                                setState(() => _pinnedToBottom = true);
-                              }
-                            });
-                          }
-                        } else if (notification is UserScrollNotification) {
-                          if (atBottom != _pinnedToBottom) {
-                            setState(() => _pinnedToBottom = atBottom);
-                          }
-                        }
-                        return false;
-                      },
-                      child: ListView.builder(
-                        controller: _scrollController,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        itemCount: listItemCount,
-                        itemBuilder: (context, idx) {
-                          if (showStarterCard && idx == displayItems.length) {
-                            return _EmptyThreadStarter(
-                              thread: thread,
-                              commands: timeline.config.availableCommands,
-                              strings: s,
-                              onSelectCommand: (cmd) {
-                                unawaited(HapticFeedback.selectionClick());
-                                _insertIntoComposer('/${cmd.name.trim()} ', prependIfNonEmpty: true);
-                              },
-                            );
-                          }
-                          if (showWorkingRow && idx == displayItems.length + (showStarterCard ? 1 : 0)) {
-                            return _WorkingIndicatorRow(strings: s);
-                          }
-                          final displayItem = displayItems[idx];
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 14),
-                            child: _buildDisplayItem(
-                              displayItem: displayItem,
-                              matchIndexSet: matchIndexSet,
-                              activeEntryIdx: activeEntryIdx,
-                              activeMatchInThought: activeMatchInThought,
-                              allDiffs: allDiffs,
                             ),
-                          );
-                        },
-                      ),
-                    ),
-                    if (!_pinnedToBottom && entries.isNotEmpty)
-                      _buildDraggableJumpOrb(
-                        context: context,
-                        entries: entries,
-                        displayItems: displayItems,
-                        viewport: viewportConstraints,
-                      ),
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
-        if (timeline != null && timeline.pendingPermissions.isNotEmpty)
-          SlideIn(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: maxPermHeight,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: timeline.pendingPermissions
-                      .map(
-                        (perm) => _PermissionBanner(
-                          key: ValueKey('perm_widget_${perm.requestId}'),
-                          permission: perm,
+                          ],
+                        ),
+                      if (_tabDropdownOpen && activeWorkspace != null)
+                        WorkspaceTabDropdownPanel(
+                          workspace: activeWorkspace,
+                          tabs: workspaceTabs,
+                          activeThreadId: thread?.threadId,
+                          maxHeight: dropdownMaxHeight,
+                          canMutate: ctrl.isConnected && !ctrl.isBusy,
+                          unreadThreadIds: ctrl.unreadThreadIds,
                           strings: s,
-                          busy: _replyingRequestIds.contains(perm.requestId),
-                          codeHighlightEnabled: widget.codeHighlightEnabled,
-                          maxDiffHeight: (maxPermHeight - 128.0).clamp(100.0, 220.0),
-                          onOpenFullDiff: (path) => _openFullDiff(allDiffs, initialPath: path),
-                          onSelect: (optId) => _replyPermission(
-                            requestId: perm.requestId,
-                            outcome: 'selected',
-                            optionId: optId,
-                          ),
-                          onCancel: () => _replyPermission(
-                            requestId: perm.requestId,
-                            outcome: 'cancelled',
-                          ),
-                        ),
-                      )
-                      .toList(growable: false),
-                ),
-              ),
-            ),
-          ),
-        if (ctrl.sendQueueStore != null && ctrl.activeHostKey != null && ctrl.selectedThreadId != null)
-          ListenableBuilder(
-            listenable: ctrl.sendQueueStore!,
-            builder: (context, _) {
-              final queued = ctrl.sendQueueStore!.itemsFor(ctrl.activeHostKey!, ctrl.selectedThreadId!);
-              if (queued.isEmpty) return const SizedBox.shrink();
-              final boundedHeight = hasQueue ? maxQueueHeight : math.min(148.0, math.max(56.0, nonTimelineBudget * 0.28));
-              return ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: boundedHeight),
-                child: QueueStrip(
-                  items: queued,
-                  autoDrainEnabled: widget.autoDrainQueue,
-                  strings: s,
-                  maxListHeight: math.max(24.0, boundedHeight - 48.0),
-                  onToggleAutoDrain: () {
-                    widget.onToggleAutoDrain?.call();
-                    if (!widget.autoDrainQueue) {
-                      // Turning auto-drain ON immediately checks whether active thread is idle.
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) unawaited(ctrl.triggerQueueDrain());
-                      });
-                    }
-                  },
-                  onEditItem: _editQueuedPrompt,
-                  onRemoveItem: (id) => ctrl.sendQueueStore!.remove(id),
-                ),
-              );
-            },
-          ),
-        ColoredBox(
-          color: composerOuterBg,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: math.max(0.0, composerOuterBudget)),
-            child: SafeArea(
-              top: false,
-              child: SingleChildScrollView(
-                reverse: true,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (timeline != null && timeline.config.availableCommands.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-                        child: ValueListenableBuilder<TextEditingValue>(
-                          valueListenable: widget.promptController,
-                          builder: (context, val, _) {
-                            final matches = filterSlashCommands(
-                              val.text,
-                              timeline.config.availableCommands,
-                            );
-                            return SlashCommandMenu(
-                              matches: matches,
-                              strings: s,
-                              maxHeight: maxSlashHeight,
-                              onSelect: (cmd) {
-                                unawaited(HapticFeedback.selectionClick());
-                                _insertIntoComposer('/${cmd.name.trim()} ');
-                              },
-                            );
+                          now: widget.now,
+                          onDismiss: () =>
+                              setState(() => _setTabDropdownOpen(false)),
+                          onSelectTab: (tid) {
+                            setState(() => _setTabDropdownOpen(false));
+                            unawaited(ctrl.selectThread(tid));
                           },
+                          onCreateTab: () {
+                            setState(() => _setTabDropdownOpen(false));
+                            widget.onCreateTabInWorkspace
+                                ?.call(activeWorkspace);
+                          },
+                          onRenameTab: widget.onRenameThread,
+                          onDeleteTab: widget.onDeleteThread,
+                          onRenameWorkspace: widget.onRenameWorkspace != null
+                              ? () {
+                                  setState(() => _setTabDropdownOpen(false));
+                                  widget.onRenameWorkspace
+                                      ?.call(activeWorkspace);
+                                }
+                              : null,
+                          onArchiveWorkspace: widget.onArchiveWorkspace != null
+                              ? () {
+                                  setState(() => _setTabDropdownOpen(false));
+                                  widget.onArchiveWorkspace
+                                      ?.call(activeWorkspace);
+                                }
+                              : null,
                         ),
-                      ),
-                    if (_contextCardOpen && timeline != null && thread != null)
-                      ComposerContextDetailsCard(
-                        strings: s,
-                        config: timeline.config,
-                        engineId: thread.activeEngineId,
-                        workspaceCwd: thread.cwd,
-                      ),
-                    if (timeline != null && thread != null)
-                      ComposerInfoRow(
-                        strings: s,
-                        connected: ctrl.isConnected,
-                        contextUsed: ctxUsed,
-                        contextSize: ctxSize,
-                        modeId: modeId,
-                        modeLabel: localizedModeLabel,
-                        onModeTap: () => _openModePicker(thread),
-                      ),
-                    UnifiedComposerBar(
-                      controller: widget.promptController,
-                      focusNode: _promptFocusNode,
-                      strings: s,
-                      connected: ctrl.isConnected,
-                      running: isRunning,
-                      sending: _sending,
-                      hasAttachments: _pendingAttachments.isNotEmpty,
-                      canQueue: ctrl.sendQueueStore != null,
-                      statusColor: _composerStatusColor(ctrl, c),
-                      statusProgress: contextRatio,
-                      onStatusTap: (timeline != null && thread != null)
-                          ? () => setState(() => _contextCardOpen = !_contextCardOpen)
-                          : null,
-                      modelLabel: composerModelShortName,
-                      thoughtSubLabel: composerThoughtLabel,
-                      modelBrandAsset: composerBrandAsset,
-                      onModelTap: thread != null ? () => _openSessionControls(thread) : null,
-                      attachmentsBar: _buildPendingAttachmentsBar(c),
-                      onAddTap: _showAddSheet,
-                      onSend: () => unawaited(_submitPrompt(widget.promptController.text)),
-                      onQueue: () => unawaited(_queueCurrentPrompt(widget.promptController.text)),
-                      onStop: () => ctrl.cancelTurn(),
-                    ),
-                  ],
-                ),
+                    ],
+                  );
+                },
               ),
             ),
-          ),
-        ),
-      ],
+          ],
         );
       },
     );
@@ -1990,6 +3533,36 @@ class _ConversationPaneState extends State<ConversationPane> {
 
   GlobalKey _resolveEntryKey(TimelineEntry entry, int index) =>
       _entryKeys.putIfAbsent(_entryKeyId(entry, index), () => GlobalKey());
+
+  ({TimelineEntry entry, bool turnRunning})? _resolveLiveSubagent(
+      TimelineEntry snapshot) {
+    final ctrl = widget.controller;
+    final timeline = ctrl.activeTimeline;
+    final thread = ctrl.activeThread;
+    if (timeline == null) return null;
+    final effectiveStatus =
+        !timeline.isCachedPreview ? timeline.status : thread?.status;
+    final turnRunning = effectiveStatus == 'running' &&
+        !timeline.isCachedPreview &&
+        timeline.pendingPermissions.isEmpty;
+    final targetSubId = snapshot.subagent?.id;
+    for (var i = timeline.entries.length - 1; i >= 0; i--) {
+      final e = timeline.entries[i];
+      if (e.kind != TimelineEntryKind.toolCall) continue;
+      if (e.id == snapshot.id &&
+          (e.seq == snapshot.seq ||
+              targetSubId == null ||
+              e.subagent?.id == targetSubId)) {
+        return (entry: e, turnRunning: turnRunning);
+      }
+      if (targetSubId != null &&
+          targetSubId.isNotEmpty &&
+          e.subagent?.id == targetSubId) {
+        return (entry: e, turnRunning: turnRunning);
+      }
+    }
+    return null;
+  }
 
   Widget _buildDisplayItem({
     required ConversationDisplayItem displayItem,
@@ -2027,6 +3600,9 @@ class _ConversationPaneState extends State<ConversationPane> {
           turn: displayItem,
           strings: s,
           codeHighlightEnabled: widget.codeHighlightEnabled,
+          toolDetailsDisplayMode: widget.toolDetailsDisplayMode,
+          groupConsecutiveTools: widget.groupConsecutiveTools,
+          groupFailedTools: widget.groupFailedTools,
           allDiffs: allDiffs,
           matchedEntryIndices: matchIndexSet,
           activeSearchEntryIdx: activeEntryIdx,
@@ -2039,7 +3615,8 @@ class _ConversationPaneState extends State<ConversationPane> {
           toolOpenMap: _toolOpenMap,
           toolGroupOpenMap: _toolGroupOpenMap,
           reasoningOpenMap: _reasoningOpenMap,
-          onToggleTurn: ({required bool isRunning, required bool nextExpanded}) {
+          onToggleTurn: (
+              {required bool isRunning, required bool nextExpanded}) {
             setState(() {
               if (isRunning) {
                 final collapsed = !nextExpanded;
@@ -2056,263 +3633,132 @@ class _ConversationPaneState extends State<ConversationPane> {
           },
           onTurnCompleted: () {
             if (!mounted) return;
-            final manuallyCollapsed = _turnManualLiveCollapsedKeys.remove(turnKey);
-            final hadLiveState = _turnLiveCollapsedMap.remove(turnKey) != null;
+            final manuallyCollapsed =
+                _turnManualLiveCollapsedKeys.remove(turnKey);
+            final liveCollapsed = _turnLiveCollapsedMap.remove(turnKey);
             if (manuallyCollapsed) {
               setState(() => _turnOpenMap[turnKey] = false);
-            } else if (hadLiveState) {
-              setState(() {});
+            } else if (liveCollapsed != null) {
+              setState(() => _turnOpenMap[turnKey] = !liveCollapsed);
             }
           },
-          onToggleTool: (toolStateKey, nextOpen) => setState(() => _toolOpenMap[toolStateKey] = nextOpen),
+          onToggleTool: (toolStateKey, nextOpen) =>
+              setState(() => _toolOpenMap[toolStateKey] = nextOpen),
           onToggleToolGroup: (groupStateKey, nextOpen) =>
               setState(() => _toolGroupOpenMap[groupStateKey] = nextOpen),
-          onToggleReasoning: (entryKey, nextOpen) => setState(() => _reasoningOpenMap[entryKey] = nextOpen),
+          onToggleReasoning: (entryKey, nextOpen) =>
+              setState(() => _reasoningOpenMap[entryKey] = nextOpen),
           onOpenFullDiff: (path) => _openFullDiff(allDiffs, initialPath: path),
           onCopyReply: (text) {
-            Clipboard.setData(ClipboardData(text: text)).catchError((Object _) {});
+            Clipboard.setData(ClipboardData(text: text))
+                .catchError((Object _) {});
             _showNotice(s.replyCopied);
           },
+          searchDismissedKeys: _searchDismissedKeys,
+          onDismissSearchReveal: (key) =>
+              setState(() => _searchDismissedKeys.add(key)),
+          subagentLiveListenable: widget.controller,
+          subagentLiveResolver: _resolveLiveSubagent,
         );
     }
   }
 }
 
-class _PermissionBanner extends StatefulWidget {
-  const _PermissionBanner({
-    super.key,
-    required this.permission,
-    required this.strings,
-    required this.busy,
-    required this.codeHighlightEnabled,
-    required this.maxDiffHeight,
-    required this.onOpenFullDiff,
-    required this.onSelect,
-    required this.onCancel,
-  });
+class _ConversationLoadingSkeleton extends StatelessWidget {
+  const _ConversationLoadingSkeleton({required this.strings});
 
-  final PendingPermission permission;
   final KiteonStrings strings;
-  final bool busy;
-  final bool codeHighlightEnabled;
-  final double maxDiffHeight;
-  final void Function(String filePath) onOpenFullDiff;
-  final void Function(String optionId) onSelect;
-  final VoidCallback onCancel;
-
-  @override
-  State<_PermissionBanner> createState() => _PermissionBannerState();
-}
-
-class _PermissionBannerState extends State<_PermissionBanner> {
-  bool _minimized = false;
-  bool _detailsExpanded = true;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final s = widget.strings;
-    final perm = widget.permission;
-    final extraLocations = filterLocationsNotCoveredByDiffs(perm.locations, perm.diffs);
-    final hasDetails = extraLocations.isNotEmpty || perm.diffs.isNotEmpty;
-    final borderColor = c.interactionConfirmForeground.withValues(alpha: 0.45);
-
-    if (_minimized) {
-      return Container(
-        key: Key('permission_banner_${perm.requestId}'),
-        margin: const EdgeInsets.fromLTRB(8, 4, 8, 2),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(AppRadius.card),
-          boxShadow: context.shadows.xs,
-        ),
-        child: Material(
-          color: c.card,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppRadius.card),
-            side: BorderSide(color: borderColor, width: 1.2),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            key: Key('permission_minimized_bar_${perm.requestId}'),
-            borderRadius: BorderRadius.circular(AppRadius.card),
-            onTap: () => setState(() => _minimized = false),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              child: Row(
-                children: [
-                  Icon(Icons.privacy_tip_outlined, size: 17, color: c.interactionConfirmForeground),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      s.minimizedApprovalHint(perm.title),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: AppType.uiSm, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  Icon(Icons.expand_less, size: 18, color: c.foregroundSubtle),
-                ],
-              ),
+    Widget bar({double widthFactor = 1.0, double height = 12}) =>
+        FractionallySizedBox(
+          widthFactor: widthFactor,
+          alignment: Alignment.centerLeft,
+          child: Container(
+            height: height,
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(AppRadius.sm),
+              border: Border.all(color: c.borderFaint),
             ),
           ),
-        ),
-      );
-    }
+        );
 
-    return Container(
-      key: Key('permission_banner_${perm.requestId}'),
-      width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(8, 4, 8, 2),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-      decoration: BoxDecoration(
-        color: c.card,
-        borderRadius: BorderRadius.circular(AppRadius.card),
-        border: Border.all(color: borderColor, width: 1.5),
-        boxShadow: context.shadows.md,
-      ),
+    return SingleChildScrollView(
+      key: const Key('conversation_loading_skeleton'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              Icon(Icons.privacy_tip_outlined, size: 17, color: c.interactionConfirmForeground),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  '${s.permissionRequired}: ${perm.title}',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: AppType.uiCaption),
+              SizedBox(
+                width: 13,
+                height: 13,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.8,
+                  valueColor: AlwaysStoppedAnimation<Color>(c.foregroundSubtle),
                 ),
               ),
-              if (hasDetails)
-                IconButton(
-                  key: Key('permission_toggle_details_${perm.requestId}'),
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                  padding: EdgeInsets.zero,
-                  tooltip: _detailsExpanded ? s.collapseDetailsTooltip : s.expandDetailsTooltip,
-                  icon: Icon(
-                    _detailsExpanded ? Icons.expand_more : Icons.chevron_right,
-                    size: 18,
-                    color: c.foregroundSubtle,
-                  ),
-                  onPressed: () => setState(() => _detailsExpanded = !_detailsExpanded),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  strings.loadingConversation,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: AppType.uiXs, color: c.foregroundSubtle),
                 ),
-              IconButton(
-                key: Key('permission_minimize_${perm.requestId}'),
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                padding: EdgeInsets.zero,
-                tooltip: s.minimizeBannerTooltip,
-                icon: Icon(Icons.remove, size: 18, color: c.foregroundSubtle),
-                onPressed: () => setState(() => _minimized = true),
               ),
             ],
           ),
-          if (hasDetails && _detailsExpanded) ...[
-            if (extraLocations.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(
-                extraLocations.join(', '),
-                key: Key('permission_locations_${perm.requestId}'),
-                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle, fontFamily: 'monospace'),
-              ),
-            ],
-            if (perm.diffs.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              InlineDiffPreview(
-                diffs: perm.diffs,
-                strings: s,
-                collapsible: true,
-                codeHighlightEnabled: widget.codeHighlightEnabled,
-                maxHeight: widget.maxDiffHeight,
-                onOpenFullDiff: widget.onOpenFullDiff,
-              ),
-            ],
-          ],
-          const SizedBox(height: 8),
-          for (final (idx, opt) in perm.options.indexed)
-            Builder(
-              builder: (_) {
-                final isAllow = opt.kind.startsWith('allow');
-                final isReject = opt.kind.startsWith('reject') || opt.kind == 'deny';
-                final isPrimaryAllow = isAllow && idx == 0;
-                final rowBg = isPrimaryAllow
-                    ? c.interactionConfirmSurface
-                    : (isReject ? c.destructive.withValues(alpha: 0.06) : c.surface);
-                final rowBorder = isPrimaryAllow
-                    ? c.interactionConfirmForeground.withValues(alpha: 0.40)
-                    : (isReject ? c.destructive.withValues(alpha: 0.35) : c.borderFaint);
-                final textColor = isPrimaryAllow
-                    ? c.interactionConfirmForeground
-                    : (isReject ? c.destructive : c.foreground);
-
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Material(
-                    color: rowBg,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      side: BorderSide(color: rowBorder),
-                    ),
-                    child: InkWell(
-                      key: Key('perm_opt_${opt.optionId}'),
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: widget.busy ? null : () => widget.onSelect(opt.optionId),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: 38),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-                          child: Row(
-                            children: [
-                              Text(
-                                '${idx + 1}.',
-                                style: TextStyle(
-                                  fontSize: AppType.uiSm,
-                                  fontWeight: FontWeight.w700,
-                                  fontFamily: 'monospace',
-                                  color: textColor.withValues(alpha: 0.8),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  opt.name,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: AppType.uiSm,
-                                    fontWeight: isPrimaryAllow ? FontWeight.w600 : FontWeight.w500,
-                                    color: textColor,
-                                  ),
-                                ),
-                              ),
-                              if (isPrimaryAllow)
-                                Icon(Icons.check_circle_outline, size: 16, color: textColor)
-                              else if (isReject)
-                                Icon(Icons.close, size: 16, color: textColor),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
+          const SizedBox(height: 18),
           Align(
             alignment: Alignment.centerRight,
-            child: TextButton(
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                minimumSize: const Size(0, 28),
+            child: FractionallySizedBox(
+              widthFactor: 0.66,
+              alignment: Alignment.centerRight,
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: c.card,
+                  borderRadius: BorderRadius.circular(AppRadius.card),
+                  border: Border.all(color: c.borderFaint),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    bar(widthFactor: 0.85, height: 11),
+                    const SizedBox(height: 8),
+                    bar(widthFactor: 0.55, height: 11),
+                  ],
+                ),
               ),
-              onPressed: widget.busy ? null : widget.onCancel,
-              child: Text(s.cancel, style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle)),
             ),
+          ),
+          const SizedBox(height: 18),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              bar(widthFactor: 0.38, height: 10),
+              const SizedBox(height: 10),
+              bar(height: 12),
+              const SizedBox(height: 8),
+              bar(height: 12),
+              const SizedBox(height: 8),
+              bar(widthFactor: 0.72, height: 12),
+            ],
+          ),
+          const SizedBox(height: 22),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              bar(height: 12),
+              const SizedBox(height: 8),
+              bar(widthFactor: 0.58, height: 12),
+            ],
           ),
         ],
       ),
@@ -2339,10 +3785,98 @@ class _WorkingIndicatorRow extends StatelessWidget {
             child: ShimmerText(
               text: strings.agentWorkingHint,
               maxLines: 1,
-              style: TextStyle(fontSize: AppType.uiBase, fontWeight: FontWeight.w500, color: c.running),
+              style: TextStyle(
+                  fontSize: AppType.uiBase,
+                  fontWeight: FontWeight.w500,
+                  color: c.running),
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _LoadOlderHistoryRow extends StatelessWidget {
+  const _LoadOlderHistoryRow({
+    required this.loading,
+    required this.enabled,
+    required this.strings,
+    required this.onTap,
+  });
+
+  final bool loading;
+  final bool enabled;
+  final KiteonStrings strings;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final interactive = !loading && enabled;
+    final label =
+        loading ? strings.loadingEarlierMessages : strings.loadEarlierMessages;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Center(
+        child: Semantics(
+          button: true,
+          enabled: interactive,
+          label: label,
+          child: Opacity(
+            opacity: enabled || loading ? 1.0 : 0.5,
+            child: Material(
+              color: c.surface,
+              shape: StadiumBorder(side: BorderSide(color: c.borderFaint)),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: const Key('load_older_history_btn'),
+                onTap: interactive ? onTap : null,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 36),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (loading)
+                          SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.6,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                  c.foregroundSubtle),
+                            ),
+                          )
+                        else
+                          Icon(
+                            Icons.history_rounded,
+                            size: 14,
+                            color: c.foregroundSubtle,
+                          ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: AppType.uiXs,
+                              fontWeight: FontWeight.w500,
+                              color: c.foregroundSubtle,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -2390,12 +3924,14 @@ class _EmptyThreadStarter extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(Icons.terminal_outlined, size: 18, color: c.brandAccentBright),
+                Icon(Icons.terminal_outlined,
+                    size: 18, color: c.brandAccentBright),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     strings.emptyThreadTitle,
-                    style: const TextStyle(fontSize: AppType.uiBase, fontWeight: FontWeight.w600),
+                    style: const TextStyle(
+                        fontSize: AppType.uiBase, fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
@@ -2405,12 +3941,16 @@ class _EmptyThreadStarter extends StatelessWidget {
               thread.cwd,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: AppType.uiXs, fontFamily: 'monospace', color: c.foregroundSubtlest),
+              style: TextStyle(
+                  fontSize: AppType.uiXs,
+                  fontFamily: 'monospace',
+                  color: c.foregroundSubtlest),
             ),
             const SizedBox(height: 8),
             Text(
               strings.emptyThreadHint,
-              style: TextStyle(fontSize: AppType.uiSm, color: c.foregroundSubtle),
+              style:
+                  TextStyle(fontSize: AppType.uiSm, color: c.foregroundSubtle),
             ),
             if (visibleCommands.isNotEmpty) ...[
               const SizedBox(height: 12),
@@ -2493,7 +4033,8 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
   String? _effectiveModelFor(EngineDescriptor? eng) {
     if (eng == null) return null;
     final chosen = _selectedModelByEngine[eng.id];
-    if (chosen != null && (eng.models.isEmpty || eng.models.any((m) => m.value == chosen))) {
+    if (chosen != null &&
+        (eng.models.isEmpty || eng.models.any((m) => m.value == chosen))) {
       return chosen;
     }
     return eng.preferredModelId;
@@ -2503,12 +4044,17 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
     if (_refreshingModels) return;
     setState(() => _refreshingModels = true);
     try {
-      await widget.controller.probeEngineModels(engineId: engineId, force: true);
+      await widget.controller
+          .probeEngineModels(engineId: engineId, force: true);
       if (!mounted) return;
-      final refreshed = widget.controller.availableEngines.where((e) => e.id == engineId).firstOrNull;
+      final refreshed = widget.controller.availableEngines
+          .where((e) => e.id == engineId)
+          .firstOrNull;
       if (refreshed != null) {
         final cur = _selectedModelByEngine[engineId];
-        if (cur == null || (refreshed.models.isNotEmpty && !refreshed.models.any((m) => m.value == cur))) {
+        if (cur == null ||
+            (refreshed.models.isNotEmpty &&
+                !refreshed.models.any((m) => m.value == cur))) {
           _selectedModelByEngine[engineId] = refreshed.preferredModelId;
         }
       }
@@ -2553,30 +4099,42 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                           children: [
                             Text(
                               s.switchEngineTitle,
-                              style: const TextStyle(fontSize: AppType.uiLg, fontWeight: FontWeight.w700),
+                              style: const TextStyle(
+                                  fontSize: AppType.uiLg,
+                                  fontWeight: FontWeight.w700),
                             ),
                             const SizedBox(height: 4),
                             Text(
                               s.switchEngineSubtitle,
-                              style: TextStyle(fontSize: AppType.uiSm, color: c.foregroundSubtle),
+                              style: TextStyle(
+                                  fontSize: AppType.uiSm,
+                                  color: c.foregroundSubtle),
                             ),
                             const SizedBox(height: 12),
                             for (final eng in engines) ...[
                               Builder(
                                 builder: (context) {
-                                  final isCurrent = eng.id == widget.currentEngineId;
-                                  final isSelected = _selectedEngineId == eng.id;
+                                  final isCurrent =
+                                      eng.id == widget.currentEngineId;
+                                  final isSelected =
+                                      _selectedEngineId == eng.id;
                                   return Padding(
                                     padding: const EdgeInsets.only(bottom: 6),
                                     child: Material(
-                                      color: isSelected ? c.selected : c.surface,
+                                      color:
+                                          isSelected ? c.selected : c.surface,
                                       shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(AppRadius.sm),
-                                        side: BorderSide(color: isSelected ? c.brandAccent : c.borderFaint),
+                                        borderRadius:
+                                            BorderRadius.circular(AppRadius.sm),
+                                        side: BorderSide(
+                                            color: isSelected
+                                                ? c.brandAccent
+                                                : c.borderFaint),
                                       ),
                                       child: InkWell(
                                         key: Key('handoff_engine_${eng.id}'),
-                                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                                        borderRadius:
+                                            BorderRadius.circular(AppRadius.sm),
                                         onTap: isCurrent
                                             ? null
                                             : () {
@@ -2584,50 +4142,64 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                                                 setState(() {
                                                   _selectedEngineId = eng.id;
                                                   _modelFilter = '';
-                                                  _selectedModelByEngine.putIfAbsent(
+                                                  _selectedModelByEngine
+                                                      .putIfAbsent(
                                                     eng.id,
                                                     () => eng.preferredModelId,
                                                   );
                                                 });
                                               },
                                         child: Padding(
-                                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 12, vertical: 10),
                                           child: Row(
                                             children: [
                                               Icon(
                                                 isCurrent
                                                     ? Icons.check_circle_outline
                                                     : (isSelected
-                                                        ? Icons.radio_button_checked
-                                                        : Icons.radio_button_off),
+                                                        ? Icons
+                                                            .radio_button_checked
+                                                        : Icons
+                                                            .radio_button_off),
                                                 size: 18,
                                                 color: isCurrent
                                                     ? c.foregroundSubtlest
-                                                    : (isSelected ? c.brandAccentBright : c.foregroundSubtle),
+                                                    : (isSelected
+                                                        ? c.brandAccentBright
+                                                        : c.foregroundSubtle),
                                               ),
                                               const SizedBox(width: 10),
                                               Expanded(
                                                 child: Column(
-                                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
                                                   children: [
                                                     Text(
                                                       eng.name,
                                                       maxLines: 1,
-                                                      overflow: TextOverflow.ellipsis,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
                                                       style: TextStyle(
-                                                        fontSize: AppType.uiBase,
-                                                        fontWeight: FontWeight.w600,
-                                                        color: isCurrent ? c.foregroundSubtle : c.foreground,
+                                                        fontSize:
+                                                            AppType.uiBase,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color: isCurrent
+                                                            ? c.foregroundSubtle
+                                                            : c.foreground,
                                                       ),
                                                     ),
                                                     Text(
                                                       eng.id,
                                                       maxLines: 1,
-                                                      overflow: TextOverflow.ellipsis,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
                                                       style: TextStyle(
                                                         fontSize: AppType.uiXs,
                                                         fontFamily: 'monospace',
-                                                        color: c.foregroundSubtlest,
+                                                        color: c
+                                                            .foregroundSubtlest,
                                                       ),
                                                     ),
                                                   ],
@@ -2635,15 +4207,24 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                                               ),
                                               if (isCurrent)
                                                 Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                      horizontal: 7,
+                                                      vertical: 2),
                                                   decoration: BoxDecoration(
                                                     color: c.card,
-                                                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                                                    border: Border.all(color: c.border),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            AppRadius.pill),
+                                                    border: Border.all(
+                                                        color: c.border),
                                                   ),
                                                   child: Text(
                                                     s.activeHostBadge,
-                                                    style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                                                    style: TextStyle(
+                                                        fontSize: AppType.uiXs,
+                                                        color:
+                                                            c.foregroundSubtle),
                                                   ),
                                                 ),
                                             ],
@@ -2682,12 +4263,18 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                                               ),
                                             )
                                           : IconButton(
-                                              key: const Key('handoff_refresh_models_btn'),
+                                              key: const Key(
+                                                  'handoff_refresh_models_btn'),
                                               padding: EdgeInsets.zero,
-                                              visualDensity: VisualDensity.compact,
+                                              visualDensity:
+                                                  VisualDensity.compact,
                                               tooltip: s.refreshModelsTooltip,
-                                              icon: Icon(Icons.refresh, size: 16, color: c.foregroundSubtle),
-                                              onPressed: () => unawaited(_refreshModelsFor(targetEng.id)),
+                                              icon: Icon(Icons.refresh,
+                                                  size: 16,
+                                                  color: c.foregroundSubtle),
+                                              onPressed: () => unawaited(
+                                                  _refreshModelsFor(
+                                                      targetEng.id)),
                                             ),
                                     ),
                                 ],
@@ -2697,26 +4284,34 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                                 TextField(
                                   key: const Key('handoff_model_filter_field'),
                                   controller: _modelFilterController,
-                                  onChanged: (v) => setState(() => _modelFilter = v),
-                                  style: const TextStyle(fontSize: AppType.uiCaption),
+                                  onChanged: (v) =>
+                                      setState(() => _modelFilter = v),
+                                  style: const TextStyle(
+                                      fontSize: AppType.uiCaption),
                                   decoration: InputDecoration(
                                     hintText: s.filterModelsHint,
                                     isDense: true,
-                                    prefixIcon: Icon(Icons.search, size: 16, color: c.foregroundSubtlest),
-                                    prefixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                    prefixIcon: Icon(Icons.search,
+                                        size: 16, color: c.foregroundSubtlest),
+                                    prefixIconConstraints: const BoxConstraints(
+                                        minWidth: 32, minHeight: 32),
                                     suffixIcon: _modelFilter.isNotEmpty
                                         ? IconButton(
                                             padding: EdgeInsets.zero,
-                                            visualDensity: VisualDensity.compact,
+                                            visualDensity:
+                                                VisualDensity.compact,
                                             tooltip: s.close,
-                                            icon: Icon(Icons.close, size: 15, color: c.foregroundSubtlest),
+                                            icon: Icon(Icons.close,
+                                                size: 15,
+                                                color: c.foregroundSubtlest),
                                             onPressed: () {
                                               _modelFilterController.clear();
                                               setState(() => _modelFilter = '');
                                             },
                                           )
                                         : null,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    contentPadding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 8),
                                   ),
                                 ),
                                 const SizedBox(height: 8),
@@ -2724,127 +4319,209 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                               if (targetEng.models.isNotEmpty)
                                 Builder(
                                   builder: (context) {
-                                    final needle = targetEng.models.length > 8 ? _modelFilter.trim().toLowerCase() : '';
+                                    final needle = targetEng.models.length > 8
+                                        ? _modelFilter.trim().toLowerCase()
+                                        : '';
                                     final visibleModels = needle.isEmpty
                                         ? targetEng.models
                                         : targetEng.models
                                             .where(
                                               (m) =>
-                                                  m.name.toLowerCase().contains(needle) ||
-                                                  m.value.toLowerCase().contains(needle),
+                                                  m.name
+                                                      .toLowerCase()
+                                                      .contains(needle) ||
+                                                  m.value
+                                                      .toLowerCase()
+                                                      .contains(needle),
                                             )
                                             .toList(growable: false);
                                     if (visibleModels.isEmpty) {
                                       return Padding(
-                                        padding: const EdgeInsets.symmetric(vertical: 6),
+                                        padding: const EdgeInsets.symmetric(
+                                            vertical: 6),
                                         child: Text(
                                           s.noMatchingModels,
-                                          style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                                          style: TextStyle(
+                                              fontSize: AppType.uiXs,
+                                              color: c.foregroundSubtlest),
                                         ),
                                       );
                                     }
                                     return ConstrainedBox(
-                                      constraints: const BoxConstraints(maxHeight: 210),
+                                      constraints:
+                                          const BoxConstraints(maxHeight: 210),
                                       child: SingleChildScrollView(
                                         child: Column(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
                                             for (final m in visibleModels)
                                               Padding(
-                                                padding: const EdgeInsets.only(bottom: 5),
+                                                padding: const EdgeInsets.only(
+                                                    bottom: 5),
                                                 child: Material(
-                                                  color: effectiveModelId == m.value ? c.selected : c.surface,
+                                                  color: effectiveModelId ==
+                                                          m.value
+                                                      ? c.selected
+                                                      : c.surface,
                                                   shape: RoundedRectangleBorder(
-                                                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            AppRadius.sm),
                                                     side: BorderSide(
-                                                      color: effectiveModelId == m.value ? c.brandAccent : c.borderFaint,
+                                                      color: effectiveModelId ==
+                                                              m.value
+                                                          ? c.brandAccent
+                                                          : c.borderFaint,
                                                     ),
                                                   ),
                                                   child: InkWell(
-                                                    key: Key('handoff_model_${m.value}'),
-                                                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                                                    key: Key(
+                                                        'handoff_model_${m.value}'),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            AppRadius.sm),
                                                     onTap: () => setState(
-                                                      () => _selectedModelByEngine[targetEng.id] = m.value,
+                                                      () =>
+                                                          _selectedModelByEngine[
+                                                                  targetEng
+                                                                      .id] =
+                                                              m.value,
                                                     ),
                                                     child: Padding(
-                                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                          horizontal: 10,
+                                                          vertical: 8),
                                                       child: Row(
                                                         children: [
                                                           Icon(
-                                                            effectiveModelId == m.value
-                                                                ? Icons.radio_button_checked
-                                                                : Icons.radio_button_off,
+                                                            effectiveModelId ==
+                                                                    m.value
+                                                                ? Icons
+                                                                    .radio_button_checked
+                                                                : Icons
+                                                                    .radio_button_off,
                                                             size: 16,
-                                                            color: effectiveModelId == m.value
+                                                            color: effectiveModelId ==
+                                                                    m.value
                                                                 ? c.brandAccentBright
                                                                 : c.foregroundSubtle,
                                                           ),
-                                                          const SizedBox(width: 8),
+                                                          const SizedBox(
+                                                              width: 8),
                                                           Expanded(
                                                             child: Column(
-                                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                                              crossAxisAlignment:
+                                                                  CrossAxisAlignment
+                                                                      .start,
                                                               children: [
                                                                 Text(
                                                                   m.name,
                                                                   maxLines: 1,
-                                                                  overflow: TextOverflow.ellipsis,
-                                                                  style: TextStyle(
-                                                                    fontSize: AppType.uiSm,
-                                                                    fontWeight: effectiveModelId == m.value
-                                                                        ? FontWeight.w600
-                                                                        : FontWeight.w500,
-                                                                    color: c.foreground,
+                                                                  overflow:
+                                                                      TextOverflow
+                                                                          .ellipsis,
+                                                                  style:
+                                                                      TextStyle(
+                                                                    fontSize:
+                                                                        AppType
+                                                                            .uiSm,
+                                                                    fontWeight: effectiveModelId ==
+                                                                            m
+                                                                                .value
+                                                                        ? FontWeight
+                                                                            .w600
+                                                                        : FontWeight
+                                                                            .w500,
+                                                                    color: c
+                                                                        .foreground,
                                                                   ),
                                                                 ),
-                                                                if (m.name != m.value)
+                                                                if (m.name !=
+                                                                    m.value)
                                                                   Text(
                                                                     m.value,
                                                                     maxLines: 1,
-                                                                    overflow: TextOverflow.ellipsis,
-                                                                    style: TextStyle(
-                                                                      fontSize: AppType.uiXs,
-                                                                      fontFamily: 'monospace',
-                                                                      color: c.foregroundSubtlest,
+                                                                    overflow:
+                                                                        TextOverflow
+                                                                            .ellipsis,
+                                                                    style:
+                                                                        TextStyle(
+                                                                      fontSize:
+                                                                          AppType
+                                                                              .uiXs,
+                                                                      fontFamily:
+                                                                          'monospace',
+                                                                      color: c
+                                                                          .foregroundSubtlest,
                                                                     ),
                                                                   ),
                                                               ],
                                                             ),
                                                           ),
-                                                          if (targetEng.lastModelId == m.value)
+                                                          if (targetEng
+                                                                  .lastModelId ==
+                                                              m.value)
                                                             Container(
-                                                              padding: const EdgeInsets.symmetric(
+                                                              padding:
+                                                                  const EdgeInsets
+                                                                      .symmetric(
                                                                 horizontal: 6,
                                                                 vertical: 2,
                                                               ),
-                                                              decoration: BoxDecoration(
+                                                              decoration:
+                                                                  BoxDecoration(
                                                                 color: c.card,
-                                                                borderRadius: BorderRadius.circular(AppRadius.pill),
-                                                                border: Border.all(color: c.border),
+                                                                borderRadius:
+                                                                    BorderRadius.circular(
+                                                                        AppRadius
+                                                                            .pill),
+                                                                border: Border.all(
+                                                                    color: c
+                                                                        .border),
                                                               ),
                                                               child: Text(
                                                                 s.lastUsedModelTag,
-                                                                style: TextStyle(
-                                                                  fontSize: AppType.uiXs,
-                                                                  color: c.foregroundSubtle,
+                                                                style:
+                                                                    TextStyle(
+                                                                  fontSize:
+                                                                      AppType
+                                                                          .uiXs,
+                                                                  color: c
+                                                                      .foregroundSubtle,
                                                                 ),
                                                               ),
                                                             )
-                                                          else if (targetEng.defaultModelId == m.value)
+                                                          else if (targetEng
+                                                                  .defaultModelId ==
+                                                              m.value)
                                                             Container(
-                                                              padding: const EdgeInsets.symmetric(
+                                                              padding:
+                                                                  const EdgeInsets
+                                                                      .symmetric(
                                                                 horizontal: 6,
                                                                 vertical: 2,
                                                               ),
-                                                              decoration: BoxDecoration(
+                                                              decoration:
+                                                                  BoxDecoration(
                                                                 color: c.card,
-                                                                borderRadius: BorderRadius.circular(AppRadius.pill),
-                                                                border: Border.all(color: c.border),
+                                                                borderRadius:
+                                                                    BorderRadius.circular(
+                                                                        AppRadius
+                                                                            .pill),
+                                                                border: Border.all(
+                                                                    color: c
+                                                                        .border),
                                                               ),
                                                               child: Text(
                                                                 s.defaultEngineTag,
-                                                                style: TextStyle(
-                                                                  fontSize: AppType.uiXs,
-                                                                  color: c.foregroundSubtlest,
+                                                                style:
+                                                                    TextStyle(
+                                                                  fontSize:
+                                                                      AppType
+                                                                          .uiXs,
+                                                                  color: c
+                                                                      .foregroundSubtlest,
                                                                 ),
                                                               ),
                                                             ),
@@ -2863,10 +4540,12 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                               else
                                 Container(
                                   width: double.infinity,
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 8),
                                   decoration: BoxDecoration(
                                     color: c.surface,
-                                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                                    borderRadius:
+                                        BorderRadius.circular(AppRadius.sm),
                                     border: Border.all(color: c.borderFaint),
                                   ),
                                   child: Row(
@@ -2874,23 +4553,31 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                                       Expanded(
                                         child: Text(
                                           s.engineDefaultModelFallback,
-                                          style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                                          style: TextStyle(
+                                              fontSize: AppType.uiXs,
+                                              color: c.foregroundSubtle),
                                         ),
                                       ),
                                       const SizedBox(width: 8),
                                       TextButton(
-                                        key: const Key('handoff_fetch_models_btn'),
+                                        key: const Key(
+                                            'handoff_fetch_models_btn'),
                                         style: TextButton.styleFrom(
                                           visualDensity: VisualDensity.compact,
-                                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8),
                                           minimumSize: const Size(0, 32),
                                         ),
-                                        onPressed: (_refreshingModels || !widget.controller.isConnected)
+                                        onPressed: (_refreshingModels ||
+                                                !widget.controller.isConnected)
                                             ? null
-                                            : () => unawaited(_refreshModelsFor(targetEng.id)),
+                                            : () => unawaited(_refreshModelsFor(
+                                                targetEng.id)),
                                         child: Text(
                                           s.fetchModelsAction,
-                                          style: TextStyle(fontSize: AppType.uiXs, color: c.brandAccentBright),
+                                          style: TextStyle(
+                                              fontSize: AppType.uiXs,
+                                              color: c.brandAccentBright),
                                         ),
                                       ),
                                     ],
@@ -2904,14 +4591,19 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                               dense: true,
                               title: Text(
                                 s.includeHandoffContextLabel,
-                                style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600),
+                                style: const TextStyle(
+                                    fontSize: AppType.uiCaption,
+                                    fontWeight: FontWeight.w600),
                               ),
                               subtitle: Text(
                                 s.includeHandoffContextSub,
-                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                                style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    color: c.foregroundSubtle),
                               ),
                               value: _includeContext,
-                              onChanged: (v) => setState(() => _includeContext = v),
+                              onChanged: (v) =>
+                                  setState(() => _includeContext = v),
                             ),
                             if (_includeContext) ...[
                               const SizedBox(height: 6),
@@ -2921,7 +4613,8 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                                 maxLength: 500,
                                 minLines: 1,
                                 maxLines: 2,
-                                style: const TextStyle(fontSize: AppType.mobileInputSafe),
+                                style: const TextStyle(
+                                    fontSize: AppType.mobileInputSafe),
                                 decoration: InputDecoration(
                                   labelText: s.handoffNoteLabel,
                                   hintText: s.handoffNoteHint,
@@ -2956,7 +4649,9 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                                         engineId: targetEng.id,
                                         modelId: effectiveModelId,
                                         includeHandoffContext: _includeContext,
-                                        handoffNote: _includeContext ? _noteController.text.trim() : '',
+                                        handoffNote: _includeContext
+                                            ? _noteController.text.trim()
+                                            : '',
                                       ),
                                     ),
                             icon: const Icon(Icons.swap_horiz, size: 17),

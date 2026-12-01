@@ -46,6 +46,7 @@ class _FakeKiteonClient extends KiteonClient {
     String? engineId,
     String? modelId,
     String? title,
+    String? workspaceId,
   }) async {
     final t = ThreadSummary(
       threadId: 'thr_1',
@@ -73,7 +74,7 @@ class _FakeKiteonClient extends KiteonClient {
   }
 
   @override
-  Future<SyncBatch> subscribeThread(String threadId, {int afterSeq = 0}) async {
+  Future<SyncBatch> subscribeThread(String threadId, {int afterSeq = 0, String? syncEpoch}) async {
     harness.recordedAfterSeqs.add(afterSeq);
     final missed = harness.events.where((e) => e.seq > afterSeq).toList(growable: false);
     final latestSeq = harness.events.isEmpty ? 0 : harness.events.last.seq;
@@ -153,6 +154,9 @@ class _FakeKiteonClient extends KiteonClient {
     required String requestId,
     required String outcome,
     String? optionId,
+    Map<String, Object?>? answers,
+    Map<String, Object?>? updatedInput,
+    String? message,
   }) async {
     harness.lastPermissionReply = '$outcome:$optionId';
     harness.pendingPermissions = const [];
@@ -251,11 +255,12 @@ class _FailableFakeClient extends _FakeKiteonClient {
     String? engineId,
     String? modelId,
     String? title,
+    String? workspaceId,
   }) async {
     if (shouldFailCreate()) {
       throw KiteonClientException('Workspace path does not exist', code: 'INVALID_CWD');
     }
-    return super.createThread(cwd: cwd, engineId: engineId, title: title);
+    return super.createThread(cwd: cwd, engineId: engineId, modelId: modelId, title: title, workspaceId: workspaceId);
   }
 
   @override

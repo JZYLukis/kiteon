@@ -6,16 +6,19 @@ class KiteonStrings {
 
   final bool isZh;
 
-  factory KiteonStrings.of(Locale locale) => KiteonStrings(locale.languageCode == 'zh');
+  factory KiteonStrings.of(Locale locale) =>
+      KiteonStrings(locale.languageCode == 'zh');
 
   String get appTitle => 'Kiteon';
-  String get pairHeading => isZh ? '配对并连接电脑端 Daemon' : 'Pair & Connect Host Daemon';
+  String get pairHeading =>
+      isZh ? '配对并连接电脑端 Daemon' : 'Pair & Connect Host Daemon';
   String get pairSubtitle => isZh
       ? '扫描或粘贴电脑端生成的 kiteon://pair 配对码，全程应用层端到端加密（E2EE），零第三方服务器中转。'
       : 'Scan or paste the kiteon://pair URI from your host daemon. All traffic is end-to-end encrypted with zero telemetry.';
   String get pairUriHint => 'kiteon://pair?v=1&url=ws://...&dpk=...&tok=...';
   String get scanQr => isZh ? '扫码配对' : 'Scan QR Code';
-  String get pasteUriLabel => isZh ? '或手动粘贴配对链接' : 'Or paste pairing URI manually';
+  String get pasteUriLabel =>
+      isZh ? '或手动粘贴配对链接' : 'Or paste pairing URI manually';
   String get pairAndConnect => isZh ? '配对并加密连接' : 'Pair & Connect';
   String get tryOfflineDemo => isZh ? '体验离线演示模式' : 'Try Offline Demo';
   String get demoModeBadge => isZh ? '离线演示' : 'Demo';
@@ -63,9 +66,11 @@ class KiteonStrings {
   String get expandAllGroup => isZh ? '全部展开' : 'Show all';
   String get otherWorkspace => isZh ? '其他工作区' : 'Other Workspace';
   String get searchTasksTooltip => isZh ? '搜索任务' : 'Search threads';
-  String get searchTasksHint => isZh ? '搜索会话标题、工作区或引擎…' : 'Search title, workspace, or engine…';
+  String get searchTasksHint =>
+      isZh ? '搜索会话标题、工作区或引擎…' : 'Search title, workspace, or engine…';
   String get noMatchingThreads => isZh ? '没有匹配的会话' : 'No matching threads';
-  String showMoreTasks(int remaining) => isZh ? '展开剩余 $remaining 项' : 'Show $remaining more';
+  String showMoreTasks(int remaining) =>
+      isZh ? '展开剩余 $remaining 项' : 'Show $remaining more';
   String get collapseSidebarTooltip => isZh ? '收起任务列表' : 'Collapse thread list';
   String get expandSidebarTooltip => isZh ? '展开任务列表' : 'Expand thread list';
   String get sidebarCollapsedHint => isZh ? '任务列表已收起' : 'Thread list collapsed';
@@ -73,16 +78,21 @@ class KiteonStrings {
 
   String get newThread => isZh ? '新建会话' : 'New Thread';
   String get workspacePathLabel => isZh ? '电脑端工作区路径' : 'Host Workspace Path';
-  String get workspacePathHint => isZh ? '例如 C:\\Projects\\my-app 或 /workspace' : 'e.g. /workspace/my-app';
+  String get workspacePathHint =>
+      isZh ? '例如 C:\\Projects\\my-app 或 /workspace' : 'e.g. /workspace/my-app';
   String get create => isZh ? '创建' : 'Create';
   String get cancel => isZh ? '取消' : 'Cancel';
   String get stopTurn => isZh ? '停止' : 'Stop';
   String get send => isZh ? '发送' : 'Send';
   String get promptHint => isZh ? '发送消息' : 'Send a message';
-  String get promptHintRunning => isZh ? '运行中，发送将排队…' : 'Running — message will queue…';
+  String get promptHintRunning =>
+      isZh ? '运行中，发送将排队…' : 'Running — message will queue…';
   String get promptHintSending => isZh ? '发送中…' : 'Sending…';
-  String get selectThreadHint => isZh ? '在左侧选择任务，或点「新建会话」开始' : 'Select a thread on the left or start a new one';
-  String get noThreadsYet => isZh ? '还没有会话\n点下方「新建」开始对话' : 'No threads yet.\nTap New to start coding.';
+  String get selectThreadHint => isZh
+      ? '在左侧选择任务，或点「新建会话」开始'
+      : 'Select a thread on the left or start a new one';
+  String get noThreadsYet =>
+      isZh ? '还没有会话\n点下方「新建」开始对话' : 'No threads yet.\nTap New to start coding.';
   String get thinkingLabel => isZh ? '思考过程' : 'Reasoning';
   String get permissionRequired => isZh ? '需要权限审批' : 'Permission Required';
   String get deny => isZh ? '拒绝' : 'Deny';
@@ -90,8 +100,17 @@ class KiteonStrings {
 
   String get statusRunning => isZh ? '运行中' : 'Running';
   String get statusWaiting => isZh ? '待审批' : 'Approval';
+  String get statusCompleted => isZh ? '已完成' : 'Completed';
   String get statusIdle => isZh ? '空闲' : 'Idle';
   String get statusError => isZh ? '出错' : 'Error';
+  String get unreadBadgeLabel => isZh ? '有未读回复' : 'Unread reply';
+  String get markAsReadAction => isZh ? '标记为已读' : 'Mark as read';
+  String get threadMarkedReadNotice => isZh ? '已标记为已读' : 'Marked as read';
+  String completionAlertTitle(String title) =>
+      isZh ? '任务已完成 · $title' : 'Completed · $title';
+  String get completionAlertActiveTurn =>
+      isZh ? '本轮任务已完成' : 'Turn completed';
+  String get completionAlertOpenAction => isZh ? '查看' : 'Open';
 
   String get e2eeConnected => isZh ? 'E2EE 已连接' : 'E2EE Connected';
   String get connecting => isZh ? '正在加密握手…' : 'Establishing E2EE…';
@@ -106,24 +125,31 @@ class KiteonStrings {
   String get retry => isZh ? '重试' : 'Retry';
   String get retryScannedQr => isZh ? '重试刚才扫码的配对' : 'Retry Scanned QR';
   String get removeHostTooltip => isZh ? '移除此主机' : 'Remove host';
-  String get hostSwitcherSemantics => isZh ? '切换或管理已配对电脑' : 'Switch or manage paired hosts';
-  String get notConnectedError => isZh ? '当前未连接到主机，请先重连。' : 'Not connected to host. Please reconnect.';
+  String get hostSwitcherSemantics =>
+      isZh ? '切换或管理已配对电脑' : 'Switch or manage paired hosts';
+  String get notConnectedError =>
+      isZh ? '当前未连接到主机，请先重连。' : 'Not connected to host. Please reconnect.';
 
   String get copyCode => isZh ? '复制代码' : 'Copy code';
   String get codeCopied => isZh ? '代码已复制' : 'Code copied';
   String linkCopied(String url) => isZh ? '已复制链接：$url' : 'Copied link: $url';
   String get fullDiffTitle => isZh ? '变更对比' : 'File Changes';
   String get openFullDiff => isZh ? '全屏对比' : 'Full Diff';
-  String get noFileDiffs => isZh ? '当前会话暂无文件变更' : 'No file diffs in this thread yet';
-  String showAllDiffLines(int total) => isZh ? '显示全部 $total 行' : 'Show all $total lines';
+  String get noFileDiffs =>
+      isZh ? '当前会话暂无文件变更' : 'No file diffs in this thread yet';
+  String showAllDiffLines(int total) =>
+      isZh ? '显示全部 $total 行' : 'Show all $total lines';
   String get copyNewContent => isZh ? '复制修改后内容' : 'Copy updated content';
   String get contentCopied => isZh ? '已复制文件内容' : 'File content copied';
 
   String get searchInThread => isZh ? '会话内搜索' : 'Search in thread';
-  String get searchThreadHint => isZh ? '搜索消息、思考或工具…' : 'Search messages, reasoning, or tools…';
+  String get searchThreadHint =>
+      isZh ? '搜索消息、思考或工具…' : 'Search messages, reasoning, or tools…';
   String get regexToggleTooltip => isZh ? '正则匹配' : 'Regular expression';
-  String get unsafeRegexError => isZh ? '正则表达式过于复杂（已拦截潜在回溯）' : 'Regular expression is too complex';
-  String get invalidRegexError => isZh ? '正则表达式语法无效' : 'Invalid regular expression';
+  String get unsafeRegexError =>
+      isZh ? '正则表达式过于复杂（已拦截潜在回溯）' : 'Regular expression is too complex';
+  String get invalidRegexError =>
+      isZh ? '正则表达式语法无效' : 'Invalid regular expression';
   String get prevMatch => isZh ? '上一条匹配' : 'Previous match';
   String get nextMatch => isZh ? '下一条匹配' : 'Next match';
   String get jumpToLatest => isZh ? '回到底部' : 'Jump to latest';
@@ -136,16 +162,21 @@ class KiteonStrings {
   String get switchEngineSubtitle => isZh
       ? '在同一会话内无缝切换到另一款 ACP 引擎，时间线完整保留。'
       : 'Hand off this thread to another ACP engine while keeping one continuous timeline.';
-  String get includeHandoffContextLabel => isZh ? '携带精简上下文交接包' : 'Carry compact handoff context';
+  String get includeHandoffContextLabel =>
+      isZh ? '携带精简上下文交接包' : 'Carry compact handoff context';
   String get includeHandoffContextSub => isZh
       ? '新引擎收到你的下一条消息时自动附带近期对话与文件变更摘要（仅注入一次）。'
       : 'Injected once with your next prompt (recent turns + workspace diff summary; zero extra switch turn).';
   String get handoffNoteLabel => isZh ? '交接备注（可选）' : 'Handoff note (optional)';
-  String get handoffNoteHint => isZh ? '例如：继续补齐回归测试并验证构建' : 'e.g. Continue by adding regression tests';
+  String get handoffNoteHint =>
+      isZh ? '例如：继续补齐回归测试并验证构建' : 'e.g. Continue by adding regression tests';
   String get switchEngineAction => isZh ? '切换引擎' : 'Switch Engine';
   String get switchingEngine => isZh ? '正在切换引擎…' : 'Switching engine…';
-  String get engineBusyHint => isZh ? '当前轮次运行中，完成后可切换引擎' : 'Wait for the current turn to finish before switching engines';
-  String handoffDividerLabel(String from, String to) => isZh ? '已交接 $from → $to' : 'Switched $from → $to';
+  String get engineBusyHint => isZh
+      ? '当前轮次运行中，完成后可切换引擎'
+      : 'Wait for the current turn to finish before switching engines';
+  String handoffDividerLabel(String from, String to) =>
+      isZh ? '已交接 $from → $to' : 'Switched $from → $to';
   String get handoffContextBadge => isZh ? '含上下文摘要' : 'Context carried';
 
   // Mobile Polish Batch A: Session controls, multiline composer, slash commands & recent workspaces
@@ -165,16 +196,22 @@ class KiteonStrings {
   String get contextUsageLabel => isZh ? '上下文占用' : 'Context Window';
   String get recentWorkspacesLabel => isZh ? '近期工作区' : 'Recent Workspaces';
   String get slashCommandsLabel => isZh ? '斜杠命令' : 'Slash Commands';
-  String get switchEngineRowHint => isZh ? '点击切换当前会话的 ACP 引擎' : 'Tap to hand off this thread to another ACP engine';
+  String get switchEngineRowHint => isZh
+      ? '点击切换当前会话的 ACP 引擎'
+      : 'Tap to hand off this thread to another ACP engine';
 
   // Mobile Polish Batch B: Auto-reconnect, pull-to-refresh, host edit, message actions & friendly errors
-  String reconnectingAttempt(int attempt, int max) =>
-      isZh ? '连接中断，正在自动重连 ($attempt/$max)…' : 'Connection lost. Reconnecting ($attempt/$max)…';
-  String get editHostTooltip => isZh ? '编辑主机名称或地址' : 'Edit host name or address';
+  String reconnectingAttempt(int attempt, int max) => isZh
+      ? '连接中断，正在自动重连 ($attempt/$max)…'
+      : 'Connection lost. Reconnecting ($attempt/$max)…';
+  String get editHostTooltip =>
+      isZh ? '编辑主机名称或地址' : 'Edit host name or address';
   String get editHostTitle => isZh ? '编辑已配对主机' : 'Edit Paired Host';
   String get hostNameLabel => isZh ? '主机名称' : 'Host Name';
-  String get hostUrlLabel => isZh ? 'WebSocket 地址（ws:// 或 wss://）' : 'WebSocket URL (ws:// or wss://)';
-  String get invalidHostUrlError => isZh ? '请输入有效的 ws:// 或 wss:// 地址' : 'Enter a valid ws:// or wss:// URL';
+  String get hostUrlLabel =>
+      isZh ? 'WebSocket 地址（ws:// 或 wss://）' : 'WebSocket URL (ws:// or wss://)';
+  String get invalidHostUrlError =>
+      isZh ? '请输入有效的 ws:// 或 wss:// 地址' : 'Enter a valid ws:// or wss:// URL';
   String get saveAction => isZh ? '保存' : 'Save';
   String get copyReplyTooltip => isZh ? '复制整条回复' : 'Copy reply';
   String get replyCopied => isZh ? '已复制回复内容' : 'Reply copied';
@@ -182,41 +219,55 @@ class KiteonStrings {
   String get reusePromptAction => isZh ? '填入输入框继续编辑' : 'Edit in composer';
   String get promptCopied => isZh ? '已复制指令' : 'Prompt copied';
   String get emptyThreadTitle => isZh ? '会话已就绪，可以开始编码' : 'Ready to code';
-  String get emptyThreadHint =>
-      isZh ? '直接输入你的需求，或点击下方斜杠命令快速起步。' : 'Type a prompt below or tap a slash command to get started.';
-  String get errMitmMismatch =>
-      isZh ? '主机身份公钥不匹配（已拦截潜在中间人风险），请核对电脑端配对信息。' : 'Host identity key mismatch (blocked possible MITM). Verify your host pairing.';
-  String get errInvalidPairingToken =>
-      isZh ? '配对码无效或已过期，请在电脑端按 r 刷新配对码后重试。' : 'Pairing code is invalid or expired. Press r on your host to issue a fresh code.';
-  String get errUnauthorized =>
-      isZh ? '设备未被此主机授权，请重新扫码配对。' : 'This device is not authorized on the host. Please pair again.';
-  String get errConnectTimeout =>
-      isZh ? '连接电脑超时，请确认电脑端 Daemon 正在运行且在同一网络。' : 'Connection timed out. Check that the host daemon is running and reachable.';
-  String get errHostUnreachable =>
-      isZh ? '无法连接到电脑地址，如局域网 IP 已变化可在「切换电脑」中直接修改地址。' : 'Cannot reach host address. If your LAN IP changed, update it in Switch Hosts.';
-  String get errRateLimited =>
-      isZh ? '连接请求过于频繁，请稍候片刻后再试。' : 'Too many connection attempts. Wait a moment and try again.';
-  String get errRequestTimeout =>
-      isZh ? '请求超时，电脑端可能正忙，请稍后重试。' : 'Request timed out. The host may be busy — please try again.';
-  String get errUnsupportedVersion =>
-      isZh ? '主机协议版本不兼容，请更新 Kiteon 到最新版本。' : 'Host protocol version is incompatible. Please update Kiteon.';
-  String get errTlsHandshake =>
-      isZh ? '安全连接（TLS）握手失败，请检查地址与证书配置。' : 'Secure connection (TLS) failed. Check the host address and certificate.';
-  String get errInvalidPairingUri =>
-      isZh ? '配对链接或密钥格式无效，请重新扫码或粘贴。' : 'Invalid pairing link or key format. Please scan or paste it again.';
-  String get errEncryptedSessionFailed =>
-      isZh ? '加密会话校验失败，请重新连接主机。' : 'Encrypted session verification failed. Please reconnect to the host.';
+  String get emptyThreadHint => isZh
+      ? '直接输入你的需求，或点击下方斜杠命令快速起步。'
+      : 'Type a prompt below or tap a slash command to get started.';
+  String get errMitmMismatch => isZh
+      ? '主机身份公钥不匹配（已拦截潜在中间人风险），请核对电脑端配对信息。'
+      : 'Host identity key mismatch (blocked possible MITM). Verify your host pairing.';
+  String get errInvalidPairingToken => isZh
+      ? '配对码无效或已过期，请在电脑端按 r 刷新配对码后重试。'
+      : 'Pairing code is invalid or expired. Press r on your host to issue a fresh code.';
+  String get errUnauthorized => isZh
+      ? '设备未被此主机授权，请重新扫码配对。'
+      : 'This device is not authorized on the host. Please pair again.';
+  String get errConnectTimeout => isZh
+      ? '连接电脑超时，请确认电脑端 Daemon 正在运行且在同一网络。'
+      : 'Connection timed out. Check that the host daemon is running and reachable.';
+  String get errHostUnreachable => isZh
+      ? '无法连接到电脑地址，如局域网 IP 已变化可在「切换电脑」中直接修改地址。'
+      : 'Cannot reach host address. If your LAN IP changed, update it in Switch Hosts.';
+  String get errRateLimited => isZh
+      ? '连接请求过于频繁，请稍候片刻后再试。'
+      : 'Too many connection attempts. Wait a moment and try again.';
+  String get errRequestTimeout => isZh
+      ? '请求超时，电脑端可能正忙，请稍后重试。'
+      : 'Request timed out. The host may be busy — please try again.';
+  String get errUnsupportedVersion => isZh
+      ? '主机协议版本不兼容，请更新 Kiteon 到最新版本。'
+      : 'Host protocol version is incompatible. Please update Kiteon.';
+  String get errTlsHandshake => isZh
+      ? '安全连接（TLS）握手失败，请检查地址与证书配置。'
+      : 'Secure connection (TLS) failed. Check the host address and certificate.';
+  String get errInvalidPairingUri => isZh
+      ? '配对链接或密钥格式无效，请重新扫码或粘贴。'
+      : 'Invalid pairing link or key format. Please scan or paste it again.';
+  String get errEncryptedSessionFailed => isZh
+      ? '加密会话校验失败，请重新连接主机。'
+      : 'Encrypted session verification failed. Please reconnect to the host.';
   String get errThreadNotFound =>
       isZh ? '该会话在电脑端已不存在。' : 'This thread no longer exists on the host.';
-  String get errInvalidThreadTitle =>
-      isZh ? '请输入有效的会话标题（1–160 个字符，不能包含控制字符）。' : 'Enter a valid thread title (1–160 characters, no control characters).';
+  String get errInvalidThreadTitle => isZh
+      ? '请输入有效的会话标题（1–160 个字符，不能包含控制字符）。'
+      : 'Enter a valid thread title (1–160 characters, no control characters).';
 
   // Mobile Polish Batch C: Thread rename/delete, relative timestamps, draft/queue badges & local path copy
   String get renameThreadAction => isZh ? '重命名会话' : 'Rename thread';
   String get renameThreadTitle => isZh ? '重命名会话' : 'Rename Thread';
   String get threadTitleLabel => isZh ? '会话标题' : 'Thread Title';
   String get deleteThreadAction => isZh ? '删除会话' : 'Delete thread';
-  String get deleteThreadConfirmTitle => isZh ? '删除此会话？' : 'Delete this thread?';
+  String get deleteThreadConfirmTitle =>
+      isZh ? '删除此会话？' : 'Delete this thread?';
   String deleteThreadConfirmBody(String title, {bool isActive = false}) => isActive
       ? (isZh
           ? '「$title」正在运行或等待审批。删除将中止当前轮次并永久清除电脑端的会话记录。'
@@ -227,7 +278,9 @@ class KiteonStrings {
   String get deleteAction => isZh ? '删除' : 'Delete';
   String get threadRenamedNotice => isZh ? '会话已重命名' : 'Thread renamed';
   String get threadDeletedNotice => isZh ? '会话已删除' : 'Thread deleted';
-  String get offlineThreadActionHint => isZh ? '连接主机后才可重命名或删除会话' : 'Connect to the host to rename or delete threads';
+  String get offlineThreadActionHint => isZh
+      ? '连接主机后才可重命名或删除会话'
+      : 'Connect to the host to rename or delete threads';
   String get draftBadge => isZh ? '草稿' : 'Draft';
   String queuedBadge(int count) => isZh ? '待发 $count' : 'Queued $count';
   String get relativeJustNow => isZh ? '刚刚' : 'Just now';
@@ -238,28 +291,143 @@ class KiteonStrings {
   String pathCopied(String path) => isZh ? '已复制路径：$path' : 'Copied path: $path';
 
   // Mobile Polish Batch D: Long code-block folding, pre-token working row & dark-mode polish
-  String showAllCodeLines(int total) => isZh ? '展开全部 $total 行' : 'Show all $total lines';
+  String showAllCodeLines(int total) =>
+      isZh ? '展开全部 $total 行' : 'Show all $total lines';
   String get collapseCode => isZh ? '收起代码' : 'Collapse code';
   String codeLineCount(int total) => isZh ? '$total 行' : '$total lines';
   String get agentWorkingHint => isZh ? '正在思考与处理…' : 'Working…';
+  String get loadingConversation => isZh ? '正在加载对话…' : 'Loading conversation…';
 
   // ADR 0004: Turn-grouped document-flow timeline labels
   String get turnWorkingLabel => isZh ? '工作中' : 'Working';
-  String turnWorkingDuration(String elapsed) => isZh ? '工作中 · $elapsed' : 'Working · $elapsed';
+  String turnWorkingDuration(String elapsed) =>
+      isZh ? '工作中 · $elapsed' : 'Working · $elapsed';
   String get turnWorkedLabel => isZh ? '已处理' : 'Worked';
-  String turnWorkedDuration(String elapsed) => isZh ? '已工作 $elapsed' : 'Worked $elapsed';
+  String turnWorkedDuration(String elapsed) =>
+      isZh ? '已工作 $elapsed' : 'Worked $elapsed';
   String get thinkingActiveLabel => isZh ? '正在思考' : 'Thinking';
-  String thinkingDuration(String elapsed) => isZh ? '思考 · 持续了 $elapsed' : 'Thought for $elapsed';
-  String toolGroupExplored(int count) => isZh ? '查阅 · $count 项' : 'Explored · $count items';
-  String toolGroupTerminal(int count) => isZh ? '终端 · $count 个命令' : 'Terminal · $count commands';
+  String thinkingDuration(String elapsed) =>
+      isZh ? '思考 · 持续了 $elapsed' : 'Thought for $elapsed';
+  String toolGroupExplored(int count) =>
+      isZh ? '查阅 · $count 项' : 'Explored · $count items';
+  String toolGroupTerminal(int count) =>
+      isZh ? '终端 · $count 个命令' : 'Terminal · $count commands';
+
+  // Categorized cross-tool activity summary & subagent UI labels
+  String toolBucketSingleWebFetch(int count) => isZh
+      ? '查阅 $count 个网页'
+      : (count == 1 ? 'Fetched 1 page' : 'Fetched $count pages');
+  String toolBucketSingleWebSearch(int count) => isZh
+      ? '搜索网页 $count 次'
+      : (count == 1 ? '1 web search' : '$count web searches');
+  String toolBucketSingleFileRead(int count) => isZh
+      ? '查阅 $count 个文件'
+      : (count == 1 ? 'Read 1 file' : 'Read $count files');
+  String toolBucketSingleCodeSearch(int count) =>
+      isZh ? '搜索 $count 次' : (count == 1 ? '1 search' : '$count searches');
+  String toolBucketSingleFileEdit(int editCount, int fileCount) {
+    if (fileCount > 0) {
+      if (editCount > fileCount) {
+        return isZh
+            ? '编辑 $fileCount 个文件（$editCount 处）'
+            : (fileCount == 1
+                ? 'Edited 1 file ($editCount edits)'
+                : 'Edited $fileCount files ($editCount edits)');
+      }
+      return isZh
+          ? '编辑 $fileCount 个文件'
+          : (fileCount == 1 ? 'Edited 1 file' : 'Edited $fileCount files');
+    }
+    return isZh
+        ? '编辑 $editCount 处'
+        : (editCount == 1 ? '1 edit' : '$editCount edits');
+  }
+
+  String toolBucketSingleTerminal(int count) => isZh
+      ? '运行 $count 个命令'
+      : (count == 1 ? 'Ran 1 command' : 'Ran $count commands');
+  String toolBucketSingleTodo(int count) => isZh
+      ? '更新待办 $count 次'
+      : (count == 1 ? 'Updated tasks' : 'Updated tasks ×$count');
+  String toolBucketSingleOther(int count) => isZh
+      ? '工具调用 $count 次'
+      : (count == 1 ? '1 tool call' : '$count tool calls');
+
+  String toolBucketCompactWebFetch(int count) =>
+      isZh ? '查阅 $count 网页' : (count == 1 ? '1 page' : '$count pages');
+  String toolBucketCompactWebSearch(int count) => isZh
+      ? '搜索 $count 网页'
+      : (count == 1 ? '1 web search' : '$count web searches');
+  String toolBucketCompactFileRead(int count, {required bool afterBrowse}) =>
+      isZh
+          ? (afterBrowse ? '$count 文件' : '查阅 $count 文件')
+          : (count == 1 ? '1 file' : '$count files');
+  String toolBucketCompactCodeSearch(int count) =>
+      isZh ? '搜索 $count 次' : (count == 1 ? '1 search' : '$count searches');
+  String toolBucketCompactFileEdit(int count) =>
+      isZh ? '编辑 $count 处' : (count == 1 ? '1 edit' : '$count edits');
+  String toolBucketCompactTerminal(int count) =>
+      isZh ? '运行 $count 命令' : (count == 1 ? '1 cmd' : '$count cmds');
+  String toolBucketCompactTodo(int count) => isZh
+      ? (count == 1 ? '更新待办' : '待办 $count')
+      : (count == 1 ? 'tasks' : '$count tasks');
+  String toolBucketCompactOther(int count) =>
+      isZh ? '其他 $count 项' : '$count other';
+
+  String toolGroupFailedBadge(int count) =>
+      isZh ? '$count 失败' : '$count failed';
+  String turnDiffSummarySingleFile(String fileName, int editCount) => isZh
+      ? '已修改 $fileName（$editCount 处）'
+      : 'Edited $fileName ($editCount edits)';
+  String turnDiffSummaryMultiFiles(int fileCount, int editCount) {
+    if (editCount > fileCount) {
+      return isZh
+          ? '已修改 $fileCount 个文件（$editCount 处）'
+          : 'Edited $fileCount files ($editCount edits)';
+    }
+    return isZh ? '已修改 $fileCount 个文件' : 'Edited $fileCount files';
+  }
+
+  String editCountCompact(int count) =>
+      isZh ? '$count 处' : (count == 1 ? '1 edit' : '$count edits');
+  String get noLineChanges => isZh ? '无行级变更' : 'No line changes';
+
+  String get toolLabelWebFetch => isZh ? '抓取网页' : 'Fetch web page';
+  String get toolLabelWebSearch => isZh ? '网页搜索' : 'Web search';
+  String get toolLabelFileRead => isZh ? '读取文件' : 'Read file';
+  String get toolLabelCodeSearch => isZh ? '搜索代码' : 'Search code';
+  String get toolLabelTodoUpdate => isZh ? '更新任务列表' : 'Update task list';
+  String toolLabelTodoUpdateCount(int count) =>
+      isZh ? '更新任务列表 ($count 项)' : 'Update task list ($count)';
+  String get toolLabelShell => isZh ? '运行命令' : 'Run command';
+  String get toolLabelTaskOutput => isZh ? '读取子代理输出' : 'Read subagent output';
+
+  String get subagentBadge => isZh ? '子代理' : 'Subagent';
+  String subagentStepsCount(int count) =>
+      isZh ? '$count 步' : (count == 1 ? '1 step' : '$count steps');
+  String get subagentStepsHeading => isZh ? '执行步骤' : 'Steps';
+  String get subagentPromptHeading => isZh ? '任务指令' : 'Task prompt';
+  String get subagentResultHeading => isZh ? '返回结果' : 'Result';
+  String get subagentInspectFull => isZh ? '查看完整过程' : 'Inspect full timeline';
+  String get subagentDetailTitle => isZh ? '子代理执行详情' : 'Subagent Details';
+  String get subagentNoDetailsYet =>
+      isZh ? '子代理已启动，等待执行步骤…' : 'Subagent started, waiting for steps…';
+  String get subagentNoDetailsFinished =>
+      isZh ? '子代理已结束，未返回额外明细' : 'Subagent finished with no extra details';
+  String get toolInputHeading => isZh ? '输入参数' : 'Input';
+  String get toolOutputHeading => isZh ? '输出结果' : 'Output';
+  String get copyOutputTooltip => isZh ? '复制输出' : 'Copy output';
+  String get outputCopied => isZh ? '已复制输出' : 'Output copied';
 
   // Phase 4 Batch 3: Zero-Knowledge Blind Relay & LAN/Relay Transport Racing
   String get transportLan => isZh ? '局域网' : 'LAN';
   String get transportRelay => isZh ? '中继' : 'Relay';
-  String get hostRelayUrlLabel => isZh ? '盲中继地址（可选，wss://）' : 'Blind Relay URL (optional, wss://)';
+  String get hostRelayUrlLabel =>
+      isZh ? '盲中继地址（可选，wss://）' : 'Blind Relay URL (optional, wss://)';
   String get hostRelayUrlHint => 'wss://your-relay.example/c/...';
-  String get invalidRelayUrlError =>
-      isZh ? '中继地址必须是有效的 ws:// 或 wss:// 地址' : 'Relay URL must be a valid ws:// or wss:// URL';
+  String get invalidRelayUrlError => isZh
+      ? '中继地址必须是有效的 ws:// 或 wss:// 地址'
+      : 'Relay URL must be a valid ws:// or wss:// URL';
   String get errDaemonOffline => isZh
       ? '盲中继已连通，但电脑端 Daemon 当前离线。请确认电脑端已开启 --relay 并保持在线。'
       : 'Relay is reachable, but the host daemon is currently offline. Make sure the host is running with --relay.';
@@ -267,21 +435,28 @@ class KiteonStrings {
   // Phase 2 Batch 3: Cache, Drafts, Queue, Attachments, Annotation, Settings & PIN Lock
   String get cachedPreviewBadge => isZh ? '离线预览' : 'Cached preview';
   String get queuePrompt => isZh ? '加入队列' : 'Queue';
-  String queuedBannerTitle(int count) => isZh ? '待发送队列 ($count)' : 'Queued ($count)';
-  String queuedImagesPlaceholder(int count) => isZh ? '[$count 张图片]' : '[$count image(s)]';
+  String queuedBannerTitle(int count) =>
+      isZh ? '待发送队列 ($count)' : 'Queued ($count)';
+  String queuedImagesPlaceholder(int count) =>
+      isZh ? '[$count 张图片]' : '[$count image(s)]';
   String get autoSendQueueLabel => isZh ? '空闲时自动发送' : 'Auto-send';
   String get editQueuedTooltip => isZh ? '移回输入框编辑' : 'Edit in composer';
   String get removeQueuedTooltip => isZh ? '移除此条' : 'Remove';
-  String get queueFullError => isZh ? '待发送队列已满，请先清理或等待发送完成。' : 'Send queue is full.';
+  String get queueFullError =>
+      isZh ? '待发送队列已满，请先清理或等待发送完成。' : 'Send queue is full.';
 
-  String get attachImageTooltip => isZh ? '添加图片或截图' : 'Attach image or screenshot';
+  String get attachImageTooltip =>
+      isZh ? '添加图片或截图' : 'Attach image or screenshot';
   String get annotateImageTooltip => isZh ? '标注截图' : 'Annotate image';
   String get removeAttachmentTooltip => isZh ? '移除附件' : 'Remove attachment';
-  String get attachmentLimitError => isZh ? '单条消息最多附加 4 张图片。' : 'At most 4 images per prompt.';
-  String get attachmentTooLargeError =>
-      isZh ? '图片过大（单张上限 1.5 MB），请缩小后重试。' : 'Image is too large (1.5 MB max per image).';
-  String get attachmentUnsupportedError =>
-      isZh ? '仅支持 PNG、JPEG 或 WebP 图片格式。' : 'Only PNG, JPEG, or WebP images are supported.';
+  String get attachmentLimitError =>
+      isZh ? '单条消息最多附加 4 张图片。' : 'At most 4 images per prompt.';
+  String get attachmentTooLargeError => isZh
+      ? '图片过大（单张上限 1.5 MB），请缩小后重试。'
+      : 'Image is too large (1.5 MB max per image).';
+  String get attachmentUnsupportedError => isZh
+      ? '仅支持 PNG、JPEG 或 WebP 图片格式。'
+      : 'Only PNG, JPEG, or WebP images are supported.';
   String get annotatorTitle => isZh ? '标注截图' : 'Annotate Image';
   String get annotatorPen => isZh ? '画笔' : 'Pen';
   String get annotatorArrow => isZh ? '箭头' : 'Arrow';
@@ -291,50 +466,94 @@ class KiteonStrings {
   String get annotatorDone => isZh ? '完成' : 'Done';
 
   String get settingsTitle => isZh ? '设置' : 'Settings';
-  String get settingsSectionAppearance => isZh ? '外观与阅读' : 'Appearance & Reading';
+  String get settingsSectionAppearance =>
+      isZh ? '外观与阅读' : 'Appearance & Reading';
   String get themeModeLabel => isZh ? '主题模式' : 'Theme Mode';
   String get themeSystem => isZh ? '跟随系统' : 'System';
   String get themeLight => isZh ? '浅色' : 'Light';
   String get themeDark => isZh ? '深色' : 'Dark';
   String get languageLabel => isZh ? '界面语言' : 'Language';
-  String get codeHighlightLabel => isZh ? '代码与 Diff 语法高亮' : 'Code & Diff Syntax Highlighting';
-  String get codeHighlightSubtitle =>
-      isZh ? '关闭后以纯等宽文本渲染，适合超长代码块或低配设备。' : 'Disable for plain monospace rendering on very large blocks.';
-  String get settingsSectionBehavior => isZh ? '发送与通知' : 'Composer & Notifications';
-  String get autoDrainSettingLabel => isZh ? '空闲时自动发送队列消息' : 'Auto-send Queued Prompts';
-  String get autoDrainSettingSubtitle =>
-      isZh ? '会话空闲且保持 E2EE 连接时自动依次发送队列中的指令。' : 'Automatically send queued prompts when connected and idle.';
-  String get notificationsSettingLabel => isZh ? '后台本地通知' : 'Background Local Notifications';
-  String get notificationsSettingSubtitle =>
-      isZh ? '应用处于后台时，对权限审批和任务完成发送本机提醒（不经第三方推送）。' : 'Alert locally when approvals arrive or turns complete in the background.';
+  String get codeHighlightLabel =>
+      isZh ? '代码与 Diff 语法高亮' : 'Code & Diff Syntax Highlighting';
+  String get codeHighlightSubtitle => isZh
+      ? '关闭后以纯等宽文本渲染，适合超长代码块或低配设备。'
+      : 'Disable for plain monospace rendering on very large blocks.';
+  String get settingsSectionBehavior =>
+      isZh ? '发送与通知' : 'Composer & Notifications';
+  String get settingsSectionConversation =>
+      isZh ? '对话与流式输出' : 'Conversation & Streaming';
+  String get followStreamingSettingLabel =>
+      isZh ? '流式输出时自动跟随' : 'Follow Streaming Output';
+  String get followStreamingSettingSubtitle => isZh
+      ? '位于底部时跟随新内容，向上翻阅后暂停。'
+      : 'Follow new output at the bottom; pause when you scroll up.';
+  String get toolDetailsSettingLabel =>
+      isZh ? '工具详情默认显示' : 'Default Tool Details';
+  String get toolDetailsSettingSubtitle => isZh
+      ? '手动展开和搜索命中优先；智能模式仅自动展开失败项。'
+      : 'Manual choices and search matches take priority; Smart expands failures only.';
+  String get toolDetailsSmart => isZh ? '智能' : 'Smart';
+  String get toolDetailsCollapsed => isZh ? '全部收起' : 'Collapse All';
+  String get toolDetailsExpanded => isZh ? '全部展开' : 'Expand All';
+  String get groupToolsSettingLabel =>
+      isZh ? '合并连续工具调用' : 'Group Consecutive Tool Calls';
+  String get groupToolsSettingSubtitle => isZh
+      ? '将连续工具调用（含文件编辑）折叠为活动摘要；子代理始终独立。'
+      : 'Collapse consecutive tools (including edits) into one summary; subagents stay separate.';
+  String get groupFailedToolsSettingLabel =>
+      isZh ? '合并包含失败项的工具调用' : 'Include Failed Calls in Groups';
+  String get groupFailedToolsSettingSubtitle => isZh
+      ? '开启后失败或被拒项也会并入摘要并标出失败数；关闭则保持独立展开。'
+      : 'Group failed or denied calls with a failure badge; turn off to keep failures standalone.';
+  String get autoDrainSettingLabel =>
+      isZh ? '空闲时自动发送队列消息' : 'Auto-send Queued Prompts';
+  String get autoDrainSettingSubtitle => isZh
+      ? '会话空闲且保持 E2EE 连接时自动依次发送队列中的指令。'
+      : 'Automatically send queued prompts when connected and idle.';
+  String get notificationsSettingLabel =>
+      isZh ? '后台本地通知' : 'Background Local Notifications';
+  String get notificationsSettingSubtitle => isZh
+      ? '应用处于后台时，对权限审批和任务完成发送本机提醒（不经第三方推送）。'
+      : 'Alert locally when approvals arrive or turns complete in the background.';
   String get settingsSectionSecurity => isZh ? '设备安全' : 'Device Security';
   String get pinLockLabel => isZh ? '应用 PIN 码锁' : 'PIN App Lock';
-  String get pinLockEnabledSub => isZh ? '已开启（本地安全密钥库加盐哈希保护）' : 'Enabled (salted hash in device secure storage)';
-  String get pinLockDisabledSub => isZh ? '未开启，可设置 4–8 位数字密码保护本机视图' : 'Off. Set a 4–8 digit PIN to lock Kiteon on resume.';
+  String get pinLockEnabledSub => isZh
+      ? '已开启（本地安全密钥库加盐哈希保护）'
+      : 'Enabled (salted hash in device secure storage)';
+  String get pinLockDisabledSub => isZh
+      ? '未开启，可设置 4–8 位数字密码保护本机视图'
+      : 'Off. Set a 4–8 digit PIN to lock Kiteon on resume.';
   String get setPinAction => isZh ? '设置 PIN 码' : 'Set PIN';
   String get changePinAction => isZh ? '修改 PIN 码' : 'Change PIN';
   String get disablePinAction => isZh ? '关闭 PIN 锁' : 'Disable PIN';
   String get lockNowAction => isZh ? '立即锁定' : 'Lock Now';
   String get enterCurrentPin => isZh ? '输入当前 PIN 码' : 'Current PIN';
-  String get enterNewPin => isZh ? '输入新 PIN 码（4–8 位数字）' : 'New PIN (4–8 digits)';
+  String get enterNewPin =>
+      isZh ? '输入新 PIN 码（4–8 位数字）' : 'New PIN (4–8 digits)';
   String get confirmNewPin => isZh ? '再次确认新 PIN 码' : 'Confirm new PIN';
-  String get pinInvalidFormat => isZh ? 'PIN 码必须为 4–8 位纯数字' : 'PIN must be 4–8 digits';
+  String get pinInvalidFormat =>
+      isZh ? 'PIN 码必须为 4–8 位纯数字' : 'PIN must be 4–8 digits';
   String get pinMismatch => isZh ? '两次输入的 PIN 码不一致' : 'PINs do not match';
   String get pinIncorrect => isZh ? 'PIN 码不正确' : 'Incorrect PIN';
-  String pinCooldownText(int seconds) =>
-      isZh ? '尝试次数过多，请 $seconds 秒后再试' : 'Too many attempts. Try again in ${seconds}s';
+  String pinCooldownText(int seconds) => isZh
+      ? '尝试次数过多，请 $seconds 秒后再试'
+      : 'Too many attempts. Try again in ${seconds}s';
   String get appLockedHeading => isZh ? 'Kiteon 已锁定' : 'Kiteon is Locked';
-  String get appLockedSubtitle => isZh ? '输入本机 PIN 码以解锁继续' : 'Enter your PIN to unlock';
+  String get appLockedSubtitle =>
+      isZh ? '输入本机 PIN 码以解锁继续' : 'Enter your PIN to unlock';
   String get pinSecureStorageError => isZh
       ? '本机安全密钥库暂时不可用，出于保护原因保持锁定状态，请重试。'
       : 'Device secure storage is temporarily unavailable. Remaining locked for safety — please retry.';
   String get unlockAction => isZh ? '解锁' : 'Unlock';
   String get settingsSectionAbout => isZh ? '关于与许可' : 'About & Licenses';
-  String get aboutPledge =>
-      isZh ? 'Apache-2.0 开源 · 本地优先 · 零遥测 · 应用层 E2EE' : 'Apache-2.0 Open Source · Local-first · Zero Telemetry · E2EE';
-  String get openSourceLicenses => isZh ? '第三方开源许可声明' : 'Open-Source Licenses & Notices';
+  String get aboutPledge => isZh
+      ? 'Apache-2.0 开源 · 本地优先 · 零遥测 · 应用层 E2EE'
+      : 'Apache-2.0 Open Source · Local-first · Zero Telemetry · E2EE';
+  String get openSourceLicenses =>
+      isZh ? '第三方开源许可声明' : 'Open-Source Licenses & Notices';
 
-  String localizeToolStatus(String status) => switch (status.trim().toLowerCase()) {
+  String localizeToolStatus(String status) =>
+      switch (status.trim().toLowerCase()) {
         'pending' => isZh ? '等待中' : 'Pending',
         'in_progress' || 'running' => isZh ? '进行中' : 'Running',
         'completed' || 'done' => isZh ? '已完成' : 'Completed',
@@ -346,23 +565,46 @@ class KiteonStrings {
 
   // Unified composer bubble, add sheet, context details, approval minimize, usage quick view
   String get addMenuTitle => isZh ? '添加' : 'Add';
-  String get addTriggerTooltip => isZh ? '添加（图片 / 命令）' : 'Add (photo / commands)';
+  String get addTriggerTooltip =>
+      isZh ? '添加（图片 / 命令）' : 'Add (photo / commands)';
   String get addPhotoLabel => isZh ? '照片' : 'Photos';
   String get addSlashCommandLabel => isZh ? '斜杠命令' : 'Commands';
   String statusRingTooltip(int? pct) => pct == null
       ? (isZh ? '连接状态 · 点按看上下文' : 'Connection status · tap for context')
-      : (isZh ? '连接状态 · 上下文 $pct% · 点按看详情' : 'Connection · context $pct% · tap for details');
+      : (isZh
+          ? '连接状态 · 上下文 $pct% · 点按看详情'
+          : 'Connection · context $pct% · tap for details');
   String get contextCapacityTitle => isZh ? '上下文容量' : 'Context Capacity';
   String get expandDetailsTooltip => isZh ? '展开明细' : 'Show details';
   String get collapseDetailsTooltip => isZh ? '收起明细' : 'Hide details';
   String get minimizeBannerTooltip => isZh ? '暂时收起' : 'Minimize';
   String minimizedApprovalHint(String title) =>
       isZh ? '$title · 待处理，点击展开' : '$title · Pending, tap to expand';
+  String get questionCardTitle => isZh ? '等待你的回答' : 'Question';
+  String get planApprovalTitle => isZh ? '计划审批' : 'Plan Approval';
+  String get modeChangeTitle => isZh ? '模式切换确认' : 'Mode Change';
+  String questionStepCounter(int current, int total) =>
+      isZh ? '第 $current/$total 题' : '$current of $total';
+  String get questionMultiSelectHint => isZh ? '可多选' : 'Select all that apply';
+  String get questionOtherOption =>
+      isZh ? '其他（自定义回答）' : 'Other (custom answer)';
+  String get questionOtherInputHint => isZh ? '输入你的回答…' : 'Type your answer…';
+  String get questionPrevAction => isZh ? '上一题' : 'Back';
+  String get questionNextAction => isZh ? '下一题' : 'Next';
+  String get questionSubmitAction => isZh ? '提交回答' : 'Submit';
+  String get questionDismissAction => isZh ? '稍后再说' : 'Dismiss';
+  String get planViewFullAction => isZh ? '展开完整计划' : 'View full plan';
+  String get approvalInputHeading => isZh ? '参数详情' : 'Details';
+  String minimizedQuestionHint(String title) =>
+      isZh ? '$title · 待回答，点击展开' : '$title · Question pending, tap to expand';
+  String minimizedPlanHint(String title) =>
+      isZh ? '$title · 待审批计划，点击展开' : '$title · Plan pending, tap to expand';
   String get copyThreadIdAction => isZh ? '复制会话 ID' : 'Copy thread ID';
   String get threadIdCopied => isZh ? '会话 ID 已复制' : 'Thread ID copied';
   String get moreActionsTooltip => isZh ? '更多操作' : 'More actions';
   String get jumpTurnStartAction => isZh ? '回到本回合开始' : 'Jump to turn start';
-  String get collapseTurnOutputAction => isZh ? '收起本回合过程' : 'Collapse turn work';
+  String get collapseTurnOutputAction =>
+      isZh ? '收起本回合过程' : 'Collapse turn work';
   String get expandTurnOutputAction => isZh ? '展开本回合过程' : 'Expand turn work';
   String get thoughtLevelHeading => isZh ? '思考强度' : 'Reasoning';
   String get thoughtLevelUnavailableHint =>
@@ -372,13 +614,17 @@ class KiteonStrings {
   String get usageQuickTooltip => isZh ? '用量速览' : 'Usage overview';
   String usageUpdatedAt(String hhmm) => isZh ? '更新于 $hhmm' : 'Updated $hhmm';
   String get usageRefreshTooltip => isZh ? '刷新用量' : 'Refresh usage';
-  String get usageCustomizeTooltip => isZh ? '自定义与添加额度' : 'Customize & add quotas';
-  String get usageHostSummaryTitle => isZh ? '当前主机上下文概览' : 'Host Session Context';
+  String get usageCustomizeTooltip =>
+      isZh ? '自定义与添加额度' : 'Customize & add quotas';
+  String get usageHostSummaryTitle =>
+      isZh ? '当前主机上下文概览' : 'Host Session Context';
   String get usageActiveThreadsLabel => isZh ? '运行中 / 待审批' : 'Active';
   String get usageTotalThreadsLabel => isZh ? '当前会话数' : 'Threads';
-  String get usageNoActiveContextHint =>
-      isZh ? '打开任意会话后将在此展示上下文占用与引擎分布。' : 'Open a thread to inspect live context usage and engine stats here.';
-  String get usageHostProvidersHeading => isZh ? '主机订阅额度' : 'Host Subscriptions';
+  String get usageNoActiveContextHint => isZh
+      ? '打开任意会话后将在此展示上下文占用与引擎分布。'
+      : 'Open a thread to inspect live context usage and engine stats here.';
+  String get usageHostProvidersHeading =>
+      isZh ? '主机订阅额度' : 'Host Subscriptions';
   String get usageExternalHeading => isZh ? '自定义直连额度' : 'Direct API Quotas';
   String get usageRemainingLabel => isZh ? '剩余' : 'left';
   String usageResetAtLabel(String time) => isZh ? '$time 重置' : 'Resets $time';
@@ -387,13 +633,19 @@ class KiteonStrings {
   String get usageAddAccountAction => isZh ? '添加订阅额度' : 'Add Quota Account';
   String get usageEditAccountTitle => isZh ? '编辑订阅额度' : 'Edit Quota Account';
   String get usageProviderLabel => isZh ? '服务平台' : 'Provider';
-  String get usageAccountAliasLabel => isZh ? '备注名（可选）' : 'Account label (optional)';
-  String get usageAccountAliasHint => isZh ? '如：主号 / 备用' : 'e.g. Primary / Team';
+  String get usageAccountAliasLabel =>
+      isZh ? '备注名（可选）' : 'Account label (optional)';
+  String get usageAccountAliasHint =>
+      isZh ? '如：主号 / 备用' : 'e.g. Primary / Team';
   String get usageApiKeyLabel => 'API Key';
-  String get usageApiKeyHint => isZh ? '仅保存在本机安全密钥库' : 'Stored in device secure storage only';
-  String get usageBaseUrlLabel => isZh ? '自定义 HTTPS 地址（可选）' : 'Custom HTTPS Base URL (optional)';
-  String get usageDirectEndpointPrefix => isZh ? '将直连：' : 'Direct HTTPS endpoint: ';
-  String get usageSecurityNoteTitle => isZh ? '安全说明 · 零中转直连' : 'Security · Direct HTTPS Only';
+  String get usageApiKeyHint =>
+      isZh ? '仅保存在本机安全密钥库' : 'Stored in device secure storage only';
+  String get usageBaseUrlLabel =>
+      isZh ? '自定义 HTTPS 地址（可选）' : 'Custom HTTPS Base URL (optional)';
+  String get usageDirectEndpointPrefix =>
+      isZh ? '将直连：' : 'Direct HTTPS endpoint: ';
+  String get usageSecurityNoteTitle =>
+      isZh ? '安全说明 · 零中转直连' : 'Security · Direct HTTPS Only';
   String get usageSecurityNoteBody => isZh
       ? 'API Key 仅加密保存在本机安全存储中，不会上传到电脑端或任何中继服务器。仅在你主动打开用量速览或刷新时直连上方官方 HTTPS 地址；禁止重定向以防凭证泄露。'
       : 'API keys stay encrypted in device secure storage and are never sent to your host daemon or any relay. Requests go directly to the HTTPS endpoint shown above only when you open or refresh Usage, with redirects disabled.';
@@ -401,13 +653,106 @@ class KiteonStrings {
       ? '尚未配置外部订阅额度。默认完全静默零请求，可按需添加 Kimi、OpenCode Go、GLM、MiMo 或 Ollama Cloud。'
       : 'No direct API quota accounts added. Zero outbound calls are made unless you add an account.';
   String get usageSaveAction => isZh ? '保存' : 'Save';
-  String get usageInvalidKeyError => isZh ? '请输入有效的 API Key（仅限可见 ASCII 字符）' : 'Enter a valid API key (printable ASCII only)';
-  String get usageInvalidUrlError => isZh ? '自定义地址必须是干净的 https:// 地址' : 'Custom base URL must be a valid https:// URL';
+  String get usageInvalidKeyError => isZh
+      ? '请输入有效的 API Key（仅限可见 ASCII 字符）'
+      : 'Enter a valid API key (printable ASCII only)';
+  String get usageInvalidUrlError => isZh
+      ? '自定义地址必须是干净的 https:// 地址'
+      : 'Custom base URL must be a valid https:// URL';
   String get usageSettingsEntryTitle => isZh ? '订阅与主机用量' : 'Usage & Quotas';
-  String get usageSettingsEntrySubtitle => isZh ? '查看主机订阅剩余额度、会话上下文或配置直连查询' : 'View host quotas, active context, or manage direct API quota checks';
+  String get usageSettingsEntrySubtitle => isZh
+      ? '查看主机订阅剩余额度、会话上下文或配置直连查询'
+      : 'View host quotas, active context, or manage direct API quota checks';
   String get usageEditAccountTooltip => isZh ? '编辑账户' : 'Edit account';
   String get usageDeleteAccountTooltip => isZh ? '删除账户' : 'Delete account';
-  String get usageToggleKeyVisibilityTooltip => isZh ? '显示或隐藏 API Key' : 'Toggle API key visibility';
+  String get usageToggleKeyVisibilityTooltip =>
+      isZh ? '显示或隐藏 API Key' : 'Toggle API key visibility';
+
+  // ADR 0006: Optional Project/Workspace hierarchy, Workspace CRUD & Tab Drop-Down
+  String get errWorkspaceNotFound =>
+      isZh ? '该工作区已不存在或已被归档。' : 'Workspace not found or already archived.';
+  String get errUnsupportedByBackend => isZh
+      ? '当前主机后端暂不支持此工作区操作。'
+      : 'This workspace action is not supported by the current host backend.';
+  String get errInvalidWorkspace => isZh
+      ? '工作区路径或项目配置无效，请检查后重试。'
+      : 'Invalid workspace path or project configuration.';
+  String get errCreateWorkspaceFailed => isZh
+      ? '创建工作区失败，请检查目录、Git 仓库状态或分支名后重试。'
+      : 'Failed to create workspace. Check the path, repository state, or branch name.';
+  String get errRenameWorkspaceFailed => isZh
+      ? '重命名工作区失败，请稍后重试。'
+      : 'Failed to rename workspace. Please try again.';
+  String get errArchiveWorkspaceFailed => isZh
+      ? '归档工作区失败或已被取消。'
+      : 'Failed to archive workspace or the action was canceled.';
+  String get otherProject => isZh ? '未归类项目' : 'Other Projects';
+  String get unassignedWorkspaceGroup => isZh ? '独立对话' : 'Standalone Threads';
+  String get newWorkspaceAction => isZh ? '新建工作区' : 'New Workspace';
+  String get newWorkspaceTitle => isZh ? '新建工作区' : 'New Workspace';
+  String get newTabAction => isZh ? '新建标签页' : 'New Tab';
+  String get newTabInWorkspaceAction =>
+      isZh ? '在此工作区新建对话' : 'New Tab in Workspace';
+  String get renameWorkspaceAction => isZh ? '重命名工作区' : 'Rename Workspace';
+  String get renameWorkspaceTitle => isZh ? '重命名工作区' : 'Rename Workspace';
+  String get workspaceTitleLabel => isZh ? '工作区名称' : 'Workspace title';
+  String get workspaceTitleOptionalHint =>
+      isZh ? '留空则默认使用分支或目录名' : 'Optional (defaults to branch or folder name)';
+  String get archiveWorkspaceAction => isZh ? '归档工作区' : 'Archive Workspace';
+  String get archiveWorkspaceConfirmTitle =>
+      isZh ? '归档工作区？' : 'Archive workspace?';
+  String archiveWorkspaceConfirmBody(String name, {int tabCount = 0}) => isZh
+      ? (tabCount > 0
+          ? '将从活跃列表归档工作区「$name」及其中的 $tabCount 个对话标签页（在桌面端可恢复，不会删除本地项目目录）。'
+          : '将从活跃列表归档工作区「$name」（在桌面端可恢复，不会删除本地项目目录）。')
+      : (tabCount > 0
+          ? 'Archive workspace "$name" and its $tabCount active tab(s)? This is reversible on desktop and keeps local project folders intact.'
+          : 'Archive workspace "$name"? This is reversible on desktop and keeps local project folders intact.');
+  String get archiveAction => isZh ? '归档' : 'Archive';
+  String get workspaceCreatedNotice => isZh ? '已创建工作区' : 'Workspace created';
+  String get workspaceRenamedNotice => isZh ? '工作区已重命名' : 'Workspace renamed';
+  String get workspaceArchivedNotice => isZh ? '工作区已归档' : 'Workspace archived';
+  String get copyWorkspacePathAction => isZh ? '复制路径' : 'Copy path';
+  String get workspacePathCopied => isZh ? '工作区路径已复制' : 'Workspace path copied';
+  String get workspaceKindLabel => isZh ? '工作区类型' : 'Workspace Type';
+  String get workspaceKindDirectory => isZh ? '本地目录' : 'Local Directory';
+  String get workspaceKindWorktree => isZh ? 'Git Worktree' : 'Git Worktree';
+  String get workspaceProjectLabel => isZh ? '所属项目' : 'Project';
+  String get workspaceCustomPathOption => isZh ? '自定义路径' : 'Custom path';
+  String get worktreeModeLabel => isZh ? '分支模式' : 'Branch Mode';
+  String get worktreeModeBranchOff => isZh ? '新建分支' : 'New Branch';
+  String get worktreeModeCheckout => isZh ? '检出已有分支' : 'Checkout Branch';
+  String get branchNameLabel => isZh ? '分支名' : 'Branch name';
+  String get branchNameHintBranchOff => isZh
+      ? '例如 feat/mobile-tabs（可留空自动生成）'
+      : 'e.g. feat/mobile-tabs (optional)';
+  String get branchNameHintCheckout => isZh
+      ? '例如 feat/existing-branch（必填）'
+      : 'e.g. feat/existing-branch (required)';
+  String get baseBranchLabel => isZh ? '基于分支（可选）' : 'Base branch (optional)';
+  String get baseBranchHint =>
+      isZh ? '例如 origin/main 或 main' : 'e.g. origin/main or main';
+  String get errWorkspacePathRequired =>
+      isZh ? '请选择项目或输入有效目录路径' : 'Choose a project or enter a valid path';
+  String get errBranchRequiredForCheckout =>
+      isZh ? '检出已有分支时必须填写分支名' : 'Branch name is required for checkout mode';
+  String get errInvalidBranchName =>
+      isZh ? '分支名包含无效字符或格式' : 'Invalid git branch name format';
+  String get errInvalidWorkspaceTitle =>
+      isZh ? '请输入 1–160 字的有效工作区名称' : 'Enter a valid title (1–160 characters)';
+  String workspaceTabCountLabel(int count) => count == 0
+      ? (isZh ? '空工作区' : 'Empty')
+      : (isZh ? '$count 个标签页' : (count == 1 ? '1 tab' : '$count tabs'));
+  String workspaceCountLabel(int count) => isZh ? '$count 个工作区' : '$count';
+  String get emptyWorkspaceTitle =>
+      isZh ? '该工作区还没有对话' : 'No conversations in this workspace yet';
+  String get emptyWorkspaceHint => isZh
+      ? '在此工作区中新建一个标签页，即可直接与 Agent 对话。'
+      : 'Start a new tab in this workspace to chat with an agent.';
+  String get toggleTabSwitcherTooltip =>
+      isZh ? '切换当前工作区标签页' : 'Switch workspace tabs';
+  String get workspaceTabsHeading => isZh ? '工作区标签页' : 'Workspace Tabs';
+  String get pinnedBadge => isZh ? '置顶' : 'Pinned';
 
   String localizeModeName(String modeId, [String? fallback]) {
     final key = modeId.trim().toLowerCase();
@@ -416,25 +761,41 @@ class KiteonStrings {
       'edit' || 'auto_edit' => isZh ? '自动编辑' : 'Auto edit',
       'guarded' => isZh ? '自主模式' : 'Autonomous',
       'plan' || 'architect' => isZh ? '计划模式' : 'Plan mode',
-      'yolo' || 'full_access' || 'bypasspermissions' => isZh ? '完全访问' : 'Full access',
+      'yolo' ||
+      'full_access' ||
+      'bypasspermissions' =>
+        isZh ? '完全访问' : 'Full access',
       'code' => isZh ? '编码模式' : 'Code',
       'ask' || 'read-only' || 'readonly' => isZh ? '只读问答' : 'Ask',
       'auto' => isZh ? '自动模式' : 'Auto',
-      _ => (fallback != null && fallback.trim().isNotEmpty) ? fallback.trim() : modeId,
+      _ => (fallback != null && fallback.trim().isNotEmpty)
+          ? fallback.trim()
+          : modeId,
     };
   }
 
-  String localizeModeDescription(String modeId) => switch (modeId.trim().toLowerCase()) {
-        'build' || 'ask_before_changes' =>
-          isZh ? '修改文件或执行命令前先询问' : 'Ask before editing files or running commands',
-        'edit' || 'auto_edit' =>
-          isZh ? '自动编辑文件，危险命令前确认' : 'Auto-edit files, ask before risky commands',
-        'guarded' => isZh ? '自主推进，遇到风险操作时询问' : 'Work autonomously, ask on risky actions',
-        'plan' || 'architect' => isZh ? '先分析代码并输出计划，不直接改动' : 'Inspect code and propose a plan first',
-        'yolo' || 'full_access' || 'bypasspermissions' =>
-          isZh ? '减少确认次数地直接编辑与运行' : 'Edit and run with fewer confirmation prompts',
-        'code' => isZh ? '标准编码与工具执行模式' : 'Standard coding and tool execution mode',
-        'ask' || 'read-only' || 'readonly' => isZh ? '只读讨论，不修改工作区文件' : 'Read-only Q&A without file edits',
+  String localizeModeDescription(String modeId) =>
+      switch (modeId.trim().toLowerCase()) {
+        'build' || 'ask_before_changes' => isZh
+            ? '修改文件或执行命令前先询问'
+            : 'Ask before editing files or running commands',
+        'edit' || 'auto_edit' => isZh
+            ? '自动编辑文件，危险命令前确认'
+            : 'Auto-edit files, ask before risky commands',
+        'guarded' =>
+          isZh ? '自主推进，遇到风险操作时询问' : 'Work autonomously, ask on risky actions',
+        'plan' ||
+        'architect' =>
+          isZh ? '先分析代码并输出计划，不直接改动' : 'Inspect code and propose a plan first',
+        'yolo' || 'full_access' || 'bypasspermissions' => isZh
+            ? '减少确认次数地直接编辑与运行'
+            : 'Edit and run with fewer confirmation prompts',
+        'code' =>
+          isZh ? '标准编码与工具执行模式' : 'Standard coding and tool execution mode',
+        'ask' ||
+        'read-only' ||
+        'readonly' =>
+          isZh ? '只读讨论，不修改工作区文件' : 'Read-only Q&A without file edits',
         'auto' => isZh ? '按引擎默认策略自动决策' : 'Automatic engine policy',
         _ => '',
       };
@@ -451,7 +812,13 @@ class KiteonStrings {
       'xhigh' => isZh ? '极高' : 'XHigh',
       'max' || 'ultra' => isZh ? '最高' : 'Max',
       'on' => isZh ? '开启' : 'On',
-      _ => (fallback != null && fallback.trim().isNotEmpty) ? fallback.trim() : raw,
+      _ => (fallback != null && fallback.trim().isNotEmpty)
+          ? fallback.trim()
+          : raw,
     };
   }
+
+  String get loadEarlierMessages => isZh ? '加载更早消息' : 'Load earlier messages';
+  String get loadingEarlierMessages =>
+      isZh ? '正在加载更早消息…' : 'Loading earlier messages…';
 }

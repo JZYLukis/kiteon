@@ -5,7 +5,7 @@ import '../core/l10n.dart';
 
 enum TaskHomeMode { recent, workspaces }
 
-enum TaskHomeItemKind { section, group, thread, more }
+enum TaskHomeItemKind { section, group, project, workspace, thread, more }
 
 /// Calendar time buckets used in the `Recent` Task Home view.
 /// Order: `today` -> `yesterday` -> `thisWeek` (ISO Mon..Sun) -> `earlier`.
@@ -13,6 +13,7 @@ enum TaskHomeTimeBucket { today, yesterday, thisWeek, earlier }
 
 const String kTaskHomeRecentGroupPrefix = 'recent:';
 const String kTaskHomeWorkspaceGroupPrefix = 'ws:';
+const String kTaskHomeProjectGroupPrefix = 'proj:';
 
 String recentBucketGroupKey(TaskHomeTimeBucket bucket) => switch (bucket) {
       TaskHomeTimeBucket.today => '${kTaskHomeRecentGroupPrefix}today',
@@ -23,6 +24,8 @@ String recentBucketGroupKey(TaskHomeTimeBucket bucket) => switch (bucket) {
 
 String workspaceGroupKeyForNormalized(String normalizedKey) =>
     '$kTaskHomeWorkspaceGroupPrefix$normalizedKey';
+
+String projectGroupKey(String projectId) => '$kTaskHomeProjectGroupPrefix$projectId';
 
 /// Default progressive-disclosure row cap for a Task Home group.
 /// Returns `-1` to display all items (`today` and `yesterday`), `5` for
@@ -83,11 +86,16 @@ class TaskHomeItem {
     this.count = 0,
     this.running = 0,
     this.waiting = 0,
+    this.unread = 0,
     this.collapsed = false,
     this.isRecentBucket = false,
     this.groupKey,
     this.workspaceKey,
     this.thread,
+    this.project,
+    this.workspace,
+    this.workspaceThreads = const [],
+    this.latestActivityAt = 0,
   });
 
   final TaskHomeItemKind kind;
@@ -97,11 +105,16 @@ class TaskHomeItem {
   final int count;
   final int running;
   final int waiting;
+  final int unread;
   final bool collapsed;
   final bool isRecentBucket;
   final String? groupKey;
   final String? workspaceKey;
   final ThreadSummary? thread;
+  final ProjectDescriptor? project;
+  final WorkspaceDescriptor? workspace;
+  final List<ThreadSummary> workspaceThreads;
+  final int latestActivityAt;
 
   factory TaskHomeItem.section(String key, String title, int count) => TaskHomeItem._(
         kind: TaskHomeItemKind.section,
@@ -116,6 +129,7 @@ class TaskHomeItem {
     required int count,
     required int running,
     required int waiting,
+    int unread = 0,
     required bool collapsed,
   }) =>
       TaskHomeItem._(
@@ -125,6 +139,7 @@ class TaskHomeItem {
         count: count,
         running: running,
         waiting: waiting,
+        unread: unread,
         collapsed: collapsed,
         isRecentBucket: true,
         groupKey: groupKey,
@@ -137,6 +152,7 @@ class TaskHomeItem {
     required int count,
     required int running,
     required int waiting,
+    int unread = 0,
     required bool collapsed,
   }) =>
       TaskHomeItem._(
@@ -147,10 +163,55 @@ class TaskHomeItem {
         count: count,
         running: running,
         waiting: waiting,
+        unread: unread,
         collapsed: collapsed,
         isRecentBucket: false,
         groupKey: workspaceGroupKeyForNormalized(workspaceKey),
         workspaceKey: workspaceKey,
+      );
+
+  factory TaskHomeItem.projectGroup({
+    required ProjectDescriptor project,
+    required int workspaceCount,
+    required int running,
+    required int waiting,
+    int unread = 0,
+    required bool collapsed,
+  }) =>
+      TaskHomeItem._(
+        kind: TaskHomeItemKind.project,
+        key: 'proj:${project.projectId}',
+        title: project.name,
+        subtitle: project.rootPath,
+        count: workspaceCount,
+        running: running,
+        waiting: waiting,
+        unread: unread,
+        collapsed: collapsed,
+        groupKey: projectGroupKey(project.projectId),
+        project: project,
+      );
+
+  factory TaskHomeItem.workspaceCard({
+    required WorkspaceDescriptor workspace,
+    required List<ThreadSummary> threads,
+    required int running,
+    required int waiting,
+    int unread = 0,
+    required int latestActivityAt,
+  }) =>
+      TaskHomeItem._(
+        kind: TaskHomeItemKind.workspace,
+        key: 'workspace:${workspace.workspaceId}',
+        title: workspace.title,
+        subtitle: workspace.cwd,
+        count: threads.length,
+        running: running,
+        waiting: waiting,
+        unread: unread,
+        workspace: workspace,
+        workspaceThreads: List.unmodifiable(threads),
+        latestActivityAt: latestActivityAt,
       );
 
   factory TaskHomeItem.thread(ThreadSummary thread) => TaskHomeItem._(
@@ -291,6 +352,12 @@ int _resolveVisibleCount({
 }
 
 /// Pure view-model builder for Task Home (`Recent` time buckets vs `Workspaces`).
+///
+/// When [mode] is [TaskHomeMode.workspaces] and [workspaceHierarchySupported]
+/// is `true`, builds a 2-level `Project -> Workspace` hierarchy (including empty
+/// projects/workspaces and an optional fallback group for standalone threads).
+/// When [workspaceHierarchySupported] is `false`, degrades seamlessly to legacy
+/// `cwd` directory grouping.
 List<TaskHomeItem> buildTaskHomeItems({
   required List<ThreadSummary> threads,
   required TaskHomeMode mode,
@@ -299,25 +366,46 @@ List<TaskHomeItem> buildTaskHomeItems({
   String yesterdayLabel = 'Yesterday',
   String thisWeekLabel = 'This Week',
   String earlierLabel = 'Earlier',
+  bool workspaceHierarchySupported = false,
+  List<ProjectDescriptor> projects = const [],
+  List<WorkspaceDescriptor> workspaces = const [],
+  String otherProjectLabel = 'Other Projects',
+  String unassignedWorkspaceLabel = 'Standalone Threads',
   Set<String> collapsedGroups = const {},
   Map<String, int> groupVisibleCounts = const {},
   Set<String> fullyExpandedGroups = const {},
+  Set<String> unreadThreadIds = const {},
   String query = '',
   int defaultPerWorkspace = 3,
   DateTime? now,
 }) {
   final terms = taskQueryTerms(query);
   final searching = terms.isNotEmpty;
-  final filtered = !searching
-      ? List<ThreadSummary>.of(threads)
-      : threads
-          .where(
-            (t) => taskTextMatchesAllTerms(
-              '${t.title} ${t.cwd} ${t.activeEngineId}',
-              terms,
-            ),
-          )
-          .toList();
+
+  bool threadMatches(ThreadSummary t) => taskTextMatchesAllTerms(
+        '${t.title} ${t.cwd} ${t.activeEngineId} ${t.projectName ?? ''} ${t.workspaceTitle ?? ''} ${t.branch ?? ''}',
+        terms,
+      );
+
+  if (mode == TaskHomeMode.workspaces && workspaceHierarchySupported) {
+    return _buildProjectWorkspaceItems(
+      threads: threads,
+      projects: projects,
+      workspaces: workspaces,
+      otherProjectLabel: otherProjectLabel,
+      unassignedWorkspaceLabel: unassignedWorkspaceLabel,
+      collapsedGroups: collapsedGroups,
+      groupVisibleCounts: groupVisibleCounts,
+      fullyExpandedGroups: fullyExpandedGroups,
+      unreadThreadIds: unreadThreadIds,
+      terms: terms,
+      searching: searching,
+      defaultPerWorkspace: defaultPerWorkspace,
+      threadMatches: threadMatches,
+    );
+  }
+
+  final filtered = !searching ? List<ThreadSummary>.of(threads) : threads.where(threadMatches).toList();
 
   if (filtered.isEmpty) return const [];
 
@@ -351,6 +439,10 @@ List<TaskHomeItem> buildTaskHomeItems({
           count: group.length,
           running: group.where((t) => t.status == 'running').length,
           waiting: group.where((t) => t.status == 'waiting_permission').length,
+          unread: group
+              .where((t) =>
+                  t.status == 'idle' && unreadThreadIds.contains(t.threadId))
+              .length,
           collapsed: isCollapsed,
         ),
       );
@@ -401,6 +493,10 @@ List<TaskHomeItem> buildTaskHomeItems({
     final gKey = workspaceGroupKeyForNormalized(wsKey);
     final running = items.where((t) => t.status == 'running').length;
     final waiting = items.where((t) => t.status == 'waiting_permission').length;
+    final unread = items
+        .where(
+            (t) => t.status == 'idle' && unreadThreadIds.contains(t.threadId))
+        .length;
     final isCollapsed = !searching && (collapsedGroups.contains(gKey) || collapsedGroups.contains(wsKey));
     final trimmedPath = items.first.cwd.trim();
 
@@ -412,6 +508,7 @@ List<TaskHomeItem> buildTaskHomeItems({
         count: items.length,
         running: running,
         waiting: waiting,
+        unread: unread,
         collapsed: isCollapsed,
       ),
     );
@@ -435,5 +532,253 @@ List<TaskHomeItem> buildTaskHomeItems({
       }
     }
   }
+  return out;
+}
+
+const String _kFallbackProjectId = '__kiteon_other_project__';
+const String _kStandaloneGroupKey = '__kiteon_standalone__';
+
+List<TaskHomeItem> _buildProjectWorkspaceItems({
+  required List<ThreadSummary> threads,
+  required List<ProjectDescriptor> projects,
+  required List<WorkspaceDescriptor> workspaces,
+  required String otherProjectLabel,
+  required String unassignedWorkspaceLabel,
+  required Set<String> collapsedGroups,
+  required Map<String, int> groupVisibleCounts,
+  required Set<String> fullyExpandedGroups,
+  required Set<String> unreadThreadIds,
+  required List<String> terms,
+  required bool searching,
+  required int defaultPerWorkspace,
+  required bool Function(ThreadSummary) threadMatches,
+}) {
+  final seenWsIds = <String>{};
+  final uniqueWorkspaces = <WorkspaceDescriptor>[];
+  for (final ws in workspaces) {
+    if (ws.workspaceId.isEmpty || !seenWsIds.add(ws.workspaceId)) continue;
+    uniqueWorkspaces.add(ws);
+  }
+  final wsIds = seenWsIds;
+  final threadsByWs = <String, List<ThreadSummary>>{};
+  final orphanThreads = <ThreadSummary>[];
+  for (final t in threads) {
+    final wsId = t.workspaceId?.trim();
+    if (wsId != null && wsId.isNotEmpty && wsIds.contains(wsId)) {
+      threadsByWs.putIfAbsent(wsId, () => <ThreadSummary>[]).add(t);
+    } else {
+      orphanThreads.add(t);
+    }
+  }
+  for (final list in threadsByWs.values) {
+    list.sort(_compareThreadsActiveRecent);
+  }
+
+  final projectMap = <String, ProjectDescriptor>{
+    for (final p in projects) p.projectId: p,
+  };
+  final workspacesByProject = <String, List<WorkspaceDescriptor>>{
+    for (final p in projects) p.projectId: <WorkspaceDescriptor>[],
+  };
+
+  for (final ws in uniqueWorkspaces) {
+    final rawPid = ws.projectId?.trim();
+    final pid = (rawPid != null && rawPid.isNotEmpty) ? rawPid : _kFallbackProjectId;
+    if (!projectMap.containsKey(pid)) {
+      final synthName = pid == _kFallbackProjectId
+          ? otherProjectLabel
+          : ((ws.projectName?.trim().isNotEmpty == true)
+              ? ws.projectName!.trim()
+              : workspaceLabelForCwd(ws.cwd, fallback: otherProjectLabel));
+      projectMap[pid] = ProjectDescriptor(
+        projectId: pid,
+        name: synthName,
+        rootPath: ws.cwd,
+        kind: ws.isWorktree ? 'git' : 'directory',
+      );
+    }
+    workspacesByProject.putIfAbsent(pid, () => <WorkspaceDescriptor>[]).add(ws);
+  }
+
+  int latestActivityForWorkspace(WorkspaceDescriptor ws) {
+    var best = ws.updatedAt ?? ws.createdAt ?? 0;
+    final wsThreads = threadsByWs[ws.workspaceId];
+    if (wsThreads != null) {
+      for (final t in wsThreads) {
+        if (t.updatedAt > best) best = t.updatedAt;
+      }
+    }
+    return best;
+  }
+
+  bool workspaceMatches(WorkspaceDescriptor ws, ProjectDescriptor proj) {
+    if (!searching) return true;
+    final wsHaystack =
+        '${proj.name} ${proj.rootPath} ${ws.title} ${ws.cwd} ${ws.branch ?? ''} ${ws.projectName ?? ''}';
+    if (taskTextMatchesAllTerms(wsHaystack, terms)) return true;
+    final wsThreads = threadsByWs[ws.workspaceId];
+    if (wsThreads != null) {
+      for (final t in wsThreads) {
+        if (threadMatches(t)) return true;
+      }
+    }
+    return false;
+  }
+
+  final projectBuckets = <({
+    ProjectDescriptor project,
+    List<WorkspaceDescriptor> matchedWorkspaces,
+    int running,
+    int waiting,
+    int unread,
+    int latestAt,
+  })>[];
+
+  for (final entry in projectMap.entries) {
+    final proj = entry.value;
+    final rawList = workspacesByProject[proj.projectId] ?? const <WorkspaceDescriptor>[];
+    final matched = rawList.where((w) => workspaceMatches(w, proj)).toList();
+
+    if (searching) {
+      final projDirectMatch = taskTextMatchesAllTerms('${proj.name} ${proj.rootPath}', terms);
+      if (matched.isEmpty && !projDirectMatch) continue;
+    }
+
+    matched.sort((a, b) {
+      final pinA = a.pinned ? 1 : 0;
+      final pinB = b.pinned ? 1 : 0;
+      if (pinA != pinB) return pinB.compareTo(pinA);
+      final tabsA = threadsByWs[a.workspaceId] ?? const <ThreadSummary>[];
+      final tabsB = threadsByWs[b.workspaceId] ?? const <ThreadSummary>[];
+      final waitA = tabsA.any((t) => t.status == 'waiting_permission') ? 1 : 0;
+      final waitB = tabsB.any((t) => t.status == 'waiting_permission') ? 1 : 0;
+      if (waitA != waitB) return waitB.compareTo(waitA);
+      final runA = tabsA.any((t) => t.status == 'running') ? 1 : 0;
+      final runB = tabsB.any((t) => t.status == 'running') ? 1 : 0;
+      if (runA != runB) return runB.compareTo(runA);
+      final actA = latestActivityForWorkspace(a);
+      final actB = latestActivityForWorkspace(b);
+      if (actA != actB) return actB.compareTo(actA);
+      final byTitle = a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      if (byTitle != 0) return byTitle;
+      return a.workspaceId.compareTo(b.workspaceId);
+    });
+
+    var projRunning = 0;
+    var projWaiting = 0;
+    var projUnread = 0;
+    var projLatest = 0;
+    for (final ws in matched) {
+      final tabs = threadsByWs[ws.workspaceId] ?? const <ThreadSummary>[];
+      projRunning += tabs.where((t) => t.status == 'running').length;
+      projWaiting += tabs.where((t) => t.status == 'waiting_permission').length;
+      projUnread += tabs
+          .where((t) =>
+              t.status == 'idle' && unreadThreadIds.contains(t.threadId))
+          .length;
+      final act = latestActivityForWorkspace(ws);
+      if (act > projLatest) projLatest = act;
+    }
+
+    projectBuckets.add((
+      project: proj,
+      matchedWorkspaces: matched,
+      running: projRunning,
+      waiting: projWaiting,
+      unread: projUnread,
+      latestAt: projLatest,
+    ));
+  }
+
+  projectBuckets.sort((a, b) {
+    final activeA = (a.waiting > 0 || a.running > 0) ? 1 : 0;
+    final activeB = (b.waiting > 0 || b.running > 0) ? 1 : 0;
+    if (activeA != activeB) return activeB.compareTo(activeA);
+    final isFallbackA = a.project.projectId == _kFallbackProjectId ? 1 : 0;
+    final isFallbackB = b.project.projectId == _kFallbackProjectId ? 1 : 0;
+    if (isFallbackA != isFallbackB) return isFallbackA.compareTo(isFallbackB);
+    if (a.latestAt != b.latestAt) return b.latestAt.compareTo(a.latestAt);
+    final byName = a.project.name.toLowerCase().compareTo(b.project.name.toLowerCase());
+    if (byName != 0) return byName;
+    return a.project.projectId.compareTo(b.project.projectId);
+  });
+
+  final out = <TaskHomeItem>[];
+  for (final bucket in projectBuckets) {
+    final gKey = projectGroupKey(bucket.project.projectId);
+    final isCollapsed = !searching && collapsedGroups.contains(gKey);
+    out.add(
+      TaskHomeItem.projectGroup(
+        project: bucket.project,
+        workspaceCount: bucket.matchedWorkspaces.length,
+        running: bucket.running,
+        waiting: bucket.waiting,
+        unread: bucket.unread,
+        collapsed: isCollapsed,
+      ),
+    );
+    if (!isCollapsed) {
+      for (final ws in bucket.matchedWorkspaces) {
+        final tabs = threadsByWs[ws.workspaceId] ?? const <ThreadSummary>[];
+        out.add(
+          TaskHomeItem.workspaceCard(
+            workspace: ws,
+            threads: tabs,
+            running: tabs.where((t) => t.status == 'running').length,
+            waiting: tabs.where((t) => t.status == 'waiting_permission').length,
+            unread: tabs
+                .where((t) =>
+                    t.status == 'idle' && unreadThreadIds.contains(t.threadId))
+                .length,
+            latestActivityAt: latestActivityForWorkspace(ws),
+          ),
+        );
+      }
+    }
+  }
+
+  final filteredOrphans = !searching ? orphanThreads : orphanThreads.where(threadMatches).toList();
+  if (filteredOrphans.isNotEmpty) {
+    filteredOrphans.sort(_compareThreadsActiveRecent);
+    final gKey = workspaceGroupKeyForNormalized(_kStandaloneGroupKey);
+    final isCollapsed = !searching && collapsedGroups.contains(gKey);
+    out.add(
+      TaskHomeItem.workspaceGroup(
+        workspaceKey: _kStandaloneGroupKey,
+        title: unassignedWorkspaceLabel,
+        fullPath: unassignedWorkspaceLabel,
+        count: filteredOrphans.length,
+        running: filteredOrphans.where((t) => t.status == 'running').length,
+        waiting: filteredOrphans.where((t) => t.status == 'waiting_permission').length,
+        unread: filteredOrphans
+            .where((t) =>
+                t.status == 'idle' && unreadThreadIds.contains(t.threadId))
+            .length,
+        collapsed: isCollapsed,
+      ),
+    );
+    if (!isCollapsed) {
+      final visible = _resolveVisibleCount(
+        groupKey: gKey,
+        total: filteredOrphans.length,
+        groupVisibleCounts: groupVisibleCounts,
+        fullyExpandedGroups: fullyExpandedGroups,
+        forceExpand: searching,
+        defaultPerWorkspace: defaultPerWorkspace,
+      );
+      out.addAll(filteredOrphans.take(visible).map(TaskHomeItem.thread));
+      final remaining = filteredOrphans.length - visible;
+      if (remaining > 0) {
+        out.add(
+          TaskHomeItem.more(
+            groupKey: gKey,
+            workspaceKey: _kStandaloneGroupKey,
+            remaining: remaining,
+          ),
+        );
+      }
+    }
+  }
+
   return out;
 }

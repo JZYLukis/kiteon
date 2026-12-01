@@ -11,10 +11,12 @@ import {
   parseWindowsUninstallRegistryOutput,
   resolveZCodeLaunchSpec,
   translateAcpOutcomeToZCode,
+  translateAcpOutcomeToZCodeUserInput,
   translateAcpPromptBlocks,
   translateZCodeHistoryMessages,
   translateZCodePermissionRequest,
   translateZCodeSessionEvent,
+  translateZCodeUserInputRequest,
   ZCodeAcpAdapter,
 } from "../src/index.js";
 
@@ -306,6 +308,138 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
   if (tc.sessionUpdate === "tool_call") {
     assert.deepEqual(tc.locations, [{ path: "G:/workspace/app/src/a.ts" }]);
     assert.deepEqual(tc.content, [{ type: "diff", path: "G:/workspace/app/src/a.ts", oldText: "old", newText: "new" }]);
+  }
+
+  // Subagent (Agent), TodoWrite, WebFetch, and WebSearch tool kind + informative titles + rawOutput
+  const agentEv = translateZCodeSessionEvent(
+    {
+      type: "model.streaming",
+      payload: {
+        kind: "tool_call",
+        toolCallId: "tc_agent",
+        toolName: "Agent",
+        input: { subagent_type: "Explore", description: "Check mobile renderer", prompt: "Inspect widget tree" },
+      },
+    },
+    "G:/workspace/app",
+    200000,
+    tracker,
+    false,
+  );
+  const agentUpd = agentEv.updates[0]!;
+  assert.equal(agentUpd.sessionUpdate, "tool_call");
+  if (agentUpd.sessionUpdate === "tool_call") {
+    assert.equal(agentUpd.kind, "subagent");
+    assert.equal(agentUpd.title, "Explore: Check mobile renderer");
+  }
+
+  const todoEv = translateZCodeSessionEvent(
+    {
+      type: "model.streaming",
+      payload: { kind: "tool_call", toolCallId: "tc_todo", toolName: "TodoWrite", input: { todos: [] } },
+    },
+    "G:/workspace/app",
+    200000,
+    tracker,
+    false,
+  );
+  if (todoEv.updates[0]?.sessionUpdate === "tool_call") {
+    assert.equal(todoEv.updates[0].kind, "todo");
+  }
+
+  const fetchEv = translateZCodeSessionEvent(
+    {
+      type: "model.streaming",
+      payload: { kind: "tool_call", toolCallId: "tc_fetch", toolName: "WebFetch", input: { url: "https://example.com/docs" } },
+    },
+    "G:/workspace/app",
+    200000,
+    tracker,
+    false,
+  );
+  if (fetchEv.updates[0]?.sessionUpdate === "tool_call") {
+    assert.equal(fetchEv.updates[0].kind, "fetch");
+    assert.equal(fetchEv.updates[0].title, "WebFetch https://example.com/docs");
+  }
+
+  const agentResult = translateZCodeSessionEvent(
+    {
+      type: "tool.updated",
+      payload: { kind: "result", toolCallId: "tc_agent", result: { success: true, content: "Summary from subagent" } },
+    },
+    "G:/workspace/app",
+    200000,
+    tracker,
+    false,
+  );
+  if (agentResult.updates[0]?.sessionUpdate === "tool_call_update") {
+    assert.equal(agentResult.updates[0].rawOutput, "Summary from subagent");
+  }
+
+  // Flash P2-9 regressions: TaskCreate -> todo, mcp web_search -> web_search, create_agent -> subagent, bounded content
+  const taskCreateEv = translateZCodeSessionEvent(
+    {
+      type: "model.streaming",
+      payload: { kind: "tool_call", toolCallId: "tc_task_create", toolName: "TaskCreate", input: { subject: "Fix bug" } },
+    },
+    "G:/workspace/app",
+    200000,
+    tracker,
+    false,
+  );
+  if (taskCreateEv.updates[0]?.sessionUpdate === "tool_call") {
+    assert.equal(taskCreateEv.updates[0].kind, "todo");
+  }
+
+  const mcpWebSearchEv = translateZCodeSessionEvent(
+    {
+      type: "model.streaming",
+      payload: { kind: "tool_call", toolCallId: "tc_mcp_ws", toolName: "mcp__tools__web_search", input: { query: "acp" } },
+    },
+    "G:/workspace/app",
+    200000,
+    tracker,
+    false,
+  );
+  if (mcpWebSearchEv.updates[0]?.sessionUpdate === "tool_call") {
+    assert.equal(mcpWebSearchEv.updates[0].kind, "web_search");
+  }
+
+  const createAgentEv = translateZCodeSessionEvent(
+    {
+      type: "model.streaming",
+      payload: { kind: "tool_call", toolCallId: "tc_create_ag", toolName: "create_agent", input: { title: "Audit" } },
+    },
+    "G:/workspace/app",
+    200000,
+    tracker,
+    false,
+  );
+  if (createAgentEv.updates[0]?.sessionUpdate === "tool_call") {
+    assert.equal(createAgentEv.updates[0].kind, "subagent");
+  }
+
+  const hugeOut = "X".repeat(20_000);
+  const boundedResEv = translateZCodeSessionEvent(
+    {
+      type: "tool.updated",
+      payload: { kind: "result", toolCallId: "tc_create_ag", result: { success: true, content: hugeOut } },
+    },
+    "G:/workspace/app",
+    200000,
+    tracker,
+    false,
+  );
+  if (boundedResEv.updates[0]?.sessionUpdate === "tool_call_update") {
+    const firstBlock = boundedResEv.updates[0].content?.[0];
+    assert.ok(
+      firstBlock &&
+        firstBlock.type === "content" &&
+        firstBlock.content.type === "text" &&
+        typeof firstBlock.content.text === "string",
+    );
+    assert.ok(firstBlock.content.text.length < 9_000);
+    assert.equal(firstBlock.content.text, boundedResEv.updates[0].rawOutput);
   }
 
   // History replay for session/load
@@ -789,6 +923,74 @@ test("translateZCodeHistoryMessages replays nested ZCode desktop message records
         errItem.content.text === "Command exited with code 1",
     );
   }
+});
+
+test("translateZCodeUserInputRequest and translateAcpOutcomeToZCodeUserInput handle structured questions", () => {
+  const params = {
+    requestId: "perm_u1",
+    toolCallId: "call_u1",
+    toolName: "AskUserQuestion",
+    prompt: "Please choose one color.",
+    input: {
+      questions: [
+        {
+          header: "Color",
+          question: "Pick a color",
+          multiSelect: false,
+          options: [
+            { label: "Red", description: "Warm", value: "Red" },
+            { label: "Blue", description: "Cool", value: "Blue" },
+          ],
+        },
+      ],
+    },
+    questions: [
+      {
+        header: "Color",
+        question: "Pick a color",
+        multiSelect: false,
+        options: [
+          { label: "Red", description: "Warm", value: "Red" },
+          { label: "Blue", description: "Cool", value: "Blue" },
+        ],
+      },
+    ],
+  };
+
+  const acpReq = translateZCodeUserInputRequest("sess_1", params);
+  assert.equal(acpReq.toolCall.kind, "question");
+  assert.equal(acpReq.toolCall.title, "Pick a color");
+  assert.deepEqual(
+    acpReq.options.map((o) => o.optionId),
+    ["q:0:0", "q:0:1", "decline"],
+  );
+
+  // Reply via direct optionId fallback
+  const byOpt = translateAcpOutcomeToZCodeUserInput(
+    { outcome: "selected", optionId: "q:0:1" },
+    params,
+    acpReq.options,
+  );
+  assert.equal(byOpt.approved, true);
+  assert.deepEqual(byOpt.answers, { "Pick a color": "Blue" });
+
+  // Reply via structured answers
+  const byAnswers = translateAcpOutcomeToZCodeUserInput(
+    { outcome: "selected", optionId: "submitted", answers: { "Pick a color": ["Red", "Blue"] } },
+    params,
+    acpReq.options,
+  );
+  assert.equal(byAnswers.submitted, true);
+  assert.deepEqual(byAnswers.answers, { "Pick a color": "Red, Blue" });
+
+  // Cancelled / decline
+  const declined = translateAcpOutcomeToZCodeUserInput(
+    { outcome: "selected", optionId: "decline" },
+    params,
+    acpReq.options,
+  );
+  assert.equal(declined.approved, false);
+  assert.equal(declined.cancelled, true);
 });
 
 test(

@@ -106,6 +106,7 @@ class _RealDaemonOrderFakeClient extends KiteonClient {
     String? engineId,
     String? modelId,
     String? title,
+    String? workspaceId,
   }) async {
     final tid = 'thr_${_nextId++}';
     final created = ThreadSummary(
@@ -124,7 +125,7 @@ class _RealDaemonOrderFakeClient extends KiteonClient {
   }
 
   @override
-  Future<SyncBatch> subscribeThread(String threadId, {int afterSeq = 0}) async {
+  Future<SyncBatch> subscribeThread(String threadId, {int afterSeq = 0, String? syncEpoch}) async {
     final summary = threads.firstWhere((t) => t.threadId == threadId);
     final batch = SyncBatch(
       threadId: threadId,

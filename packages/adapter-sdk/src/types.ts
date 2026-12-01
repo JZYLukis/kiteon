@@ -303,8 +303,14 @@ export interface AcpPermissionRequestParams {
 }
 
 export type AcpPermissionOutcome =
-  | { outcome: "selected"; optionId: string }
-  | { outcome: "cancelled" };
+  | {
+      outcome: "selected";
+      optionId: string;
+      answers?: Record<string, string | string[]>;
+      updatedInput?: Record<string, unknown>;
+      message?: string;
+    }
+  | { outcome: "cancelled"; message?: string };
 
 export interface AcpServerContext {
   sendSessionUpdate(sessionId: string, update: AcpSessionUpdate): boolean;

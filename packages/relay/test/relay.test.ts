@@ -937,3 +937,59 @@ test("Adversarial review regressions: malformed HTTP target (P1-1), escape-expan
     r2CfRoom.dispose();
   }
 });
+
+test("Audit #2 regression: Node relay ignores pipelined relay_auth frames after ws.close() (CLOSING state)", async () => {
+  const relay = new KiteonRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    accessToken: "secret-relay-token",
+    maxPendingDaemonAuth: 4,
+  });
+  const info = await relay.start();
+  try {
+    const daemonId = generateIdentityKeyPair();
+    const channelId = computeRelayChannelId(daemonId.publicKey);
+    const { daemonUrl } = buildRelayEndpoints(info.baseUrl, channelId);
+
+    // Legitimate daemon connects first.
+    const legit = await authenticateDaemon(daemonUrl, daemonId, channelId, "secret-relay-token");
+    assert.equal(relay.activeChannelCount, 1);
+
+    // Attacker connects, sends invalid token followed IMMEDIATELY by pipelined valid auth
+    // on the same socket before Close handshake finishes: second frame MUST be ignored!
+    const attacker = await openWs(daemonUrl);
+    const ch = await attacker.q.nextJson<{ challenge: string }>();
+    const validSig = signRelayDaemonAuth(channelId, fromBase64Url(ch.challenge, 32), daemonId.privateKey);
+    const closed = waitClose(attacker.ws);
+    attacker.ws.send(
+      JSON.stringify({
+        type: "relay_auth",
+        v: 1,
+        daemonIdentityPub: toBase64Url(daemonId.publicKey),
+        sig: toBase64Url(validSig),
+        accessToken: "wrong-token",
+      }),
+    );
+    attacker.ws.send(
+      JSON.stringify({
+        type: "relay_auth",
+        v: 1,
+        daemonIdentityPub: toBase64Url(daemonId.publicKey),
+        sig: toBase64Url(validSig),
+        accessToken: "secret-relay-token",
+      }),
+    );
+
+    const err = await attacker.q.nextJson<{ type: string; code: string }>();
+    assert.equal(err.type, "relay_error");
+    assert.equal(err.code, "UNAUTHORIZED");
+    assert.equal((await closed).code, 1008);
+
+    // Legitimate daemon MUST remain active and responsive (not evicted).
+    legit.ws.send(JSON.stringify({ type: "ping", ts: 999 }));
+    assert.deepEqual(await legit.q.nextJson(), { type: "pong", ts: 999 });
+    legit.ws.close();
+  } finally {
+    await relay.stop();
+  }
+});

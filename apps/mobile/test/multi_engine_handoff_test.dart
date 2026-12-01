@@ -11,12 +11,15 @@ import 'package:kiteon_mobile/ui/kiteon_app.dart';
 import 'package:kiteon_mobile/ui/session_controls_sheet.dart';
 
 void main() {
-  testWidgets('Phase 3 Batch 2: create thread on chosen engine and hand off agy -> zcode mid-thread', (tester) async {
+  testWidgets(
+      'Phase 3 Batch 2: create thread on chosen engine and hand off agy -> zcode mid-thread',
+      (tester) async {
     tester.view.physicalSize = const Size(1000, 760);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    final controller = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
+    final controller =
+        SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
     addTearDown(controller.dispose);
     await controller.initialize();
 
@@ -26,7 +29,8 @@ void main() {
     // Enter Demo Mode (exposes agy + zcode engines)
     await tester.tap(find.byKey(const Key('enter_demo_btn')));
     await tester.pumpAndSettle();
-    expect(controller.availableEngines.map((e) => e.id).toList(), equals(['agy', 'zcode']));
+    expect(controller.availableEngines.map((e) => e.id).toList(),
+        equals(['agy', 'zcode']));
 
     // 1. Create a new thread explicitly choosing zcode in the New Thread dialog
     await tester.tap(find.byKey(const Key('create_thread_btn')));
@@ -34,7 +38,8 @@ void main() {
     expect(find.byKey(const Key('new_thread_engine_agy')), findsOneWidget);
     expect(find.byKey(const Key('new_thread_engine_zcode')), findsOneWidget);
 
-    await tester.enterText(find.byKey(const Key('new_thread_cwd_field')), '/workspace/zcode-repo');
+    await tester.enterText(
+        find.byKey(const Key('new_thread_cwd_field')), '/workspace/zcode-repo');
     await tester.tap(find.byKey(const Key('new_thread_engine_zcode')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('confirm_create_thread_btn')));
@@ -47,7 +52,8 @@ void main() {
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
     await tester.pumpAndSettle();
     expect(controller.activeThread?.activeEngineId, equals('agy'));
-    expect(controller.activeTimeline?.config.currentModeId, equals('architect'));
+    expect(
+        controller.activeTimeline?.config.currentModeId, equals('architect'));
 
     await tester.tap(find.byKey(const Key('engine_picker_btn')));
     await tester.pumpAndSettle();
@@ -56,7 +62,8 @@ void main() {
     expect(find.byKey(const Key('handoff_engine_zcode')), findsOneWidget);
     expect(find.byKey(const Key('handoff_context_switch')), findsOneWidget);
 
-    await tester.enterText(find.byKey(const Key('handoff_note_field')), 'Focus on contrast tests');
+    await tester.enterText(
+        find.byKey(const Key('handoff_note_field')), 'Focus on contrast tests');
     await tester.tap(find.byKey(const Key('confirm_handoff_btn')));
     await tester.pumpAndSettle();
 
@@ -66,7 +73,8 @@ void main() {
     expect(find.textContaining('Context carried'), findsOneWidget);
 
     // 3. First prompt on zcode acknowledges carried handoff context once; second prompt does not
-    await tester.enterText(find.byKey(const Key('prompt_input_field')), 'Run checks');
+    await tester.enterText(
+        find.byKey(const Key('prompt_input_field')), 'Run checks');
     await tester.tap(find.byKey(const Key('send_prompt_btn')));
     await tester.pumpAndSettle();
 
@@ -74,7 +82,8 @@ void main() {
     expect(firstZcodeReply.text, contains('Continued from `agy`'));
     expect(firstZcodeReply.text, contains('Focus on contrast tests'));
 
-    await tester.enterText(find.byKey(const Key('prompt_input_field')), 'Second turn');
+    await tester.enterText(
+        find.byKey(const Key('prompt_input_field')), 'Second turn');
     await tester.tap(find.byKey(const Key('send_prompt_btn')));
     await tester.pumpAndSettle();
 
@@ -93,7 +102,9 @@ void main() {
     expect(find.textContaining('Wait for the current turn'), findsOneWidget);
   });
 
-  testWidgets('Phase 3 Batch 2: narrow 360dp @ 1.4x text scale has zero overflow in EN and ZH', (tester) async {
+  testWidgets(
+      'Phase 3 Batch 2: narrow 360dp @ 1.4x text scale has zero overflow in EN and ZH',
+      (tester) async {
     tester.view.physicalSize = const Size(360, 740);
     tester.view.devicePixelRatio = 1.0;
     tester.platformDispatcher.textScaleFactorTestValue = 1.4;
@@ -104,7 +115,8 @@ void main() {
 
     final prefs = UiPrefsController(InMemoryBlobStore());
     addTearDown(prefs.dispose);
-    final controller = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
+    final controller =
+        SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
     addTearDown(controller.dispose);
     await controller.initialize();
 
@@ -147,7 +159,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('Phase 3 Batch 2 P1-4 regression: queued prompt auto-drains immediately after switchEngine completes', () async {
+  test(
+      'Phase 3 Batch 2 P1-4 regression: queued prompt auto-drains immediately after switchEngine completes',
+      () async {
     final queueStore = SendQueueStore(InMemoryBlobStore());
     final controller = SessionController(
       hostStore: HostStore(InMemoryKeyValueStore()),
@@ -167,7 +181,8 @@ void main() {
     expect(queueStore.itemsFor('demo', 'demo_thr_ui'), hasLength(1));
 
     // Switch engine to zcode -> after switch completes and clears _switchingEngine, queue drains onto zcode!
-    expect(await controller.switchEngine('zcode', includeHandoffContext: true), isTrue);
+    expect(await controller.switchEngine('zcode', includeHandoffContext: true),
+        isTrue);
     await Future<void>.delayed(const Duration(milliseconds: 50));
 
     expect(queueStore.itemsFor('demo', 'demo_thr_ui'), isEmpty);
@@ -177,13 +192,15 @@ void main() {
     expect(lastAssistant.text, contains('Continued from `agy`'));
   });
 
-  testWidgets('Engine + model one-step selection: New Thread, Switch Engine, last-used memory, and composer model short-name chip',
+  testWidgets(
+      'Engine + model one-step selection: New Thread, Switch Engine, last-used memory, and composer model short-name chip',
       (tester) async {
     tester.view.physicalSize = const Size(400, 820);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    final controller = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
+    final controller =
+        SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
     addTearDown(controller.dispose);
     await controller.initialize();
 
@@ -196,27 +213,38 @@ void main() {
     // 1. New Thread dialog: pick zcode + non-default model (moonshot-kimi/kimi-k3) in one step
     await tester.tap(find.byKey(const Key('create_thread_btn')));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('new_thread_cwd_field')), '/workspace/model-test');
+    await tester.enterText(
+        find.byKey(const Key('new_thread_cwd_field')), '/workspace/model-test');
     await tester.tap(find.byKey(const Key('new_thread_engine_zcode')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('new_thread_model_bigmodel/glm-5.4')), findsOneWidget);
-    expect(find.byKey(const Key('new_thread_model_moonshot-kimi/kimi-k3')), findsOneWidget);
+    expect(find.byKey(const Key('new_thread_model_bigmodel/glm-5.4')),
+        findsOneWidget);
+    expect(find.byKey(const Key('new_thread_model_moonshot-kimi/kimi-k3')),
+        findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('new_thread_model_moonshot-kimi/kimi-k3')));
+    await tester
+        .tap(find.byKey(const Key('new_thread_model_moonshot-kimi/kimi-k3')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('confirm_create_thread_btn')));
     await tester.pumpAndSettle();
 
     expect(controller.activeThread?.activeEngineId, equals('zcode'));
-    expect(controller.activeTimeline?.config.currentModelId, equals('moonshot-kimi/kimi-k3'));
+    expect(controller.activeTimeline?.config.currentModelId,
+        equals('moonshot-kimi/kimi-k3'));
     // Composer area displays short model name ("Kimi K3") and opens Session Controls when tapped
     expect(find.byKey(const Key('composer_model_chip')), findsOneWidget);
-    expect(find.descendant(of: find.byKey(const Key('composer_model_chip')), matching: find.text('Kimi K3')), findsOneWidget);
+    expect(
+        find.descendant(
+            of: find.byKey(const Key('composer_model_chip')),
+            matching: find.text('Kimi K3')),
+        findsOneWidget);
 
     await tester.tap(find.byKey(const Key('composer_model_chip')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('session_context_usage_card')), findsOneWidget);
-    Navigator.of(tester.element(find.byKey(const Key('session_context_usage_card')))).pop();
+    Navigator.of(
+            tester.element(find.byKey(const Key('session_context_usage_card'))))
+        .pop();
     await tester.pumpAndSettle();
 
     // 2. Navigate back to an agy thread and open Switch Engine sheet -> zcode remembers last-used Kimi K3!
@@ -225,13 +253,16 @@ void main() {
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
     await tester.pumpAndSettle();
     expect(
-      find.descendant(of: find.byKey(const Key('composer_model_chip')), matching: find.text('Gemini 2.5 Pro')),
+      find.descendant(
+          of: find.byKey(const Key('composer_model_chip')),
+          matching: find.text('Gemini 2.5 Pro')),
       findsOneWidget,
     );
 
     await tester.tap(find.byKey(const Key('engine_picker_btn')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('handoff_model_moonshot-kimi/kimi-k3')), findsOneWidget);
+    expect(find.byKey(const Key('handoff_model_moonshot-kimi/kimi-k3')),
+        findsOneWidget);
     expect(find.text('Last used'), findsOneWidget);
 
     // Switch in one step to zcode + bigmodel/glm-5.4
@@ -241,9 +272,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.activeThread?.activeEngineId, equals('zcode'));
-    expect(controller.activeTimeline?.config.currentModelId, equals('bigmodel/glm-5.4'));
+    expect(controller.activeTimeline?.config.currentModelId,
+        equals('bigmodel/glm-5.4'));
     expect(
-      find.descendant(of: find.byKey(const Key('composer_model_chip')), matching: find.text('GLM-5.4')),
+      find.descendant(
+          of: find.byKey(const Key('composer_model_chip')),
+          matching: find.text('GLM-5.4')),
       findsOneWidget,
     );
 
@@ -254,12 +288,15 @@ void main() {
     await controller.disconnect();
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('handoff_refresh_models_btn')), findsNothing);
-    final confirmBtn = tester.widget<FilledButton>(find.byKey(const Key('confirm_handoff_btn')));
+    final confirmBtn = tester
+        .widget<FilledButton>(find.byKey(const Key('confirm_handoff_btn')));
     expect(confirmBtn.onPressed, isNull);
     expect(tester.takeException(), isNull);
   });
 
-  test('Live E2E Polish #4 regression: formatShortModelName handles nested parens and preserves variant/tier suffixes', () {
+  test(
+      'Live E2E Polish #4 regression: formatShortModelName handles nested parens and preserves variant/tier suffixes',
+      () {
     const modelOpt = ConfigOption(
       id: 'model',
       name: 'Model',
@@ -289,14 +326,18 @@ void main() {
       ],
     );
 
-    expect(formatShortModelName('opencode/deepseek-v4.1-flash', [modelOpt]), equals('deepseek-v4.1-flash'));
+    expect(formatShortModelName('opencode/deepseek-v4.1-flash', [modelOpt]),
+        equals('deepseek-v4.1-flash'));
     expect(
       formatShortModelName('moonshot-kimi/kimi-k3.1-pro-highspeed', [modelOpt]),
       equals('kimi-k3.1-pro-highspeed'),
     );
-    expect(formatShortModelName('gemini-pro-orchestrator-neon', [modelOpt]), equals('Orchestrator (Neon)'));
-    expect(formatShortModelName('gpt-oss-120b-medium', [modelOpt]), equals('GPT-OSS 120B (Medium)'));
-    expect(formatShortModelName('provider/reasoning-m1', [modelOpt]), equals('Reasoning M1 (High)'));
+    expect(formatShortModelName('gemini-pro-orchestrator-neon', [modelOpt]),
+        equals('Orchestrator (Neon)'));
+    expect(formatShortModelName('gpt-oss-120b-medium', [modelOpt]),
+        equals('GPT-OSS 120B (Medium)'));
+    expect(formatShortModelName('provider/reasoning-m1', [modelOpt]),
+        equals('Reasoning M1 (High)'));
   });
 
   testWidgets(
@@ -306,7 +347,8 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    final controller = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
+    final controller =
+        SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
     addTearDown(controller.dispose);
     await controller.initialize();
 
@@ -324,31 +366,39 @@ void main() {
     // Polish #1: New Thread dialog must stay compact on wide tablet and NOT auto-focus cwd field
     await tester.tap(find.byKey(const Key('create_thread_btn')));
     await tester.pumpAndSettle();
-    final dialogWidth = tester.getSize(find.byKey(const Key('new_thread_cwd_field'))).width;
+    final dialogWidth =
+        tester.getSize(find.byKey(const Key('new_thread_cwd_field'))).width;
     expect(dialogWidth, lessThanOrEqualTo(520));
-    final cwdField = tester.widget<TextField>(find.byKey(const Key('new_thread_cwd_field')));
+    final cwdField =
+        tester.widget<TextField>(find.byKey(const Key('new_thread_cwd_field')));
     expect(cwdField.autofocus, isFalse);
-    Navigator.of(tester.element(find.byKey(const Key('new_thread_cwd_field')))).pop();
+    Navigator.of(tester.element(find.byKey(const Key('new_thread_cwd_field'))))
+        .pop();
     await tester.pumpAndSettle();
 
     // Polish #5: Permission banner deduplicates location paths already rendered inside InlineDiffPreview
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_auth')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('permission_banner_demo_perm_1')), findsOneWidget);
-    expect(find.byKey(const Key('permission_locations_demo_perm_1')), findsNothing);
-    expect(find.byKey(const Key('open_full_diff_src/auth/pkce.ts')), findsOneWidget);
+    expect(
+        find.byKey(const Key('permission_banner_demo_perm_1')), findsOneWidget);
+    expect(find.byKey(const Key('permission_locations_demo_perm_1')),
+        findsNothing);
+    expect(find.byKey(const Key('open_full_diff_src/auth/pkce.ts')),
+        findsOneWidget);
 
     // Polish #6: Opening Engine Handoff sheet unfocuses prompt_input_field so closing does not re-focus it
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('prompt_input_field')));
     await tester.pumpAndSettle();
-    final promptField = tester.widget<TextField>(find.byKey(const Key('prompt_input_field')));
+    final promptField =
+        tester.widget<TextField>(find.byKey(const Key('prompt_input_field')));
     expect(promptField.focusNode?.hasFocus, isTrue);
 
     await tester.tap(find.byKey(const Key('engine_picker_btn')));
     await tester.pumpAndSettle();
-    Navigator.of(tester.element(find.byKey(const Key('confirm_handoff_btn')))).pop();
+    Navigator.of(tester.element(find.byKey(const Key('confirm_handoff_btn'))))
+        .pop();
     await tester.pumpAndSettle();
     expect(promptField.focusNode?.hasFocus, isFalse);
     expect(tester.takeException(), isNull);
@@ -360,18 +410,24 @@ void main() {
     // 1. Shared path deduplication strips leading `./` and keeps distinct relative sibling files
     expect(
       filterLocationsNotCoveredByDiffs(
-        ['/workspace/app/src/calc.js', './src/calc.js', 'other/calc.js', '/workspace/app/src/other.js'],
+        [
+          '/workspace/app/src/calc.js',
+          './src/calc.js',
+          'other/calc.js',
+          '/workspace/app/src/other.js'
+        ],
         const [DiffContent(path: 'src/calc.js', oldText: 'a', newText: 'b')],
       ),
       equals(['other/calc.js', '/workspace/app/src/other.js']),
     );
 
-    // 2. Expanded tool card in Demo thread hides duplicate location covered by InlineDiffPreview
+    // 2. Expanding the compact tool summary hides duplicate locations covered by InlineDiffPreview
     tester.view.physicalSize = const Size(360, 740);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    final demoCtrl = SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
+    final demoCtrl =
+        SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
     addTearDown(demoCtrl.dispose);
     await demoCtrl.initialize();
 
@@ -381,8 +437,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('open_full_diff_lib/core/theme.dart')),
+        findsNothing);
+    await tester.tap(find.byKey(const Key('tool_row_tc_demo_theme')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('tool_locations_tc_demo_theme')), findsNothing);
-    expect(find.byKey(const Key('open_full_diff_lib/core/theme.dart')), findsOneWidget);
+    expect(find.byKey(const Key('open_full_diff_lib/core/theme.dart')),
+        findsOneWidget);
 
     // 3. Failed QR scan offers one-tap Retry Scanned QR button while keeping raw pairing token out of visible TextField
     var pairAttempts = 0;
@@ -422,22 +483,26 @@ void main() {
     expect(pairAttempts, equals(1));
     expect(find.byKey(const Key('pairing_error_text')), findsOneWidget);
     expect(find.byKey(const Key('retry_scanned_qr_btn')), findsOneWidget);
-    final uriField = tester.widget<TextField>(find.byKey(const Key('pairing_uri_field')));
-    expect(uriField.controller?.text ?? '', isEmpty, reason: 'One-time token must never leak into visible TextField');
+    final uriField =
+        tester.widget<TextField>(find.byKey(const Key('pairing_uri_field')));
+    expect(uriField.controller?.text ?? '', isEmpty,
+        reason: 'One-time token must never leak into visible TextField');
 
     // Tapping Retry Scanned QR retries cleanly without re-scanning; typing manually clears the retry button
     await tester.tap(find.byKey(const Key('retry_scanned_qr_btn')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('retry_scanned_qr_btn')), findsOneWidget);
 
-    await tester.enterText(find.byKey(const Key('pairing_uri_field')), 'kiteon://pair');
+    await tester.enterText(
+        find.byKey(const Key('pairing_uri_field')), 'kiteon://pair');
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('retry_scanned_qr_btn')), findsNothing);
 
     // 4. Flash review P1: non-retryable INVALID_PAIRING_TOKEN must NOT retain token or offer retry button
     final invalidTokCtrl = SessionController(
       hostStore: HostStore(InMemoryKeyValueStore()),
-      clientFactory: (_) => throw KiteonClientException('Expired token', code: 'INVALID_PAIRING_TOKEN'),
+      clientFactory: (_) => throw KiteonClientException('Expired token',
+          code: 'INVALID_PAIRING_TOKEN'),
     );
     addTearDown(invalidTokCtrl.dispose);
     await invalidTokCtrl.initialize();

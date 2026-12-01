@@ -50,6 +50,7 @@ function wrapWebSocketTransport(ws: WebSocket): KiteonTransportSocket {
     },
     onMessage(handler: (text: string) => void): void {
       ws.on("message", (rawData, isBinary) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
         if (isBinary) {
           try {
             ws.close(1003, "Binary frames are not supported");
@@ -111,6 +112,7 @@ export class KiteonWsServer {
     });
 
     wss.on("connection", (ws, req) => {
+      req.socket?.setNoDelay?.(true);
       const remoteIp = normalizeRemoteIp(req.socket.remoteAddress);
       this.router.handleConnection(wrapWebSocketTransport(ws), remoteIp);
     });

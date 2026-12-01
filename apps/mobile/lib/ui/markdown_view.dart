@@ -93,6 +93,7 @@ String _encodeInlineSegment(String line) {
 /// while skipping fenced code blocks (```, ````, ~~~, indented) and inline
 /// code spans. Safe against malformed UTF-16 surrogates.
 String encodeMarkdownLocalLinks(String data) {
+  if (!data.contains('](')) return data;
   final lines = data.split('\n');
   final out = <String>[];
   String? openChar;

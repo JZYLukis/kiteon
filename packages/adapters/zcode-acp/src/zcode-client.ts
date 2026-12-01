@@ -114,6 +114,7 @@ export class ZCodeAppServerClient extends EventEmitter {
   private readonly replyLanguage: string;
   private readonly nativeSearchEnhancementsEnabled: boolean;
   private permissionHandler: ZCodePermissionHandler | null = null;
+  private userInputHandler: ZCodePermissionHandler | null = null;
 
   constructor(options: ZCodeClientOptions) {
     super();
@@ -150,6 +151,10 @@ export class ZCodeAppServerClient extends EventEmitter {
     this.permissionHandler = handler;
   }
 
+  setUserInputHandler(handler: ZCodePermissionHandler): void {
+    this.userInputHandler = handler;
+  }
+
   start(): void {
     this.sub.start();
   }
@@ -170,6 +175,11 @@ export class ZCodeAppServerClient extends EventEmitter {
           return this.permissionHandler(params ?? {});
         }
         return { decision: "deny", behavior: "deny" };
+      case "interaction/requestUserInput":
+        if (this.userInputHandler) {
+          return this.userInputHandler(params ?? {});
+        }
+        return { decision: "deny", behavior: "deny", approved: false, cancelled: true };
       default:
         return {};
     }

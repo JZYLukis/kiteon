@@ -17,6 +17,32 @@ import {
 } from "./types.js";
 
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+const INVALID_GIT_REF_CHARS_RE = /[\s~^:?*\[\\]/;
+
+function parseOptionalGitRef(raw: unknown, fieldName: string): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || raw.length > 200 || CONTROL_CHARS_RE.test(raw)) {
+    throw new Error(`${fieldName} must be a valid git ref string <= 200 chars`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  if (
+    trimmed === "@" ||
+    INVALID_GIT_REF_CHARS_RE.test(trimmed) ||
+    trimmed.startsWith("-") ||
+    trimmed.startsWith("/") ||
+    trimmed.endsWith("/") ||
+    trimmed.endsWith(".") ||
+    trimmed.endsWith(".lock") ||
+    trimmed.includes("..") ||
+    trimmed.includes("//") ||
+    trimmed.includes("@{") ||
+    trimmed.split("/").some((seg) => seg.length === 0 || seg.startsWith(".") || seg.endsWith(".lock"))
+  ) {
+    throw new Error(`${fieldName} contains invalid git ref characters or syntax`);
+  }
+  return trimmed;
+}
 
 function isAllowedImageMime(v: unknown): v is AllowedImageMimeType {
   return typeof v === "string" && (ALLOWED_IMAGE_MIME_TYPES as readonly string[]).includes(v);
@@ -114,6 +140,99 @@ function parseAttachments(raw: unknown): PromptImageAttachment[] | undefined {
     });
   }
   return out;
+}
+
+const FORBIDDEN_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_REPLY_ANSWER_ENTRIES = 24;
+const MAX_REPLY_ANSWER_KEY_CHARS = 2048;
+const MAX_REPLY_ANSWER_STR_CHARS = 4096;
+const MAX_REPLY_ANSWER_LIST_ITEMS = 32;
+const MAX_REPLY_ANSWER_LIST_ITEM_CHARS = 1024;
+const MAX_REPLY_UPDATED_INPUT_BYTES = 64 * 1024;
+const MAX_REPLY_MESSAGE_CHARS = 4096;
+
+function parseReplyAnswers(raw: unknown): Record<string, string | string[]> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    throw new Error("reply_permission answers must be an object");
+  }
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_REPLY_ANSWER_ENTRIES) {
+    throw new Error(`reply_permission answers allows at most ${MAX_REPLY_ANSWER_ENTRIES} entries`);
+  }
+  const out: Record<string, string | string[]> = {};
+  for (const [key, val] of entries) {
+    if (
+      FORBIDDEN_RECORD_KEYS.has(key) ||
+      key.length === 0 ||
+      key.length > MAX_REPLY_ANSWER_KEY_CHARS ||
+      key.includes("\x00")
+    ) {
+      throw new Error("Invalid reply_permission answer key");
+    }
+    if (typeof val === "string") {
+      if (val.length > MAX_REPLY_ANSWER_STR_CHARS || val.includes("\x00")) {
+        throw new Error("Invalid reply_permission answer string");
+      }
+      out[key] = val;
+    } else if (Array.isArray(val)) {
+      if (val.length > MAX_REPLY_ANSWER_LIST_ITEMS) {
+        throw new Error("Too many items in reply_permission answer array");
+      }
+      const list: string[] = [];
+      for (const item of val) {
+        if (typeof item !== "string" || item.length > MAX_REPLY_ANSWER_LIST_ITEM_CHARS || item.includes("\x00")) {
+          throw new Error("Invalid item in reply_permission answer array");
+        }
+        list.push(item);
+      }
+      out[key] = list;
+    } else {
+      throw new Error("reply_permission answer value must be string or string[]");
+    }
+  }
+  return out;
+}
+
+function sanitizeUpdatedInput(raw: unknown): Record<string, unknown> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    throw new Error("reply_permission updatedInput must be an object");
+  }
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(raw);
+  } catch {
+    throw new Error("reply_permission updatedInput must be JSON-serializable");
+  }
+  if (Buffer.byteLength(serialized, "utf8") > MAX_REPLY_UPDATED_INPUT_BYTES) {
+    throw new Error("reply_permission updatedInput exceeds 64 KiB limit");
+  }
+  const stripForbidden = (val: unknown, depth: number): unknown => {
+    if (depth > 12) return undefined;
+    if (typeof val === "string") {
+      if (val.includes("\x00")) {
+        throw new Error("reply_permission updatedInput must not contain null bytes");
+      }
+      return val;
+    }
+    if (Array.isArray(val)) {
+      return val.map((item) => stripForbidden(item, depth + 1));
+    }
+    if (isRecord(val)) {
+      const clean: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (FORBIDDEN_RECORD_KEYS.has(k)) continue;
+        if (k.includes("\x00")) {
+          throw new Error("reply_permission updatedInput key must not contain null bytes");
+        }
+        clean[k] = stripForbidden(v, depth + 1);
+      }
+      return clean;
+    }
+    return val;
+  };
+  return stripForbidden(raw, 0) as Record<string, unknown>;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -312,6 +431,18 @@ export function parseClientMessage(raw: unknown): ClientMessage {
           title = trimmed;
         }
       }
+      let workspaceId: string | undefined;
+      if (raw.workspaceId !== undefined) {
+        if (
+          typeof raw.workspaceId !== "string" ||
+          raw.workspaceId.length > 128 ||
+          raw.workspaceId.trim().length === 0 ||
+          CONTROL_CHARS_RE.test(raw.workspaceId)
+        ) {
+          throw new Error("create_thread workspaceId must be a non-empty string <= 128 chars without control characters");
+        }
+        workspaceId = raw.workspaceId.trim();
+      }
       return {
         type: "create_thread",
         reqId: raw.reqId,
@@ -319,6 +450,123 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         ...(isNonEmptyString(raw.engineId, 128) ? { engineId: raw.engineId } : {}),
         ...(modelId !== undefined ? { modelId } : {}),
         ...(title !== undefined ? { title } : {}),
+        ...(workspaceId !== undefined ? { workspaceId } : {}),
+      };
+    }
+    case "list_workspaces":
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        raw.reqId.trim() !== raw.reqId ||
+        CONTROL_CHARS_RE.test(raw.reqId)
+      ) {
+        throw new Error("list_workspaces requires a valid reqId");
+      }
+      return { type: "list_workspaces", reqId: raw.reqId };
+    case "create_workspace": {
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        raw.reqId.trim() !== raw.reqId ||
+        CONTROL_CHARS_RE.test(raw.reqId)
+      ) {
+        throw new Error("create_workspace requires a valid reqId");
+      }
+      if (raw.kind !== "directory" && raw.kind !== "worktree") {
+        throw new Error('create_workspace kind must be "directory" or "worktree"');
+      }
+      let wsPath: string | undefined;
+      if (raw.path !== undefined) {
+        if (typeof raw.path !== "string" || raw.path.length > 2048 || CONTROL_CHARS_RE.test(raw.path)) {
+          throw new Error("create_workspace path must be a string <= 2048 chars without control characters");
+        }
+        const trimmedPath = raw.path.trim();
+        if (trimmedPath.length > 0) {
+          wsPath = trimmedPath;
+        }
+      }
+      let projectId: string | undefined;
+      if (raw.projectId !== undefined) {
+        if (typeof raw.projectId !== "string" || raw.projectId.length > 128 || CONTROL_CHARS_RE.test(raw.projectId)) {
+          throw new Error("create_workspace projectId must be a string <= 128 chars without control characters");
+        }
+        const trimmedProj = raw.projectId.trim();
+        if (trimmedProj.length > 0) {
+          projectId = trimmedProj;
+        }
+      }
+      if (!wsPath && !projectId) {
+        throw new Error("create_workspace requires either path or projectId");
+      }
+      let title: string | undefined;
+      if (raw.title !== undefined) {
+        if (typeof raw.title !== "string" || raw.title.length > 160 || CONTROL_CHARS_RE.test(raw.title)) {
+          throw new Error("create_workspace title must be a string <= 160 chars without control characters");
+        }
+        const trimmedTitle = raw.title.trim();
+        if (trimmedTitle.length > 0) {
+          title = trimmedTitle;
+        }
+      }
+      let mode: "branch-off" | "checkout" | undefined;
+      if (raw.mode !== undefined) {
+        if (raw.mode !== "branch-off" && raw.mode !== "checkout") {
+          throw new Error('create_workspace mode must be "branch-off" or "checkout"');
+        }
+        mode = raw.mode;
+      }
+      const branchName = parseOptionalGitRef(raw.branchName, "create_workspace branchName");
+      const baseBranch = parseOptionalGitRef(raw.baseBranch, "create_workspace baseBranch");
+      if (raw.kind === "worktree" && mode === "checkout" && !branchName) {
+        throw new Error("create_workspace worktree checkout mode requires branchName");
+      }
+      return {
+        type: "create_workspace",
+        reqId: raw.reqId,
+        kind: raw.kind,
+        ...(wsPath !== undefined ? { path: wsPath } : {}),
+        ...(projectId !== undefined ? { projectId } : {}),
+        ...(title !== undefined ? { title } : {}),
+        ...(mode !== undefined ? { mode } : {}),
+        ...(branchName !== undefined ? { branchName } : {}),
+        ...(baseBranch !== undefined ? { baseBranch } : {}),
+      };
+    }
+    case "rename_workspace": {
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        raw.reqId.trim() !== raw.reqId ||
+        CONTROL_CHARS_RE.test(raw.reqId) ||
+        !isNonEmptyString(raw.workspaceId, 128) ||
+        raw.workspaceId.trim().length === 0 ||
+        CONTROL_CHARS_RE.test(raw.workspaceId) ||
+        typeof raw.title !== "string" ||
+        raw.title.trim().length === 0 ||
+        raw.title.length > 160 ||
+        CONTROL_CHARS_RE.test(raw.title)
+      ) {
+        throw new Error("rename_workspace requires reqId, workspaceId, and valid non-empty title (<= 160 chars)");
+      }
+      return {
+        type: "rename_workspace",
+        reqId: raw.reqId,
+        workspaceId: raw.workspaceId.trim(),
+        title: raw.title.trim(),
+      };
+    }
+    case "archive_workspace": {
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        raw.reqId.trim() !== raw.reqId ||
+        CONTROL_CHARS_RE.test(raw.reqId) ||
+        !isNonEmptyString(raw.workspaceId, 128) ||
+        raw.workspaceId.trim().length === 0 ||
+        CONTROL_CHARS_RE.test(raw.workspaceId)
+      ) {
+        throw new Error("archive_workspace requires valid reqId and workspaceId");
+      }
+      return {
+        type: "archive_workspace",
+        reqId: raw.reqId,
+        workspaceId: raw.workspaceId.trim(),
       };
     }
     case "rename_thread": {
@@ -391,7 +639,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         ...(trimmedNote.length > 0 ? { handoffNote: trimmedNote } : {}),
       };
     }
-    case "subscribe_thread":
+    case "subscribe_thread": {
       if (
         !isNonEmptyString(raw.reqId, 128) ||
         !isNonEmptyString(raw.threadId, 128) ||
@@ -401,12 +649,55 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       ) {
         throw new Error("subscribe_thread requires reqId, threadId, non-negative afterSeq");
       }
+      let syncEpoch: string | undefined;
+      if (raw.syncEpoch !== undefined) {
+        if (
+          typeof raw.syncEpoch !== "string" ||
+          raw.syncEpoch.length > 128 ||
+          raw.syncEpoch.trim().length === 0 ||
+          CONTROL_CHARS_RE.test(raw.syncEpoch)
+        ) {
+          throw new Error("subscribe_thread syncEpoch must be a non-empty string <= 128 chars without control characters");
+        }
+        syncEpoch = raw.syncEpoch.trim();
+      }
       return {
         type: "subscribe_thread",
         reqId: raw.reqId,
         threadId: raw.threadId,
         afterSeq: raw.afterSeq,
+        ...(syncEpoch !== undefined ? { syncEpoch } : {}),
       };
+    }
+    case "get_thread_history": {
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        !isNonEmptyString(raw.threadId, 128) ||
+        !isNonEmptyString(raw.cursor, 2048) ||
+        CONTROL_CHARS_RE.test(raw.cursor)
+      ) {
+        throw new Error("get_thread_history requires reqId, threadId, and a bounded opaque cursor");
+      }
+      let syncEpoch: string | undefined;
+      if (raw.syncEpoch !== undefined) {
+        if (
+          typeof raw.syncEpoch !== "string" ||
+          raw.syncEpoch.length > 128 ||
+          raw.syncEpoch.trim().length === 0 ||
+          CONTROL_CHARS_RE.test(raw.syncEpoch)
+        ) {
+          throw new Error("get_thread_history syncEpoch must be a non-empty string <= 128 chars without control characters");
+        }
+        syncEpoch = raw.syncEpoch.trim();
+      }
+      return {
+        type: "get_thread_history",
+        reqId: raw.reqId,
+        threadId: raw.threadId,
+        cursor: raw.cursor,
+        ...(syncEpoch !== undefined ? { syncEpoch } : {}),
+      };
+    }
     case "unsubscribe_thread":
       if (!isNonEmptyString(raw.reqId, 128) || !isNonEmptyString(raw.threadId, 128)) {
         throw new Error("unsubscribe_thread requires reqId and threadId");
@@ -439,7 +730,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         throw new Error("cancel_turn requires reqId and threadId");
       }
       return { type: "cancel_turn", reqId: raw.reqId, threadId: raw.threadId };
-    case "reply_permission":
+    case "reply_permission": {
       if (
         !isNonEmptyString(raw.reqId, 128) ||
         !isNonEmptyString(raw.threadId, 128) ||
@@ -448,8 +739,30 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       ) {
         throw new Error("Invalid reply_permission payload");
       }
-      if (raw.outcome === "selected" && !isNonEmptyString(raw.optionId, 128)) {
-        throw new Error("reply_permission outcome=selected requires optionId");
+      const optionId = isNonEmptyString(raw.optionId, 128) ? raw.optionId : undefined;
+      if (raw.optionId !== undefined && optionId === undefined) {
+        throw new Error("reply_permission optionId must be a non-empty string <= 128 chars");
+      }
+      const answers = parseReplyAnswers(raw.answers);
+      const updatedInput = sanitizeUpdatedInput(raw.updatedInput);
+      let message: string | undefined;
+      if (raw.message !== undefined) {
+        if (typeof raw.message !== "string" || raw.message.length > MAX_REPLY_MESSAGE_CHARS || raw.message.includes("\x00")) {
+          throw new Error("reply_permission message must be a string <= 4096 chars");
+        }
+        const trimmedMsg = raw.message.trim();
+        if (trimmedMsg.length > 0) message = trimmedMsg;
+      }
+      const hasAnswers =
+        answers !== undefined &&
+        Object.values(answers).some((v) =>
+          typeof v === "string"
+            ? v.trim().length > 0
+            : Array.isArray(v) && v.some((item) => item.trim().length > 0),
+        );
+      const hasUpdatedInput = updatedInput !== undefined && Object.keys(updatedInput).length > 0;
+      if (raw.outcome === "selected" && !optionId && !hasAnswers && !hasUpdatedInput) {
+        throw new Error("reply_permission outcome=selected requires optionId, answers, or updatedInput");
       }
       return {
         type: "reply_permission",
@@ -457,8 +770,12 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         threadId: raw.threadId,
         requestId: raw.requestId,
         outcome: raw.outcome,
-        ...(isNonEmptyString(raw.optionId, 128) ? { optionId: raw.optionId } : {}),
+        ...(optionId ? { optionId } : {}),
+        ...(answers ? { answers } : {}),
+        ...(updatedInput ? { updatedInput } : {}),
+        ...(message ? { message } : {}),
       };
+    }
     case "set_mode":
       if (
         !isNonEmptyString(raw.reqId, 128) ||

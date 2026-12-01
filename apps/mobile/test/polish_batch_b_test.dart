@@ -70,7 +70,7 @@ class _DropReconnectClient extends KiteonClient {
   }
 
   @override
-  Future<SyncBatch> subscribeThread(String threadId, {int afterSeq = 0}) async {
+  Future<SyncBatch> subscribeThread(String threadId, {int afterSeq = 0, String? syncEpoch}) async {
     if (onSubscribeThread != null) return onSubscribeThread!(threadId, afterSeq);
     final summary = ThreadSummary(
       threadId: threadId,

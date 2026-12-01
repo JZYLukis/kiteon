@@ -5,8 +5,10 @@ import '../core/app_lock.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/ui_prefs.dart';
+import 'kiteon_logo.dart';
 
-const String _kAppVersion = String.fromEnvironment('KITEON_APP_VERSION', defaultValue: '0.1.0+2026112701');
+const String _kAppVersion = String.fromEnvironment('KITEON_APP_VERSION',
+    defaultValue: '0.1.0+2026112701');
 const String _kBuildSha = String.fromEnvironment('KITEON_BUILD_SHA');
 
 /// Monochrome grouped Settings page covering appearance, language, syntax
@@ -45,7 +47,8 @@ class SettingsPage extends StatelessWidget {
         return Scaffold(
           appBar: AppBar(
             title: Text(s.settingsTitle),
-            bottom: const PreferredSize(preferredSize: Size.fromHeight(1), child: Divider(height: 1)),
+            bottom: const PreferredSize(
+                preferredSize: Size.fromHeight(1), child: Divider(height: 1)),
           ),
           body: Align(
             alignment: Alignment.topCenter,
@@ -54,220 +57,401 @@ class SettingsPage extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.all(14),
                 children: [
-              if (onOpenUsage != null) ...[
-                Card(
-                  child: ListTile(
-                    key: const Key('settings_usage_entry_tile'),
-                    leading: Icon(Icons.data_usage_outlined, size: 20, color: c.brandAccentBright),
-                    title: Text(
-                      s.usageSettingsEntryTitle,
-                      style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600),
+                  if (onOpenUsage != null) ...[
+                    Card(
+                      child: ListTile(
+                        key: const Key('settings_usage_entry_tile'),
+                        leading: Icon(Icons.data_usage_outlined,
+                            size: 20, color: c.brandAccentBright),
+                        title: Text(
+                          s.usageSettingsEntryTitle,
+                          style: const TextStyle(
+                              fontSize: AppType.uiCaption,
+                              fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          s.usageSettingsEntrySubtitle,
+                          style: TextStyle(
+                              fontSize: AppType.uiXs,
+                              color: c.foregroundSubtle),
+                        ),
+                        trailing: Icon(Icons.chevron_right,
+                            size: 18, color: c.foregroundSubtlest),
+                        onTap: onOpenUsage,
+                      ),
                     ),
-                    subtitle: Text(
-                      s.usageSettingsEntrySubtitle,
-                      style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
-                    ),
-                    trailing: Icon(Icons.chevron_right, size: 18, color: c.foregroundSubtlest),
-                    onTap: onOpenUsage,
+                    const SizedBox(height: 14),
+                  ],
+                  Row(
+                    children: [
+                      Expanded(
+                          child: _SectionTitle(s.settingsSectionAppearance)),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4, bottom: 6),
+                        child: Text(
+                          _appearanceSummary(s),
+                          style: TextStyle(
+                              fontSize: AppType.uiXs,
+                              color: c.foregroundSubtlest),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 14),
-              ],
-              Row(
-                children: [
-                  Expanded(child: _SectionTitle(s.settingsSectionAppearance)),
-                  Padding(
-                    padding: const EdgeInsets.only(right: 4, bottom: 6),
-                    child: Text(
-                      _appearanceSummary(s),
-                      style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(s.themeModeLabel,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: AppType.uiCaption)),
+                          const SizedBox(height: 8),
+                          SegmentedButton<ThemeMode>(
+                            key: const Key('settings_theme_segment'),
+                            showSelectedIcon: false,
+                            segments: [
+                              ButtonSegment(
+                                  value: ThemeMode.system,
+                                  label: Text(s.themeSystem)),
+                              ButtonSegment(
+                                  value: ThemeMode.light,
+                                  label: Text(s.themeLight)),
+                              ButtonSegment(
+                                  value: ThemeMode.dark,
+                                  label: Text(s.themeDark)),
+                            ],
+                            selected: {prefs.themeMode},
+                            onSelectionChanged: (sel) {
+                              if (sel.isNotEmpty) prefs.setThemeMode(sel.first);
+                            },
+                          ),
+                          const Divider(height: 22),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  s.languageLabel,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: AppType.uiCaption),
+                                ),
+                              ),
+                              SegmentedButton<String>(
+                                key: const Key('settings_locale_segment'),
+                                showSelectedIcon: false,
+                                segments: const [
+                                  ButtonSegment(value: 'en', label: Text('EN')),
+                                  ButtonSegment(value: 'zh', label: Text('中文')),
+                                ],
+                                selected: {
+                                  prefs.locale.languageCode == 'zh'
+                                      ? 'zh'
+                                      : 'en'
+                                },
+                                onSelectionChanged: (sel) {
+                                  if (sel.isEmpty) return;
+                                  prefs.setLocale(
+                                    sel.first == 'zh'
+                                        ? const Locale('zh', 'CN')
+                                        : const Locale('en'),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                          const Divider(height: 20),
+                          SwitchListTile.adaptive(
+                            key: const Key('settings_code_highlight_switch'),
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(s.codeHighlightLabel,
+                                style: const TextStyle(
+                                    fontSize: AppType.uiCaption,
+                                    fontWeight: FontWeight.w600)),
+                            subtitle: Text(s.codeHighlightSubtitle,
+                                style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    color: c.foregroundSubtle)),
+                            value: prefs.codeHighlightEnabled,
+                            onChanged: prefs.setCodeHighlightEnabled,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  _SectionTitle(s.settingsSectionConversation),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SwitchListTile.adaptive(
+                            key: const Key('settings_follow_streaming_switch'),
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(s.followStreamingSettingLabel,
+                                style: const TextStyle(
+                                    fontSize: AppType.uiCaption,
+                                    fontWeight: FontWeight.w600)),
+                            subtitle: Text(s.followStreamingSettingSubtitle,
+                                style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    color: c.foregroundSubtle)),
+                            value: prefs.followStreamingOutput,
+                            onChanged: prefs.setFollowStreamingOutput,
+                          ),
+                          const Divider(height: 1),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Text(s.toolDetailsSettingLabel,
+                                style: const TextStyle(
+                                    fontSize: AppType.uiCaption,
+                                    fontWeight: FontWeight.w600)),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(s.toolDetailsSettingSubtitle,
+                                style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    color: c.foregroundSubtle)),
+                          ),
+                          DropdownButton<ToolDetailsDisplayMode>(
+                            key: const Key('settings_tool_details_dropdown'),
+                            value: prefs.toolDetailsDisplayMode,
+                            isExpanded: true,
+                            underline: const SizedBox.shrink(),
+                            items: [
+                              DropdownMenuItem(
+                                  value: ToolDetailsDisplayMode.smart,
+                                  child: Text(s.toolDetailsSmart)),
+                              DropdownMenuItem(
+                                  value: ToolDetailsDisplayMode.collapsed,
+                                  child: Text(s.toolDetailsCollapsed)),
+                              DropdownMenuItem(
+                                  value: ToolDetailsDisplayMode.expanded,
+                                  child: Text(s.toolDetailsExpanded)),
+                            ],
+                            onChanged: (mode) {
+                              if (mode != null) {
+                                prefs.setToolDetailsDisplayMode(mode);
+                              }
+                            },
+                          ),
+                          const Divider(height: 1),
+                          SwitchListTile.adaptive(
+                            key: const Key('settings_group_tools_switch'),
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(s.groupToolsSettingLabel,
+                                style: const TextStyle(
+                                    fontSize: AppType.uiCaption,
+                                    fontWeight: FontWeight.w600)),
+                            subtitle: Text(s.groupToolsSettingSubtitle,
+                                style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    color: c.foregroundSubtle)),
+                            value: prefs.groupConsecutiveTools,
+                            onChanged: prefs.setGroupConsecutiveTools,
+                          ),
+                          const Divider(height: 1),
+                          SwitchListTile.adaptive(
+                            key:
+                                const Key('settings_group_failed_tools_switch'),
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(s.groupFailedToolsSettingLabel,
+                                style: TextStyle(
+                                    fontSize: AppType.uiCaption,
+                                    fontWeight: FontWeight.w600,
+                                    color: prefs.groupConsecutiveTools
+                                        ? null
+                                        : c.foreground
+                                            .withValues(alpha: 0.38))),
+                            subtitle: Text(s.groupFailedToolsSettingSubtitle,
+                                style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    color: prefs.groupConsecutiveTools
+                                        ? c.foregroundSubtle
+                                        : c.foreground
+                                            .withValues(alpha: 0.38))),
+                            value: prefs.groupFailedTools,
+                            onChanged: prefs.groupConsecutiveTools
+                                ? prefs.setGroupFailedTools
+                                : null,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  _SectionTitle(s.settingsSectionBehavior),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 4),
+                      child: Column(
+                        children: [
+                          SwitchListTile.adaptive(
+                            key: const Key('settings_auto_drain_switch'),
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(s.autoDrainSettingLabel,
+                                style: const TextStyle(
+                                    fontSize: AppType.uiCaption,
+                                    fontWeight: FontWeight.w600)),
+                            subtitle: Text(s.autoDrainSettingSubtitle,
+                                style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    color: c.foregroundSubtle)),
+                            value: prefs.autoDrainQueue,
+                            onChanged: prefs.setAutoDrainQueue,
+                          ),
+                          const Divider(height: 1),
+                          SwitchListTile.adaptive(
+                            key: const Key('settings_notifications_switch'),
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(s.notificationsSettingLabel,
+                                style: const TextStyle(
+                                    fontSize: AppType.uiCaption,
+                                    fontWeight: FontWeight.w600)),
+                            subtitle: Text(s.notificationsSettingSubtitle,
+                                style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    color: c.foregroundSubtle)),
+                            value: prefs.notificationsEnabled,
+                            onChanged: prefs.setNotificationsEnabled,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  _SectionTitle(s.settingsSectionSecurity),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                appLock.isEnabled
+                                    ? Icons.lock_outline
+                                    : Icons.lock_open_outlined,
+                                size: 18,
+                                color: appLock.isEnabled
+                                    ? c.brandAccentBright
+                                    : c.foregroundSubtle,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(s.pinLockLabel,
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: AppType.uiCaption)),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      appLock.isEnabled
+                                          ? s.pinLockEnabledSub
+                                          : s.pinLockDisabledSub,
+                                      style: TextStyle(
+                                          fontSize: AppType.uiXs,
+                                          color: c.foregroundSubtle),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              if (!appLock.isEnabled)
+                                FilledButton(
+                                  key: const Key('settings_enable_pin_btn'),
+                                  onPressed: () =>
+                                      _showEnablePinDialog(context, s),
+                                  child: Text(s.setPinAction),
+                                )
+                              else ...[
+                                OutlinedButton(
+                                  key: const Key('settings_change_pin_btn'),
+                                  onPressed: () =>
+                                      _showChangePinDialog(context, s),
+                                  child: Text(s.changePinAction),
+                                ),
+                                OutlinedButton(
+                                  key: const Key('settings_disable_pin_btn'),
+                                  onPressed: () =>
+                                      _showDisablePinDialog(context, s),
+                                  child: Text(s.disablePinAction),
+                                ),
+                                FilledButton.tonal(
+                                  key: const Key('settings_lock_now_btn'),
+                                  onPressed: appLock.lockNow,
+                                  child: Text(s.lockNowAction),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  _SectionTitle(s.settingsSectionAbout),
+                  Card(
+                    child: Column(
+                      children: [
+                        ListTile(
+                          dense: true,
+                          leading: const KiteonLogo.appIcon(
+                              key: Key('settings_about_logo'), size: 28),
+                          title: const Text('Kiteon Mobile',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: AppType.uiCaption)),
+                          subtitle: Text(s.aboutPledge,
+                              style: TextStyle(
+                                  fontSize: AppType.uiXs,
+                                  color: c.foregroundSubtle)),
+                        ),
+                        const Divider(height: 1),
+                        ListTile(
+                          key: const Key('settings_licenses_tile'),
+                          dense: true,
+                          leading: Icon(Icons.description_outlined,
+                              size: 18, color: c.foregroundSubtle),
+                          title: Text(s.openSourceLicenses,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: AppType.uiCaption)),
+                          trailing: Icon(Icons.chevron_right,
+                              size: 18, color: c.foregroundSubtlest),
+                          onTap: () => showLicensePage(
+                            context: context,
+                            applicationName: 'Kiteon',
+                            applicationIcon: const Padding(
+                              padding: EdgeInsets.all(8),
+                              child: KiteonLogo.appIcon(size: 48),
+                            ),
+                            applicationVersion: _kBuildSha.isNotEmpty
+                                ? '$_kAppVersion ($_kBuildSha)'
+                                : _kAppVersion,
+                            applicationLegalese: 'Apache License 2.0',
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(s.themeModeLabel, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiCaption)),
-                      const SizedBox(height: 8),
-                      SegmentedButton<ThemeMode>(
-                        key: const Key('settings_theme_segment'),
-                        showSelectedIcon: false,
-                        segments: [
-                          ButtonSegment(value: ThemeMode.system, label: Text(s.themeSystem)),
-                          ButtonSegment(value: ThemeMode.light, label: Text(s.themeLight)),
-                          ButtonSegment(value: ThemeMode.dark, label: Text(s.themeDark)),
-                        ],
-                        selected: {prefs.themeMode},
-                        onSelectionChanged: (sel) {
-                          if (sel.isNotEmpty) prefs.setThemeMode(sel.first);
-                        },
-                      ),
-                      const Divider(height: 22),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              s.languageLabel,
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiCaption),
-                            ),
-                          ),
-                          SegmentedButton<String>(
-                            key: const Key('settings_locale_segment'),
-                            showSelectedIcon: false,
-                            segments: const [
-                              ButtonSegment(value: 'en', label: Text('EN')),
-                              ButtonSegment(value: 'zh', label: Text('中文')),
-                            ],
-                            selected: {prefs.locale.languageCode == 'zh' ? 'zh' : 'en'},
-                            onSelectionChanged: (sel) {
-                              if (sel.isEmpty) return;
-                              prefs.setLocale(
-                                sel.first == 'zh' ? const Locale('zh', 'CN') : const Locale('en'),
-                              );
-                            },
-                          ),
-                        ],
-                      ),
-                      const Divider(height: 20),
-                      SwitchListTile.adaptive(
-                        key: const Key('settings_code_highlight_switch'),
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(s.codeHighlightLabel, style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600)),
-                        subtitle: Text(s.codeHighlightSubtitle, style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle)),
-                        value: prefs.codeHighlightEnabled,
-                        onChanged: prefs.setCodeHighlightEnabled,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              _SectionTitle(s.settingsSectionBehavior),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                  child: Column(
-                    children: [
-                      SwitchListTile.adaptive(
-                        key: const Key('settings_auto_drain_switch'),
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(s.autoDrainSettingLabel, style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600)),
-                        subtitle: Text(s.autoDrainSettingSubtitle, style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle)),
-                        value: prefs.autoDrainQueue,
-                        onChanged: prefs.setAutoDrainQueue,
-                      ),
-                      const Divider(height: 1),
-                      SwitchListTile.adaptive(
-                        key: const Key('settings_notifications_switch'),
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(s.notificationsSettingLabel, style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600)),
-                        subtitle: Text(s.notificationsSettingSubtitle, style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle)),
-                        value: prefs.notificationsEnabled,
-                        onChanged: prefs.setNotificationsEnabled,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              _SectionTitle(s.settingsSectionSecurity),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            appLock.isEnabled ? Icons.lock_outline : Icons.lock_open_outlined,
-                            size: 18,
-                            color: appLock.isEnabled ? c.brandAccentBright : c.foregroundSubtle,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(s.pinLockLabel, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiCaption)),
-                                const SizedBox(height: 2),
-                                Text(
-                                  appLock.isEnabled ? s.pinLockEnabledSub : s.pinLockDisabledSub,
-                                  style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          if (!appLock.isEnabled)
-                            FilledButton(
-                              key: const Key('settings_enable_pin_btn'),
-                              onPressed: () => _showEnablePinDialog(context, s),
-                              child: Text(s.setPinAction),
-                            )
-                          else ...[
-                            OutlinedButton(
-                              key: const Key('settings_change_pin_btn'),
-                              onPressed: () => _showChangePinDialog(context, s),
-                              child: Text(s.changePinAction),
-                            ),
-                            OutlinedButton(
-                              key: const Key('settings_disable_pin_btn'),
-                              onPressed: () => _showDisablePinDialog(context, s),
-                              child: Text(s.disablePinAction),
-                            ),
-                            FilledButton.tonal(
-                              key: const Key('settings_lock_now_btn'),
-                              onPressed: appLock.lockNow,
-                              child: Text(s.lockNowAction),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              _SectionTitle(s.settingsSectionAbout),
-              Card(
-                child: Column(
-                  children: [
-                    ListTile(
-                      dense: true,
-                      leading: Icon(Icons.verified_user_outlined, size: 18, color: c.foregroundSubtle),
-                      title: const Text('Kiteon Mobile', style: TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiCaption)),
-                      subtitle: Text(s.aboutPledge, style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle)),
-                    ),
-                    const Divider(height: 1),
-                    ListTile(
-                      key: const Key('settings_licenses_tile'),
-                      dense: true,
-                      leading: Icon(Icons.description_outlined, size: 18, color: c.foregroundSubtle),
-                      title: Text(s.openSourceLicenses, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiCaption)),
-                      trailing: Icon(Icons.chevron_right, size: 18, color: c.foregroundSubtlest),
-                      onTap: () => showLicensePage(
-                        context: context,
-                        applicationName: 'Kiteon',
-                        applicationVersion: _kBuildSha.isNotEmpty ? '$_kAppVersion ($_kBuildSha)' : _kAppVersion,
-                        applicationLegalese: 'Apache License 2.0',
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
             ),
           ),
         );
@@ -275,7 +459,8 @@ class SettingsPage extends StatelessWidget {
     );
   }
 
-  Future<void> _showEnablePinDialog(BuildContext context, KiteonStrings s) async {
+  Future<void> _showEnablePinDialog(
+      BuildContext context, KiteonStrings s) async {
     await showDialog<void>(
       context: context,
       builder: (_) => _PinSetupDialog(
@@ -290,7 +475,8 @@ class SettingsPage extends StatelessWidget {
     );
   }
 
-  Future<void> _showChangePinDialog(BuildContext context, KiteonStrings s) async {
+  Future<void> _showChangePinDialog(
+      BuildContext context, KiteonStrings s) async {
     await showDialog<void>(
       context: context,
       builder: (_) => _PinSetupDialog(
@@ -301,7 +487,8 @@ class SettingsPage extends StatelessWidget {
           final ok = await appLock.changePin(currentPin ?? '', nextPin);
           if (ok) return null;
           if (appLock.isInCooldown) {
-            return s.pinCooldownText(appLock.remainingCooldown.inSeconds.clamp(1, 999));
+            return s.pinCooldownText(
+                appLock.remainingCooldown.inSeconds.clamp(1, 999));
           }
           return s.pinIncorrect;
         },
@@ -309,7 +496,8 @@ class SettingsPage extends StatelessWidget {
     );
   }
 
-  Future<void> _showDisablePinDialog(BuildContext context, KiteonStrings s) async {
+  Future<void> _showDisablePinDialog(
+      BuildContext context, KiteonStrings s) async {
     await showDialog<void>(
       context: context,
       builder: (_) => _DisablePinDialog(appLock: appLock, strings: s),
@@ -351,7 +539,8 @@ class _DisablePinDialogState extends State<_DisablePinDialog> {
     setState(() {
       _submitting = false;
       _error = widget.appLock.isInCooldown
-          ? s.pinCooldownText(widget.appLock.remainingCooldown.inSeconds.clamp(1, 999))
+          ? s.pinCooldownText(
+              widget.appLock.remainingCooldown.inSeconds.clamp(1, 999))
           : s.pinIncorrect;
     });
   }
@@ -371,11 +560,14 @@ class _DisablePinDialogState extends State<_DisablePinDialog> {
           FilteringTextInputFormatter.digitsOnly,
           LengthLimitingTextInputFormatter(8),
         ],
-        decoration: InputDecoration(labelText: s.enterCurrentPin, errorText: _error),
+        decoration:
+            InputDecoration(labelText: s.enterCurrentPin, errorText: _error),
         onSubmitted: (_) => _confirm(),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(s.cancel)),
+        TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(s.cancel)),
         FilledButton(
           key: const Key('confirm_disable_pin_btn'),
           onPressed: _submitting ? null : _confirm,
@@ -454,7 +646,8 @@ class _PinSetupDialogState extends State<_PinSetupDialog> {
       _submitting = true;
       _error = null;
     });
-    final err = await widget.onSubmit(widget.requireCurrent ? _currentCtrl.text : null, nextPin);
+    final err = await widget.onSubmit(
+        widget.requireCurrent ? _currentCtrl.text : null, nextPin);
     if (!mounted) return;
     if (err != null) {
       setState(() {
@@ -508,7 +701,8 @@ class _PinSetupDialogState extends State<_PinSetupDialog> {
               enableIMEPersonalizedLearning: false,
               keyboardType: TextInputType.number,
               inputFormatters: digitsOnly,
-              decoration: InputDecoration(labelText: s.confirmNewPin, errorText: _error),
+              decoration: InputDecoration(
+                  labelText: s.confirmNewPin, errorText: _error),
               onSubmitted: (_) => _submit(),
             ),
           ],

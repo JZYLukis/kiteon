@@ -17,6 +17,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val SECURITY_CHANNEL = "dev.kiteon/security"
         private const val NETWORK_CHANNEL = "dev.kiteon/network"
+        private const val NETWORK_STATE_CHANNEL = "dev.kiteon/network_state"
         private const val QR_SCANNER_CHANNEL = "dev.kiteon/qr_scanner"
         private const val REQ_SCAN_QR = 4102
     }
@@ -77,6 +78,14 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NETWORK_STATE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getTransport" -> result.success(queryActiveTransport())
+                    else -> result.notImplemented()
+                }
+            }
+
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, NETWORK_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -125,17 +134,45 @@ class MainActivity : FlutterActivity() {
     private fun transportFromCapabilities(caps: NetworkCapabilities?): String? {
         if (caps == null) return null
         return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
             else -> "other"
         }
     }
 
+    private fun queryActiveTransport(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return "unknown"
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return "unknown"
+            val net = cm.activeNetwork ?: return "none"
+            val caps = cm.getNetworkCapabilities(net)
+            transportFromCapabilities(caps) ?: "unknown"
+        } catch (_: Exception) {
+            "unknown"
+        }
+    }
+
     private fun registerNetworkCallback(events: EventChannel.EventSink?) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            runOnUiThread {
+                if (networkEventSink === events) {
+                    events?.endOfStream()
+                }
+            }
+            return
+        }
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm == null) {
+            runOnUiThread {
+                if (networkEventSink === events) {
+                    events?.endOfStream()
+                }
+            }
+            return
+        }
         connectivityManager = cm
 
         // Seed synchronously from current active network so:
@@ -180,14 +217,22 @@ class MainActivity : FlutterActivity() {
                 var shouldEmit: String? = null
                 synchronized(networkLock) {
                     val networkChanged = netId != lastNetworkId
-                    val transportChanged = kind != null && kind != lastTransport
+                    val transportChanged =
+                        lastTransport != null && kind != null && kind != lastTransport
+                    val hadUnknownTransport =
+                        lastTransport == null && kind != null && netId == lastNetworkId
                     if (networkChanged || transportChanged) {
                         lastNetworkId = netId
                         // Reset lastTransport to kind (including null) when switching to a
                         // new network so stale transport metadata cannot suppress or trigger
                         // spurious events on the subsequent onCapabilitiesChanged callback.
                         lastTransport = kind
-                        shouldEmit = "changed:${kind ?: "other"}"
+                        // Emit "unknown" (never "other") when capabilities are not populated yet
+                        // so onCapabilitiesChanged can immediately fill in the true transport.
+                        shouldEmit = "changed:${kind ?: "unknown"}"
+                    } else if (hadUnknownTransport) {
+                        lastTransport = kind
+                        shouldEmit = "transport:$kind"
                     }
                 }
                 if (shouldEmit != null) {
@@ -208,7 +253,9 @@ class MainActivity : FlutterActivity() {
                     if (networkChanged || transportChanged) {
                         shouldEmit = "changed:$kind"
                     } else if (hadUnknownTransport) {
-                        // First capabilities fill-in for the already-reported active network; do not double-emit.
+                        // First capabilities fill-in for the already-reported active network:
+                        // update Dart's active transport kind silently without double-emitting "changed".
+                        shouldEmit = "transport:$kind"
                     }
                 }
                 if (shouldEmit != null) {
@@ -235,8 +282,21 @@ class MainActivity : FlutterActivity() {
         try {
             cm.registerDefaultNetworkCallback(callback)
             networkCallback = callback
+            // Emit initial transport seed ONLY after callback registration succeeds so
+            // Dart never caches a stale transport without a live NetworkCallback.
+            val initialPayload = "init:${lastTransport ?: "none"}"
+            runOnUiThread {
+                if (networkCallback === callback && networkEventSink === events) {
+                    events?.success(initialPayload)
+                }
+            }
         } catch (_: Throwable) {
-            // Best-effort network monitoring; never crash on restricted ROMs or older APIs.
+            // Best-effort network monitoring; close stream so Dart falls back to MethodChannel queries.
+            runOnUiThread {
+                if (networkEventSink === events) {
+                    events?.endOfStream()
+                }
+            }
         }
     }
 

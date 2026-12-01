@@ -584,4 +584,259 @@ void main() {
     expect(tester.takeException(), isNull);
     ctrlNarrow.dispose();
   });
+
+  test('P0 perf: cellular skips private LAN wait, instant Wi-Fi->cellular failover, remembered Relay race, and HostStore caches derived pub key', () async {
+    final dpk = toBase64Url(randomBytes(32));
+    const lanUrl = 'ws://192.168.1.88:8765/ws';
+    const relayUrl = 'wss://relay.example.com/c/ch_p0';
+
+    // 1. HostStore persists derived public key alongside seed and fails closed on corrupted pub
+    final kv = InMemoryKeyValueStore();
+    final hs = HostStore(kv);
+    final id1 = await hs.loadOrCreateIdentity();
+    final storedRaw = await kv.read('kiteon.device_identity.v1');
+    expect(storedRaw, contains('"pub"'));
+    final id2 = await hs.loadOrCreateIdentity();
+    expect(id2.clientId, equals(id1.clientId));
+    expect(id2.keyPair.publicKey, equals(id1.keyPair.publicKey));
+    expect(id2.keyPair.privateKey, equals(id1.keyPair.privateKey));
+
+    // Legacy record without cached pub backfills cleanly
+    final legacyKv = InMemoryKeyValueStore();
+    await legacyKv.write(
+      'kiteon.device_identity.v1',
+      '{"clientId":"mobile_legacy","seed":"${id1.keyPair.privateKeyBase64Url}"}',
+    );
+    final legacyHs = HostStore(legacyKv);
+    final legacyId = await legacyHs.loadOrCreateIdentity();
+    expect(legacyId.keyPair.publicKey, equals(id1.keyPair.publicKey));
+    await Future<void>.delayed(Duration.zero);
+    expect(await legacyKv.read('kiteon.device_identity.v1'), contains('"pub"'));
+
+    // Corrupted cached pub fails closed
+    final badPubKv = InMemoryKeyValueStore();
+    await badPubKv.write(
+      'kiteon.device_identity.v1',
+      '{"clientId":"mobile_bad","seed":"${id1.keyPair.privateKeyBase64Url}","pub":"not_valid_base64!"}',
+    );
+    await expectLater(
+      HostStore(badPubKv).loadOrCreateIdentity(),
+      throwsA(isA<HostStoreException>()),
+    );
+
+    // 2. Cellular + private LAN URL -> starts Relay at t=0 without touching LAN at all!
+    final cellStore = HostStore(InMemoryKeyValueStore());
+    final host = HostProfile(
+      daemonId: 'd_cell',
+      daemonName: 'Home Box',
+      url: lanUrl,
+      relayUrl: relayUrl,
+      daemonIdentityPub: dpk,
+      addedAt: 1,
+    );
+    await cellStore.saveHost(host);
+    final cellMonitor = InMemoryNetworkMonitor(initialTransport: NetworkTransportType.cellular);
+    final attemptedCell = <String>[];
+    final swCell = Stopwatch()..start();
+    final ctrlCell = SessionController(
+      hostStore: cellStore,
+      networkMonitor: cellMonitor,
+      lanHeadStart: const Duration(seconds: 5),
+      autoReconnectDelays: const [],
+      clientFactory: (opts) {
+        attemptedCell.add(opts.url);
+        return _ScriptedRaceClient(opts, onConnect: () async => _readyFrame('Home Box'));
+      },
+    );
+    await ctrlCell.initialize();
+    expect(await ctrlCell.connectSavedHost(host), isTrue);
+    swCell.stop();
+    expect(ctrlCell.activeTransport, equals(ActiveTransportKind.relay));
+    expect(attemptedCell, equals([relayUrl]), reason: 'Cellular must connect directly to Relay without wasting a LAN attempt');
+    expect(swCell.elapsedMilliseconds, lessThan(1000));
+    ctrlCell.dispose();
+    await cellMonitor.dispose();
+
+    // 3. Cellular Relay-first still falls back to LAN if Relay fails with transport error
+    final fallbackMonitor = InMemoryNetworkMonitor(initialTransport: NetworkTransportType.cellular);
+    final attemptedFallback = <String>[];
+    final ctrlFallback = SessionController(
+      hostStore: cellStore,
+      networkMonitor: fallbackMonitor,
+      lanHeadStart: const Duration(seconds: 5),
+      autoReconnectDelays: const [],
+      clientFactory: (opts) {
+        attemptedFallback.add(opts.url);
+        return _ScriptedRaceClient(
+          opts,
+          onConnect: () async {
+            if (opts.url == relayUrl) {
+              throw KiteonClientException('Relay unreachable', code: 'CONNECT_FAILED');
+            }
+            return _readyFrame('Home Box');
+          },
+        );
+      },
+    );
+    await ctrlFallback.initialize();
+    expect(await ctrlFallback.connectSavedHost(host), isTrue);
+    expect(ctrlFallback.activeTransport, equals(ActiveTransportKind.lan));
+    expect(attemptedFallback, equals([relayUrl, lanUrl]));
+    ctrlFallback.dispose();
+    await fallbackMonitor.dispose();
+
+    // 4. Wi-Fi -> cellular while on private LAN skips the 5s ping timeout and fails over immediately!
+    final handoffMonitor = InMemoryNetworkMonitor(initialTransport: NetworkTransportType.wifi);
+    var pingCalls = 0;
+    final ctrlHandoff = SessionController(
+      hostStore: cellStore,
+      networkMonitor: handoffMonitor,
+      lanHeadStart: const Duration(seconds: 5),
+      networkProbeTimeout: const Duration(seconds: 5),
+      autoReconnectDelays: const [],
+      clientFactory: (opts) => _ScriptedRaceClient(
+        opts,
+        onConnect: () async => _readyFrame('Home Box'),
+        onPing: () async {
+          pingCalls += 1;
+          await Future<void>.delayed(const Duration(seconds: 10));
+          return 0;
+        },
+      ),
+    );
+    await ctrlHandoff.initialize();
+    expect(await ctrlHandoff.connectSavedHost(host), isTrue);
+    expect(ctrlHandoff.activeTransport, equals(ActiveTransportKind.lan));
+
+    final swHandoff = Stopwatch()..start();
+    handoffMonitor.currentTransport = NetworkTransportType.cellular;
+    await ctrlHandoff.handleNetworkChanged(transport: NetworkTransportType.cellular);
+    // Allow unawaited reconnectAndSync() to finish
+    for (var i = 0; i < 40 && ctrlHandoff.activeTransport != ActiveTransportKind.relay; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    swHandoff.stop();
+    expect(ctrlHandoff.activeTransport, equals(ActiveTransportKind.relay));
+    expect(pingCalls, equals(0), reason: 'Wi-Fi -> cellular on private LAN must skip dead-socket ping completely');
+    expect(swHandoff.elapsedMilliseconds, lessThan(1000));
+
+    // 5. Remembered Relay win on foreign Wi-Fi starts LAN & Relay simultaneously (0ms wait) on reconnect;
+    //    switching back to Wi-Fi clears remembered Relay preference so LAN gets its head start again.
+    final memMonitor = InMemoryNetworkMonitor(initialTransport: NetworkTransportType.other);
+    var lanStalled = true;
+    final createdMem = <String>[];
+    final ctrlMem = SessionController(
+      hostStore: cellStore,
+      networkMonitor: memMonitor,
+      lanHeadStart: const Duration(milliseconds: 80),
+      autoReconnectDelays: const [],
+      clientFactory: (opts) {
+        createdMem.add(opts.url);
+        return _ScriptedRaceClient(
+          opts,
+          onConnect: () async {
+            if (opts.url == lanUrl && lanStalled) {
+              await Future<void>.delayed(const Duration(seconds: 5));
+            }
+            return _readyFrame('Home Box');
+          },
+        );
+      },
+    );
+    await ctrlMem.initialize();
+    // First connect on foreign network: waits 80ms head-start, Relay wins and is remembered
+    expect(await ctrlMem.connectSavedHost(host), isTrue);
+    expect(ctrlMem.activeTransport, equals(ActiveTransportKind.relay));
+
+    // Second connect on same network: starts LAN & Relay immediately (0ms wait)!
+    createdMem.clear();
+    final swMem = Stopwatch()..start();
+    expect(await ctrlMem.reconnectAndSync(), isTrue);
+    swMem.stop();
+    expect(ctrlMem.activeTransport, equals(ActiveTransportKind.relay));
+    expect(createdMem, containsAll([lanUrl, relayUrl]));
+    expect(swMem.elapsedMilliseconds, lessThan(70), reason: 'Remembered Relay win must start Relay immediately at t=0');
+
+    // Switch back to Wi-Fi where LAN works -> clears remembered Relay preference, LAN wins without touching Relay!
+    lanStalled = false;
+    createdMem.clear();
+    memMonitor.currentTransport = NetworkTransportType.wifi;
+    await ctrlMem.handleNetworkChanged(transport: NetworkTransportType.wifi);
+    expect(await ctrlMem.reconnectAndSync(), isTrue);
+    expect(ctrlMem.activeTransport, equals(ActiveTransportKind.lan));
+    expect(createdMem, equals([lanUrl]));
+
+    ctrlHandoff.dispose();
+    await handoffMonitor.dispose();
+    ctrlMem.dispose();
+    await memMonitor.dispose();
+
+    // 6. Flash P2-3 regression: Wi-Fi -> cellular arriving while a connect race is stalled (_busy == true)
+    //    must abort the stalled LAN race immediately and win via cellular Relay-first!
+    final busyMonitor = InMemoryNetworkMonitor(initialTransport: NetworkTransportType.wifi);
+    final stalledBusyLan = Completer<ServerReadyInfo>();
+    final busyClients = <String, _ScriptedRaceClient>{};
+    final ctrlBusy = SessionController(
+      hostStore: cellStore,
+      networkMonitor: busyMonitor,
+      lanHeadStart: const Duration(seconds: 5),
+      autoReconnectDelays: const [],
+      clientFactory: (opts) {
+        final c = _ScriptedRaceClient(
+          opts,
+          onConnect: () => opts.url == lanUrl
+              ? stalledBusyLan.future
+              : Future<ServerReadyInfo>.value(_readyFrame('Home Box')),
+        );
+        busyClients[opts.url] = c;
+        return c;
+      },
+    );
+    await ctrlBusy.initialize();
+    final initialStalledFuture = ctrlBusy.connectSavedHost(host);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(ctrlBusy.isBusy, isTrue);
+    expect(busyClients.containsKey(lanUrl), isTrue);
+
+    busyMonitor.currentTransport = NetworkTransportType.cellular;
+    await ctrlBusy.handleNetworkChanged(transport: NetworkTransportType.cellular);
+    for (var i = 0; i < 40 && ctrlBusy.activeTransport != ActiveTransportKind.relay; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(await initialStalledFuture, isFalse);
+    expect(ctrlBusy.isConnected, isTrue);
+    expect(ctrlBusy.activeTransport, equals(ActiveTransportKind.relay));
+    expect(busyClients[lanUrl]!.disposed, isTrue);
+    ctrlBusy.dispose();
+    await busyMonitor.dispose();
+
+    // 7. Flash P3-7 regression: Background cellular -> Wi-Fi transition clears stale Relay preference on resume
+    final resumeMonitor = InMemoryNetworkMonitor(initialTransport: NetworkTransportType.cellular);
+    final attemptedResume = <String>[];
+    final ctrlResume = SessionController(
+      hostStore: cellStore,
+      networkMonitor: resumeMonitor,
+      lanHeadStart: const Duration(milliseconds: 120),
+      autoReconnectDelays: const [],
+      clientFactory: (opts) {
+        attemptedResume.add(opts.url);
+        return _ScriptedRaceClient(opts, onConnect: () async => _readyFrame('Home Box'));
+      },
+    );
+    await ctrlResume.initialize();
+    expect(await ctrlResume.connectSavedHost(host), isTrue);
+    expect(ctrlResume.activeTransport, equals(ActiveTransportKind.relay));
+
+    // Simulate background disconnect while user walks home onto Wi-Fi
+    await ctrlResume.disconnectForBackground();
+    resumeMonitor.currentTransport = NetworkTransportType.wifi;
+    ctrlResume.syncNetworkTransportOnResume(NetworkTransportType.wifi);
+    attemptedResume.clear();
+    expect(await ctrlResume.reconnectAndSync(), isTrue);
+    expect(ctrlResume.activeTransport, equals(ActiveTransportKind.lan));
+    expect(attemptedResume, equals([lanUrl]),
+        reason: 'Resuming on home Wi-Fi after background cellular session must give LAN a fresh head start');
+    ctrlResume.dispose();
+    await resumeMonitor.dispose();
+  });
 }

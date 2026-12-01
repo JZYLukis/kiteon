@@ -7,11 +7,12 @@ import 'package:kiteon_client/kiteon_client.dart';
 import '../core/code_highlight.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
+import 'conversation_turn_model.dart';
 import 'inline_diff_preview.dart';
 
 const int _kDiffViewerFileLineCap = 400;
 
-String _normalizeDiffPath(String path) => path.trim().replaceAll('\\', '/');
+String _normalizeDiffPath(String path) => normalizeToolFilePath(path);
 
 typedef _PreparedFileDiff = ({
   String normalizedPath,

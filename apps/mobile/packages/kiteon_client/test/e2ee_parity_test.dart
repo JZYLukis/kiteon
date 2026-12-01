@@ -177,4 +177,101 @@ void main() {
     expect(state.entries.length, equals(2));
     expect(state.entries[1].text, equals('hello'));
   });
+
+  test('Large encrypted frames (4 MiB+) decrypt cleanly via background isolate without base64 StackOverflow and still reject non-canonical/tampered input',
+      () async {
+    // Strict canonical base64 / base64url edge cases
+    expect(() => fromBase64(''), throwsA(isA<KiteonCryptoException>()));
+    expect(() => fromBase64('===='), throwsA(isA<KiteonCryptoException>()));
+    expect(() => fromBase64('A==='), throwsA(isA<KiteonCryptoException>()));
+    expect(() => fromBase64('AA=A'), throwsA(isA<KiteonCryptoException>()));
+    expect(() => fromBase64('AB=='), throwsA(isA<KiteonCryptoException>())); // non-zero bottom 4 bits
+    expect(() => fromBase64('AAB='), throwsA(isA<KiteonCryptoException>())); // non-zero bottom 2 bits
+    expect(() => fromBase64('AA\nA'), throwsA(isA<KiteonCryptoException>()));
+    expect(fromBase64('AA=='), equals(Uint8List.fromList([0])));
+    expect(fromBase64('AQ=='), equals(Uint8List.fromList([1])));
+    expect(fromBase64('AAE='), equals(Uint8List.fromList([0, 1])));
+
+    expect(() => fromBase64Url(''), throwsA(isA<KiteonCryptoException>()));
+    expect(() => fromBase64Url('A'), throwsA(isA<KiteonCryptoException>())); // rem == 1 impossible
+    expect(() => fromBase64Url('AA=='), throwsA(isA<KiteonCryptoException>())); // padding forbidden
+    expect(() => fromBase64Url('AB'), throwsA(isA<KiteonCryptoException>())); // non-zero bottom 4 bits
+    expect(() => fromBase64Url('AAB'), throwsA(isA<KiteonCryptoException>())); // non-zero bottom 2 bits
+    expect(fromBase64Url('AA'), equals(Uint8List.fromList([0])));
+    expect(fromBase64Url('AAE'), equals(Uint8List.fromList([0, 1])));
+
+    // 4 MiB plaintext (~5.3 MiB base64 ciphertext) previously triggered RegExp StackOverflowError
+    final keys = TransportKeys(
+      c2dKey: randomBytes(32),
+      d2cKey: randomBytes(32),
+      c2dNoncePrefix: randomBytes(4),
+      d2cNoncePrefix: randomBytes(4),
+    );
+    final daemonChan = EncryptedChannel(isClient: false, keys: keys);
+    final clientChan = EncryptedChannel(isClient: true, keys: keys);
+
+    final largeText = 'kiteon-large-sync-' * 240000; // ~4.3 MB
+    final largeEnv = await daemonChan.encryptJson({'type': 'sync_batch', 'blob': largeText});
+    expect(largeEnv.ciphertextBase64.length, greaterThan(4 * 1024 * 1024));
+
+    // Tampered large frame (crossing isolate boundary) must fail auth without advancing recv counter
+    final badCt = (largeEnv.ciphertextBase64[0] == 'A' ? 'B' : 'A') + largeEnv.ciphertextBase64.substring(1);
+    final tamperedEnv = EncryptedEnvelope(
+      version: largeEnv.version,
+      counter: largeEnv.counter,
+      ciphertextBase64: badCt,
+    );
+    await expectLater(clientChan.decryptJson(tamperedEnv), throwsA(anything));
+
+    // Valid large frame still decrypts cleanly at counter 1 via background isolate
+    final decoded = await clientChan.decryptJson(largeEnv);
+    expect(decoded['type'], equals('sync_batch'));
+    expect((decoded['blob']! as String).length, equals(largeText.length));
+
+    // Subsequent small frame at counter 2 keeps strict monotonic ordering
+    final smallEnv = await daemonChan.encryptJson({'type': 'event', 'seq': 2});
+    final decodedSmall = await clientChan.decryptJson(smallEnv);
+    expect(decodedSmall['seq'], equals(2));
+  });
+
+  test('P0 crypto fast-path (pre-derived pub keys) matches standard derivation bit-for-bit', () async {
+    final id = await generateIdentityKeyPair();
+    final ephA = await generateEphemeralKeyPair();
+    final ephB = await generateEphemeralKeyPair();
+
+    final ssSlow = await computeSharedSecret(ephA.privateKey, ephB.publicKey);
+    final ssFast = await computeSharedSecret(
+      ephA.privateKey,
+      ephB.publicKey,
+      myEphPub: ephA.publicKey,
+    );
+    expect(ssFast, equals(ssSlow));
+    await expectLater(
+      computeSharedSecret(ephA.privateKey, ephB.publicKey, myEphPub: Uint8List(16)),
+      throwsA(isA<KiteonCryptoException>()),
+    );
+
+    final transcript = await computeHandshakeTranscript(
+      clientIdentityPub: id.publicKey,
+      daemonIdentityPub: id.publicKey,
+      clientEphPub: ephA.publicKey,
+      daemonEphPub: ephB.publicKey,
+      clientNonce: randomBytes(32),
+      daemonNonce: randomBytes(32),
+      clientId: 'fast_path_client',
+    );
+    final sigSlow = await signHandshake('client', transcript, id.privateKey);
+    final sigFast = await signHandshake(
+      'client',
+      transcript,
+      id.privateKey,
+      identityPub: id.publicKey,
+    );
+    expect(sigFast, equals(sigSlow));
+    expect(await verifyHandshake('client', transcript, sigFast, id.publicKey), isTrue);
+    await expectLater(
+      signHandshake('client', transcript, id.privateKey, identityPub: Uint8List(8)),
+      throwsA(isA<KiteonCryptoException>()),
+    );
+  });
 }

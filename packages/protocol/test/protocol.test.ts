@@ -6,6 +6,7 @@ import {
   assertStrictWebSocketUrl,
   buildPairingUri,
   buildRelayEndpoints,
+  compactDiffTexts,
   computeHandshakeTranscript,
   computePairingProof,
   computePairingTokenId,
@@ -380,6 +381,25 @@ test("ClientMessage strict runtime validation", () => {
     { type: "subscribe_thread", reqId: "r1", threadId: "t1", afterSeq: 0 },
   );
   assert.throws(() => parseClientMessage({ type: "subscribe_thread", reqId: "r1", threadId: "t1", afterSeq: -1 }));
+  assert.deepEqual(
+    parseClientMessage({
+      type: "get_thread_history",
+      reqId: "history_1",
+      threadId: "t1",
+      cursor: "18",
+      syncEpoch: "acp:daemon:1",
+    }),
+    {
+      type: "get_thread_history",
+      reqId: "history_1",
+      threadId: "t1",
+      cursor: "18",
+      syncEpoch: "acp:daemon:1",
+    },
+  );
+  assert.throws(() =>
+    parseClientMessage({ type: "get_thread_history", reqId: "history_2", threadId: "t1", cursor: "" }),
+  );
   assert.throws(() =>
     parseClientMessage({ type: "reply_permission", reqId: "r2", threadId: "t1", requestId: "p1", outcome: "selected" }),
   );
@@ -527,4 +547,387 @@ test("ClientMessage strict runtime validation", () => {
   assert.throws(() => parseClientMessage({ type: "get_usage", reqId: " r22 " }));
   assert.throws(() => parseClientMessage({ type: "get_usage", reqId: "r\x00bad" }));
   assert.throws(() => parseClientMessage({ type: "get_usage", reqId: "r24", forceRefresh: "yes" }));
+
+  // Interactive question/plan reply_permission validation (answers, updatedInput, message, prototype safety)
+  const replyWithAnswers = parseClientMessage({
+    type: "reply_permission",
+    reqId: "r25",
+    threadId: "t1",
+    requestId: "p1",
+    outcome: "selected",
+    answers: { "Pick a color": "Blue", "Features": ["Auth", "Logs"] },
+    message: "Confirmed from mobile",
+  });
+  assert.deepEqual(replyWithAnswers, {
+    type: "reply_permission",
+    reqId: "r25",
+    threadId: "t1",
+    requestId: "p1",
+    outcome: "selected",
+    answers: { "Pick a color": "Blue", Features: ["Auth", "Logs"] },
+    message: "Confirmed from mobile",
+  });
+
+  const replyWithUpdatedInput = parseClientMessage({
+    type: "reply_permission",
+    reqId: "r26",
+    threadId: "t1",
+    requestId: "p2",
+    outcome: "selected",
+    updatedInput: JSON.parse('{"answers":{"q1":"yes"},"__proto__":{"polluted":true}}'),
+  });
+  assert.equal(replyWithUpdatedInput.type, "reply_permission");
+  if (replyWithUpdatedInput.type === "reply_permission") {
+    assert.deepEqual(replyWithUpdatedInput.updatedInput, { answers: { q1: "yes" } });
+    assert.equal(Object.prototype.hasOwnProperty.call(replyWithUpdatedInput.updatedInput, "__proto__"), false);
+  }
+
+  // Prototype-polluting keys in answers are rejected; empty selected reply is rejected
+  assert.throws(() =>
+    parseClientMessage({
+      type: "reply_permission",
+      reqId: "r27",
+      threadId: "t1",
+      requestId: "p3",
+      outcome: "selected",
+      answers: JSON.parse('{"__proto__":"evil"}'),
+    }),
+  );
+  assert.throws(() =>
+    parseClientMessage({
+      type: "reply_permission",
+      reqId: "r28",
+      threadId: "t1",
+      requestId: "p4",
+      outcome: "selected",
+      answers: {},
+    }),
+  );
+  assert.throws(() =>
+    parseClientMessage({
+      type: "reply_permission",
+      reqId: "r29",
+      threadId: "t1",
+      requestId: "p5",
+      outcome: "cancelled",
+      message: "x".repeat(4097),
+    }),
+  );
+
+  // Flash adversarial regressions (P1-3, P2-11): >512 char question keys allowed up to 2048;
+  // blank answer strings / empty arrays and null bytes in updatedInput rejected.
+  const longKey = "Q".repeat(800);
+  const longKeyMsg = parseClientMessage({
+    type: "reply_permission",
+    reqId: "r30",
+    threadId: "t1",
+    requestId: "p6",
+    outcome: "selected",
+    answers: { [longKey]: "Yes" },
+  });
+  assert.equal(longKeyMsg.type, "reply_permission");
+  assert.throws(() =>
+    parseClientMessage({
+      type: "reply_permission",
+      reqId: "r31",
+      threadId: "t1",
+      requestId: "p7",
+      outcome: "selected",
+      answers: { q1: "   " },
+    }),
+  );
+  assert.throws(() =>
+    parseClientMessage({
+      type: "reply_permission",
+      reqId: "r32",
+      threadId: "t1",
+      requestId: "p8",
+      outcome: "selected",
+      answers: { q1: [] },
+    }),
+  );
+  assert.throws(() =>
+    parseClientMessage({
+      type: "reply_permission",
+      reqId: "r33",
+      threadId: "t1",
+      requestId: "p9",
+      outcome: "selected",
+      updatedInput: { bad: "evil\x00byte" },
+    }),
+  );
+
+  // ADR 0006: optional workspace hierarchy & management messages
+  const createInWs = parseClientMessage({
+    type: "create_thread",
+    reqId: "r34",
+    cwd: "/workspace/kiteon",
+    workspaceId: " ws_123 ",
+  });
+  assert.equal(createInWs.type === "create_thread" && createInWs.workspaceId, "ws_123");
+  assert.throws(() =>
+    parseClientMessage({ type: "create_thread", reqId: "r35", cwd: "/workspace/kiteon", workspaceId: "   " }),
+  );
+  assert.throws(() =>
+    parseClientMessage({ type: "create_thread", reqId: "r36", cwd: "/workspace/kiteon", workspaceId: "ws\x00bad" }),
+  );
+
+  assert.deepEqual(parseClientMessage({ type: "list_workspaces", reqId: "r37" }), {
+    type: "list_workspaces",
+    reqId: "r37",
+  });
+  assert.throws(() => parseClientMessage({ type: "list_workspaces", reqId: " r37 " }));
+
+  assert.deepEqual(
+    parseClientMessage({
+      type: "create_workspace",
+      reqId: "r38",
+      kind: "directory",
+      path: " /workspace/app ",
+      projectId: " proj_1 ",
+      title: " Main Checkout ",
+    }),
+    {
+      type: "create_workspace",
+      reqId: "r38",
+      kind: "directory",
+      path: "/workspace/app",
+      projectId: "proj_1",
+      title: "Main Checkout",
+    },
+  );
+  assert.deepEqual(
+    parseClientMessage({
+      type: "create_workspace",
+      reqId: "r39",
+      kind: "worktree",
+      projectId: "proj_1",
+      mode: "branch-off",
+      branchName: "feat/workspace-tabs",
+      baseBranch: "origin/main",
+      title: "Workspace Tabs",
+    }),
+    {
+      type: "create_workspace",
+      reqId: "r39",
+      kind: "worktree",
+      projectId: "proj_1",
+      mode: "branch-off",
+      branchName: "feat/workspace-tabs",
+      baseBranch: "origin/main",
+      title: "Workspace Tabs",
+    },
+  );
+  // Missing both path and projectId rejected
+  assert.throws(() => parseClientMessage({ type: "create_workspace", reqId: "r40", kind: "directory" }));
+  // Invalid kind rejected
+  assert.throws(() =>
+    parseClientMessage({ type: "create_workspace", reqId: "r41", kind: "container", path: "/tmp/a" }),
+  );
+  // Worktree checkout requires branchName
+  assert.throws(() =>
+    parseClientMessage({
+      type: "create_workspace",
+      reqId: "r42",
+      kind: "worktree",
+      projectId: "proj_1",
+      mode: "checkout",
+    }),
+  );
+  // Git flag injection / invalid ref syntax rejected
+  assert.throws(() =>
+    parseClientMessage({
+      type: "create_workspace",
+      reqId: "r43",
+      kind: "worktree",
+      projectId: "proj_1",
+      branchName: "--upload-pack=evil",
+    }),
+  );
+  assert.throws(() =>
+    parseClientMessage({
+      type: "create_workspace",
+      reqId: "r44",
+      kind: "worktree",
+      projectId: "proj_1",
+      branchName: "feat/a..b",
+    }),
+  );
+  assert.throws(() =>
+    parseClientMessage({
+      type: "create_workspace",
+      reqId: "r45",
+      kind: "worktree",
+      projectId: "proj_1",
+      baseBranch: "main branch",
+    }),
+  );
+  // Batch 1 review P3-1 regressions: bare '@', dot-prefixed segments, intermediate .lock segments rejected
+  assert.throws(() =>
+    parseClientMessage({
+      type: "create_workspace",
+      reqId: "r45a",
+      kind: "worktree",
+      projectId: "proj_1",
+      branchName: "@",
+    }),
+  );
+  assert.throws(() =>
+    parseClientMessage({
+      type: "create_workspace",
+      reqId: "r45b",
+      kind: "worktree",
+      projectId: "proj_1",
+      branchName: "feat/.hidden",
+    }),
+  );
+  assert.throws(() =>
+    parseClientMessage({
+      type: "create_workspace",
+      reqId: "r45c",
+      kind: "worktree",
+      projectId: "proj_1",
+      branchName: "foo.lock/bar",
+    }),
+  );
+
+  assert.deepEqual(
+    parseClientMessage({
+      type: "rename_workspace",
+      reqId: "r46",
+      workspaceId: " ws_1 ",
+      title: " Feature Worktree ",
+    }),
+    {
+      type: "rename_workspace",
+      reqId: "r46",
+      workspaceId: "ws_1",
+      title: "Feature Worktree",
+    },
+  );
+  assert.throws(() =>
+    parseClientMessage({ type: "rename_workspace", reqId: "r47", workspaceId: "ws_1", title: "   " }),
+  );
+  assert.throws(() =>
+    parseClientMessage({ type: "rename_workspace", reqId: "r48", workspaceId: "ws_1", title: "x".repeat(161) }),
+  );
+
+  assert.deepEqual(parseClientMessage({ type: "archive_workspace", reqId: "r49", workspaceId: " ws_1 " }), {
+    type: "archive_workspace",
+    reqId: "r49",
+    workspaceId: "ws_1",
+  });
+  assert.throws(() => parseClientMessage({ type: "archive_workspace", reqId: "r50", workspaceId: "  " }));
+
+  // Incremental syncEpoch validation on subscribe_thread
+  assert.deepEqual(
+    parseClientMessage({
+      type: "subscribe_thread",
+      reqId: "r51",
+      threadId: "t1",
+      afterSeq: 42,
+      syncEpoch: " paseo:abc123:7 ",
+    }),
+    {
+      type: "subscribe_thread",
+      reqId: "r51",
+      threadId: "t1",
+      afterSeq: 42,
+      syncEpoch: "paseo:abc123:7",
+    },
+  );
+  assert.throws(() =>
+    parseClientMessage({ type: "subscribe_thread", reqId: "r52", threadId: "t1", afterSeq: 1, syncEpoch: "   " }),
+  );
+  assert.throws(() =>
+    parseClientMessage({
+      type: "subscribe_thread",
+      reqId: "r53",
+      threadId: "t1",
+      afterSeq: 1,
+      syncEpoch: "bad\x00epoch",
+    }),
+  );
+  assert.throws(() =>
+    parseClientMessage({
+      type: "subscribe_thread",
+      reqId: "r54",
+      threadId: "t1",
+      afterSeq: 1,
+      syncEpoch: "x".repeat(129),
+    }),
+  );
+  assert.throws(() =>
+    parseClientMessage({
+      type: "subscribe_thread",
+      reqId: "r55",
+      threadId: "t1",
+      afterSeq: 1,
+      syncEpoch: 12345,
+    }),
+  );
+});
+
+test("compactDiffTexts trims large identical prefix/suffix while preserving deep edits and UTF-16 safety", () => {
+  // Small diff passes through unmodified
+  const small = compactDiffTexts("a\nb\nc", "a\nB\nc");
+  assert.deepEqual(small, { oldText: "a\nb\nc", newText: "a\nB\nc" });
+
+  // Large 1200-line (~60 KiB) file edited at line 950 (past 32 KiB) preserves exact edit + context
+  const baseLines = Array.from({ length: 1200 }, (_, i) => `const line_${String(i).padStart(4, "0")} = "${"x".repeat(40)}";`);
+  const oldBig = baseLines.join("\n");
+  const modifiedLines = [...baseLines];
+  modifiedLines[950] = 'const line_0950 = "UPDATED_VALUE_AT_LINE_950";';
+  const newBig = modifiedLines.join("\n");
+  assert.ok(oldBig.length > 60_000);
+
+  const compacted = compactDiffTexts(oldBig, newBig, { contextLines: 5 });
+  assert.ok(compacted.oldText !== undefined);
+  assert.ok(compacted.oldText!.length < 1_500, `Expected < 1500 chars, got ${compacted.oldText!.length}`);
+  assert.ok(compacted.newText.length < 1_500, `Expected < 1500 chars, got ${compacted.newText.length}`);
+  assert.ok(compacted.oldText!.includes("line_0945"));
+  assert.ok(compacted.oldText!.includes("line_0950"));
+  assert.ok(compacted.oldText!.includes("line_0955"));
+  assert.ok(!compacted.oldText!.includes("line_0001"));
+  assert.ok(!compacted.oldText!.includes("line_1199"));
+  assert.ok(compacted.newText.includes("UPDATED_VALUE_AT_LINE_950"));
+
+  // CRLF vs LF on huge unchanged file compacts to empty diff
+  const crlfBig = baseLines.join("\r\n");
+  assert.deepEqual(compactDiffTexts(crlfBig, oldBig), { oldText: "", newText: "" });
+
+  // Undefined oldText (new file write) is bounded without splitting surrogate pairs
+  const emojiChunk = "😀".repeat(200); // 400 UTF-16 code units
+  const writeRes = compactDiffTexts(undefined, emojiChunk, { maxChars: 99 }); // 99 lands mid-surrogate pair!
+  assert.equal(writeRes.oldText, undefined);
+  assert.ok(writeRes.newText.includes("... [truncated]"));
+  const prefixBeforeMarker = writeRes.newText.split("\n... [truncated]")[0]!;
+  // No dangling high surrogate at boundary
+  const lastCode = prefixBeforeMarker.charCodeAt(prefixBeforeMarker.length - 1);
+  assert.equal(lastCode >= 0xd800 && lastCode <= 0xdbff, false);
+
+  // Deleted file (non-empty -> empty) keeps bounded oldText and empty newText
+  const delRes = compactDiffTexts("line\n".repeat(1000), "");
+  assert.equal(delRes.newText, "");
+  assert.ok(delRes.oldText && delRes.oldText.length > 0);
+
+  // Upstream byte-truncated snapshots (e.g. `…[truncated 79.8 KB]` shifted by inserted lines)
+  // align the shifted identical tail and drop both unchanged suffix & fake cutoff delta!
+  const upstreamLines = Array.from({ length: 600 }, (_, i) => `  const entry_${String(i).padStart(3, "0")} = ${i};`);
+  const upstreamOld = [...upstreamLines.slice(0, 500), "  partial_old…[truncated 79.8 KB]"].join("\n");
+  const upstreamNew = [
+    ...upstreamLines.slice(0, 77),
+    "  const insertedA = 1;",
+    "  const insertedB = 2;",
+    "  const insertedC = 3;",
+    ...upstreamLines.slice(77, 497),
+    "  partial_new…[truncated 79.9 KB]",
+  ].join("\n");
+  const shiftedCompact = compactDiffTexts(upstreamOld, upstreamNew, { contextLines: 5 });
+  assert.ok(shiftedCompact.oldText && shiftedCompact.oldText.length < 1_000, `Got ${shiftedCompact.oldText?.length}`);
+  assert.ok(shiftedCompact.newText.length < 1_000, `Got ${shiftedCompact.newText.length}`);
+  assert.ok(shiftedCompact.newText.includes("const insertedA = 1;"));
+  assert.ok(shiftedCompact.newText.includes("const insertedC = 3;"));
+  assert.ok(!shiftedCompact.oldText!.includes("truncated 79.8 KB"));
+  assert.ok(!shiftedCompact.newText.includes("truncated 79.9 KB"));
 });

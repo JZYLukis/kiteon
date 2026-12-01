@@ -5,9 +5,23 @@ import {
   PromptImageAttachment,
   SessionConfigSnapshot,
   ThreadSummary,
+  ThreadHistoryPage,
   UsageReportSnapshot,
+  WorkspaceDescriptor,
+  WorkspaceDirectorySnapshot,
+  WorkspaceKind,
 } from "@kiteon/protocol";
 import { KiteonDaemonIdentityHost } from "./identity-host.js";
+
+export interface CreateWorkspaceOptions {
+  kind: WorkspaceKind;
+  path?: string;
+  projectId?: string;
+  title?: string;
+  mode?: "branch-off" | "checkout";
+  branchName?: string;
+  baseBranch?: string;
+}
 
 export interface ClientSubscriber {
   clientId: string;
@@ -36,6 +50,12 @@ export interface SwitchEngineResult {
  * (e.g. `@kiteon/bridge-paseo`, `--backend paseo`) while sharing the exact same
  * `kiteon-e2ee-v1` transport, Ed25519 host identity, pairing store, and blind relay.
  */
+export interface PermissionReplyExtra {
+  answers?: Record<string, string | string[]>;
+  updatedInput?: Record<string, unknown>;
+  message?: string;
+}
+
 export interface KiteonSessionBackend extends KiteonDaemonIdentityHost {
   registerConnection(sub: ClientSubscriber): void;
   unregisterConnection(sub: ClientSubscriber): void;
@@ -53,9 +73,15 @@ export interface KiteonSessionBackend extends KiteonDaemonIdentityHost {
     engineId?: string,
     title?: string,
     modelId?: string,
+    workspaceId?: string,
   ): Promise<ThreadSummary>;
   renameThread(threadId: string, titleInput: string): Promise<ThreadSummary>;
   deleteThread(threadId: string): Promise<{ deleted: true; threadId: string }>;
+
+  listWorkspaces?(): Promise<WorkspaceDirectorySnapshot> | WorkspaceDirectorySnapshot;
+  createWorkspace?(options: CreateWorkspaceOptions): Promise<WorkspaceDescriptor>;
+  renameWorkspace?(workspaceId: string, titleInput: string): Promise<WorkspaceDescriptor>;
+  archiveWorkspace?(workspaceId: string): Promise<{ archived: true; workspaceId: string }>;
 
   switchEngine(
     threadId: string,
@@ -67,7 +93,13 @@ export interface KiteonSessionBackend extends KiteonDaemonIdentityHost {
     threadId: string,
     afterSeq: number,
     sub: ClientSubscriber,
+    syncEpoch?: string,
   ): Promise<ThreadSyncBatchMessage> | ThreadSyncBatchMessage;
+  getThreadHistory(
+    threadId: string,
+    historyCursor: string,
+    syncEpoch?: string,
+  ): Promise<ThreadHistoryPage> | ThreadHistoryPage;
   unsubscribeThread(threadId: string, sub: ClientSubscriber): Promise<void> | void;
 
   sendPrompt(
@@ -83,6 +115,7 @@ export interface KiteonSessionBackend extends KiteonDaemonIdentityHost {
     outcome: "selected" | "cancelled",
     optionId: string | undefined,
     resolvedByClientId: string,
+    extra?: PermissionReplyExtra,
   ): Promise<{ resolved: true }> | { resolved: true };
 
   setMode(threadId: string, modeId: string): Promise<SessionConfigSnapshot>;

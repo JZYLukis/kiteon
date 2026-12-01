@@ -57,8 +57,28 @@ String formatUserFriendlyError(String raw, KiteonStrings s) {
   if (trimmed.contains('THREAD_NOT_FOUND')) {
     return s.errThreadNotFound;
   }
+  if (trimmed.contains('WORKSPACE_NOT_FOUND')) {
+    return s.errWorkspaceNotFound;
+  }
+  if (trimmed.contains('UNSUPPORTED_BY_BACKEND')) {
+    return s.errUnsupportedByBackend;
+  }
+  if (trimmed.contains('INVALID_WORKSPACE')) {
+    return s.errInvalidWorkspace;
+  }
+  if (trimmed.contains('CREATE_WORKSPACE_FAILED')) {
+    return s.errCreateWorkspaceFailed;
+  }
+  if (trimmed.contains('RENAME_WORKSPACE_FAILED')) {
+    return s.errRenameWorkspaceFailed;
+  }
+  if (trimmed.contains('ARCHIVE_WORKSPACE_FAILED')) {
+    return s.errArchiveWorkspaceFailed;
+  }
   if (trimmed.contains('INVALID_TITLE')) {
-    return s.errInvalidThreadTitle;
+    return trimmed.toLowerCase().contains('workspace')
+        ? s.errInvalidWorkspaceTitle
+        : s.errInvalidThreadTitle;
   }
   if (trimmed.contains('Not connected to host') ||
       trimmed.contains('NOT_CONNECTED') ||

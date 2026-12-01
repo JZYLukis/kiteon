@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kiteon_mobile/core/theme.dart';
+import 'package:kiteon_mobile/ui/kiteon_logo.dart';
 import 'package:kiteon_mobile/ui/motion.dart';
 
 /// Alpha-composites [fg] over opaque [bg] for accurate WCAG contrast calculation.
@@ -39,7 +40,10 @@ void main() {
     expect(c.card, equals(const Color(0xFFFFFFFF)));
     expect(c.foreground, equals(const Color(0xFF262626)));
     expect(c.brand, equals(const Color(0xFF000000)));
-    expect(c.brandAccent, equals(const Color(0xFF134CFF)));
+    expect(c.brandAccent, equals(const Color(0xFF0F766E)));
+    expect(c.brandAccentBright, equals(const Color(0xFF0F766E)));
+    expect(c.accent, equals(const Color(0xFFE9F8F5)));
+    expect(c.interactionAskForeground, isNot(equals(c.brandAccent)));
 
     for (final surface in [c.background, c.sidebar, c.card]) {
       expect(_contrastRatio(c.foreground, surface), greaterThanOrEqualTo(4.5));
@@ -47,11 +51,12 @@ void main() {
       expect(_contrastRatio(c.foregroundSubtlest, surface), greaterThanOrEqualTo(4.5));
     }
     expect(_contrastRatio(c.onBrandAccent, c.brandAccent), greaterThanOrEqualTo(4.5));
+    expect(_contrastRatio(c.brandAccent, c.accent), greaterThanOrEqualTo(4.5));
     expect(_contrastRatio(c.destructive, c.card), greaterThanOrEqualTo(4.5));
     expect(_contrastRatio(c.success, c.card), greaterThanOrEqualTo(4.5));
   });
 
-  test('Dark theme attaches AppThemeSpec.dark and meets WCAG AA contrast across all text tiers', () {
+  test('Dark theme attaches AppThemeSpec.dark split-tone teal tokens and meets WCAG AA contrast', () {
     final lightTheme = KiteonTheme.light();
     final darkTheme = KiteonTheme.dark();
 
@@ -59,13 +64,43 @@ void main() {
     expect(darkTheme.extension<AppThemeSpec>(), same(AppThemeSpec.dark));
 
     final dc = AppThemeSpec.dark.colors;
+    expect(dc.brandAccent, equals(const Color(0xFF14B8A6)));
+    expect(dc.brandAccentBright, equals(const Color(0xFF2DD4BF)));
+    expect(dc.onBrandAccent, equals(const Color(0xFF032220)));
+    expect(dc.accent, equals(const Color(0xFF0A2E2B)));
+    expect(dc.interactionAskForeground, isNot(equals(dc.brandAccentBright)));
+
     for (final surface in [dc.background, dc.sidebar, dc.card]) {
       expect(_contrastRatio(dc.foreground, surface), greaterThanOrEqualTo(4.5));
       expect(_contrastRatio(dc.foregroundSubtle, surface), greaterThanOrEqualTo(4.5));
       expect(_contrastRatio(dc.foregroundSubtlest, surface), greaterThanOrEqualTo(4.5));
     }
     expect(_contrastRatio(dc.onBrandAccent, dc.brandAccent), greaterThanOrEqualTo(4.5));
+    expect(_contrastRatio(dc.brandAccentBright, dc.card), greaterThanOrEqualTo(7.0));
+    expect(_contrastRatio(dc.brandAccentBright, dc.accent), greaterThanOrEqualTo(7.0));
     expect(_contrastRatio(dc.destructive, dc.card), greaterThanOrEqualTo(4.5));
+  });
+
+  testWidgets('KiteonLogo renders mark and appIcon cleanly in both light and dark themes', (tester) async {
+    for (final theme in [KiteonTheme.light(), KiteonTheme.dark()]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: const Scaffold(
+            body: Row(
+              children: [
+                KiteonLogo(size: 16),
+                KiteonLogo(size: 24, semanticsLabel: 'Kiteon'),
+                KiteonLogo.appIcon(size: 48, semanticsLabel: 'Kiteon App Icon'),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(KiteonLogo), findsNWidgets(3));
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('Motion primitives degrade cleanly when disableAnimations is enabled', (tester) async {
