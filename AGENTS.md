@@ -8,7 +8,7 @@
 ## 1. Project Snapshot & Live Status
 
 - **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry cross-device AI coding agent controller built on the open **ACP (Agent Client Protocol)** standard.
-- **Current Stage**: **Phase 4 Complete** (Zero-Knowledge Blind E2EE Relay `packages/relay` for Node/Docker & Cloudflare Workers Durable Objects with stateless Ed25519 challenge-response + optional constant-time `RELAY_ACCESS_TOKEN`; daemon shared `KiteonSessionRouter` & outbound `RelayUplinkClient` via `--relay`/`--relay-token` embedding `&relay=` into pairing QR; mobile `HostProfile.relayUrl` editing preserving Ed25519 pinning, Happy-Eyeballs `400ms` LAN-head-start + Relay racing, bilingual `LAN`/`Relay` transport badges & `DAEMON_OFFLINE` errors, native Android `ConnectivityManager.NetworkCallback` `EventChannel` + injectable `NetworkMonitor`, verified across Node, cross-language Dart, and Android API 36 emulator E2E with 0 plaintext wire leaks & independent Flash adversarial reviews on Batches 1–3; Desktop Workbench `apps/desktop` remains deferred) → Next: **Phase 5 (Public release docs, `SECURITY.md`, `CONTRIBUTING.md`, `THIRD-PARTY-NOTICES.md`, `tools/quality_gate.sh`)** or physical-device cellular/LAN verification.
+- **Current Stage**: **Phase 5 Release-Ready** (Brand identity & adaptive icons finalized with WCAG AA Teal tokens; bilingual `README.md` / `README.zh-CN.md`, bilingual self-hosted relay guides, adapter authoring guide, Paseo bridge guide, `SECURITY.md`, `CONTRIBUTING.md`, `THIRD-PARTY-NOTICES.md`, `docs/release-checklist-v1.0.md`, automated `tools/license-audit.py` across 174 Node/Dart/Gradle packages, `privacy-guard.py --worktree`, and 11-step `tools/quality_gate.sh` all green with independent Flash adversarial reviews; Desktop Workbench `apps/desktop` remains deferred) → Next: **Explicit human sign-off** via [docs/release-checklist-v1.0.md](docs/release-checklist-v1.0.md) for `v1.0.0` version bump, tag, and Public repo flip (Rule 7).
 - **Key Reference Docs**:
   - [docs/INCEPTION.md](docs/INCEPTION.md) — Founding blueprint and design rationale
   - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — Phased roadmap, milestones, and exit criteria
@@ -18,10 +18,14 @@
   - [docs/adr/0003-zero-knowledge-blind-relay-and-transport-racing.md](docs/adr/0003-zero-knowledge-blind-relay-and-transport-racing.md) — Zero-knowledge blind relay & LAN/Relay racing contract
   - [docs/adr/0004-conversation-turn-flow-and-progressive-disclosure.md](docs/adr/0004-conversation-turn-flow-and-progressive-disclosure.md) — Turn-grouped document-flow conversation UI & progressive disclosure
   - [docs/adr/0005-pluggable-daemon-backend-and-paseo-bridge.md](docs/adr/0005-pluggable-daemon-backend-and-paseo-bridge.md) — Pluggable `KiteonSessionBackend` & standalone Paseo bridge (`packages/bridges/paseo`)
+  - [docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md) — Optional `Project → Workspace → Tab` hierarchy & collapsible Tab switcher
+  - [docs/adapter-authoring-guide.md](docs/adapter-authoring-guide.md) — Step-by-step standalone stdio ACP adapter guide
+  - [docs/release-checklist-v1.0.md](docs/release-checklist-v1.0.md) — Human sign-off checklist for `v1.0.0` release
   - [docs/testing-principles.md](docs/testing-principles.md) — Test layering, red-green regression, and visual baseline rules
   - [docs/retro/phase-1-retro.md](docs/retro/phase-1-retro.md) — Phase 1 delivery summary, adversarial review lessons, and Phase 2 handoff
   - [docs/retro/phase-2-retro.md](docs/retro/phase-2-retro.md) — Phase 2 mobile UX/reliability delivery summary, Batch 1–3 review lessons, and Phase 3 handoff
   - [docs/retro/phase-4-retro.md](docs/retro/phase-4-retro.md) — Phase 4 zero-knowledge blind relay delivery summary, adversarial review lessons, and Phase 5 handoff
+  - [docs/retro/phase-5-retro.md](docs/retro/phase-5-retro.md) — Phase 5 public open-source release prep, unified quality gate, and v1.0.0 handoff
 
 ---
 
@@ -51,8 +55,11 @@ kiteon/
 │   ├── adr/                        # Numbered Architecture Decision Records
 │   └── retro/                      # Phase-end retrospectives
 └── tools/
-    ├── privacy-guard.py            # Generic pre-commit / range / full privacy guard (+ local gitignored patterns)
+    ├── license-audit.py            # Automated Node / Dart / Flutter / Android Gradle license audit
+    ├── test_license_audit.py       # Unit tests for license-audit.py
+    ├── privacy-guard.py            # Generic pre-commit / range / full / worktree privacy guard
     ├── test_privacy_guard.py       # Unit tests for privacy-guard.py
+    ├── quality_gate.sh             # Unified pre-release & CI quality gate (11 checks)
     └── hooks/                      # Versioned git hooks (pre-commit, pre-push)
 ```
 
@@ -115,9 +122,15 @@ kiteon/
 # Configure versioned hooks after cloning
 git config core.hooksPath tools/hooks
 
-# Run privacy guard unit tests
+# Run privacy guard unit tests & full/worktree checks
 python -m unittest tools/test_privacy_guard.py
+python tools/privacy-guard.py --full --check-git-identity
+python tools/privacy-guard.py --worktree
 
-# Run privacy guard full repository check
-python tools/privacy-guard.py --full
+# Run dependency license audit & unit tests
+python -m unittest tools/test_license_audit.py
+python tools/license-audit.py
+
+# Run unified pre-release quality gate (privacy, licenses, Node, Dart, Flutter)
+bash tools/quality_gate.sh
 ```

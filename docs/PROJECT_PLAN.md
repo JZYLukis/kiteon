@@ -99,13 +99,13 @@
 
 ---
 
-## Phase 5 — Public Open-Source Release (v1.0) & v1.1 Backlog
+## Phase 5 — Public Open-Source Release (v1.0) & v1.1 Backlog (Release-Ready; Awaiting Human Sign-Off)
 
 ### Deliverables
-1. Finalize Kiteon brand visual identity: project & app logo mark, adaptive mobile app icons, and final brand accent color token (replacing the temporary placeholder accent palette).
-2. Complete bilingual `README.md` / `README.zh-CN.md`, self-hosted relay guides, adapter authoring guide, `CONTRIBUTING.md`, `SECURITY.md`, and `THIRD-PARTY-NOTICES.md`.
-3. Run unified `tools/quality_gate.sh` (lint, unit/integration tests, visual baseline, license check, full privacy audit).
-4. Execute explicit human release checklist → flip private repository to Public → publish `v1.0.0`.
+1. [x] Finalize Kiteon brand visual identity: project & app logo mark (`assets/brand/*`), adaptive Android & iOS mobile app icons, and final Teal brand accent color token (`#0F766E` light / `#14B8A6` & `#2DD4BF` dark, WCAG AA frozen in `apps/mobile/test/theme_freeze_test.dart`).
+2. [x] Complete bilingual `README.md` / `README.zh-CN.md`, self-hosted relay guides (`packages/relay/README.md` + `README.zh-CN.md`), adapter authoring guide (`docs/adapter-authoring-guide.md` + `packages/adapter-sdk/README.md`), Paseo bridge guide (`packages/bridges/paseo/README.md`), `CONTRIBUTING.md`, `SECURITY.md`, `THIRD-PARTY-NOTICES.md`, and `docs/release-checklist-v1.0.md`.
+3. [x] Build and pass unified `tools/quality_gate.sh` (privacy guard unit + HEAD + worktree audits, `tools/license-audit.py` across 174 Node/Dart/Gradle dependencies, Node workspaces build/typecheck/tests, Dart `kiteon_client` analyze/tests, Flutter mobile analyze + 173 unit/behavioral/WCAG/responsive tests) and write [docs/retro/phase-5-retro.md](retro/phase-5-retro.md).
+4. [ ] Execute explicit human release checklist ([docs/release-checklist-v1.0.md](release-checklist-v1.0.md)) → bump to `v1.0.0` → flip private repository to Public → publish `v1.0.0` *(requires explicit human sign-off per Rule 7)*.
 5. **v1.1 Backlog (Deferred)**:
    - Gate 2 evaluation & optional embedded userspace `tsnet` transport plugin (non-VPN-conflicting mobile mesh).
    - Additional turnkey engine presets (`codex-acp`, `claude-agent-acp`, `opencode acp`, and community adapters).

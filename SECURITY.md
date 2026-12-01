@@ -1,0 +1,73 @@
+# Security Policy
+
+Kiteon is designed from commit #1 as a **local-first, zero-telemetry, end-to-end encrypted (E2EE)** cross-device controller for ACP-compatible AI coding agents. This document summarizes Kiteon's security architecture, trust boundaries, supported versions, and vulnerability reporting process.
+
+---
+
+## 1. Security Architecture & Guarantees
+
+### Application-Layer End-to-End Encryption (`kiteon-e2ee-v1`)
+All network traffic between Kiteon Daemon and Kiteon Mobile (over both direct LAN and any self-hosted blind relay) is protected by `kiteon-e2ee-v1` (see [ADR 0002](docs/adr/0002-protocol-and-e2ee-design.md)):
+
+- **Pinned host identity**: Each daemon generates a persistent Ed25519 identity keypair stored locally in its data directory. Pairing binds the client permanently to `daemonIdentityPub`; subsequent edits to a saved host's LAN URL or relay URL never alter the pinned Ed25519 key.
+- **Forward-secret key exchange**: Every session performs a fresh ephemeral X25519 ECDH handshake (rejecting low-order public keys) authenticated by the daemon's Ed25519 signature over the full handshake transcript.
+- **Authenticated encryption**: Bidirectional session keys are derived via `HKDF-SHA256` with domain separation and used with `AES-256-GCM` and strictly monotonic nonces, defending against replay, reordering, and tampering.
+- **Zero raw pairing tokens on the wire**: Single-use pairing tokens (`ttl` bounded, default 300 s) are never sent in plaintext over WebSockets; the client proves knowledge via a transcript-bound HMAC proof during the handshake.
+
+### Zero-Knowledge Blind Relay (`@kiteon/relay`)
+When remote access is enabled via `--relay` (see [ADR 0003](docs/adr/0003-zero-knowledge-blind-relay-and-transport-racing.md)):
+
+- The relay is **self-hosted by the user** (Cloudflare Workers Durable Objects or Docker). Kiteon ships zero hardcoded developer-operated relay endpoints.
+- Relay channel identifiers are derived deterministically as `base64url(SHA-256("kiteon-relay-channel-v1" || daemonIdentityPub))`.
+- Daemon uplinks prove slot ownership via a fresh stateless Ed25519 challenge-response signature plus an optional owner `RELAY_ACCESS_TOKEN` sent post-upgrade inside `relay_auth` (never in URL query strings) and verified in constant time.
+- All client-daemon frames traverse the relay strictly as opaque `kiteon-e2ee-v1` ciphertexts. Automated Node, Dart, and Android emulator packet-capture tests assert **zero plaintext leakage** of prompts, replies, reasoning, diffs, or pairing tokens.
+
+### Mobile Hardening & Local Data Boundaries
+- **Zero telemetry**: No analytics SDKs, crash-reporting beacons, or silent outbound calls to non-user-declared hosts. On-device QR scanning uses pure Apache-2.0 CameraX + ZXing Core (no proprietary ML Kit / telemetry bundles).
+- **Secure storage**: Paired keys, app-lock secrets, and optional user-configured quota tokens are stored in OS secure storage (`Android Keystore` / `iOS Keychain` via `flutter_secure_storage`) and excluded from OS cloud backups (`allowBackup="false"` / `data_extraction_rules.xml`).
+- **Screen privacy**: App lock enforces `FLAG_SECURE` on Android and a privacy veil on iOS when locked or backgrounded.
+- **Release signing isolation**: Release builds never fall back silently to a debug keystore (`apps/mobile/android/app/build.gradle.kts`).
+
+### Compliance & Scope Boundaries
+- Kiteon connects strictly through official public CLI/ACP entrypoints (`agy acp`, `zcode-acp`, and opt-in official SDK bridges such as `@kiteon/bridge-paseo` over loopback `ws://127.0.0.1:6767/ws`).
+- Kiteon never reverse-engineers private vendor protocols, never proxies or stores vendor OAuth tokens on remote servers, and enforces symlink-safe workspace containment in `@kiteon/adapter-sdk` before reading files for diffs.
+
+---
+
+## 2. Supported Versions
+
+| Version | Security Support |
+| :--- | :--- |
+| `main` / upcoming `1.0.x` | Supported |
+| Pre-`1.0` development snapshots (`0.1.x`) | Best-effort fixes on `main` only |
+
+---
+
+## 3. Reporting a Vulnerability
+
+If you discover a security vulnerability in Kiteon (protocol cryptography, E2EE handshake, relay isolation, daemon/adapter path containment, or mobile key storage):
+
+1. **Do not open a public GitHub Issue** with exploit details or proof-of-concept payloads.
+2. Report privately using **GitHub Security Advisories** ("Report a vulnerability" under the repository's **Security** tab).
+3. Include:
+   - Affected package/component and commit SHA or release version.
+   - A clear reproduction scenario or minimal proof of concept.
+   - Estimated impact (e.g., plaintext exposure, auth bypass, path traversal, DoS).
+4. **Response expectations**:
+   - Maintainers aim to acknowledge private reports within **72 hours** and provide a remediation plan or timeline once confirmed.
+   - Confirmed fixes include a red-green behavioral regression test and a horizontal scan of sibling code paths before coordinated disclosure.
+
+---
+
+## 4. Security Verification Commands
+
+Contributors and auditors can independently verify Kiteon's security and hygiene gates locally:
+
+```bash
+# Run the full pre-release gate (privacy guard, license audit, E2EE & cross-language tests, mobile checks)
+bash tools/quality_gate.sh
+
+# Run cross-language E2EE golden vector & protocol tests directly
+npm --workspace=@kiteon/protocol run test
+cd apps/mobile/packages/kiteon_client && dart test
+```

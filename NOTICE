@@ -17,5 +17,6 @@ Key Bundled Open-Source Components & Upstream Notices:
 - Google Tink Android (com.google.crypto.tink:tink-android, via flutter_secure_storage) — Apache-2.0
 - Gson (com.google.code.gson:gson, via flutter_local_notifications) — Apache-2.0
 - Android desugar_jdk_libs (com.android.tools:desugar_jdk_libs) — GPL-2.0 with Classpath Exception
-- Node.js packages: ws (MIT), uqr (MIT)
-- Dart/Flutter packages: see `Settings -> Open-Source Licenses & Notices` inside Kiteon Mobile.
+- Node.js packages: ws (MIT), uqr (MIT), @getpaseo/client (Apache-2.0, optional bridge-paseo)
+- Complete dependency inventory & notices: see THIRD-PARTY-NOTICES.md and
+  `Settings -> Open-Source Licenses & Notices` inside Kiteon Mobile.
