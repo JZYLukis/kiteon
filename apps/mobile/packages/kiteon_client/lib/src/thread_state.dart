@@ -445,8 +445,9 @@ class TimelineEntry {
     final id = json['id'];
     final seq = json['seq'];
     final kindName = json['kind'];
-    if (id is! String || id.isEmpty || seq is! int || kindName is! String)
+    if (id is! String || id.isEmpty || seq is! int || kindName is! String) {
       return null;
+    }
     TimelineEntryKind? kind;
     for (final k in TimelineEntryKind.values) {
       if (k.name == kindName) {
@@ -601,7 +602,9 @@ class ThreadTimelineState {
     bool canResumeIncremental = false,
   }) {
     if (!_isCachedPreview &&
-        (_entries.isNotEmpty || _syncEpoch != null || _lastSeq > 0)) return;
+        (_entries.isNotEmpty || _syncEpoch != null || _lastSeq > 0)) {
+      return;
+    }
     final cleanEpoch = syncEpoch?.trim();
     final cleanSegId = activeSegmentId?.trim();
     final validIncremental = canResumeIncremental &&
@@ -1574,16 +1577,18 @@ Map<String, Object?>? _parseRawInputSafely(Object? raw) {
                       nestedMap[nk] = nv;
                     }
                   }
-                  if (nestedMap.isNotEmpty)
+                  if (nestedMap.isNotEmpty) {
                     nestedList
                         .add(Map<String, Object?>.unmodifiable(nestedMap));
+                  }
                 }
               }
               inner[ik] = List<Object?>.unmodifiable(nestedList);
             }
           }
-          if (inner.isNotEmpty)
+          if (inner.isNotEmpty) {
             list.add(Map<String, Object?>.unmodifiable(inner));
+          }
         }
       }
       out[key] = List<Object?>.unmodifiable(list);
@@ -1632,8 +1637,9 @@ String? _parseRawOutputSafely(Object? raw) {
           if (t.trim().isNotEmpty) parts.add(t);
         }
       }
-      if (parts.isNotEmpty)
+      if (parts.isNotEmpty) {
         return _clipBounded(parts.join('\n'), _maxToolOutputChars);
+      }
     }
   }
   try {
@@ -1735,8 +1741,9 @@ SubagentInfo? _synthesizeSubagentInfo({
     if (rawInput == null) return null;
     for (final k in keys) {
       final v = rawInput[k];
-      if (v is String && v.trim().isNotEmpty)
+      if (v is String && v.trim().isNotEmpty) {
         return _clipBounded(v.trim(), maxLen);
+      }
     }
     return null;
   }

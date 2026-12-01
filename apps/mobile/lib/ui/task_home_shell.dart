@@ -1347,8 +1347,9 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                                     compact: compact,
                                     onToggle: () {
                                       final gKey = item.groupKey;
-                                      if (gKey != null)
+                                      if (gKey != null) {
                                         _toggleGroupCollapsed(gKey);
+                                      }
                                     },
                                   ),
                                 TaskHomeItemKind.project => _ProjectGroupHeader(
@@ -1359,8 +1360,9 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                                         ctrl.isConnected && !ctrl.isBusy,
                                     onToggle: () {
                                       final gKey = item.groupKey;
-                                      if (gKey != null)
+                                      if (gKey != null) {
                                         _toggleGroupCollapsed(gKey);
+                                      }
                                     },
                                     onCreateWorkspace: item.project != null &&
                                             ctrl.projects.any(

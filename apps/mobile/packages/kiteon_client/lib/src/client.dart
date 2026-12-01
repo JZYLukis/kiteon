@@ -603,8 +603,9 @@ class KiteonClient {
                 _dispatchDaemonMessage(decrypted);
               }
             } catch (err) {
-              if (gen != _connectGen || _phase == _HandshakePhase.closed)
+              if (gen != _connectGen || _phase == _HandshakePhase.closed) {
                 return;
+              }
               if (_phase == _HandshakePhase.established) {
                 _terminateSocket(
                     errorState: true,
@@ -625,8 +626,9 @@ class KiteonClient {
           // async decryption before closing state, avoiding dropped trailing frames.
           unawaited(
             _recvQueue.whenComplete(() {
-              if (gen != _connectGen || _phase == _HandshakePhase.closed)
+              if (gen != _connectGen || _phase == _HandshakePhase.closed) {
                 return;
+              }
               if (!connectCompleter.isCompleted) {
                 connectCompleter.completeError(
                   KiteonClientException(

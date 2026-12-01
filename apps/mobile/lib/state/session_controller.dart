@@ -800,7 +800,9 @@ class SessionController extends ChangeNotifier {
         snap == null ||
         _isDemoMode ||
         isConnected ||
-        _connectEpoch != 0) return;
+        _connectEpoch != 0) {
+      return;
+    }
     _activeHost = host;
     _threads = snap.threads;
     _preCloseActiveThreadIds
@@ -1074,19 +1076,23 @@ class SessionController extends ChangeNotifier {
     _safeNotify();
     try {
       await client.disconnect();
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client))
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return false;
+      }
       await client.connect();
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client))
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return false;
+      }
       _connectionState = KiteonConnectionState.connected;
       _threads = await client.listThreads();
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client))
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return false;
+      }
       _reconcileThreadsForCompletions(_threads, detectCompletions: true);
       await _refreshEnginesBestEffort(client, epoch);
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client))
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return false;
+      }
       if (!client.isConnected) {
         throw KiteonClientException('Connection lost during sync',
             code: 'DISCONNECTED');
@@ -1095,8 +1101,9 @@ class SessionController extends ChangeNotifier {
       if (selected != null && _threads.any((t) => t.threadId == selected)) {
         await _subscribeCurrentThread(selected, selectEpoch: _selectEpoch);
       }
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client))
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return false;
+      }
       _busy = false;
       _scheduleCacheSave();
       _safeNotify();
@@ -1121,8 +1128,9 @@ class SessionController extends ChangeNotifier {
   }) async {
     try {
       final catalog = await (preflight ?? client.listEngines());
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client))
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return;
+      }
       _availableEngines = catalog.engines;
       _defaultEngineId =
           catalog.defaultEngineId.isNotEmpty ? catalog.defaultEngineId : null;
@@ -1138,16 +1146,18 @@ class SessionController extends ChangeNotifier {
   }) async {
     try {
       final dir = await (preflight ?? client.listWorkspaces());
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client))
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return;
+      }
       _applyWorkspaceDirectory(dir, notify: false);
     } catch (err) {
       // Backwards-compatible fallback for older daemons or non-capable backends:
       // only clear workspace state on explicit unsupported/invalid-message errors
       // or when no workspace state has been loaded yet. Preserve live state on
       // transient TIMEOUT / DISCONNECTED errors so refresh never downgrades UI.
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client))
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return;
+      }
       final unsupported = err is KiteonClientException &&
           (err.code == 'INVALID_MESSAGE' ||
               err.code == 'UNSUPPORTED_BY_BACKEND');
@@ -1323,8 +1333,9 @@ class SessionController extends ChangeNotifier {
     }
     // 2. Prefer actionable DAEMON_OFFLINE (relay reached, host offline) over LAN timeout/refused.
     for (final err in errors) {
-      if (err is KiteonClientException && err.code == 'DAEMON_OFFLINE')
+      if (err is KiteonClientException && err.code == 'DAEMON_OFFLINE') {
         return err;
+      }
     }
     return errors.first;
   }
@@ -2024,23 +2035,27 @@ class SessionController extends ChangeNotifier {
       final enginesFuture = _refreshEnginesBestEffort(client, epoch);
       final workspacesFuture = _refreshWorkspacesBestEffort(client, epoch);
       final list = await threadsFuture;
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client))
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return;
+      }
       _threads = list;
       _syncWorkspaceMetadataIntoThreads();
       _reconcileThreadsForCompletions(_threads, detectCompletions: true);
       _safeNotify();
       await Future.wait<void>([enginesFuture, workspacesFuture]);
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client))
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return;
+      }
       await _reconcileSelectedThreadAfterSync(client, epoch, syncSelectEpoch);
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client))
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return;
+      }
       _scheduleCacheSave();
       _safeNotify();
     } catch (err) {
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client))
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return;
+      }
       _lastError = err.toString();
       _safeNotify();
     } finally {
@@ -2459,8 +2474,9 @@ class SessionController extends ChangeNotifier {
   }) async {
     final client = _client;
     final threadId = _selectedThreadId;
-    if (_disposed || _busy || _switchingEngine || threadId == null)
+    if (_disposed || _busy || _switchingEngine || threadId == null) {
       return false;
+    }
     if (client == null || !client.isConnected) {
       _lastError = 'Not connected to host';
       _safeNotify();
@@ -2575,8 +2591,9 @@ class SessionController extends ChangeNotifier {
       try {
         await _subscribeCurrentThread(threadId, selectEpoch: epoch);
       } catch (err) {
-        if (_disposed || !identical(_client, client) || epoch != _selectEpoch)
+        if (_disposed || !identical(_client, client) || epoch != _selectEpoch) {
           return;
+        }
         _lastError = err.toString();
         _safeNotify();
       }
@@ -2672,12 +2689,16 @@ class SessionController extends ChangeNotifier {
     if (_disposed ||
         client == null ||
         !client.isConnected ||
-        selectEpoch != _selectEpoch) return;
+        selectEpoch != _selectEpoch) {
+      return;
+    }
     if (preflightBatch == null && _shouldLoadThreadFromCache(threadId)) {
       final hydrated = await _ensureThreadHydratedFromDisk(threadId);
       if (_disposed ||
           !identical(_client, client) ||
-          selectEpoch != _selectEpoch) return;
+          selectEpoch != _selectEpoch) {
+        return;
+      }
       if (hydrated != null) {
         _safeNotify();
       }
@@ -2969,7 +2990,9 @@ class SessionController extends ChangeNotifier {
     final trimmed = text.trim();
     if (_disposed ||
         threadId == null ||
-        (trimmed.isEmpty && attachments.isEmpty)) return false;
+        (trimmed.isEmpty && attachments.isEmpty)) {
+      return false;
+    }
     if (client == null || !client.isConnected) {
       _lastError = 'Not connected to host';
       _safeNotify();
@@ -2997,8 +3020,9 @@ class SessionController extends ChangeNotifier {
     final hostKey = activeHostKey;
     final threadId = _selectedThreadId;
     final trimmed = text.trim();
-    if (_disposed || queue == null || hostKey == null || threadId == null)
+    if (_disposed || queue == null || hostKey == null || threadId == null) {
       return null;
+    }
     if (trimmed.isEmpty && attachments.isEmpty) return null;
     return queue.enqueue(
       hostKey: hostKey,

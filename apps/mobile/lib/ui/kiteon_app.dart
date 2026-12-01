@@ -190,7 +190,9 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
   void _flushPendingNotificationIfReady() {
     if (!_appLock.isLoaded ||
         _appLock.isLocked ||
-        !widget.controller.isInitialized) return;
+        !widget.controller.isInitialized) {
+      return;
+    }
     final target = _pendingNotificationTarget;
     if (target == null) return;
     _pendingNotificationTarget = null;
@@ -258,8 +260,9 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
     if (_ownsAppLock) _appLock.dispose();
     if (_ownsExternalQuotaStore) _externalQuotaStore.dispose();
     if (_ownsLocalCache) _localCache.dispose();
-    if (_ownsDraftStore && widget.controller.draftStore == null)
+    if (_ownsDraftStore && widget.controller.draftStore == null) {
       _draftStore.dispose();
+    }
     super.dispose();
   }
 

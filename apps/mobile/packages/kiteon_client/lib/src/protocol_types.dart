@@ -1462,8 +1462,9 @@ Map<String, Object?>? _parseBoundedRawInput(Object? raw) {
               inner[ik] = iv;
             }
           }
-          if (inner.isNotEmpty)
+          if (inner.isNotEmpty) {
             list.add(Map<String, Object?>.unmodifiable(inner));
+          }
         }
       }
       out[key] = List<Object?>.unmodifiable(list);

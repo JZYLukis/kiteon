@@ -94,7 +94,9 @@ class TurnWorkDisplayItem extends ConversationDisplayItem {
       final e = item.entry;
       if (e.kind == TimelineEntryKind.error) return true;
       if (e.kind == TimelineEntryKind.toolCall &&
-          isToolFailedOrDenied(e.status)) return true;
+          isToolFailedOrDenied(e.status)) {
+        return true;
+      }
       final sr = e.stopReason?.toLowerCase();
       if (sr != null &&
           (sr == 'cancelled' ||

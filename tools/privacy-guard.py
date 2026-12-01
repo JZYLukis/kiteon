@@ -469,6 +469,56 @@ def scan_full(
     return fails
 
 
+def scan_worktree(
+    root: Path,
+    exact_terms: Sequence[str],
+    regex_rules: Sequence[Tuple[re.Pattern[str], str]],
+) -> List[str]:
+    """Scan all tracked and untracked non-ignored files directly in the working tree."""
+    fails: List[str] = []
+    candidates = [
+        rel
+        for rel in run_git(["ls-files", "--cached", "--others", "--exclude-standard"], cwd=root).splitlines()
+        if rel.strip()
+    ]
+    seen: set[str] = set()
+    for rel in candidates:
+        if rel in seen:
+            continue
+        seen.add(rel)
+        full_path = root / rel
+        if not full_path.is_file() or full_path.is_symlink():
+            continue
+        path_hit = check_line(f"{rel}:path", rel, exact_terms, regex_rules)
+        if path_hit:
+            fails.append(path_hit)
+        low = rel.lower()
+        if _is_forbidden_path(rel):
+            fails.append(f"{rel}: forbidden sensitive/raw working-tree file")
+            continue
+        try:
+            size = full_path.stat().st_size
+            if size > MAX_STAGED_BYTES:
+                fails.append(f"{rel}: working-tree file exceeds 2 MiB ({size} bytes)")
+                continue
+        except OSError:
+            continue
+        if low.endswith(BINARY_SKIP_TEXT_EXTS):
+            continue
+        try:
+            raw_bytes = full_path.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw_bytes[:8192]:
+            continue
+        text = raw_bytes.decode("utf-8", errors="replace")
+        for idx, line in enumerate(text.splitlines(), 1):
+            hit = check_line(f"{rel}:{idx}", line, exact_terms, regex_rules)
+            if hit:
+                fails.append(hit)
+    return fails
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Kiteon privacy & hygiene guard")
     mode = parser.add_mutually_exclusive_group()
@@ -476,6 +526,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     mode.add_argument("--range", metavar="BASE", help="Scan commits from BASE..HEAD")
     mode.add_argument("--new-ref", metavar="SHA", help="Scan all commits reachable from SHA not on the target remote")
     mode.add_argument("--full", action="store_true", help="Scan all tracked files in HEAD")
+    mode.add_argument(
+        "--worktree",
+        action="store_true",
+        help="Scan all tracked and untracked non-ignored files in the working tree",
+    )
     parser.add_argument("--remote", metavar="NAME", default=None, help="Target remote name when using --new-ref")
     parser.add_argument("--check-git-identity", action="store_true", help="Verify git user.email is not personal")
     parser.add_argument("--local-patterns", action="append", default=[], help="Extra local pattern file path")
@@ -493,6 +548,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.full:
         fails.extend(scan_full(root, exact_terms, regex_rules))
+    elif args.worktree:
+        fails.extend(scan_worktree(root, exact_terms, regex_rules))
     elif args.range:
         fails.extend(scan_range(root, args.range, exact_terms, regex_rules))
     elif args.new_ref:

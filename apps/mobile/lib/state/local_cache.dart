@@ -212,8 +212,9 @@ class LocalCache {
             if (rawTimelines is Map<Object?, Object?>) {
               var count = 0;
               for (final entry in rawTimelines.entries) {
-                if (maxPreloadTimelines != null && count >= maxPreloadTimelines)
+                if (maxPreloadTimelines != null && count >= maxPreloadTimelines) {
                   break;
+                }
                 final tid = entry.key.toString();
                 final val = entry.value;
                 if (tid.isEmpty || val is! Map<Object?, Object?>) continue;
@@ -535,8 +536,9 @@ class LocalCache {
   }
 
   Future<void> removeThread(String hostKey, String threadId) {
-    if (hostKey.trim().isEmpty || threadId.trim().isEmpty)
+    if (hostKey.trim().isEmpty || threadId.trim().isEmpty) {
       return Future<void>.value();
+    }
     final pending = _pendingSaves[hostKey];
     if (pending != null) {
       pending.dirtyThreadIds?.remove(threadId);

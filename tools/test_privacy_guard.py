@@ -231,6 +231,34 @@ class PrivacyGuardTests(unittest.TestCase):
             email_fails = guard.scan_commits(repo, [corp_sha], [], [])
             self.assertTrue(any("must use @users.noreply.github.com" in f for f in email_fails))
 
+    def test_scan_worktree_catches_uncommitted_and_untracked_leaks_while_respecting_gitignore(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.name", "tester")
+            _git(repo, "config", "user.email", "12345+tester@users.noreply.github.com")
+
+            (repo / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+            (repo / "tracked.txt").write_text("clean\n", encoding="utf-8")
+            _git(repo, "add", ".gitignore", "tracked.txt")
+            _git(repo, "commit", "-m", "base")
+
+            # Ignored file with secret is excluded (matches git tracking scope)
+            (repo / "ignored.txt").write_text("token=" + "ghp_" + "I" * 24 + "\n", encoding="utf-8")
+            self.assertEqual(guard.scan_worktree(repo, [], []), [])
+
+            # Untracked non-ignored file with secret IS caught by scan_worktree (unlike scan_full)
+            (repo / "new_untracked.txt").write_text("key=" + "sk-" + "U" * 24 + "\n", encoding="utf-8")
+            self.assertEqual(guard.scan_full(repo, [], []), [])
+            wt_fails = guard.scan_worktree(repo, [], [])
+            self.assertTrue(any("new_untracked.txt" in f and "cloud/API key" in f for f in wt_fails))
+            (repo / "new_untracked.txt").unlink()
+
+            # Uncommitted edit to tracked file IS caught by scan_worktree
+            (repo / "tracked.txt").write_text("email=" + "bob" + "@" + "gmail.com\n", encoding="utf-8")
+            wt_fails2 = guard.scan_worktree(repo, [], [])
+            self.assertTrue(any("tracked.txt" in f and "personal email" in f for f in wt_fails2))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1843,8 +1843,9 @@ class _ConversationPaneState extends State<ConversationPane> {
     // Defer until after the current setState frame has mounted any newly
     // auto-revealed collapsed turn / tool group / reasoning body.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos)
+      if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos) {
         return;
+      }
       _clearUnfollowedGrowthTracking();
       _bottomAnimationGeneration++;
       _animatingToBottom = false;
@@ -1872,8 +1873,9 @@ class _ConversationPaneState extends State<ConversationPane> {
         if (allowPostExpandRefine && !reduceMotion) {
           _searchRefineTimer?.cancel();
           _searchRefineTimer = Timer(const Duration(milliseconds: 320), () {
-            if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos)
+            if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos) {
               return;
+            }
             final settledCtx = _entryKeys[keyId]?.currentContext;
             if (settledCtx != null) {
               unawaited(
@@ -1901,8 +1903,9 @@ class _ConversationPaneState extends State<ConversationPane> {
       if (initialTarget != null) {
         void refineVisible(int remainingHops) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos)
+            if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos) {
               return;
+            }
             if (_entryKeys[keyId]?.currentContext != null) {
               ensureNow(allowPostExpandRefine: true);
               return;
@@ -3336,8 +3339,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                                   final queued = ctrl.sendQueueStore!.itemsFor(
                                       ctrl.activeHostKey!,
                                       ctrl.selectedThreadId!);
-                                  if (queued.isEmpty)
+                                  if (queued.isEmpty) {
                                     return const SizedBox.shrink();
+                                  }
                                   final boundedHeight = hasQueue
                                       ? maxQueueHeight
                                       : math.min(
@@ -3359,9 +3363,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                                           // Turning auto-drain ON immediately checks whether active thread is idle.
                                           WidgetsBinding.instance
                                               .addPostFrameCallback((_) {
-                                            if (mounted)
+                                            if (mounted) {
                                               unawaited(
                                                   ctrl.triggerQueueDrain());
+                                            }
                                           });
                                         }
                                       },
