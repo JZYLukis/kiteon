@@ -22,6 +22,9 @@ export interface SystemTrayOptions {
  * Strictly ensures only local `127.0.0.1` console URLs can ever be passed to OS browser launchers.
  */
 export function isValidLoopbackConsoleUrl(rawUrl: string): boolean {
+  if (!rawUrl || /[\x00-\x1f\x7f\s"'`<>|\\]/.test(rawUrl)) {
+    return false;
+  }
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "http:") return false;
@@ -33,6 +36,76 @@ export function isValidLoopbackConsoleUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Auditable Windows browser launcher script.
+ * Always tries the OS default HTTP handler first via ShellExecute; ONLY falls back to
+ * standard installed browsers (`.html` UserChoice or App Paths) if the default handler
+ * throws or exits immediately with a non-zero exit code.
+ */
+export function buildWindowsBrowserOpenScript(): string {
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    "$u = $env:KITEON_OPEN_URL",
+    "if (-not $u) { exit 1 }",
+    "$opened = $false",
+    "try {",
+    "  $psi = New-Object System.Diagnostics.ProcessStartInfo",
+    "  $psi.FileName = $u",
+    "  $psi.UseShellExecute = $true",
+    "  $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Normal",
+    "  $p = [System.Diagnostics.Process]::Start($psi)",
+    "  if ($p -eq $null) {",
+    "    $opened = $true",
+    "  } else {",
+    "    $exited = $p.WaitForExit(1500)",
+    "    if (-not $exited -or $p.ExitCode -eq 0 -or $p.ExitCode -eq 24) { $opened = $true }",
+    "    $p.Dispose()",
+    "  }",
+    "} catch {}",
+    "if (-not $opened) {",
+    "  $candidates = New-Object System.Collections.Generic.List[string]",
+    "  try {",
+    "    $htmlProg = (Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.html\\UserChoice' -ErrorAction SilentlyContinue).ProgId",
+    "    $httpProg = (Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice' -ErrorAction SilentlyContinue).ProgId",
+    "    if ($htmlProg -and $htmlProg -ne $httpProg -and $htmlProg -match '^[A-Za-z0-9._-]+$') {",
+    "      $cmd = (Get-ItemProperty \"Registry::HKEY_CLASSES_ROOT\\$htmlProg\\shell\\open\\command\" -ErrorAction SilentlyContinue).'(default)'",
+    "      if ($cmd -match '^\"([^\"]+\\.exe)\"') { $candidates.Add($Matches[1]) }",
+    "      elseif ($cmd -match '^(\\S+\\.exe)\\b') { $candidates.Add($Matches[1]) }",
+    "    }",
+    "  } catch {}",
+    "  foreach ($exeName in @('msedge.exe', 'chrome.exe', 'firefox.exe')) {",
+    "    foreach ($hive in @('HKCU', 'HKLM')) {",
+    "      try {",
+    "        $p2 = (Get-ItemProperty \"${hive}:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\$exeName\" -ErrorAction SilentlyContinue).'(default)'",
+    "        if ($p2) {",
+    "          $p2 = $p2.Trim().Trim('\"')",
+    "          if ($p2 -and (Test-Path -LiteralPath $p2 -PathType Leaf)) { $candidates.Add($p2) }",
+    "        }",
+    "      } catch {}",
+    "    }",
+    "  }",
+    "  foreach ($exe in ($candidates | Select-Object -Unique)) {",
+    "    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }",
+    "    try {",
+    "      $psi2 = New-Object System.Diagnostics.ProcessStartInfo",
+    "      $psi2.FileName = $exe",
+    "      $psi2.Arguments = $u",
+    "      $psi2.UseShellExecute = $false",
+    "      $psi2.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Normal",
+    "      $p3 = [System.Diagnostics.Process]::Start($psi2)",
+    "      if ($p3 -ne $null) {",
+    "        $ex3 = $p3.WaitForExit(1200)",
+    "        $code3 = if ($ex3) { $p3.ExitCode } else { 0 }",
+    "        $p3.Dispose()",
+    "        if ($code3 -eq 0 -or $code3 -eq 24) { $opened = $true; break }",
+    "      }",
+    "    } catch {}",
+    "  }",
+    "}",
+  ].join("\n");
 }
 
 export function openLoopbackBrowserUrl(
@@ -49,9 +122,10 @@ export function openLoopbackBrowserUrl(
     let child: ChildProcess;
     if (platform === "win32") {
       // Pass URL via env var (never string-interpolated into shell args) with shell: false
+      const encoded = Buffer.from(buildWindowsBrowserOpenScript(), "utf16le").toString("base64");
       child = doSpawn(
         "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-Command", "Start-Process -FilePath $env:KITEON_OPEN_URL"],
+        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
         {
           env: { ...process.env, KITEON_OPEN_URL: rawUrl },
           stdio: "ignore",
@@ -123,11 +197,37 @@ export function shouldEnableSystemTray(options: {
 export function buildWindowsTrayScript(): string {
   return [
     "$ErrorActionPreference = 'Stop'",
+    "$ProgressPreference = 'SilentlyContinue'",
     "[Console]::InputEncoding = [System.Text.Encoding]::UTF8",
     "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
     "Add-Type -AssemblyName System.Windows.Forms",
     "Add-Type -AssemblyName System.Drawing",
-    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class KiteonTrayWin32 { [DllImport(\"user32.dll\", SetLastError = true)] public static extern bool DestroyIcon(IntPtr hIcon); }'",
+    "Add-Type -TypeDefinition @'",
+    "using System;",
+    "using System.Collections.Concurrent;",
+    "using System.IO;",
+    "using System.Runtime.InteropServices;",
+    "using System.Threading;",
+    "public static class KiteonTrayWin32 {",
+    "  [DllImport(\"user32.dll\", SetLastError = true)] public static extern bool DestroyIcon(IntPtr hIcon);",
+    "  private static readonly ConcurrentQueue<string> Queue = new ConcurrentQueue<string>();",
+    "  private static volatile bool _stdinClosed = false;",
+    "  public static void StartStdinReader() {",
+    "    var thread = new Thread(() => {",
+    "      try {",
+    "        string line;",
+    "        while ((line = Console.In.ReadLine()) != null) { Queue.Enqueue(line); }",
+    "      } catch (IOException) {",
+    "      } catch (ObjectDisposedException) {",
+    "      } finally { _stdinClosed = true; }",
+    "    });",
+    "    thread.IsBackground = true;",
+    "    thread.Start();",
+    "  }",
+    "  public static bool TryDequeue(out string line) { return Queue.TryDequeue(out line); }",
+    "  public static bool IsStdinClosed() { return _stdinClosed; }",
+    "}",
+    "'@",
     "[System.Windows.Forms.Application]::EnableVisualStyles()",
     "",
     "$bmp = New-Object System.Drawing.Bitmap(32, 32)",
@@ -152,7 +252,6 @@ export function buildWindowsTrayScript(): string {
     "",
     "$notify = New-Object System.Windows.Forms.NotifyIcon",
     "$notify.Icon = $icon",
-    "$notify.Visible = $true",
     "$initialStatus = if ($env:KITEON_TRAY_STATUS) { $env:KITEON_TRAY_STATUS } else { 'Kiteon Daemon' }",
     "$notify.Text = if ($initialStatus.Length -gt 63) { $initialStatus.Substring(0, 63) } else { $initialStatus }",
     "",
@@ -175,19 +274,35 @@ export function buildWindowsTrayScript(): string {
     "$pairItem.Add_Click({ & $emit 'open_pairing' })",
     "$notify.Add_DoubleClick({ & $emit 'open_console' })",
     "$quitItem.Add_Click({ & $emit 'quit'; [System.Windows.Forms.Application]::ExitThread() })",
+    "$notify.Visible = $true",
     "",
     "$parentPid = 0",
     "[void][int]::TryParse($env:KITEON_PARENT_PID, [ref]$parentPid)",
-    "$readTask = [Console]::In.ReadLineAsync()",
+    "[KiteonTrayWin32]::StartStdinReader()",
+    "$script:readySent = $false",
+    "$script:tickCount = 0",
     "$timer = New-Object System.Windows.Forms.Timer",
-    "$timer.Interval = 300",
+    "$timer.Interval = 200",
     "$timer.Add_Tick({",
-    "  if ($parentPid -gt 0) {",
-    "    try { [void](Get-Process -Id $parentPid -ErrorAction Stop) } catch { [System.Windows.Forms.Application]::ExitThread(); return }",
+    "  if (-not $script:readySent) {",
+    "    $script:readySent = $true",
+    "    [Console]::Out.WriteLine('TRAY:READY')",
+    "    [Console]::Out.Flush()",
     "  }",
-    "  while ($readTask -ne $null -and $readTask.IsCompleted) {",
-    "    $line = $readTask.Result",
-    "    if ($line -eq $null) { [System.Windows.Forms.Application]::ExitThread(); return }",
+    "  $script:tickCount++",
+    "  if ($parentPid -gt 0 -and ($script:tickCount % 10) -eq 0) {",
+    "    $parentProc = $null",
+    "    try {",
+    "      $parentProc = [System.Diagnostics.Process]::GetProcessById($parentPid)",
+    "      if ($parentProc.HasExited) { [System.Windows.Forms.Application]::ExitThread(); return }",
+    "    } catch {",
+    "      [System.Windows.Forms.Application]::ExitThread(); return",
+    "    } finally {",
+    "      if ($parentProc -ne $null) { $parentProc.Dispose() }",
+    "    }",
+    "  }",
+    "  $line = $null",
+    "  while ([KiteonTrayWin32]::TryDequeue([ref]$line)) {",
     "    if ($line -eq 'QUIT') { [System.Windows.Forms.Application]::ExitThread(); return }",
     "    if ($line.StartsWith('STATUS:')) {",
     "      $txt = $line.Substring(7).Trim()",
@@ -196,8 +311,8 @@ export function buildWindowsTrayScript(): string {
     "        $notify.Text = if ($txt.Length -gt 63) { $txt.Substring(0, 63) } else { $txt }",
     "      }",
     "    }",
-    "    $readTask = [Console]::In.ReadLineAsync()",
     "  }",
+    "  if ([KiteonTrayWin32]::IsStdinClosed()) { [System.Windows.Forms.Application]::ExitThread(); return }",
     "})",
     "$timer.Start()",
     "",
@@ -287,6 +402,7 @@ export function buildMacOsTrayScript(): string {
     "menu.addItem(quitItem);",
     "statusItem.menu = menu;",
     "$.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(1.5, handler, 'checkParent:', null, true);",
+    "stdoutHandle.writeData($('TRAY:READY\\n').dataUsingEncoding($.NSUTF8StringEncoding));",
     "app.run;",
   ].join("\n");
 }
@@ -299,6 +415,8 @@ export class SystemTrayController {
   private readonly decision: TrayAvailabilityDecision;
   private child: ChildProcess | null = null;
   private stdoutBuf = "";
+  private stderrBuf = "";
+  private ready = false;
   private stopped = false;
 
   constructor(options: SystemTrayOptions) {
@@ -316,6 +434,10 @@ export class SystemTrayController {
 
   get isActive(): boolean {
     return !this.stopped && this.child !== null && this.child.exitCode === null;
+  }
+
+  get isReady(): boolean {
+    return this.isActive && this.ready;
   }
 
   start(): boolean {
@@ -356,15 +478,27 @@ export class SystemTrayController {
       }
 
       this.child = proc;
+      this.ready = false;
+      this.stdoutBuf = "";
+      this.stderrBuf = "";
       proc.stdin?.on("error", () => {});
       proc.stdout?.setEncoding("utf8");
       proc.stdout?.on("data", (chunk: string) => this.handleStdout(chunk));
+      // Always drain stderr so Windows pipe buffers never stall the tray UI thread
+      proc.stderr?.setEncoding("utf8");
+      proc.stderr?.on("data", (chunk: string) => this.handleStderr(chunk));
       proc.on("error", (err) => {
-        if (this.child === proc) this.child = null;
+        if (this.child === proc) {
+          this.child = null;
+          this.ready = false;
+        }
         this.options.onLog?.("warn", `System tray fallback (${err.message})`);
       });
       proc.on("close", () => {
-        if (this.child === proc) this.child = null;
+        if (this.child === proc) {
+          this.child = null;
+          this.ready = false;
+        }
       });
       this.options.onLog?.("info", `System tray started (${this.decision.reason})`);
       return true;
@@ -391,6 +525,7 @@ export class SystemTrayController {
 
   stop(): void {
     this.stopped = true;
+    this.ready = false;
     const proc = this.child;
     this.child = null;
     if (!proc) return;
@@ -422,7 +557,9 @@ export class SystemTrayController {
     while (idx !== -1) {
       const line = this.stdoutBuf.slice(0, idx).trim();
       this.stdoutBuf = this.stdoutBuf.slice(idx + 1);
-      if (line === "ACTION:open_console") {
+      if (line === "TRAY:READY") {
+        this.ready = true;
+      } else if (line === "ACTION:open_console") {
         this.options.onAction("open_console");
       } else if (line === "ACTION:open_pairing") {
         this.options.onAction("open_pairing");
@@ -433,6 +570,28 @@ export class SystemTrayController {
     }
     if (this.stdoutBuf.length > 4096) {
       this.stdoutBuf = "";
+    }
+  }
+
+  private handleStderr(chunk: string): void {
+    this.stderrBuf += chunk;
+    let idx = this.stderrBuf.indexOf("\n");
+    while (idx !== -1) {
+      const line = this.stderrBuf.slice(0, idx).trim();
+      this.stderrBuf = this.stderrBuf.slice(idx + 1);
+      if (
+        line &&
+        !line.startsWith("#< CLIXML") &&
+        !line.startsWith("<Objs ") &&
+        !line.startsWith("<Obj ") &&
+        !line.startsWith("</Objs>")
+      ) {
+        this.options.onLog?.("warn", `System tray stderr: ${line.slice(0, 240)}`);
+      }
+      idx = this.stderrBuf.indexOf("\n");
+    }
+    if (this.stderrBuf.length > 4096) {
+      this.stderrBuf = "";
     }
   }
 }

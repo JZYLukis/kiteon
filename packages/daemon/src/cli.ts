@@ -169,8 +169,11 @@ async function main(): Promise<void> {
     if (!consoleServer) return;
     const launchUrl = consoleServer.buildOneTimeLaunchUrl(targetTab);
     const opened = openLoopbackBrowserUrl(launchUrl);
-    if (!opened) {
-      console.log(`[kiteon-daemon] Console one-time link: ${launchUrl}`);
+    console.log(`[kiteon-daemon] Console one-time link (valid 2m): ${launchUrl}`);
+    if (opened) {
+      console.log(
+        "[kiteon-daemon] Opening console in your browser... If it did not pop up, open the link above manually or right-click the Kiteon tray icon.",
+      );
     }
   };
 

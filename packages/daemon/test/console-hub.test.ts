@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn as nodeSpawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -33,6 +34,7 @@ import {
   KiteonNodeClient,
   KiteonSessionBackend,
   loadHostConfig,
+  openLoopbackBrowserUrl,
   parseDaemonCliArgs,
   redactSensitiveText,
   saveHostConfig,
@@ -1348,5 +1350,140 @@ test("Qwen connector & Chinese ACP presets: CLI flags, lossless v1 migration, to
     }
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Windows tray non-blocking WinForms pump, stderr draining, and resilient browser opener", async () => {
+  // 1. Static regression: NEVER call SyncTextReader.ReadLineAsync() on the WinForms STA thread
+  const winScript = buildWindowsTrayScript();
+  assert.ok(
+    !winScript.includes("ReadLineAsync"),
+    "Windows tray script must not call Console.In.ReadLineAsync() which blocks the STA UI thread in .NET Framework 4.x",
+  );
+  assert.ok(winScript.includes("ConcurrentQueue"));
+  assert.ok(winScript.includes("StartStdinReader"));
+  assert.ok(winScript.includes("TRAY:READY"));
+  assert.ok(winScript.includes("GetProcessById"));
+  assert.ok(!winScript.includes("Get-Process"));
+
+  // 2. Strict loopback URL validation rejects whitespace/quotes/shell chars
+  assert.equal(isValidLoopbackConsoleUrl("http://127.0.0.1:8766/auth?token=abc_123-XYZ&tab=pairing"), true);
+  assert.equal(isValidLoopbackConsoleUrl('http://127.0.0.1:8766/auth?token=abc"bad'), false);
+  assert.equal(isValidLoopbackConsoleUrl("http://127.0.0.1:8766/auth?token=abc bad"), false);
+  assert.equal(isValidLoopbackConsoleUrl("http://127.0.0.1:8766/auth?token=abc\u0000bad"), false);
+
+  // 3. SystemTrayController tracks TRAY:READY and drains stderr (ignoring CLIXML noise, logging real errors)
+  const fakeStdin = new PassThrough();
+  const fakeStdout = new PassThrough();
+  const fakeStderr = new PassThrough();
+  const fakeProc = Object.assign(new EventEmitter(), {
+    stdin: fakeStdin,
+    stdout: fakeStdout,
+    stderr: fakeStderr,
+    exitCode: null as number | null,
+    kill() {
+      this.exitCode = 0;
+    },
+  });
+  const logs: Array<{ level: string; message: string }> = [];
+  const tray = new SystemTrayController({
+    platform: "win32",
+    env: {},
+    spawnFn: (() => fakeProc) as unknown as typeof import("node:child_process").spawn,
+    onAction: () => {},
+    onLog: (level, message) => logs.push({ level, message }),
+  });
+  assert.equal(tray.start(), true);
+  assert.equal(tray.isReady, false);
+  fakeStdout.write("TRAY:READY\n");
+  fakeStderr.write("#< CLIXML\r\n<Objs Version=\"1.1.0.1\"></Objs>\n");
+  fakeStderr.write("Unexpected tray warning line\n");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(tray.isReady, true);
+  assert.ok(logs.some((l) => l.level === "warn" && l.message.includes("Unexpected tray warning line")));
+  assert.ok(!logs.some((l) => l.message.includes("CLIXML")));
+  tray.stop();
+
+  // 4. Windows browser opener passes validated URL only via KITEON_OPEN_URL env var + EncodedCommand fallback
+  let capturedCmd = "";
+  let capturedArgs: string[] = [];
+  let capturedEnvUrl = "";
+  const okOpen = openLoopbackBrowserUrl("http://127.0.0.1:8766/auth?token=validTok_1", {
+    platform: "win32",
+    spawnFn: ((cmd: string, args: string[], opts: { env?: NodeJS.ProcessEnv }) => {
+      capturedCmd = cmd;
+      capturedArgs = args;
+      capturedEnvUrl = opts?.env?.KITEON_OPEN_URL ?? "";
+      return Object.assign(new EventEmitter(), { unref() {} });
+    }) as unknown as typeof import("node:child_process").spawn,
+  });
+  assert.equal(okOpen, true);
+  assert.equal(capturedCmd, "powershell.exe");
+  assert.equal(capturedEnvUrl, "http://127.0.0.1:8766/auth?token=validTok_1");
+  const encIdx = capturedArgs.indexOf("-EncodedCommand");
+  assert.ok(encIdx >= 0 && typeof capturedArgs[encIdx + 1] === "string");
+  const decodedOpenScript = Buffer.from(capturedArgs[encIdx + 1]!, "base64").toString("utf16le");
+  assert.ok(decodedOpenScript.includes("UseShellExecute = $true"));
+  assert.ok(decodedOpenScript.includes("ExitCode -eq 0 -or $p.ExitCode -eq 24"));
+  assert.ok(decodedOpenScript.includes("App Paths"));
+
+  // 5. Real Windows live regression: WinForms message pump MUST emit TRAY:READY with stdin left open & silent
+  if (process.platform === "win32") {
+    const encoded = Buffer.from(winScript, "utf16le").toString("base64");
+    const proc = nodeSpawn(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
+      {
+        env: { ...process.env, KITEON_PARENT_PID: String(process.pid), KITEON_TRAY_STATUS: "Kiteon Regression" },
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: false,
+        windowsHide: true,
+      },
+    );
+    try {
+      let stdoutBuf = "";
+      let stderrBuf = "";
+      proc.stderr?.setEncoding("utf8");
+      proc.stderr?.on("data", (d: string) => {
+        stderrBuf += d;
+      });
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(new Error(`Windows tray message pump deadlocked (no TRAY:READY within 5s); stderr=${stderrBuf}`));
+        }, 5000);
+        proc.stdout?.setEncoding("utf8");
+        proc.stdout?.on("data", (chunk: string) => {
+          stdoutBuf += chunk;
+          if (stdoutBuf.includes("TRAY:READY")) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+        proc.once("close", (code) => {
+          clearTimeout(timer);
+          reject(new Error(`Windows tray exited prematurely (code=${code}) before TRAY:READY; stderr=${stderrBuf}`));
+        });
+      });
+
+      // Live STATUS update while running, followed by clean QUIT
+      proc.stdin?.write("STATUS:Kiteon (2 Backends · LAN)\n");
+      await new Promise((r) => setTimeout(r, 250));
+      assert.equal(proc.exitCode, null, "Tray should remain alive after STATUS update");
+
+      const exitCode = await new Promise<number | null>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Tray did not exit cleanly after QUIT")), 4000);
+        proc.once("close", (code) => {
+          clearTimeout(timer);
+          resolve(code);
+        });
+        proc.stdin?.write("QUIT\n");
+        proc.stdin?.end();
+      });
+      assert.equal(exitCode, 0);
+    } finally {
+      if (proc.exitCode === null) {
+        proc.kill();
+      }
+    }
   }
 });
