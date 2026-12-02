@@ -38,91 +38,131 @@ export function isValidLoopbackConsoleUrl(rawUrl: string): boolean {
   }
 }
 
+export type WindowsBrowserOpenMode = "auto" | "default_only" | "fallback_only";
+
 /**
  * Auditable Windows browser launcher script.
- * Always tries the OS default HTTP handler first via ShellExecute; ONLY falls back to
- * standard installed browsers (`.html` UserChoice or App Paths) if the default handler
- * throws or exits immediately with a non-zero exit code.
+ * - `auto` (default): tries OS default HTTP handler first via ShellExecute; falls back to
+ *   standard installed browsers (`.html` UserChoice or App Paths, excluding the failed HTTP
+ *   handler) if the default handler throws or exits non-zero (other than 0/24).
+ * - `default_only`: tries OS default HTTP handler only and exits immediately (used when Node
+ *   owns the token-consumption fallback timer to prevent double-launch races).
+ * - `fallback_only`: skips the default HTTP handler and launches the first available standard
+ *   non-default browser directly.
  */
-export function buildWindowsBrowserOpenScript(): string {
-  return [
+export function buildWindowsBrowserOpenScript(options?: {
+  fallbackOnly?: boolean;
+  mode?: WindowsBrowserOpenMode;
+}): string {
+  const mode: WindowsBrowserOpenMode = options?.mode ?? (options?.fallbackOnly ? "fallback_only" : "auto");
+  const lines = [
     "$ErrorActionPreference = 'SilentlyContinue'",
     "$ProgressPreference = 'SilentlyContinue'",
     "$u = $env:KITEON_OPEN_URL",
     "if (-not $u) { exit 1 }",
     "$opened = $false",
-    "try {",
-    "  $psi = New-Object System.Diagnostics.ProcessStartInfo",
-    "  $psi.FileName = $u",
-    "  $psi.UseShellExecute = $true",
-    "  $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Normal",
-    "  $p = [System.Diagnostics.Process]::Start($psi)",
-    "  if ($p -eq $null) {",
-    "    $opened = $true",
-    "  } else {",
-    "    $exited = $p.WaitForExit(1500)",
-    "    if (-not $exited -or $p.ExitCode -eq 0 -or $p.ExitCode -eq 24) { $opened = $true }",
-    "    $p.Dispose()",
-    "  }",
-    "} catch {}",
-    "if (-not $opened) {",
-    "  $candidates = New-Object System.Collections.Generic.List[string]",
-    "  try {",
-    "    $htmlProg = (Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.html\\UserChoice' -ErrorAction SilentlyContinue).ProgId",
-    "    $httpProg = (Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice' -ErrorAction SilentlyContinue).ProgId",
-    "    if ($htmlProg -and $htmlProg -ne $httpProg -and $htmlProg -match '^[A-Za-z0-9._-]+$') {",
-    "      $cmd = (Get-ItemProperty \"Registry::HKEY_CLASSES_ROOT\\$htmlProg\\shell\\open\\command\" -ErrorAction SilentlyContinue).'(default)'",
-    "      if ($cmd -match '^\"([^\"]+\\.exe)\"') { $candidates.Add($Matches[1]) }",
-    "      elseif ($cmd -match '^(\\S+\\.exe)\\b') { $candidates.Add($Matches[1]) }",
-    "    }",
-    "  } catch {}",
-    "  foreach ($exeName in @('msedge.exe', 'chrome.exe', 'firefox.exe')) {",
-    "    foreach ($hive in @('HKCU', 'HKLM')) {",
-    "      try {",
-    "        $p2 = (Get-ItemProperty \"${hive}:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\$exeName\" -ErrorAction SilentlyContinue).'(default)'",
-    "        if ($p2) {",
-    "          $p2 = $p2.Trim().Trim('\"')",
-    "          if ($p2 -and (Test-Path -LiteralPath $p2 -PathType Leaf)) { $candidates.Add($p2) }",
-    "        }",
-    "      } catch {}",
-    "    }",
-    "  }",
-    "  foreach ($exe in ($candidates | Select-Object -Unique)) {",
-    "    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }",
-    "    try {",
-    "      $psi2 = New-Object System.Diagnostics.ProcessStartInfo",
-    "      $psi2.FileName = $exe",
-    "      $psi2.Arguments = $u",
-    "      $psi2.UseShellExecute = $false",
-    "      $psi2.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Normal",
-    "      $p3 = [System.Diagnostics.Process]::Start($psi2)",
-    "      if ($p3 -ne $null) {",
-    "        $ex3 = $p3.WaitForExit(1200)",
-    "        $code3 = if ($ex3) { $p3.ExitCode } else { 0 }",
-    "        $p3.Dispose()",
-    "        if ($code3 -eq 0 -or $code3 -eq 24) { $opened = $true; break }",
-    "      }",
-    "    } catch {}",
-    "  }",
-    "}",
-  ].join("\n");
+  ];
+  if (mode !== "fallback_only") {
+    lines.push(
+      "try {",
+      "  $psi = New-Object System.Diagnostics.ProcessStartInfo",
+      "  $psi.FileName = $u",
+      "  $psi.UseShellExecute = $true",
+      "  $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Normal",
+      "  $p = [System.Diagnostics.Process]::Start($psi)",
+      "  if ($p -eq $null) {",
+      "    $opened = $true",
+      "  } else {",
+      ...(mode === "default_only"
+        ? ["    $opened = $true", "    $p.Dispose()"]
+        : [
+            "    $exited = $p.WaitForExit(1500)",
+            "    if (-not $exited -or $p.ExitCode -eq 0 -or $p.ExitCode -eq 24) { $opened = $true }",
+            "    $p.Dispose()",
+          ]),
+      "  }",
+      "} catch {}",
+    );
+  }
+  if (mode !== "default_only") {
+    lines.push(
+      "if (-not $opened) {",
+      "  $candidates = New-Object System.Collections.Generic.List[string]",
+      "  $httpExe = ''",
+      "  try {",
+      "    $httpProg = (Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice' -ErrorAction SilentlyContinue).ProgId",
+      "    if ($httpProg -and $httpProg -match '^[A-Za-z0-9._-]+$') {",
+      "      $httpCmd = (Get-ItemProperty \"Registry::HKEY_CLASSES_ROOT\\$httpProg\\shell\\open\\command\" -ErrorAction SilentlyContinue).'(default)'",
+      "      if ($httpCmd -match '^\"([^\"]+\\.exe)\"') { $httpExe = $Matches[1].Trim() }",
+      "      elseif ($httpCmd -match '^(\\S+\\.exe)\\b') { $httpExe = $Matches[1].Trim() }",
+      "    }",
+      "    $htmlProg = (Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.html\\UserChoice' -ErrorAction SilentlyContinue).ProgId",
+      "    if ($htmlProg -and $htmlProg -ne $httpProg -and $htmlProg -match '^[A-Za-z0-9._-]+$') {",
+      "      $cmd = (Get-ItemProperty \"Registry::HKEY_CLASSES_ROOT\\$htmlProg\\shell\\open\\command\" -ErrorAction SilentlyContinue).'(default)'",
+      "      if ($cmd -match '^\"([^\"]+\\.exe)\"') { $candidates.Add($Matches[1].Trim()) }",
+      "      elseif ($cmd -match '^(\\S+\\.exe)\\b') { $candidates.Add($Matches[1].Trim()) }",
+      "    }",
+      "  } catch {}",
+      "  foreach ($exeName in @('chrome.exe', 'msedge.exe', 'firefox.exe')) {",
+      "    foreach ($hive in @('HKCU', 'HKLM')) {",
+      "      try {",
+      "        $p2 = (Get-ItemProperty \"${hive}:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\$exeName\" -ErrorAction SilentlyContinue).'(default)'",
+      "        if ($p2) {",
+      "          $p2 = $p2.Trim().Trim('\"')",
+      "          if ($p2 -and (Test-Path -LiteralPath $p2 -PathType Leaf)) { $candidates.Add($p2) }",
+      "        }",
+      "      } catch {}",
+      "    }",
+      "  }",
+      "  foreach ($exe in ($candidates | Select-Object -Unique)) {",
+      "    if ($httpExe -and $exe.Equals($httpExe, [System.StringComparison]::OrdinalIgnoreCase)) { continue }",
+      "    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }",
+      "    try {",
+      "      $psi2 = New-Object System.Diagnostics.ProcessStartInfo",
+      "      $psi2.FileName = $exe",
+      "      $psi2.Arguments = $u",
+      "      $psi2.UseShellExecute = $true",
+      "      $psi2.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Normal",
+      "      $p3 = [System.Diagnostics.Process]::Start($psi2)",
+      "      if ($p3 -eq $null) {",
+      "        $opened = $true; break",
+      "      }",
+      "      $ex3 = $p3.WaitForExit(1200)",
+      "      $code3 = if ($ex3) { $p3.ExitCode } else { 0 }",
+      "      $p3.Dispose()",
+      "      if ($code3 -eq 0 -or $code3 -eq 24) { $opened = $true; break }",
+      "    } catch {}",
+      "  }",
+      "}",
+    );
+  }
+  return lines.join("\n");
 }
 
 export function openLoopbackBrowserUrl(
   rawUrl: string,
-  options?: { platform?: NodeJS.Platform; spawnFn?: typeof spawn },
+  options?: {
+    platform?: NodeJS.Platform;
+    spawnFn?: typeof spawn;
+    fallbackOnly?: boolean;
+    mode?: WindowsBrowserOpenMode;
+  },
 ): boolean {
   if (!isValidLoopbackConsoleUrl(rawUrl)) {
     return false;
   }
   const platform = options?.platform ?? process.platform;
   const doSpawn = options?.spawnFn ?? spawn;
+  const mode: WindowsBrowserOpenMode = options?.mode ?? (options?.fallbackOnly ? "fallback_only" : "auto");
+  if (mode === "fallback_only" && platform !== "win32") {
+    return false;
+  }
 
   try {
     let child: ChildProcess;
     if (platform === "win32") {
       // Pass URL via env var (never string-interpolated into shell args) with shell: false
-      const encoded = Buffer.from(buildWindowsBrowserOpenScript(), "utf16le").toString("base64");
+      const encoded = Buffer.from(buildWindowsBrowserOpenScript({ mode }), "utf16le").toString("base64");
       child = doSpawn(
         "powershell.exe",
         ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
@@ -155,6 +195,60 @@ export function openLoopbackBrowserUrl(
   } catch {
     return false;
   }
+}
+
+/**
+ * Opens a one-time loopback console URL and, on Windows, verifies whether a browser actually
+ * consumed the launch token within `fallbackDelayMs` (default 2.5s). Uses `default_only` on the
+ * initial launch so Node strictly owns the single fallback transition without double-launching.
+ */
+export function openConsoleUrlWithFallback(options: {
+  url: string;
+  token: string;
+  isTokenPending: (token: string) => boolean;
+  platform?: NodeJS.Platform;
+  fallbackDelayMs?: number;
+  openFn?: typeof openLoopbackBrowserUrl;
+  onFallback?: () => void;
+  onSettled?: () => void;
+}): { opened: boolean; cancelFallback: () => void } {
+  const platform = options.platform ?? process.platform;
+  const openFn = options.openFn ?? openLoopbackBrowserUrl;
+  const opened = openFn(options.url, {
+    platform,
+    ...(platform === "win32" ? { mode: "default_only" as const } : {}),
+  });
+
+  if (!opened || platform !== "win32") {
+    options.onSettled?.();
+    return { opened, cancelFallback: () => {} };
+  }
+
+  let settled = false;
+  const delayMs = Math.max(50, options.fallbackDelayMs ?? 2_500);
+  const timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    try {
+      if (options.isTokenPending(options.token)) {
+        options.onFallback?.();
+        openFn(options.url, { platform, mode: "fallback_only", fallbackOnly: true });
+      }
+    } finally {
+      options.onSettled?.();
+    }
+  }, delayMs);
+  timer.unref();
+
+  return {
+    opened,
+    cancelFallback: () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.onSettled?.();
+    },
+  };
 }
 
 export function shouldEnableSystemTray(options: {

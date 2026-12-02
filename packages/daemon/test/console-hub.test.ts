@@ -19,6 +19,7 @@ import {
   ACP_ENGINE_PRESETS,
   acquireInstanceLock,
   buildMacOsTrayScript,
+  buildWindowsBrowserOpenScript,
   buildWindowsTrayScript,
   configFilePath,
   createDefaultHostConfig,
@@ -34,6 +35,7 @@ import {
   KiteonNodeClient,
   KiteonSessionBackend,
   loadHostConfig,
+  openConsoleUrlWithFallback,
   openLoopbackBrowserUrl,
   parseDaemonCliArgs,
   redactSensitiveText,
@@ -331,7 +333,9 @@ test("Hardened 127.0.0.1 console enforces anti-DNS-rebinding, single-use token, 
     assert.equal(unauthApi.statusCode, 401);
 
     // 3. Single-use CSPRNG Launch Token -> 303 redirect scrubbing URL + HttpOnly SameSite=Strict cookie
-    const { token } = consoleServer.issueLaunchToken(60_000);
+    const ticket = consoleServer.buildOneTimeLaunchTicket(undefined, 60_000);
+    const { token } = ticket;
+    assert.equal(consoleServer.isLaunchTokenPending(token), true);
     const authRes = await rawHttpRequest({
       port: conAddr.port,
       path: `/auth?token=${encodeURIComponent(token)}`,
@@ -339,6 +343,7 @@ test("Hardened 127.0.0.1 console enforces anti-DNS-rebinding, single-use token, 
     });
     assert.equal(authRes.statusCode, 303);
     assert.equal(authRes.headers.location, "/");
+    assert.equal(consoleServer.isLaunchTokenPending(token), false);
     assertStrictSecurityHeaders(authRes.headers);
     const cookie = extractCookiePair(authRes.headers["set-cookie"]);
 
@@ -1426,6 +1431,72 @@ test("Windows tray non-blocking WinForms pump, stderr draining, and resilient br
   assert.ok(decodedOpenScript.includes("UseShellExecute = $true"));
   assert.ok(decodedOpenScript.includes("ExitCode -eq 0 -or $p.ExitCode -eq 24"));
   assert.ok(decodedOpenScript.includes("App Paths"));
+  assert.ok(decodedOpenScript.includes("$httpExe"));
+
+  // 4b. Mode separation: default_only omits App Paths fallback; fallback_only skips default URL launch
+  const defaultOnlyScript = buildWindowsBrowserOpenScript({ mode: "default_only" });
+  assert.ok(defaultOnlyScript.includes("$psi.FileName = $u"));
+  assert.ok(!defaultOnlyScript.includes("App Paths"));
+
+  const fallbackOnlyScript = buildWindowsBrowserOpenScript({ fallbackOnly: true });
+  assert.ok(!fallbackOnlyScript.includes("$psi.FileName = $u"));
+  assert.ok(fallbackOnlyScript.includes("$httpExe"));
+  assert.ok(fallbackOnlyScript.includes("OrdinalIgnoreCase"));
+
+  // 4c. Token-verified browser fallback triggers ONLY when default browser did not consume launch token
+  const callsPending: Array<{ url: string; mode?: string; fallbackOnly?: boolean }> = [];
+  let fallbackNotified = 0;
+  openConsoleUrlWithFallback({
+    url: "http://127.0.0.1:8766/auth?token=stillPendingTok",
+    token: "stillPendingTok",
+    platform: "win32",
+    fallbackDelayMs: 60,
+    isTokenPending: () => true,
+    openFn: (url, opts) => {
+      callsPending.push({ url, mode: opts?.mode, fallbackOnly: opts?.fallbackOnly });
+      return true;
+    },
+    onFallback: () => {
+      fallbackNotified += 1;
+    },
+  });
+  await new Promise((r) => setTimeout(r, 140));
+  assert.equal(callsPending.length, 2);
+  assert.equal(callsPending[0]?.mode, "default_only");
+  assert.equal(callsPending[1]?.mode, "fallback_only");
+  assert.equal(callsPending[1]?.fallbackOnly, true);
+  assert.equal(fallbackNotified, 1);
+
+  const callsConsumed: Array<{ url: string; fallbackOnly?: boolean }> = [];
+  openConsoleUrlWithFallback({
+    url: "http://127.0.0.1:8766/auth?token=consumedTok",
+    token: "consumedTok",
+    platform: "win32",
+    fallbackDelayMs: 60,
+    isTokenPending: () => false,
+    openFn: (url, opts) => {
+      callsConsumed.push({ url, fallbackOnly: opts?.fallbackOnly });
+      return true;
+    },
+  });
+  await new Promise((r) => setTimeout(r, 140));
+  assert.equal(callsConsumed.length, 1);
+
+  const callsCancelled: Array<{ url: string; fallbackOnly?: boolean }> = [];
+  const cancelHandle = openConsoleUrlWithFallback({
+    url: "http://127.0.0.1:8766/auth?token=cancelTok",
+    token: "cancelTok",
+    platform: "win32",
+    fallbackDelayMs: 80,
+    isTokenPending: () => true,
+    openFn: (url, opts) => {
+      callsCancelled.push({ url, fallbackOnly: opts?.fallbackOnly });
+      return true;
+    },
+  });
+  cancelHandle.cancelFallback();
+  await new Promise((r) => setTimeout(r, 140));
+  assert.equal(callsCancelled.length, 1);
 
   // 5. Real Windows live regression: WinForms message pump MUST emit TRAY:READY with stdin left open & silent
   if (process.platform === "win32") {

@@ -115,13 +115,29 @@ export class KiteonConsoleServer {
     return { token, expiresAt };
   }
 
-  buildOneTimeLaunchUrl(targetTab?: "pairing", ttlMs = 120_000): string {
-    const { token } = this.issueLaunchToken(ttlMs);
+  buildOneTimeLaunchTicket(
+    targetTab?: "pairing",
+    ttlMs = 120_000,
+  ): { url: string; token: string; expiresAt: number } {
+    const { token, expiresAt } = this.issueLaunchToken(ttlMs);
     const params = new URLSearchParams({ token });
     if (targetTab === "pairing") {
       params.set("tab", "pairing");
     }
-    return `${this.baseUrl}/auth?${params.toString()}`;
+    return {
+      url: `${this.baseUrl}/auth?${params.toString()}`,
+      token,
+      expiresAt,
+    };
+  }
+
+  buildOneTimeLaunchUrl(targetTab?: "pairing", ttlMs = 120_000): string {
+    return this.buildOneTimeLaunchTicket(targetTab, ttlMs).url;
+  }
+
+  isLaunchTokenPending(token: string): boolean {
+    this.pruneExpiredLaunchTokens();
+    return this.launchTokens.has(token);
   }
 
   async start(): Promise<{ host: "127.0.0.1"; port: number; baseUrl: string }> {

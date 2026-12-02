@@ -5,7 +5,7 @@ import { KiteonConsoleServer } from "./console/console-server.js";
 import { DaemonHub } from "./runtime/daemon-hub.js";
 import { DaemonHostConfig, loadHostConfig } from "./runtime/host-config.js";
 import { acquireInstanceLock } from "./runtime/instance-lock.js";
-import { openLoopbackBrowserUrl, SystemTrayController } from "./runtime/system-tray.js";
+import { openConsoleUrlWithFallback, SystemTrayController } from "./runtime/system-tray.js";
 import { renderPairingQr } from "./server/lan-network.js";
 
 function printHelp(): void {
@@ -165,12 +165,35 @@ async function main(): Promise<void> {
     return `Kiteon (${backendLabel} · ${relayLabel})`;
   };
 
+  const pendingBrowserFallbacks = new Set<() => void>();
+
   const openConsole = (targetTab?: "pairing"): void => {
-    if (!consoleServer) return;
-    const launchUrl = consoleServer.buildOneTimeLaunchUrl(targetTab);
-    const opened = openLoopbackBrowserUrl(launchUrl);
-    console.log(`[kiteon-daemon] Console one-time link (valid 2m): ${launchUrl}`);
-    if (opened) {
+    if (!consoleServer || shuttingDown) return;
+    const ticket = consoleServer.buildOneTimeLaunchTicket(targetTab);
+    let cancelFn: (() => void) | null = null;
+    const res = openConsoleUrlWithFallback({
+      url: ticket.url,
+      token: ticket.token,
+      isTokenPending: (tok) => Boolean(consoleServer?.isLaunchTokenPending(tok)),
+      onFallback: () => {
+        hub?.logHub.info(
+          "console",
+          "Default OS browser did not load the console URL within 2s; retrying with installed fallback browser.",
+        );
+        console.log(
+          "[kiteon-daemon] Default browser did not open the console; retrying with Chrome/Edge fallback...",
+        );
+      },
+      onSettled: () => {
+        if (cancelFn) pendingBrowserFallbacks.delete(cancelFn);
+      },
+    });
+    cancelFn = res.cancelFallback;
+    if (res.opened && process.platform === "win32") {
+      pendingBrowserFallbacks.add(cancelFn);
+    }
+    console.log(`[kiteon-daemon] Console one-time link (valid 2m): ${ticket.url}`);
+    if (res.opened) {
       console.log(
         "[kiteon-daemon] Opening console in your browser... If it did not pop up, open the link above manually or right-click the Kiteon tray icon.",
       );
@@ -183,6 +206,10 @@ async function main(): Promise<void> {
     console.log("\n[kiteon-daemon] Shutting down...");
     let exitCode = 0;
     try {
+      for (const cancel of Array.from(pendingBrowserFallbacks)) {
+        cancel();
+      }
+      pendingBrowserFallbacks.clear();
       rl?.close();
       tray?.stop();
       if (consoleServer) {
