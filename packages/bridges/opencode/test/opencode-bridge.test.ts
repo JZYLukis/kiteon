@@ -810,6 +810,68 @@ test("OpenCodeBridgeBackend adversarial review regressions: fullReset, hydration
         ),
         "Expected SSE reconnect to emit turn_completed for missed completed turn",
       );
+
+      // Parallel review regressions:
+      // 1. session.error followed by session.idle must NOT emit a second turn_completed
+      await bridge.sendPrompt("ses_initial", "Trigger error turn");
+      const beforeErrCount = subEvents.filter(
+        (m) => m.type === "event" && m.event.kind === "turn_completed",
+      ).length;
+      fake.emitSse({
+        type: "session.error",
+        properties: { sessionID: "ses_initial", message: "Upstream model failure" },
+      });
+      fake.emitSse({
+        type: "session.idle",
+        properties: { sessionID: "ses_initial" },
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      const afterErrCount = subEvents.filter(
+        (m) => m.type === "event" && m.event.kind === "turn_completed",
+      ).length;
+      assert.equal(afterErrCount - beforeErrCount, 1);
+
+      // 2. replyPermission rejects unknown optionId with INVALID_OPTION
+      await assert.rejects(
+        () => bridge.replyPermission("ses_initial", "perm_x", "selected", "bogus_option", "c1"),
+        (err: unknown) => (err as { code?: string })?.code === "INVALID_OPTION",
+      );
+
+      // 3. message.part.delta ignores non-text fields and missing partID
+      const beforeNoise = subEvents.length;
+      fake.emitSse({
+        type: "message.part.delta",
+        properties: { sessionID: "ses_initial", partID: "p_meta", field: "state.output", delta: "ignored" },
+      });
+      fake.emitSse({
+        type: "message.part.delta",
+        properties: { sessionID: "ses_initial", field: "text", delta: "no-part-id" },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(
+        subEvents.slice(beforeNoise).some((m) => m.type === "event" && m.event.kind === "message_chunk"),
+        false,
+      );
+
+      // 4. switchEngine local model override survives SSE reconnect resync without reverting
+      await bridge.switchEngine("ses_initial", "anthropic", { modelId: "claude-sonnet-4" });
+      fake.dropSseClients();
+      await new Promise((r) => setTimeout(r, 700));
+      const afterReconnect = await bridge.subscribeThread("ses_initial", 0, threadSub);
+      assert.equal(afterReconnect.thread.activeEngineId, "anthropic");
+
+      // 5. OpenCodeHttpClient rejects ':' in username and redacts malformed credential URLs
+      assert.throws(
+        () => new OpenCodeHttpClient({ baseUrl: fake.baseUrl, username: "bad:user", password: "secret" }),
+        /must not contain ':'/i,
+      );
+      assert.throws(
+        () => validateOpenCodeServerUrl("http://alice:supersecret@:badport"),
+        (err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          return !msg.includes("supersecret") && msg.includes("[REDACTED]");
+        },
+      );
     } finally {
       await bridge.shutdown();
     }

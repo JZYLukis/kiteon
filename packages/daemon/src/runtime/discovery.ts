@@ -174,13 +174,14 @@ export async function discoverLocalHostsAndEngines(
   let paseoDetail: string | undefined;
   try {
     const parsed = new URL(config.paseo.url);
+    const probeHost = parsed.hostname.replace(/^\[|\]$/g, "");
     const port = parsed.port ? Number(parsed.port) : parsed.protocol === "wss:" ? 443 : 80;
     if (options?.skipNetworkProbe) {
       paseoDetail = "Network probe skipped";
     } else if (!isLoopbackHost(parsed.hostname) && !config.paseo.allowInsecureRemote && parsed.protocol === "ws:") {
       paseoDetail = "Non-loopback ws:// skipped (requires wss:// or explicit allowInsecureRemote)";
     } else {
-      const probe = await probeTcpReachable(parsed.hostname, port, 800);
+      const probe = await probeTcpReachable(probeHost, port, 800);
       paseoReachable = probe.ok;
       paseoLatencyMs = probe.latencyMs;
       if (!probe.ok) {
@@ -196,6 +197,7 @@ export async function discoverLocalHostsAndEngines(
   let opencodeDetail: string | undefined;
   try {
     const parsed = new URL(config.opencode.url);
+    const probeHost = parsed.hostname.replace(/^\[|\]$/g, "");
     const port = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
     if (options?.skipNetworkProbe) {
       opencodeDetail = "Network probe skipped";
@@ -206,7 +208,7 @@ export async function discoverLocalHostsAndEngines(
     ) {
       opencodeDetail = "Non-loopback http:// skipped (requires https:// or explicit allowInsecureRemote)";
     } else {
-      const probe = await probeTcpReachable(parsed.hostname, port, 800);
+      const probe = await probeTcpReachable(probeHost, port, 800);
       opencodeReachable = probe.ok;
       opencodeLatencyMs = probe.latencyMs;
       if (!probe.ok) {

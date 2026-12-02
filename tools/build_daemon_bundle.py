@@ -261,9 +261,10 @@ What happens on launch:
 2. On Windows and macOS, shows a lightweight zero-binary system tray indicator
    (pass `--no-tray` to disable; Linux/SSH/CI fall back cleanly to headless mode).
 3. Use the browser console to scan the pairing QR code, auto-discover local hosts
-   (Paseo Desktop Bridge, agy, zcode-acp, or custom standard ACP CLIs), configure your
-   personal Blind Relay (`relay/` is bundled here for Cloudflare Workers or Docker),
-   and inspect the live Backend Capability Card.
+   (Paseo Desktop Bridge, OpenCode Server Bridge, agy, zcode-acp, or custom standard
+   ACP CLIs), mount one or multiple connectors simultaneously (`--backends ...`),
+   configure your personal Blind Relay (`relay/` is bundled here for Cloudflare Workers
+   or Docker), and inspect the live Backend Capability Card.
 
 CLI Options:
   node bin/kiteon-daemon.mjs --help
@@ -567,6 +568,42 @@ def smoke_test_extracted_bundle(zip_path: Path, semver: str) -> None:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+
+        # Verify standalone zcode-acp binary & bundled bridge ESM imports resolve cleanly
+        zcode_check = subprocess.run(
+            [node_bin, str(root / "bin" / "zcode-acp.mjs"), "--help"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if zcode_check.returncode != 0:
+            raise RuntimeError(
+                f"Portable bin/zcode-acp.mjs --help failed (rc={zcode_check.returncode}): {zcode_check.stderr}"
+            )
+        bridge_check = subprocess.run(
+            [
+                node_bin,
+                "--input-type=module",
+                "-e",
+                (
+                    "import * as p from '@kiteon/bridge-paseo';"
+                    "import * as o from '@kiteon/bridge-opencode';"
+                    "if (typeof p.createPaseoBridgeBackend !== 'function' || "
+                    "typeof o.createOpenCodeBridgeBackend !== 'function') process.exit(2);"
+                ),
+            ],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if bridge_check.returncode != 0:
+            raise RuntimeError(
+                f"Portable bridge ESM import verification failed (rc={bridge_check.returncode}): {bridge_check.stderr}"
+            )
 
 
 def format_sha256sums(entries: Sequence[Tuple[str, str]]) -> str:

@@ -7,6 +7,7 @@ import { AggregateConnectorSpec, AggregateSessionBackend } from "../core/aggrega
 import { KiteonSessionBackend } from "../core/backend.js";
 import { DaemonCore } from "../core/daemon-core.js";
 import { KiteonDaemonIdentityHost } from "../core/identity-host.js";
+import { EventJournal } from "../store/event-journal.js";
 import { resolveBundledZcodeAcpPath } from "./discovery.js";
 import { DaemonHostConfig, EffectiveSecrets } from "./host-config.js";
 
@@ -161,6 +162,7 @@ export interface CreateBackendParams {
   config: DaemonHostConfig;
   secrets: EffectiveSecrets;
   identityHost: KiteonDaemonIdentityHost;
+  journal?: EventJournal;
   onLog?: (level: "info" | "warn" | "error", message: string) => void;
 }
 
@@ -208,6 +210,7 @@ export async function createSingleBackendForKind(
     dataDir,
     daemonName: config.daemonName,
     identityHost,
+    ...(params.journal ? { journal: params.journal } : {}),
     engines,
     defaultEngineId: effectiveDefault,
   });

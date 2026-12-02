@@ -170,11 +170,10 @@ export function parseDaemonCliArgs(
       i += 1;
     } else if (flag === "--backends") {
       args.enabledBackends = parseBackendList(requireFlagValue(argv, i, flag), "--backends");
-      if (
-        !args.explicitFlags.has("--backend") ||
-        !args.enabledBackends.includes(args.backend)
-      ) {
+      if (!args.explicitFlags.has("--backend")) {
         args.backend = args.enabledBackends[0]!;
+      } else if (!args.enabledBackends.includes(args.backend)) {
+        args.enabledBackends = [args.backend, ...args.enabledBackends];
       }
       args.explicitFlags.add("--backends");
       i += 1;

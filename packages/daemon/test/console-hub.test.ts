@@ -190,7 +190,7 @@ test("Host config uses 0o600 permissions, honors env secret precedence, and neve
 
 test("Hardened 127.0.0.1 console enforces anti-DNS-rebinding, single-use token, anti-cross-port CSRF, QR SVG, relay wizard probe, hot switch & instant revocation", async () => {
   const dataDir = mkTmpDir("kiteon-console-e2e-");
-  const fakeAgent = path.resolve(import.meta.dirname, "./fake-acp-agent.mjs");
+  const fakeAgent = path.resolve(import.meta.dirname, "../../test/fake-acp-agent.mjs");
   const relayToken = "relay-test-token-super-secret";
   const relayServer = new KiteonRelayServer({
     host: "127.0.0.1",
@@ -822,7 +822,7 @@ test("Adversarial review regressions: pinned log redaction, recycled-PID lock re
 
   // 4. Finding #4, #6, #8: shutdown mid-backendFactory, >8KiB probe abort, tray-action 400, custom-only summary
   const dataDir = mkTmpDir("kiteon-regress-hub-");
-  const fakeAgent = path.resolve(import.meta.dirname, "./fake-acp-agent.mjs");
+  const fakeAgent = path.resolve(import.meta.dirname, "../../test/fake-acp-agent.mjs");
   const oversizeSrv = http.createServer((_req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.write("x".repeat(16 * 1024));
@@ -1006,7 +1006,7 @@ test("OpenCode connector: CLI flags, lossless v1 config migration, secret maskin
     assert.equal(typeof disc.opencode.bridgeAvailable, "boolean");
 
     // 5. DaemonHub redacts OpenCode password in logs & marks OpenCode engines `contract_verified`
-    const fakeAgent = path.resolve(import.meta.dirname, "./fake-acp-agent.mjs");
+    const fakeAgent = path.resolve(import.meta.dirname, "../../test/fake-acp-agent.mjs");
     const hub = new DaemonHub({
       dataDir,
       wsHost: "127.0.0.1",
@@ -1081,6 +1081,96 @@ test("OpenCode connector: CLI flags, lossless v1 config migration, secret maskin
       await hub.shutdown();
     }
   } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Parallel review regressions: shared EventJournal hot-swap, nextSecrets redaction on factory failure & commutative --backend/--backends", async () => {
+  // 1. Commutative --backend + --backends even when --backend is not inside --backends
+  const a = parseDaemonCliArgs(["--backend", "opencode", "--backends", "paseo,acp"], {});
+  const b = parseDaemonCliArgs(["--backends", "paseo,acp", "--backend", "opencode"], {});
+  assert.equal(a.backend, "opencode");
+  assert.equal(b.backend, "opencode");
+  assert.deepEqual(a.enabledBackends, ["opencode", "paseo", "acp"]);
+  assert.deepEqual(b.enabledBackends, ["opencode", "paseo", "acp"]);
+
+  // 2. Shared EventJournal prevents split-brain across hot-swaps AND redacts nextSecrets on factory failure
+  const dataDir = mkTmpDir("kiteon-hotswap-journal-");
+  const fakeAgent = path.resolve(import.meta.dirname, "../../test/fake-acp-agent.mjs");
+  const cfg = createDefaultHostConfig("HotSwap Host");
+  cfg.acp.enableAgy = false;
+  cfg.acp.enableZcode = false;
+  cfg.acp.customEngines = [
+    { id: "only-custom", name: "Only Custom", command: process.execPath, args: [fakeAgent] },
+  ];
+  cfg.acp.defaultEngineId = "only-custom";
+
+  let buildCount = 0;
+  let releaseSecondBuild!: () => void;
+  const secondBuildGate = new Promise<void>((r) => {
+    releaseSecondBuild = r;
+  });
+
+  const hub = new DaemonHub({
+    dataDir,
+    wsHost: "127.0.0.1",
+    wsPort: 0,
+    initialConfig: cfg,
+    env: {},
+    backendFactory: async ({ config, identityHost, journal, secrets }) => {
+      buildCount += 1;
+      if (buildCount === 2) {
+        // Simulate failing backend factory logging/throwing newly submitted secret
+        throw new Error(`Upstream rejected secret ${secrets.opencodePassword ?? ""}`);
+      }
+      if (buildCount === 3) {
+        await secondBuildGate;
+      }
+      return new DaemonCore({
+        dataDir,
+        daemonName: config.daemonName,
+        identityHost,
+        journal,
+        engines: [{ id: "only-custom", command: process.execPath, args: [fakeAgent] }],
+        defaultEngineId: "only-custom",
+      });
+    },
+  });
+
+  await hub.start();
+  try {
+    // 2a. Failed swap with newly submitted opencodePassword MUST redact secret in logHub
+    await assert.rejects(
+      () =>
+        hub.applyConfigAndReload({
+          backend: "opencode",
+          enabledBackends: ["opencode"],
+          opencode: {
+            url: "http://127.0.0.1:4096",
+            passwordPatch: { mode: "set", value: "brand-new-oc-secret-xyz" },
+          },
+        }),
+      /Upstream rejected/,
+    );
+    const leaked = hub.logHub.warn("console", "Error: brand-new-oc-secret-xyz");
+    assert.ok(!leaked.message.includes("brand-new-oc-secret-xyz"));
+
+    // 2b. Create a thread on oldBackend WHILE nextBackend is starting; after swap + oldBackend.shutdown(),
+    //     shared EventJournal MUST retain the thread with zero overwrite!
+    const swapPromise = hub.applyConfigAndReload({
+      acp: { agyCommand: "agy-updated" },
+    });
+    const createdMidSwap = await hub.sessionBackend.createThread(dataDir, "only-custom", "Mid-Swap Thread");
+    releaseSecondBuild();
+    await swapPromise;
+
+    const afterThreads = await hub.sessionBackend.listThreads();
+    assert.ok(
+      afterThreads.some((t) => t.threadId === createdMidSwap.threadId && t.title === "Mid-Swap Thread"),
+      "Shared EventJournal must retain threads created during hot-swap",
+    );
+  } finally {
+    await hub.shutdown();
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });

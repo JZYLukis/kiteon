@@ -687,6 +687,12 @@ class KiteonStrings {
   String get errUnsupportedByBackend => isZh
       ? '当前主机后端暂不支持此工作区操作。'
       : 'This workspace action is not supported by the current host backend.';
+  String get errConnectorOffline => isZh
+      ? '该连接器当前离线，请检查对应桌面宿主服务是否正在运行。'
+      : 'This connector is currently offline. Check that the local desktop host is running.';
+  String get errUnsupportedInBridge => isZh
+      ? '当前桌面桥接后端暂不支持该操作（如跨供应商引擎切换）。'
+      : 'This action is not supported by the active desktop bridge backend.';
   String get errInvalidWorkspace => isZh
       ? '工作区路径或项目配置无效，请检查后重试。'
       : 'Invalid workspace path or project configuration.';

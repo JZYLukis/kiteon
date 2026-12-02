@@ -11,7 +11,7 @@ import '../state/session_controller.dart';
 String capabilityBannerSignature(BackendCapabilitiesSnapshot snap) {
   final connSig = snap.connectors == null
       ? ''
-      : '|${snap.connectors!.map((c) => '${c.connectorId}:${c.status.wireValue}').join(',')}';
+      : '|${(snap.connectors!.map((c) => c.connectorId).toList()..sort()).join(',')}';
   return '${snap.backendId}|${snap.continuityMode.wireValue}|${snap.deleteSemantics.wireValue}$connSig';
 }
 

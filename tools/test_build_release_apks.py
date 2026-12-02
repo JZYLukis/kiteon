@@ -92,6 +92,13 @@ class BuildReleaseApksTests(unittest.TestCase):
                     zf.writestr("AndroidManifest.xml", b"ok")
                     zf.writestr("classes.dex", b"ok")
 
+            # Pre-seed a non-APK portable daemon bundle hash to ensure verify_release_dir
+            # merges cleanly instead of wiping daemon bundle entries from SHA256SUMS.
+            fake_bundle_hash = "b" * 64
+            (out / "SHA256SUMS").write_text(
+                f"{fake_bundle_hash}  kiteon-daemon-1.0.0-portable.zip\n",
+                encoding="utf-8",
+            )
             fake_cert = "a" * 64
             entries, cert = rel_tool.verify_release_dir(
                 out,
@@ -104,6 +111,7 @@ class BuildReleaseApksTests(unittest.TestCase):
             self.assertEqual(len(entries), 3)
             sums = (out / "SHA256SUMS").read_text(encoding="utf-8")
             self.assertIn("kiteon-1.0.0-arm64-v8a.apk", sums)
+            self.assertIn(f"{fake_bundle_hash}  kiteon-daemon-1.0.0-portable.zip", sums)
             md = (out / "RELEASE-CHECKSUMS.md").read_text(encoding="utf-8")
             self.assertIn("`kiteon-1.0.0-x86_64.apk`", md)
             self.assertIn(fake_cert, md)

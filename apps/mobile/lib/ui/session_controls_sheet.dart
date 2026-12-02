@@ -462,7 +462,8 @@ Future<void> showSessionControlsSheet({
                           ],
                         ),
                       ],
-                      if (hasUsage && controller.supportsCommandsAndContext) ...[
+                      if (hasUsage &&
+                          controller.supportsCommandsAndContextFor(liveThread)) ...[
                         const SizedBox(height: 14),
                         Container(
                           key: const Key('session_context_usage_card'),

@@ -170,6 +170,10 @@ class SessionController extends ChangeNotifier {
   bool _loadingUsage = false;
   int _usageEpoch = 0;
   BackendCapabilitiesSnapshot? _backendCapabilities;
+  int _capabilitiesEpoch = 0;
+  bool _capabilitiesRefreshInFlight = false;
+  bool _capabilitiesRefreshPending = false;
+  bool _capabilitiesPendingInitialSync = false;
 
   List<HostProfile> get savedHosts => _savedHosts;
   HostProfile? get activeHost => _activeHost;
@@ -230,7 +234,10 @@ class SessionController extends ChangeNotifier {
 
   List<EngineDescriptor> enginesForThread(ThreadSummary? thread) {
     final cid = thread?.connectorId;
-    if (!isMultiConnector || cid == null || cid.isEmpty) {
+    final hasTaggedEngines = isMultiConnector ||
+        _availableEngines.any(
+            (e) => e.connectorId != null && e.connectorId!.isNotEmpty);
+    if (!hasTaggedEngines || cid == null || cid.isEmpty) {
       return _availableEngines;
     }
     return _availableEngines
@@ -1215,20 +1222,39 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  void _scheduleCapabilitiesRefresh(KiteonClient client, int epoch) {
+    if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
+      return;
+    }
+    if (_capabilitiesRefreshInFlight) {
+      _capabilitiesRefreshPending = true;
+      return;
+    }
+    unawaited(_refreshCapabilitiesBestEffort(client, epoch, notify: true));
+  }
+
   Future<void> _refreshCapabilitiesBestEffort(
     KiteonClient client,
     int epoch, {
     bool notify = false,
+    bool isReconnect = false,
   }) async {
+    final capEpoch = ++_capabilitiesEpoch;
+    _capabilitiesRefreshInFlight = true;
     try {
       final snap = await client
           .getCapabilities()
           .timeout(const Duration(seconds: 8));
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
+      if (_disposed ||
+          epoch != _connectEpoch ||
+          capEpoch != _capabilitiesEpoch ||
+          !identical(_client, client)) {
         return;
       }
-      final changed = _backendCapabilities != snap;
+      final prevSnap = _backendCapabilities;
+      final changed = prevSnap != snap;
       _backendCapabilities = snap;
+      _capabilitiesPendingInitialSync = false;
       var clearedWs = false;
       if (snap != null &&
           !snap.capabilities.workspaceHierarchy.isSupported &&
@@ -1239,17 +1265,40 @@ class SessionController extends ChangeNotifier {
       if (notify && (changed || clearedWs)) {
         _safeNotify();
       }
+      final activeTid = _selectedThreadId;
+      if (changed && activeTid != null && client.isConnected) {
+        unawaited(_maybeDrainQueue(activeTid));
+      }
     } catch (err) {
-      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
+      if (_disposed ||
+          epoch != _connectEpoch ||
+          capEpoch != _capabilitiesEpoch ||
+          !identical(_client, client)) {
         return;
       }
-      if (err is KiteonClientException &&
+      _capabilitiesPendingInitialSync = false;
+      final isExplicitUnsupported = err is KiteonClientException &&
           (err.code == 'INVALID_MESSAGE' ||
-              err.code == 'UNSUPPORTED_BY_BACKEND')) {
+              err.code == 'UNSUPPORTED_BY_BACKEND');
+      if (isExplicitUnsupported || isReconnect) {
         final hadValue = _backendCapabilities != null;
         _backendCapabilities = null;
         if (notify && hadValue) {
           _safeNotify();
+        }
+      }
+    } finally {
+      if (capEpoch == _capabilitiesEpoch) {
+        _capabilitiesRefreshInFlight = false;
+        if (_capabilitiesRefreshPending) {
+          _capabilitiesRefreshPending = false;
+          if (!_disposed &&
+              epoch == _connectEpoch &&
+              identical(_client, client) &&
+              client.isConnected) {
+            unawaited(
+                _refreshCapabilitiesBestEffort(client, epoch, notify: true));
+          }
         }
       }
     }
@@ -1384,6 +1433,10 @@ class SessionController extends ChangeNotifier {
     _loadingUsage = false;
     _usageEpoch += 1;
     _backendCapabilities = null;
+    _capabilitiesEpoch += 1;
+    _capabilitiesRefreshInFlight = false;
+    _capabilitiesRefreshPending = false;
+    _capabilitiesPendingInitialSync = false;
   }
 
   /// Queries live subscription & host session usage from the connected backend
@@ -1716,10 +1769,12 @@ class SessionController extends ChangeNotifier {
             ? catalog.defaultEngineId
             : (catalog.engines.isNotEmpty ? catalog.engines.first.id : null);
         _safeNotify();
+        _scheduleCapabilitiesRefresh(client, epoch);
       }),
       client.workspaceUpdates.listen((snapshot) {
         if (_disposed || epoch != _connectEpoch) return;
         _applyWorkspaceDirectory(snapshot, notify: true);
+        _scheduleCapabilitiesRefresh(client, epoch);
       }),
     ]);
   }
@@ -1913,8 +1968,13 @@ class SessionController extends ChangeNotifier {
       // Fire get_capabilities concurrently and allow a brief settle window so
       // responsive hosts populate capabilities before first paint without ever
       // blocking on legacy/minimal servers that ignore unknown RPCs.
-      final capabilitiesFuture =
-          _refreshCapabilitiesBestEffort(client, epoch, notify: true);
+      _capabilitiesPendingInitialSync = !isHostSwitch;
+      final capabilitiesFuture = _refreshCapabilitiesBestEffort(
+        client,
+        epoch,
+        notify: true,
+        isReconnect: !isHostSwitch,
+      );
       unawaited(capabilitiesFuture);
       final staleBootSubId = (boot?.subscribedThreadId != null &&
               boot!.subscribedThreadId != preSelected)
@@ -2295,6 +2355,10 @@ class SessionController extends ChangeNotifier {
       _loadingUsage = false;
       _usageEpoch += 1;
       _backendCapabilities = null;
+      _capabilitiesEpoch += 1;
+      _capabilitiesRefreshInFlight = false;
+      _capabilitiesRefreshPending = false;
+      _capabilitiesPendingInitialSync = false;
     }
     _connectionState = KiteonConnectionState.disconnected;
     _safeNotify();
@@ -3244,6 +3308,14 @@ class SessionController extends ChangeNotifier {
       if (targetThread == null) {
         return;
       }
+      if (_capabilitiesPendingInitialSync && next.attachments.isNotEmpty) {
+        // Wait for post-reconnect capabilities refresh to settle before deciding
+        // whether queued image attachments can be transmitted to the active backend.
+        if (shouldRequeueForHost()) {
+          await queue.requeueFront(next);
+        }
+        return;
+      }
       if (!supportsImageAttachmentsFor(targetThread) &&
           next.attachments.isNotEmpty) {
         if (shouldRequeueForHost()) {
@@ -3487,6 +3559,13 @@ class SessionController extends ChangeNotifier {
   void _onThreadUpdated(ThreadSummary thread) {
     final prev = _lastKnownThreadsById[thread.threadId];
     _upsertThread(thread);
+    final cid = thread.connectorId;
+    if (cid != null &&
+        cid.isNotEmpty &&
+        connectorForThread(thread)?.isOnline != true &&
+        _client != null) {
+      _scheduleCapabilitiesRefresh(_client!, _connectEpoch);
+    }
     _scheduleCacheSave();
     final autoFocusIntoEmptyWs = _selectedWorkspaceId != null &&
         _selectedThreadId == null &&

@@ -2395,13 +2395,21 @@ class _ConversationPaneState extends State<ConversationPane> {
     final composerThoughtLabel = timeline != null
         ? formatShortThoughtLevel(timeline.config.configOptions, s)
         : null;
+    final displayThreadEngineId = thread != null
+        ? formatDisplayEngineId(
+            thread.activeEngineId,
+            connectorId: thread.connectorId,
+          )
+        : '';
     final effectiveModelId =
         (timeline?.config.currentModelId?.trim().isNotEmpty == true)
             ? timeline!.config.currentModelId!.trim()
-            : (thread?.activeEngineId ?? '');
+            : displayThreadEngineId;
     final composerBrandAsset = effectiveModelId.isNotEmpty
         ? (brandLogoAsset(effectiveModelId) ??
-            (thread != null ? brandLogoAsset(thread.activeEngineId) : null))
+            (displayThreadEngineId.isNotEmpty
+                ? brandLogoAsset(displayThreadEngineId)
+                : null))
         : null;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final composerOuterBg = isDark ? c.background : c.header;
@@ -2589,7 +2597,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                                         !hasPerms &&
                                         timeline != null &&
                                         !isCachedPreview,
-                                    engineId: thread?.activeEngineId,
+                                    engineId: displayThreadEngineId.isNotEmpty
+                                        ? displayThreadEngineId
+                                        : null,
                                     unreadThreadIds: ctrl.unreadThreadIds,
                                     strings: s,
                                     onTap: () {
@@ -4280,7 +4290,11 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                                                       ),
                                                     ),
                                                     Text(
-                                                      eng.id,
+                                                      formatDisplayEngineId(
+                                                        eng.id,
+                                                        connectorId:
+                                                            eng.connectorId,
+                                                      ),
                                                       maxLines: 1,
                                                       overflow:
                                                           TextOverflow.ellipsis,

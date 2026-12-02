@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kiteon_client/kiteon_client.dart';
+import 'package:kiteon_mobile/core/error_format.dart';
+import 'package:kiteon_mobile/core/l10n.dart';
 import 'package:kiteon_mobile/state/file_kv_store.dart';
 import 'package:kiteon_mobile/state/host_store.dart';
 import 'package:kiteon_mobile/state/send_queue_store.dart';
@@ -102,6 +104,7 @@ class _CapFakeClient extends KiteonClient {
   final _sync = StreamController<SyncBatch>.broadcast();
   final _upd = StreamController<ThreadSummary>.broadcast();
   final _del = StreamController<String>.broadcast();
+  final _eng = StreamController<EngineCatalog>.broadcast();
   final _st = StreamController<KiteonConnectionState>.broadcast();
 
   final List<ThreadSummary> _threads = [
@@ -129,7 +132,11 @@ class _CapFakeClient extends KiteonClient {
   @override
   Stream<String> get threadDeletes => _del.stream;
   @override
+  Stream<EngineCatalog> get engineUpdates => _eng.stream;
+  @override
   Stream<KiteonConnectionState> get connectionStates => _st.stream;
+
+  void emitEngineUpdate(EngineCatalog catalog) => _eng.add(catalog);
 
   @override
   Future<ServerReadyInfo> connect() async {
@@ -289,6 +296,7 @@ class _CapFakeClient extends KiteonClient {
     await _sync.close();
     await _upd.close();
     await _del.close();
+    await _eng.close();
     await _st.close();
     await super.dispose();
   }
@@ -1009,11 +1017,143 @@ void main() {
     expect(ctrl.supportsImageAttachmentsFor(ctrl.threads.first), isTrue);
     expect(ctrl.supportsImageAttachmentsFor(ctrl.threads.last), isFalse);
   });
+
+  test(
+      'Parallel review regressions: banner signature ignores status flaps, connector recovery refreshes capabilities, enginesForThread filters when caps null, and localized bridge errors',
+      () async {
+    // 1. capabilityBannerSignature is stable across connector offline <-> online flaps
+    final acpCaps = _makeSnapshot(backendId: 'acp').capabilities;
+    final paseoCaps = _makeSnapshot(backendId: 'paseo').capabilities;
+    final snapOffline = BackendCapabilitiesSnapshot(
+      schemaVersion: 1,
+      backendId: 'aggregate',
+      displayName: 'Multi-Backend Hub',
+      continuityMode: BackendContinuityMode.headlessLocal,
+      protocolSummary: 'Multi',
+      deleteSemantics: ThreadDeleteSemantics.delete,
+      capabilities: acpCaps,
+      connectors: [
+        ConnectorCapabilitySummary(
+          connectorId: 'paseo',
+          displayName: 'Paseo Desktop Bridge',
+          continuityMode: BackendContinuityMode.liveDesktop,
+          protocolSummary: 'Paseo',
+          deleteSemantics: ThreadDeleteSemantics.archive,
+          status: ConnectorHealthStatus.offline,
+          capabilities: acpCaps,
+        ),
+        ConnectorCapabilitySummary(
+          connectorId: 'acp',
+          displayName: 'Native ACP Host',
+          continuityMode: BackendContinuityMode.headlessLocal,
+          protocolSummary: 'ACP',
+          deleteSemantics: ThreadDeleteSemantics.delete,
+          status: ConnectorHealthStatus.online,
+          capabilities: acpCaps,
+        ),
+      ],
+    );
+    final snapOnline = BackendCapabilitiesSnapshot(
+      schemaVersion: 1,
+      backendId: 'aggregate',
+      displayName: 'Multi-Backend Hub',
+      continuityMode: BackendContinuityMode.headlessLocal,
+      protocolSummary: 'Multi',
+      deleteSemantics: ThreadDeleteSemantics.delete,
+      capabilities: paseoCaps,
+      connectors: [
+        ConnectorCapabilitySummary(
+          connectorId: 'acp',
+          displayName: 'Native ACP Host',
+          continuityMode: BackendContinuityMode.headlessLocal,
+          protocolSummary: 'ACP',
+          deleteSemantics: ThreadDeleteSemantics.delete,
+          status: ConnectorHealthStatus.online,
+          capabilities: acpCaps,
+        ),
+        ConnectorCapabilitySummary(
+          connectorId: 'paseo',
+          displayName: 'Paseo Desktop Bridge',
+          continuityMode: BackendContinuityMode.liveDesktop,
+          protocolSummary: 'Paseo',
+          deleteSemantics: ThreadDeleteSemantics.archive,
+          status: ConnectorHealthStatus.online,
+          capabilities: paseoCaps,
+        ),
+      ],
+    );
+    expect(
+      capabilityBannerSignature(snapOffline),
+      capabilityBannerSignature(snapOnline),
+    );
+
+    // 2. Connector recovery via engineUpdates refreshes capabilities automatically
+    var currentSnap = snapOffline;
+    final store = HostStore(InMemoryKeyValueStore());
+    const host = HostProfile(
+      daemonId: 'd_rec',
+      daemonName: 'Recovery Hub',
+      url: 'ws://127.0.0.1:8765/ws',
+      daemonIdentityPub: 'pub_rec',
+      addedAt: 1763000000000,
+    );
+    await store.saveHost(host);
+    late _MultiConnectorFakeClient fake;
+    final ctrl = SessionController(
+      hostStore: store,
+      clientFactory: (opts) {
+        fake = _MultiConnectorFakeClient(opts, currentSnap,
+            dynamicProvider: () => currentSnap);
+        return fake;
+      },
+    );
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize(autoConnect: false);
+    await ctrl.connectSavedHost(host);
+    expect(ctrl.connectorForThread(ctrl.threads.first)?.isOnline, isFalse);
+
+    currentSnap = snapOnline;
+    fake.emitEngineUpdate(await fake.listEngines());
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(ctrl.connectorForThread(ctrl.threads.first)?.isOnline, isTrue);
+
+    // 3. enginesForThread still filters by connectorId even when capabilities are null
+    final nullCapCtrl = SessionController(
+      hostStore: store,
+      clientFactory: (opts) => _MultiConnectorFakeClient(opts, snapOnline,
+          dynamicProvider: () => null),
+    );
+    addTearDown(nullCapCtrl.dispose);
+    await nullCapCtrl.initialize(autoConnect: false);
+    await nullCapCtrl.connectSavedHost(host);
+    expect(nullCapCtrl.backendCapabilities, isNull);
+    final paseoThread =
+        nullCapCtrl.threads.firstWhere((t) => t.connectorId == 'paseo');
+    expect(
+      nullCapCtrl.enginesForThread(paseoThread).map((e) => e.id).toList(),
+      ['paseo::claude'],
+    );
+
+    // 4. Localized formatting for CONNECTOR_OFFLINE and UNSUPPORTED_IN_BRIDGE
+    const en = KiteonStrings(false);
+    const zh = KiteonStrings(true);
+    expect(formatUserFriendlyError('CONNECTOR_OFFLINE: paseo', en),
+        en.errConnectorOffline);
+    expect(formatUserFriendlyError('CONNECTOR_OFFLINE: paseo', zh),
+        zh.errConnectorOffline);
+    expect(formatUserFriendlyError('UNSUPPORTED_IN_BRIDGE', en),
+        en.errUnsupportedInBridge);
+    expect(formatUserFriendlyError('UNSUPPORTED_IN_BRIDGE', zh),
+        zh.errUnsupportedInBridge);
+  });
 }
 
 class _MultiConnectorFakeClient extends _CapFakeClient {
-  _MultiConnectorFakeClient(super.options, BackendCapabilitiesSnapshot snap)
-      : super(snapshotProvider: () => snap);
+  _MultiConnectorFakeClient(
+    super.options,
+    BackendCapabilitiesSnapshot snap, {
+    BackendCapabilitiesSnapshot? Function()? dynamicProvider,
+  }) : super(snapshotProvider: dynamicProvider ?? (() => snap));
 
   final List<ThreadSummary> _multiThreads = const [
     ThreadSummary(

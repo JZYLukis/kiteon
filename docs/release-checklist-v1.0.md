@@ -70,4 +70,4 @@
   git tag -a v1.0.0 -m "Kiteon v1.0.0"
   KITEON_CONFIRM_RELEASE=1 git push origin main v1.0.0
   ```
-- [ ] Publish GitHub Release `v1.0.0` with bilingual release notes, attaching `kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk`, the Desktop Daemon portable bundle, and `SHA256SUMS`, and verify [`.github/workflows/release-verify.yml`](../.github/workflows/release-verify.yml) turns green.
+- [ ] Publish GitHub Release `v1.0.0` with bilingual release notes, attaching `kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk`, both Desktop Daemon portable bundles (`kiteon-daemon-1.0.0-portable.zip` and `kiteon-daemon-1.0.0-portable.tar.gz`), and unified `SHA256SUMS`, and verify [`.github/workflows/release-verify.yml`](../.github/workflows/release-verify.yml) turns green.

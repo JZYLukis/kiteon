@@ -434,7 +434,10 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
                             TextSpan(
                               children: [
                                 TextSpan(
-                                  text: tab.activeEngineId,
+                                  text: formatDisplayEngineId(
+                                    tab.activeEngineId,
+                                    connectorId: tab.connectorId,
+                                  ),
                                   style: TextStyle(
                                     fontSize: 10,
                                     color: c.foregroundSubtlest,

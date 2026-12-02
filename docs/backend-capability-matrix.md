@@ -125,6 +125,7 @@ To keep documentation, the Desktop Daemon Console, and Kiteon Mobile driven by *
 export type CapabilitySupportLevel = "native" | "emulated" | "partial" | "unsupported";
 export type BackendContinuityMode = "live_desktop" | "headless_local";
 export type ThreadDeleteSemantics = "delete" | "archive";
+export type ConnectorHealthStatus = "online" | "offline";
 
 export interface CapabilityItemStatus {
   level: CapabilitySupportLevel;
@@ -137,7 +138,7 @@ export interface ConnectorCapabilitySummary {
   continuityMode: BackendContinuityMode;
   protocolSummary: string;
   deleteSemantics: ThreadDeleteSemantics;
-  online: boolean;
+  status: ConnectorHealthStatus;
   error?: string;
   capabilities: BackendCapabilitiesMap;
 }

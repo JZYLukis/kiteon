@@ -39,10 +39,13 @@ jobs:
           echo "Verifying Kiteon release: $TAG"
           asset_count="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"
           if [ "$asset_count" -eq 0 ]; then
-            echo "Release $TAG has zero uploaded binary assets (source-only release); skipping APK checks."
+            echo "Release $TAG has zero uploaded binary assets (source-only release); skipping binary checks."
+            echo "HAS_ASSETS=0" >> "$GITHUB_ENV"
             echo "HAS_APKS=0" >> "$GITHUB_ENV"
+            echo "HAS_BUNDLES=0" >> "$GITHUB_ENV"
             exit 0
           fi
+          echo "HAS_ASSETS=1" >> "$GITHUB_ENV"
           mkdir -p assets
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets --clobber
           ls -la assets/
@@ -63,7 +66,7 @@ jobs:
           fi
 
       - name: Verify release asset naming, complete sets & SHA256SUMS bijection
-        if: env.HAS_APKS == '1' || env.HAS_BUNDLES == '1'
+        if: env.HAS_ASSETS == '1'
         run: |
           VER="${TAG#v}"
           fail=0

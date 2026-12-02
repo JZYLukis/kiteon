@@ -9,6 +9,8 @@ export const DEFAULT_OPENCODE_USERNAME = "opencode";
 const MAX_JSON_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_SSE_EVENT_BYTES = 2 * 1024 * 1024;
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+const SSE_INACTIVITY_TIMEOUT_MS = 90_000;
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 
 export function isLoopbackHostname(hostname: string): boolean {
   const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
@@ -38,7 +40,8 @@ export function validateOpenCodeServerUrl(
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error(`Invalid OpenCode server URL: ${rawUrl}`);
+    const safeForLog = trimmed.replace(/\/\/[^/@\s]+@/, "//[REDACTED]@");
+    throw new Error(`Invalid OpenCode server URL: ${safeForLog}`);
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error(`OpenCode server URL must use http:// or https:// (got ${parsed.protocol})`);
@@ -185,7 +188,13 @@ export class OpenCodeHttpClient {
     });
     const password = options.password?.trim();
     if (password) {
+      if (CONTROL_CHARS_RE.test(password)) {
+        throw new Error("OpenCode password must not contain control characters");
+      }
       const user = options.username?.trim() || DEFAULT_OPENCODE_USERNAME;
+      if (user.includes(":") || CONTROL_CHARS_RE.test(user)) {
+        throw new Error("OpenCode username must not contain ':' or control characters");
+      }
       this.authHeader = `Basic ${Buffer.from(`${user}:${password}`, "utf8").toString("base64")}`;
     }
     this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -443,15 +452,22 @@ export class OpenCodeHttpClient {
       });
     } catch (err) {
       if (err instanceof OpenCodeHttpError && err.statusCode === 404) {
-        await this.requestJson<unknown>(
-          "POST",
-          `/session/${encodedSession}/permissions/${encodedPerm}`,
-          {
-            body: { response: decision },
-            allowEmpty: true,
-          },
-        );
-        return;
+        try {
+          await this.requestJson<unknown>(
+            "POST",
+            `/session/${encodedSession}/permissions/${encodedPerm}`,
+            {
+              body: { response: decision },
+              allowEmpty: true,
+            },
+          );
+          return;
+        } catch (v1Err) {
+          if (v1Err instanceof OpenCodeHttpError && v1Err.statusCode === 409) {
+            throw createDaemonError("PERMISSION_STALE", v1Err.message);
+          }
+          throw v1Err;
+        }
       }
       if (err instanceof OpenCodeHttpError && err.statusCode === 409) {
         throw createDaemonError("PERMISSION_STALE", err.message);
@@ -473,12 +489,21 @@ export class OpenCodeHttpClient {
     let stopped = false;
     let activeReq: http.ClientRequest | null = null;
     let reconnectTimer: NodeJS.Timeout | null = null;
+    let inactivityTimer: NodeJS.Timeout | null = null;
     let attempt = 0;
     let hasConnectedOnce = false;
     let useGlobalPath = false;
 
+    const clearInactivityTimer = () => {
+      if (inactivityTimer) {
+        clearTimeout(inactivityTimer);
+        inactivityTimer = null;
+      }
+    };
+
     const scheduleReconnect = (reason: string) => {
-      if (stopped) return;
+      if (stopped || reconnectTimer !== null) return;
+      clearInactivityTimer();
       callbacks.onDisconnected?.(reason);
       const delay = Math.min(10_000, 500 * 2 ** Math.min(attempt, 5));
       attempt += 1;
@@ -491,6 +516,7 @@ export class OpenCodeHttpClient {
 
     const connectOnce = () => {
       if (stopped) return;
+      clearInactivityTimer();
       const route = useGlobalPath ? "/global/event" : "/event";
       const url = this.buildUrl(route);
       const headers: Record<string, string> = {
@@ -502,14 +528,20 @@ export class OpenCodeHttpClient {
       }
       const transport = url.protocol === "https:" ? https : http;
       const req = transport.request(url, { method: "GET", headers }, (res) => {
+        if (stopped || activeReq !== req) {
+          res.resume();
+          return;
+        }
         const status = res.statusCode ?? 0;
         if (status === 404 && !useGlobalPath) {
           useGlobalPath = true;
+          activeReq = null;
           res.resume();
           if (!stopped) connectOnce();
           return;
         }
         if (status < 200 || status >= 300) {
+          activeReq = null;
           res.resume();
           scheduleReconnect(`SSE HTTP ${status}`);
           return;
@@ -520,11 +552,30 @@ export class OpenCodeHttpClient {
         attempt = 0;
         callbacks.onConnected?.(reconnected);
 
+        const bumpInactivityTimer = () => {
+          clearInactivityTimer();
+          if (stopped || activeReq !== req) return;
+          inactivityTimer = setTimeout(() => {
+            if (activeReq === req) {
+              req.destroy(new Error("SSE inactivity timeout"));
+            }
+          }, SSE_INACTIVITY_TIMEOUT_MS);
+          inactivityTimer.unref?.();
+        };
+        bumpInactivityTimer();
+
         let lineBuf = "";
         let dataLines: string[] = [];
         let dataBytes = 0;
+        let discardFrame = false;
 
         const dispatchFrame = () => {
+          if (discardFrame) {
+            discardFrame = false;
+            dataLines = [];
+            dataBytes = 0;
+            return;
+          }
           if (dataLines.length === 0) return;
           const rawJson = dataLines.join("\n").trim();
           dataLines = [];
@@ -553,7 +604,8 @@ export class OpenCodeHttpClient {
 
         res.setEncoding("utf8");
         res.on("data", (chunk: string) => {
-          if (stopped) return;
+          if (stopped || activeReq !== req) return;
+          bumpInactivityTimer();
           lineBuf += chunk;
           if (lineBuf.length > MAX_SSE_EVENT_BYTES) {
             req.destroy(new Error("SSE line buffer exceeded limit"));
@@ -566,11 +618,16 @@ export class OpenCodeHttpClient {
             if (rawLine === "") {
               dispatchFrame();
             } else if (rawLine.startsWith("data:")) {
+              if (discardFrame) {
+                nl = lineBuf.indexOf("\n");
+                continue;
+              }
               const part = rawLine.slice(5).trimStart();
               dataBytes += part.length;
               if (dataBytes <= MAX_SSE_EVENT_BYTES) {
                 dataLines.push(part);
               } else {
+                discardFrame = true;
                 dataLines = [];
                 dataBytes = 0;
               }
@@ -580,19 +637,22 @@ export class OpenCodeHttpClient {
         });
 
         res.on("end", () => {
+          if (stopped || activeReq !== req) return;
           dispatchFrame();
-          if (activeReq === req) activeReq = null;
+          activeReq = null;
           scheduleReconnect("SSE stream ended");
         });
         res.on("error", (err) => {
-          if (activeReq === req) activeReq = null;
+          if (stopped || activeReq !== req) return;
+          activeReq = null;
           scheduleReconnect(err.message);
         });
       });
 
       activeReq = req;
       req.on("error", (err) => {
-        if (activeReq === req) activeReq = null;
+        if (stopped || activeReq !== req) return;
+        activeReq = null;
         scheduleReconnect(err.message);
       });
       req.end();
@@ -603,13 +663,15 @@ export class OpenCodeHttpClient {
     return {
       stop: () => {
         stopped = true;
+        clearInactivityTimer();
         if (reconnectTimer) {
           clearTimeout(reconnectTimer);
           reconnectTimer = null;
         }
         if (activeReq) {
-          activeReq.destroy();
+          const req = activeReq;
           activeReq = null;
+          req.destroy();
         }
       },
     };

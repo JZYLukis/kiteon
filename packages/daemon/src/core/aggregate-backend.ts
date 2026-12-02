@@ -278,36 +278,40 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
         await backend.shutdown().catch(() => undefined);
         return false;
       }
-      slot.backend = backend;
-      slot.status = "online";
-      slot.lastError = undefined;
+
+      let nextCapabilities: BackendCapabilitiesSnapshot;
+      let nextDisplayName = slot.spec.displayName;
       if (backend.getCapabilities) {
         try {
           const cap = await backend.getCapabilities();
-          slot.lastCapabilities = cap;
-          slot.displayName = cap.displayName || slot.spec.displayName;
+          nextCapabilities = cap;
+          nextDisplayName = cap.displayName || slot.spec.displayName;
         } catch {
-          slot.lastCapabilities = defaultFallbackCapabilities(slot.spec, backend);
+          nextCapabilities = defaultFallbackCapabilities(slot.spec, backend);
         }
       } else {
-        slot.lastCapabilities = defaultFallbackCapabilities(slot.spec, backend);
+        nextCapabilities = defaultFallbackCapabilities(slot.spec, backend);
       }
 
-      // Prime sibling directory caches BEFORE registering the single shared broadcast proxy
-      // so an early engines_updated or workspaces_updated push never wipes uncached siblings.
+      // Prime sibling directory caches BEFORE marking slot online and registering the shared
+      // broadcast proxy so concurrent callers never see a half-primed online slot.
+      const prevDisplayName = slot.displayName;
+      slot.displayName = nextDisplayName;
+      let primedEngines: EngineListResult | undefined;
       try {
         const engRes = await backend.listEngines();
-        slot.cachedEngines = {
+        primedEngines = {
           engines: engRes.engines.map((e) => this.rewriteEngine(slot, e)),
           defaultEngineId: engRes.defaultEngineId,
         };
       } catch {
         // best effort
       }
+      let primedWorkspaces: WorkspaceDirectorySnapshot | undefined;
       if (backend.listWorkspaces) {
         try {
           const wsRes = await backend.listWorkspaces();
-          slot.cachedWorkspaces = {
+          primedWorkspaces = {
             supported: wsRes.supported,
             projects: wsRes.projects.map((p) => this.rewriteProject(slot, p)),
             workspaces: wsRes.workspaces.map((w) => this.rewriteWorkspace(slot, w)),
@@ -318,16 +322,22 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       }
 
       if (this.shuttingDown) {
-        slot.backend = null;
-        slot.status = "offline";
+        slot.displayName = prevDisplayName;
         await backend.shutdown().catch(() => undefined);
         return false;
       }
 
-      // Register ONE shared connection-level broadcast proxy per online connector.
+      // Register ONE shared connection-level broadcast proxy per online connector,
+      // then atomically publish the primed slot as online.
       const sharedProxy = this.createBroadcastProxy(slot);
+      slot.lastCapabilities = nextCapabilities;
+      if (primedEngines) slot.cachedEngines = primedEngines;
+      if (primedWorkspaces) slot.cachedWorkspaces = primedWorkspaces;
+      slot.backend = backend;
       slot.broadcastProxy = sharedProxy;
+      slot.lastError = undefined;
       backend.registerConnection(sharedProxy);
+      slot.status = "online";
 
       this.log("info", `Connector "${slot.connectorId}" (${slot.displayName}) is online`);
       return true;
@@ -777,7 +787,10 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
         throw createDaemonError("INVALID_MESSAGE", `Unknown engineId: ${options.engineId}`);
       }
       const slot = this.slotsById.get(parsed.connectorId);
-      if (!slot || slot.status !== "online" || !slot.backend) {
+      if (!slot) {
+        throw createDaemonError("INVALID_MESSAGE", `Unknown connector for engineId: ${options.engineId}`);
+      }
+      if (slot.status !== "online" || !slot.backend) {
         throw createDaemonError("CONNECTOR_OFFLINE", `Connector "${parsed.connectorId}" is offline`);
       }
       const res = await slot.backend.probeEngineModels({
@@ -878,6 +891,18 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
             );
           }
         } else {
+          if (
+            targetSlot.cachedEngines &&
+            targetSlot.cachedEngines.engines.length > 0 &&
+            !targetSlot.cachedEngines.engines.some(
+              (e) => e.id === encodeEngineId(targetSlot!.connectorId, engineId),
+            )
+          ) {
+            throw createDaemonError(
+              "INVALID_MESSAGE",
+              `Engine "${engineId}" does not belong to workspace connector "${targetSlot.connectorId}"`,
+            );
+          }
           rawEngineId = engineId;
         }
       }

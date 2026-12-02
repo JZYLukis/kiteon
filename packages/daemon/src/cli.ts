@@ -186,6 +186,9 @@ async function main(): Promise<void> {
     }
   };
 
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+
   try {
     const savedConfig = loadHostConfig(opts.dataDir, opts.daemonName);
     const effectiveConfig = mergeCliIntoHostConfig(savedConfig, opts);
@@ -233,16 +236,15 @@ async function main(): Promise<void> {
       addr = started.startedAddr;
     } catch (startErr) {
       if (
-        effectiveConfig.enabledBackends.length === 1 &&
-        (effectiveConfig.enabledBackends[0] === "paseo" || effectiveConfig.enabledBackends[0] === "opencode") &&
+        !effectiveConfig.enabledBackends.includes("acp") &&
+        effectiveConfig.enabledBackends.length > 0 &&
+        effectiveConfig.enabledBackends.every((k) => k === "paseo" || k === "opencode") &&
         !explicitBackendRequested
       ) {
-        const savedKind = effectiveConfig.enabledBackends[0];
-        const savedLabel = savedKind === "paseo" ? "Paseo" : "OpenCode";
-        const savedUrl = savedKind === "paseo" ? effectiveConfig.paseo.url : effectiveConfig.opencode.url;
+        const savedLabel = effectiveConfig.enabledBackends.join(" + ");
         const msg = startErr instanceof Error ? startErr.message : String(startErr);
         console.warn(
-          `[kiteon-daemon] Saved ${savedLabel} backend unavailable at startup (${msg}); falling back to Native ACP so the local console remains accessible.`,
+          `[kiteon-daemon] Saved external backend(s) (${savedLabel}) unavailable at startup (${msg}); falling back to Native ACP so the local console remains accessible.`,
         );
         const fallbackConfig: DaemonHostConfig = {
           ...effectiveConfig,
@@ -260,7 +262,7 @@ async function main(): Promise<void> {
         addr = started.startedAddr;
         hub.logHub.warn(
           "backend",
-          `Saved ${savedLabel} backend (${savedUrl}) was unreachable on boot; started on Native ACP fallback (switch back anytime in Backend & Engines).`,
+          `Saved external backend(s) (${savedLabel}) were unreachable on boot; started on Native ACP fallback (switch back anytime in Backend & Engines).`,
         );
       } else {
         throw startErr;
@@ -398,9 +400,6 @@ async function main(): Promise<void> {
         }
       });
     }
-
-    process.on("SIGINT", () => void shutdown());
-    process.on("SIGTERM", () => void shutdown());
   } catch (err) {
     tray?.stop();
     if (consoleServer) {

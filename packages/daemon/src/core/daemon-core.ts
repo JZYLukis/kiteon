@@ -63,6 +63,7 @@ export interface DaemonCoreOptions {
   engines?: AcpEngineConfig[];
   defaultEngineId?: string;
   identityHost?: KiteonDaemonIdentityHost;
+  journal?: EventJournal;
 }
 
 export const DEFAULT_AGY_ENGINE: AcpEngineConfig = {
@@ -95,7 +96,7 @@ export class DaemonCore implements KiteonSessionBackend {
     this.identityHost =
       options.identityHost ?? new DaemonIdentityHost(options.dataDir, options.daemonName ?? "Kiteon Host");
     this.identityStore = this.identityHost.identityStore;
-    this.journal = new EventJournal(options.dataDir);
+    this.journal = options.journal ?? new EventJournal(options.dataDir);
     const engineList = options.engines && options.engines.length > 0 ? options.engines : [DEFAULT_AGY_ENGINE];
     for (const eng of engineList) {
       this.engines.set(eng.id, eng);

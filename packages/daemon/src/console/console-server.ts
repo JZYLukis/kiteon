@@ -49,6 +49,8 @@ const DEFAULT_CONSOLE_PORT = 8766;
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 const MAX_PENDING_LAUNCH_TOKENS = 16;
 const MAX_ACTIVE_SESSIONS = 16;
+const SESSION_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
+const SESSION_MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_CACHED_PAIRING_SVGS = 16;
 const OFFER_ID_RE = /^[a-f0-9]{16,32}$/;
 
@@ -216,20 +218,39 @@ export class KiteonConsoleServer {
     return true;
   }
 
+  private pruneExpiredSessions(now = Date.now()): void {
+    for (const [k, s] of this.sessions.entries()) {
+      if (now - s.lastSeenAt > SESSION_IDLE_TTL_MS || now - s.createdAt > SESSION_MAX_TTL_MS) {
+        this.sessions.delete(k);
+      }
+    }
+  }
+
   private createSessionCookieValue(): string {
+    const now = Date.now();
+    this.pruneExpiredSessions(now);
     while (this.sessions.size >= MAX_ACTIVE_SESSIONS) {
-      const oldest = this.sessions.keys().next().value;
-      if (oldest === undefined) break;
-      this.sessions.delete(oldest);
+      // Evict least-recently-used session rather than insertion-oldest
+      let lruKey: string | undefined;
+      let lruSeen = Number.POSITIVE_INFINITY;
+      for (const [k, s] of this.sessions.entries()) {
+        if (s.lastSeenAt < lruSeen) {
+          lruSeen = s.lastSeenAt;
+          lruKey = k;
+        }
+      }
+      if (lruKey === undefined) break;
+      this.sessions.delete(lruKey);
     }
     const sid = crypto.randomBytes(32).toString("base64url");
-    const now = Date.now();
     this.sessions.set(sid, { createdAt: now, lastSeenAt: now });
     this.hub.logHub.addRedactedSecret(sid);
     return sid;
   }
 
   private isAuthenticatedSession(req: IncomingMessage): boolean {
+    const now = Date.now();
+    this.pruneExpiredSessions(now);
     const cookies = parseCookieHeader(req.headers.cookie);
     const candidate = cookies[CONSOLE_COOKIE_NAME];
     if (!candidate || candidate.length > 256) return false;
@@ -241,9 +262,8 @@ export class KiteonConsoleServer {
     }
     if (!matchedKey) return false;
     const entry = this.sessions.get(matchedKey);
-    if (entry) {
-      entry.lastSeenAt = Date.now();
-    }
+    if (!entry) return false;
+    entry.lastSeenAt = now;
     return true;
   }
 

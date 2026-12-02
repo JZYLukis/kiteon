@@ -1580,7 +1580,11 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                                         now: widget.homeNow,
                                         searchQuery: _query,
                                         showWorkspaceTag:
-                                            _mode == TaskHomeMode.recent,
+                                            _mode == TaskHomeMode.recent ||
+                                                (item.thread!.workspaceId ==
+                                                        null ||
+                                                    item.thread!.workspaceId!
+                                                        .isEmpty),
                                         showConnectorTag: ctrl.isMultiConnector,
                                         hasDraft: ctrl.activeHostKey != null &&
                                             (ctrl.draftStore?.hasDraft(

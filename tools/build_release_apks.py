@@ -319,7 +319,18 @@ def verify_release_dir(
 
     cert_sha256 = next(iter(seen_certs), None)
     sums_path = out_dir / "SHA256SUMS"
-    sums_path.write_text(format_sha256sums(entries), encoding="utf-8", newline="\n")
+    # Preserve existing non-APK entries (e.g., Desktop Daemon portable bundles) so
+    # running build_release_apks.py after build_daemon_bundle.py never drops bundle hashes.
+    merged: Dict[str, str] = {}
+    if sums_path.is_file():
+        for raw_line in sums_path.read_text(encoding="utf-8").splitlines():
+            parts = raw_line.strip().split()
+            if len(parts) == 2 and not parts[1].endswith(".apk"):
+                merged[parts[1]] = parts[0].lower()
+    for name, digest in entries:
+        merged[name] = digest
+    ordered_sums = [(name, merged[name]) for name in sorted(merged.keys())]
+    sums_path.write_text(format_sha256sums(ordered_sums), encoding="utf-8", newline="\n")
 
     md_path = out_dir / "RELEASE-CHECKSUMS.md"
     md_path.write_text(

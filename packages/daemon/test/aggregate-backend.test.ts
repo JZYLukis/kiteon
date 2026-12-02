@@ -1031,6 +1031,17 @@ test("Batch 5.6-B review regressions: payload ID rewriting, pre-primed directory
         () => agg.createThread("/repo", "unknown_raw_engine"),
         /Ambiguous or unknown unprefixed engineId/,
       );
+
+      // 6. Parallel review regressions: unknown connector in probeEngineModels throws INVALID_MESSAGE
+      //    and mismatched unprefixed engineId with workspaceId is rejected cleanly.
+      await assert.rejects(
+        () => agg.probeEngineModels({ engineId: "ghost::eng" }),
+        (err: unknown) => (err as { code?: string })?.code === "INVALID_MESSAGE",
+      );
+      await assert.rejects(
+        () => agg.createThread("/repo", "agy", "Bad combo", undefined, "kconn::paseo::ws_1"),
+        (err: unknown) => (err as { code?: string })?.code === "INVALID_MESSAGE",
+      );
     } finally {
       await agg.shutdown();
       assert.equal(acpBackend.connections.size, 0);

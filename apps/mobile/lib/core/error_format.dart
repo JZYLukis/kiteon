@@ -63,6 +63,12 @@ String formatUserFriendlyError(String raw, KiteonStrings s) {
   if (trimmed.contains('UNSUPPORTED_BY_BACKEND')) {
     return s.errUnsupportedByBackend;
   }
+  if (trimmed.contains('CONNECTOR_OFFLINE')) {
+    return s.errConnectorOffline;
+  }
+  if (trimmed.contains('UNSUPPORTED_IN_BRIDGE')) {
+    return s.errUnsupportedInBridge;
+  }
   if (trimmed.contains('INVALID_WORKSPACE')) {
     return s.errInvalidWorkspace;
   }

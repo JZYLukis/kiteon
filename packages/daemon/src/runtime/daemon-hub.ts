@@ -13,7 +13,7 @@ import { renderPairingQrSvg } from "../server/lan-network.js";
 import { RelayUplinkClient, RelayUplinkStatus } from "../server/relay-uplink.js";
 import { ConnectedClientInfo } from "../server/session-router.js";
 import { KiteonWsServer } from "../server/ws-server.js";
-import { PairedClientRecord } from "../store/event-journal.js";
+import { EventJournal, PairedClientRecord } from "../store/event-journal.js";
 import {
   buildAcpEngineConfigs,
   createBackendFromHostConfig,
@@ -163,6 +163,7 @@ function relayConfigSignature(config: DaemonHostConfig, secrets: EffectiveSecret
 export class DaemonHub {
   readonly dataDir: string;
   readonly identityHost: DaemonIdentityHost;
+  readonly sharedJournal: EventJournal;
   readonly logHub: DaemonLogHub;
   readonly daemonVersion: string;
 
@@ -201,6 +202,7 @@ export class DaemonHub {
     if (this.identityHost.identityStore.daemonName !== this.config.daemonName) {
       this.identityHost.identityStore.setDaemonName(this.config.daemonName);
     }
+    this.sharedJournal = new EventJournal(this.dataDir);
     this.logHub = new DaemonLogHub();
     this.syncRedactedSecrets();
   }
@@ -274,6 +276,7 @@ export class DaemonHub {
       config: this.config,
       secrets,
       identityHost: this.identityHost,
+      journal: this.sharedJournal,
       onLog: (level, msg) => this.logHub.log(level, "backend", msg),
     });
     this.switchable = new SwitchableSessionBackend(this.identityHost, initialBackend);
@@ -526,6 +529,12 @@ export class DaemonHub {
     const nextConfig = applyHostConfigPatch(prevConfig, patch);
     const nextSecrets = this.getEffectiveSecrets(nextConfig);
 
+    // Register newly submitted secrets BEFORE backendFactory or error logging runs so
+    // any failed connection log or exception never leaks newly provided credentials.
+    if (nextSecrets.relayToken) this.logHub.addRedactedSecret(nextSecrets.relayToken);
+    if (nextSecrets.paseoPassword) this.logHub.addRedactedSecret(nextSecrets.paseoPassword);
+    if (nextSecrets.opencodePassword) this.logHub.addRedactedSecret(nextSecrets.opencodePassword);
+
     // Pre-validate ACP engine list before mutating anything
     if (nextConfig.enabledBackends.includes("acp")) {
       buildAcpEngineConfigs(nextConfig);
@@ -538,23 +547,40 @@ export class DaemonHub {
       relayConfigSignature(prevConfig, prevSecrets) !==
       relayConfigSignature(nextConfig, nextSecrets);
 
-    let backendSwitched = false;
+    let nextBackend: KiteonSessionBackend | null = null;
     if (needBackendSwap && this.switchable) {
       this.logHub.info(
         "backend",
         `Switching active connectors (${prevConfig.enabledBackends.join("+")} -> ${nextConfig.enabledBackends.join("+")}) while preserving host identity`,
       );
-      const nextBackend = await this.backendFactory({
+      nextBackend = await this.backendFactory({
         dataDir: this.dataDir,
         config: nextConfig,
         secrets: nextSecrets,
         identityHost: this.identityHost,
+        journal: this.sharedJournal,
         onLog: (level, msg) => this.logHub.log(level, "backend", msg),
       });
       if (this.shuttingDown || !this.switchable) {
         await nextBackend.shutdown().catch(() => undefined);
         throw new Error("Daemon is shutting down");
       }
+    }
+
+    // Persist config.json BEFORE swapping live backends so a disk error rolls back
+    // cleanly without shutting down the previous healthy backend.
+    let savedConfig: DaemonHostConfig;
+    try {
+      savedConfig = saveHostConfig(this.dataDir, nextConfig);
+    } catch (saveErr) {
+      if (nextBackend) {
+        await nextBackend.shutdown().catch(() => undefined);
+      }
+      throw saveErr;
+    }
+
+    let backendSwitched = false;
+    if (nextBackend && this.switchable) {
       const oldBackend = this.switchable.replaceBackend(nextBackend);
       backendSwitched = true;
       // Gracefully bounce connected clients with 1012 (Service Restart) so they
@@ -568,15 +594,15 @@ export class DaemonHub {
       });
       this.logHub.info(
         "backend",
-        `Active connectors updated to ${nextConfig.enabledBackends.join("+")} (paired devices preserved; zero re-pairing required)`,
+        `Active connectors updated to ${savedConfig.enabledBackends.join("+")} (paired devices preserved; zero re-pairing required)`,
       );
     }
 
-    if (nextConfig.daemonName !== this.identityHost.identityStore.daemonName) {
-      this.identityHost.identityStore.setDaemonName(nextConfig.daemonName);
+    if (savedConfig.daemonName !== this.identityHost.identityStore.daemonName) {
+      this.identityHost.identityStore.setDaemonName(savedConfig.daemonName);
     }
 
-    this.config = saveHostConfig(this.dataDir, nextConfig);
+    this.config = savedConfig;
     this.syncRedactedSecrets();
 
     let relayReloaded = false;
