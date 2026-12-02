@@ -161,7 +161,10 @@ export function openLoopbackBrowserUrl(
   try {
     let child: ChildProcess;
     if (platform === "win32") {
-      // Pass URL via env var (never string-interpolated into shell args) with shell: false
+      // Pass URL via env var (never string-interpolated into shell args) with shell: false.
+      // CRITICAL: Do NOT set `detached: true` for Windows `powershell.exe` + `stdio: "ignore"` —
+      // libuv's DETACHED_PROCESS flag causes Windows PowerShell 5.1 to exit 0 immediately
+      // without executing `-EncodedCommand` / `-Command`.
       const encoded = Buffer.from(buildWindowsBrowserOpenScript({ mode }), "utf16le").toString("base64");
       child = doSpawn(
         "powershell.exe",
@@ -171,7 +174,7 @@ export function openLoopbackBrowserUrl(
           stdio: "ignore",
           shell: false,
           windowsHide: true,
-          detached: true,
+          detached: false,
         },
       );
     } else if (platform === "darwin") {

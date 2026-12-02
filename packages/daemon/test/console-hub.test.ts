@@ -1413,18 +1413,29 @@ test("Windows tray non-blocking WinForms pump, stderr draining, and resilient br
   let capturedCmd = "";
   let capturedArgs: string[] = [];
   let capturedEnvUrl = "";
+  let capturedDetached: boolean | undefined;
+  let capturedWindowsHide: boolean | undefined;
   const okOpen = openLoopbackBrowserUrl("http://127.0.0.1:8766/auth?token=validTok_1", {
     platform: "win32",
-    spawnFn: ((cmd: string, args: string[], opts: { env?: NodeJS.ProcessEnv }) => {
+    spawnFn: ((
+      cmd: string,
+      args: string[],
+      opts: { env?: NodeJS.ProcessEnv; detached?: boolean; windowsHide?: boolean },
+    ) => {
       capturedCmd = cmd;
       capturedArgs = args;
       capturedEnvUrl = opts?.env?.KITEON_OPEN_URL ?? "";
+      capturedDetached = opts?.detached;
+      capturedWindowsHide = opts?.windowsHide;
       return Object.assign(new EventEmitter(), { unref() {} });
     }) as unknown as typeof import("node:child_process").spawn,
   });
   assert.equal(okOpen, true);
   assert.equal(capturedCmd, "powershell.exe");
   assert.equal(capturedEnvUrl, "http://127.0.0.1:8766/auth?token=validTok_1");
+  // Regression: detached:true on win32 causes PowerShell 5.1 to silently exit 0 without executing
+  assert.notEqual(capturedDetached, true);
+  assert.equal(capturedWindowsHide, true);
   const encIdx = capturedArgs.indexOf("-EncodedCommand");
   assert.ok(encIdx >= 0 && typeof capturedArgs[encIdx + 1] === "string");
   const decodedOpenScript = Buffer.from(capturedArgs[encIdx + 1]!, "base64").toString("utf16le");
@@ -1555,6 +1566,37 @@ test("Windows tray non-blocking WinForms pump, stderr draining, and resilient br
       if (proc.exitCode === null) {
         proc.kill();
       }
+    }
+
+    // 6. Real Windows regression: PowerShell -EncodedCommand with stdio:ignore + windowsHide:true + detached:false MUST execute
+    const probeDir = mkTmpDir("kiteon-ps-exec-");
+    const markerFile = path.join(probeDir, "ran.txt");
+    try {
+      const probeScript = "Set-Content -LiteralPath $env:KITEON_MARKER_FILE -Value 'RAN_OK'";
+      const probeEncoded = Buffer.from(probeScript, "utf16le").toString("base64");
+      const probeProc = nodeSpawn(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", probeEncoded],
+        {
+          env: { ...process.env, KITEON_MARKER_FILE: markerFile },
+          stdio: "ignore",
+          shell: false,
+          windowsHide: true,
+          detached: false,
+        },
+      );
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("PowerShell probe timed out")), 5000);
+        probeProc.once("close", (code) => {
+          clearTimeout(timer);
+          if (code === 0) resolve();
+          else reject(new Error(`PowerShell probe exited with code ${code}`));
+        });
+      });
+      assert.equal(fs.existsSync(markerFile), true, "PowerShell script must actually execute (not no-op)");
+      assert.equal(fs.readFileSync(markerFile, "utf8").trim(), "RAN_OK");
+    } finally {
+      fs.rmSync(probeDir, { recursive: true, force: true });
     }
   }
 });
