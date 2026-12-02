@@ -27,7 +27,7 @@
      - Hosts the **router-style `127.0.0.1` browser console** and **zero-binary OS-native lightweight tray** so heavy setup, pairing, backend switching, capability inspection, and troubleshooting stay on the desktop and never clutter the mobile app.
 - **Standard Capability Contract & Balanced UI Degradation**:
   - Every backend connector is evaluated against the standardized 3-part template in [docs/backend-capability-matrix.md](backend-capability-matrix.md) (Top Continuity Verdict `Live Desktop Continuity` vs `Headless Local Host` + 5-grade `L0`/`L1`/`L2` matrix + Built-in Invariants).
-  - **99% daily mobile UI stays silent & uncluttered** (unsupported controls hidden cleanly); **1% setup/inspection surfaces stay transparent** (live Capability Card in the Desktop Daemon Console before pairing, plus a dismissible onboarding summary and inspectable Capability Card inside mobile connection details in `v1.1`).
+  - **99% daily mobile UI stays silent & uncluttered** (unsupported controls hidden cleanly); **1% setup/inspection surfaces stay transparent** (live Capability Card in the Desktop Daemon Console before pairing, plus a dismissible onboarding summary and inspectable Capability Card inside mobile connection details in Phase 5.6 / `v1.0.0`).
 - **Desktop Host Modification Boundary**:
   - Default strictly to the **zero-invasive three-step ladder** (external bridge/adapter emulation → upstream official plugin or PR → honest `Unsupported`/`Partial` matrix grade + graceful degradation). Never reverse-engineer or binary-patch closed-source software.
   - Gated exception: for a tiny handful of high-value, permissively licensed (`MIT`/`Apache-2.0`) core open-source desktop hosts, Kiteon may maintain an official companion plugin or tracked integration outside `@kiteon/daemon` core with explicit maintainer approval.
@@ -66,16 +66,16 @@
 
 ---
 
-## 3. Active Milestone — Phase 5.5: Pre-Public Positioning Lock & Desktop Daemon Console (`v1.0.0` Finalization)
+## 3. Completed Pre-Public Milestone — Phase 5.5: Positioning Lock & Desktop Daemon Console (Done)
 
-**Goal**: Complete Kiteon's two-piece `v1.0.0` public release story (**Desktop Daemon Hub + Mobile Cockpit**) so users downloading `v1.0.0` get both signed Android APKs and an immediately usable, visual, secure desktop daemon — without needing to clone the repository or memorize CLI flags.
+**Goal**: Complete Kiteon's two-piece `v1.0.0` public release foundation (**Desktop Daemon Hub + Mobile Cockpit**) so users downloading `v1.0.0` get both signed Android APKs and an immediately usable, visual, secure desktop daemon — without needing to clone the repository or memorize CLI flags.
 
 ### Batch A — Positioning Alignment, Standard Capability Matrix & Living-Plan Governance (Done)
 - [x] Author [ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md) locking universal mobile cockpit positioning, Desktop Daemon Hub division, capability contract, desktop modification ladder, mobile restraint rules, console security invariants, and living-plan change-control governance.
 - [x] Author [docs/backend-capability-matrix.md](backend-capability-matrix.md) defining the 3-part assessment template, 5-grade rubric, `L0`/`L1`/`L2` tiers, mobile red lines, live verified matrix (`acp` vs `paseo`), and runtime `BackendCapabilitiesSnapshot` schema.
 - [x] Upgrade `docs/PROJECT_PLAN.md` into the change-controlled living project blueprint and align `AGENTS.md`, `README.md`, and `README.zh-CN.md`.
 
-### Batch B — Desktop Daemon Portable Bundle, `127.0.0.1` HTML Console, OS Tray & `BackendCapabilities` (Done — Awaiting Human Release Sign-Off)
+### Batch B — Desktop Daemon Portable Bundle, `127.0.0.1` HTML Console, OS Tray & `BackendCapabilities` (Done)
 1. **Single-Source-of-Truth `BackendCapabilitiesSnapshot` (`@kiteon/protocol` & `@kiteon/daemon`)**:
    - [x] Add additive, backward-compatible `BackendCapabilitiesSnapshot` types & validators in `@kiteon/protocol` (with TS/Dart parity).
    - [x] Implement `getCapabilities()` on `KiteonSessionBackend` (`DaemonCore` and `PaseoBridgeBackend`) and expose additive `get_capabilities` query / capability summary without breaking existing `v1` clients.
@@ -92,31 +92,52 @@
    - [x] Implement auditable, zero-prebuilt-binary OS-native tray adapters: Windows built-in `powershell.exe` + `.NET NotifyIcon`, macOS built-in `osascript` + AppKit `NSStatusBar`, and automatic graceful headless fallback on Linux/SSH/CI (`--no-tray`).
 4. **Cross-Platform Portable Desktop Daemon Distribution Bundle**:
    - [x] Add a deterministic build & verification script (`tools/build_daemon_bundle.py`) packaging a self-contained, no-clone portable bundle (`.zip` / `.tar.gz`, requiring Node 22+, bundling daemon, protocol, Paseo bridge, `zcode-acp`, self-contained `relay/`, and simple double-click/CLI launchers) with SHA-256 checksums for GitHub Releases alongside the Android APKs.
-5. **Verification & Release Finalization**:
-   - [x] Automated unit, security (anti-DNS-rebinding, CSRF, secret redaction, loopback-only bind, single-instance lock), and bundle smoke tests; independent `flash` adversarial review (Rule 6); full `bash tools/quality_gate.sh` pass; update [docs/release-checklist-v1.0.md](release-checklist-v1.0.md) and write [docs/retro/phase-5.5-retro.md](retro/phase-5.5-retro.md).
-   - [ ] Execute explicit human sign-off (Rule 7) → tag `v1.0.0` → flip repository Public → publish GitHub Release with both Android APKs and Desktop Daemon portable bundle.
+5. **Verification & Retrospective**:
+   - [x] Automated unit, security (anti-DNS-rebinding, CSRF, secret redaction, loopback-only bind, single-instance lock), and bundle smoke tests; independent `flash` adversarial review (Rule 6); full `bash tools/quality_gate.sh` pass; updated [docs/release-checklist-v1.0.md](release-checklist-v1.0.md) and wrote [docs/retro/phase-5.5-retro.md](retro/phase-5.5-retro.md).
+
+---
+
+## 3.5 Active Milestone — Phase 5.6: Pre-Public Capability Depth, Multi-Backend Hub & Ecosystem Connectors (`v1.0.0` Pre-Release Expansion)
+
+**Goal**: Make Kiteon's initial public `v1.0.0` release substantially stronger and more complete by closing the mobile runtime capability loop, enabling single-daemon multi-backend aggregation, and expanding Gate-0-audited ecosystem connectors — before flipping the repository Public.
+
+### Batch 5.6-A — Mobile Consumption of `BackendCapabilitiesSnapshot`
+- [ ] Consume `getCapabilities()` inside `SessionController` and `DemoClient` on initial connection, reconnect, and daemon hot backend switch (gracefully falling back to permissive defaults when connected to older daemons).
+- [ ] Enforce the **99% silent daily UI** rule without bloating mobile chrome: hide unsupported controls cleanly (e.g., composer image attachment picker when `imageAttachments` is `unsupported`, cross-engine handoff when `crossEngineHandoff` is unavailable, workspace/tab CRUD when `workspaceHierarchy` is `unsupported`, adaptive delete vs. archive confirmation wording from `deleteSemantics`).
+- [ ] Deliver the **1% transparent inspection surfaces**: a one-time dismissible onboarding/switch capability summary banner plus an inspectable live **Backend Capability Card** inside the Connection / Host Details surface (`✅`/`🟡`/`⚠️`/`❌`, continuity verdict badge, and concise neutral reasons; bilingual EN/ZH, WCAG AA, `< 600dp` and `>= 600dp`).
+- [ ] Unit/widget regression tests + independent `flash` adversarial review (Rule 6).
+
+### Batch 5.6-B — Single-Daemon Multi-Backend Aggregation
+- [ ] Author [ADR 0008](adr/0008-single-daemon-multi-backend-aggregation.md) defining multi-connector routing, deterministic thread/workspace ID namespacing, connector fault isolation (one offline backend never breaks healthy connectors), additive per-connector capability reporting (`connectors[]` on `BackendCapabilitiesSnapshot` while maintaining backward compatibility), and unified mobile Recent feed / task creation semantics.
+- [ ] Implement `AggregateSessionBackend` in `@kiteon/daemon` with lossless `config.json` migration (single `backend` → multi-connector config while keeping `--backend acp|paseo` CLI flags intact) and hot connector reload reusing `DaemonIdentityHost` (zero mobile re-pairing).
+- [ ] Upgrade the `127.0.0.1` Desktop Daemon Console to mount, toggle, and inspect multiple connectors concurrently (e.g., Paseo Desktop Bridge + Native ACP + future bridges) over one QR code and one E2EE tunnel, and surface connector origin cleanly on mobile without clutter.
+- [ ] Automated multi-connector routing/isolation/migration/console tests + independent `flash` adversarial review (Rule 6).
+
+### Batch 5.6-C — Gate 0 Ecosystem Audit, Flagship Connectors & Bridge Authoring Guide
+- [ ] Conduct an evidence-first Gate 0 official protocol audit of mainstream desktop/CLI coding agent ecosystems — specifically **OpenCode Server (`opencode serve`)**, **Codex (`codex app-server` / `codex-acp`)**, **Claude Code ACP (`claude-agent-acp`)**, and official ZCode desktop protocol status — archived in `docs/gate0-ecosystem-connectors.md` and reflected in [docs/backend-capability-matrix.md](backend-capability-matrix.md).
+- [ ] Enforce **two-tier verification honesty** (Rules 2 & 3 — zero required maintainer vendor logins): distinguish explicitly between **`Live-Verified`** (end-to-end verified against a real local host) and **`Official-Spec & Contract-Tested`** (implemented strictly from official open-source/public protocol specifications and verified via comprehensive conformance mock-server & E2EE tests).
+- [ ] Build zero-core-coupling bridges under `packages/bridges/*` for L0-admitted flagship targets per Gate 0 findings, integrate them into multi-backend `DaemonHub`, console discovery, and `tools/build_daemon_bundle.py`, confirm zero GPL/AGPL dependencies via `tools/license-audit.py`, and author `docs/bridge-authoring-guide.md`.
+- [ ] Full conformance/bridge/E2EE/bundle tests + independent `flash` adversarial review (Rule 6).
+
+### Batch 5.6-D — Final Artifact Refresh, Quality Gate & Human Release Sign-Off
+- [ ] Refresh bilingual user docs (`README.md`, `README.zh-CN.md`, `CHANGELOG.md`, `THIRD-PARTY-NOTICES.md`) and synthetic Demo Mode screenshots if mobile surfaces changed materially.
+- [ ] Rebuild signed split Android APKs (`tools/build_release_apks.py`) and cross-platform portable Desktop Daemon bundles (`tools/build_daemon_bundle.py --update-combined-sha256sums`), updating unified `SHA256SUMS`.
+- [ ] Run full `bash tools/quality_gate.sh` and `python tools/privacy-guard.py --full --check-git-identity`, update [docs/release-checklist-v1.0.md](release-checklist-v1.0.md), and archive `docs/retro/phase-5.6-retro.md`.
+- [ ] Execute explicit human sign-off (Rule 7) → tag `v1.0.0` → flip repository Public → publish GitHub Release with both Android APKs and Desktop Daemon portable bundle.
 
 ---
 
 ## 4. Phase 6 — `v1.1` Focused Roadmap (Post-v1.0.0)
 
-*Strict focus: polish mobile UX, close the runtime capability loop on mobile, and expand pluggable desktop connectors cleanly — without feature bloat.*
+*Strict focus: polish daily-driver ergonomics from real-world usage, add opt-in zero-plaintext wake-up alerts, expand community connectors, and prepare iOS/mesh connectivity — without feature bloat.*
 
-1. **Mobile UI/UX Deep Polish (Restraint-First)**:
+1. **Mobile & Console Daily-Driver UX Deep Polish (Restraint-First)**:
    - Systematic UX refinement driven by real daily-driver usage (scroll/reading ergonomics, Diff readability, reconnect/background-resume smoothness, animation restraint, zero unnecessary chrome).
-2. **Mobile Consumption of `BackendCapabilitiesSnapshot`**:
-   - Consume runtime capability snapshots in `kiteon_client` and `apps/mobile`:
-     - Keep 99% daily surfaces silent (automatically hide unsupported actions rather than failing after tap);
-     - Show a one-time dismissible capability summary upon initial pairing or backend switch;
-     - Render the live **Backend Capability Card** inside the Connection Details sheet (`✅`/`🟡`/`⚠️`/`❌` + concise reason).
-3. **New Desktop & Agent Connector Expansion — Compounding Connector Moat (Gate 0 Evidence-First)**:
-   - Audit and evaluate high-priority ecosystems using the copyable Gate 0 card in [docs/backend-capability-matrix.md](backend-capability-matrix.md) before writing code:
-     - Prioritize open desktop hosts capable of **`🔗 Live Desktop Continuity`** that lack a restrained, zero-developer-server E2EE mobile cockpit — starting with **OpenCode Server (`opencode serve`)** and **Codex `app-server`**, alongside verifying official ZCode desktop connection protocols;
-     - Gate-0-verified turnkey ACP presets & adapters (`claude-agent-acp`, `codex-acp`, `opencode acp`, and community connectors riding the open ACP Registry);
-     - Author a dedicated **Backend Bridge Authoring Guide** (`docs/bridge-authoring-guide.md`) complementing [docs/adapter-authoring-guide.md](adapter-authoring-guide.md);
-     - Build **Single-Daemon Multi-Backend Aggregation** so one `Kiteon Daemon` hub can mount multiple desktop hosts/engines concurrently and surface all active tasks in one unified mobile Recent feed over one E2EE tunnel.
-4. **Away-from-Desk Wake-Up, Platform & Connectivity Polish**:
-   - **Optional Zero-Plaintext BYO Wake-Up Notifications**: Add an opt-in, user-configured blind wake-up channel (e.g., user's own `ntfy` / UnifiedPush / Webhook emitting opaque pings such as `"Kiteon: Action needed"` after the 180 s battery-saving background disconnect — zero code plaintext, zero developer servers, zero FCM/HMS telemetry SDKs).
+2. **Optional Zero-Plaintext BYO Wake-Up Notifications**:
+   - Add an opt-in, user-configured blind wake-up channel (e.g., user's own `ntfy` / UnifiedPush / Webhook emitting opaque pings such as `"Kiteon: Action needed"` after the 180 s battery-saving background disconnect — zero code plaintext, zero developer servers, zero FCM/HMS telemetry SDKs).
+3. **Community Connector Expansion & Live Field Verification**:
+   - Promote `Official-Spec & Contract-Tested` bridges to `Live-Verified` with real-world community/maintainer captures and expand turnkey connectors riding the open ACP Registry.
+4. **Platform & Mesh Connectivity Expansion**:
    - iOS build, signing, and distribution readiness.
    - Gate 2 evaluation & optional embedded userspace `tsnet` transport plugin (non-VPN-conflicting mobile mesh).
 
@@ -144,3 +165,4 @@
 | `2026-11-26` | `v1.0-plan` | Initial phased roadmap (Phases 0–5) established at repository inception. | [docs/INCEPTION.md](INCEPTION.md), [ADR 0001](adr/0001-architecture-and-modular-boundaries.md) |
 | `2026-12-02` | `v2.0-blueprint` | Maintainer-approved strategic alignment ahead of public release: sharpened positioning to Universal E2EE Mobile Cockpit + Desktop Daemon Hub; added 3-part Standard Backend Capability Template & Matrix (elevating Live Desktop Continuity to L1 + headline verdict); codified mobile anti-bloat & desktop modification boundaries; added Phase 5.5 Batch B (Desktop Daemon portable bundle, `127.0.0.1` HTML console, OS-native zero-binary tray, `BackendCapabilitiesSnapshot`); demoted `apps/desktop` to unscheduled long-term optional; established formal living-plan change-control governance. | [ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md), [docs/backend-capability-matrix.md](backend-capability-matrix.md) |
 | `2026-12-02` | `v2.1-blueprint` | Maintainer-approved refinement following live competitive & network-topology research: expanded Phase 5.5 Batch B console with local engine auto-discovery, user-configurable custom standard ACP commands/presets, and a guided 3-step personal free Cloudflare Workers / Docker Blind Relay wizard ("zero-prerequisite self-setup"); focused Phase 6 (`v1.1`) moat priorities on OpenCode Server (`opencode serve`) & Codex `app-server` live-continuity bridges, single-daemon multi-backend aggregation, and optional zero-plaintext BYO wake-up alerts (`ntfy`/Webhook); clarified stable desktop host execution and non-VPN-conflicting relay differentiators in bilingual READMEs. | [ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md) |
+| `2026-12-02` | `v2.2-blueprint` | Maintainer-approved pre-public depth expansion (`Phase 5.6`, Batches A–D) ahead of `v1.0.0` publication: pulled forward Mobile consumption of `BackendCapabilitiesSnapshot` (5.6-A), Single-Daemon Multi-Backend Aggregation + `ADR 0008` (5.6-B), and Gate-0-audited ecosystem connectors (`opencode serve`, Codex, Claude Code ACP) + `docs/bridge-authoring-guide.md` with two-tier verification honesty (`Live-Verified` vs `Official-Spec & Contract-Tested`, zero required maintainer logins) (5.6-C), followed by final artifact refresh (5.6-D); kept Phase 6 (`v1.1`) focused on BYO wake-up alerts, daily-driver UX polish, iOS signing, and `tsnet`. | [docs/PROJECT_PLAN.md](PROJECT_PLAN.md) |
