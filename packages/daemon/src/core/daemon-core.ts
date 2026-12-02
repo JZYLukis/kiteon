@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  BackendCapabilitiesSnapshot,
   compactDiffTexts,
   ConfigOption,
   ConfigOptionValue,
@@ -148,6 +149,58 @@ export class DaemonCore implements KiteonSessionBackend {
         activeThreads,
         totalThreads: threads.length,
         byEngine: { ...byEngine },
+      },
+    };
+  }
+
+  getCapabilities(): BackendCapabilitiesSnapshot {
+    const engineIds = Array.from(this.engines.keys());
+    const hasVerifiedEngines = engineIds.some((id) => id === "agy" || id === "zcode");
+    const hasCustomEngines = engineIds.some((id) => id !== "agy" && id !== "zcode");
+    const protocolSummary =
+      hasVerifiedEngines && hasCustomEngines
+        ? "Standard ACP over stdio (Gate-0 verified engines + user-configured custom ACP CLI)"
+        : hasCustomEngines
+          ? "Standard ACP over stdio (user-configured custom ACP CLI)"
+          : "Standard ACP over stdio (agy acp / zcode-acp)";
+
+    return {
+      schemaVersion: 1,
+      backendId: "acp",
+      displayName: "Native ACP Host",
+      continuityMode: "headless_local",
+      protocolSummary,
+      deleteSemantics: "delete",
+      capabilities: {
+        compliantAccess: { level: "native" },
+        sessionCrud: { level: "native" },
+        turnStreaming: { level: "native" },
+        losslessSync: { level: "native" },
+        liveDesktopContinuity: {
+          level: "unsupported",
+          reason:
+            "Local repository files and git state stay shared on disk, while the conversation timeline lives in Kiteon Daemon rather than a desktop GUI sidebar.",
+        },
+        processTransparency: { level: "native" },
+        structuredDiff: { level: "native" },
+        permissionApproval: {
+          level: "native",
+          reason:
+            "Tool approvals use ACP session/request_permission with daemon multi-client arbitration; structured question/plan cards depend on the active ACP engine.",
+        },
+        runtimeControls: { level: "native" },
+        imageAttachments: { level: "native" },
+        historyPagination: { level: "native" },
+        commandsAndContext: { level: "native" },
+        workspaceHierarchy: {
+          level: "unsupported",
+          reason: "Native ACP organizes threads cleanly by working directory (cwd) without workspace/worktree hierarchy.",
+        },
+        crossEngineHandoff: { level: "native" },
+        providerUsage: {
+          level: "partial",
+          reason: "Reports local daemon activity summary only; standard ACP does not expose upstream subscription quota windows.",
+        },
       },
     };
   }

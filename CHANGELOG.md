@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using S
 
 ## [Unreleased]
 
+### Added
+- **Desktop Daemon Hub, Hardened `127.0.0.1` Console, Zero-Binary Tray & Portable Bundle (Phase 5.5 Batch B)**:
+  - Added single-source-of-truth `BackendCapabilitiesSnapshot` types, 15-item validators, and encrypted `get_capabilities` RPC across TypeScript (`@kiteon/protocol`, `@kiteon/daemon`, `@kiteon/bridge-paseo`) and Dart (`kiteon_client`) with cross-language E2EE parity tests.
+  - Added hardened, zero-dependency, bilingual (EN/ZH) `127.0.0.1` browser console with anti-DNS-rebinding `Host` checks, exact port-matched `Origin` + `application/json` CSRF defenses, single-use CSPRNG launch tokens exchanged for `HttpOnly; SameSite=Strict` cookies, strict CSP (`default-src 'self'; frame-ancestors 'none'`), `0o600` `config.json` persistence preserving `KITEON_RELAY_TOKEN` / `PASEO_PASSWORD` env injection, multi-tier automatic log redaction, local host/engine auto-discovery, custom standard ACP commands & presets, 3-step Blind Relay setup wizard with SSRF-safe health probe, vector SVG QR pairing, one-tap instant device revocation, hot backend switching reusing `DaemonIdentityHost` (zero re-pairing), and live Backend Capability Card.
+  - Added per-`--data-dir` single-instance lock (`daemon.lock.json`, `0o600`) with authenticated loopback focus IPC, plus zero-binary OS-native system tray adapters (Windows `.NET NotifyIcon`, macOS JXA `NSStatusBar`, graceful headless fallback on Linux/SSH/CI).
+  - Added deterministic cross-platform portable Desktop Daemon bundle builder & smoke verifier (`tools/build_daemon_bundle.py`) producing `kiteon-daemon-1.0.0-portable.{zip,tar.gz}` (including standalone `relay/` deployment files) and extended `.github/workflows/release-verify.yml` & `tools/quality_gate.sh`.
+
 ### Changed
 - **Pre-Public Positioning, Living Blueprint & Standard Capability Matrix (Phase 5.5 Batch A)**:
   - Sharpened public positioning to an **E2EE universal mobile cockpit for any desktop AI coding agent** paired with a local **Kiteon Daemon** connection hub ([ADR 0007](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)), emphasizing stable desktop host execution, zero-prerequisite LAN access, and non-VPN-conflicting self-hosted blind relays.
@@ -50,7 +57,7 @@ Initial public release candidate baseline (`versionCode` base `2026120201`; awai
 
 ### Release Verification
 
-Signed Android split APKs (`kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk`) and `SHA256SUMS` are built locally with `python tools/build_release_apks.py` (never using debug signing) and independently verified after publication by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml).
+Signed Android split APKs (`kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk`), cross-platform Desktop Daemon portable bundles (`kiteon-daemon-1.0.0-portable.{zip,tar.gz}`), and unified `SHA256SUMS` are built locally with `python tools/build_release_apks.py` and `python tools/build_daemon_bundle.py --update-combined-sha256sums` and independently verified after publication by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml).
 
 - **Official signing certificate SHA-256**: `97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0`
 - Per-APK `SHA256SUMS` are attached directly to the `v1.0.0` GitHub Release.

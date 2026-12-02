@@ -75,25 +75,25 @@
 - [x] Author [docs/backend-capability-matrix.md](backend-capability-matrix.md) defining the 3-part assessment template, 5-grade rubric, `L0`/`L1`/`L2` tiers, mobile red lines, live verified matrix (`acp` vs `paseo`), and runtime `BackendCapabilitiesSnapshot` schema.
 - [x] Upgrade `docs/PROJECT_PLAN.md` into the change-controlled living project blueprint and align `AGENTS.md`, `README.md`, and `README.zh-CN.md`.
 
-### Batch B — Desktop Daemon Portable Bundle, `127.0.0.1` HTML Console, OS Tray & `BackendCapabilities` (Next — Pre-Public Gate)
+### Batch B — Desktop Daemon Portable Bundle, `127.0.0.1` HTML Console, OS Tray & `BackendCapabilities` (Done — Awaiting Human Release Sign-Off)
 1. **Single-Source-of-Truth `BackendCapabilitiesSnapshot` (`@kiteon/protocol` & `@kiteon/daemon`)**:
-   - [ ] Add additive, backward-compatible `BackendCapabilitiesSnapshot` types & validators in `@kiteon/protocol` (with TS/Dart parity).
-   - [ ] Implement `getCapabilities()` on `KiteonSessionBackend` (`DaemonCore` and `PaseoBridgeBackend`) and expose additive `get_capabilities` query / capability summary without breaking existing `v1` clients.
+   - [x] Add additive, backward-compatible `BackendCapabilitiesSnapshot` types & validators in `@kiteon/protocol` (with TS/Dart parity).
+   - [x] Implement `getCapabilities()` on `KiteonSessionBackend` (`DaemonCore` and `PaseoBridgeBackend`) and expose additive `get_capabilities` query / capability summary without breaking existing `v1` clients.
 2. **Router-Style `127.0.0.1` Local Browser Console (`@kiteon/daemon`, Zero New Runtime Dependencies)**:
-   - [ ] Serve a clean, bilingual (EN/ZH), light-first Teal management console over `node:http` bound **strictly to `127.0.0.1`** (never `0.0.0.0`).
-   - [ ] Enforce non-negotiable security invariants: CSPRNG launch token exchanged once for `HttpOnly; SameSite=Strict` cookie and scrubbed from URL bar, strict `Host` validation + exact port-matched `Origin` validation on mutating requests (rejecting missing or cross-port localhost origins), strict response headers (`Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`), `0o600` `config.json` permissions with preserved env-only secret injection (`KITEON_RELAY_TOKEN`, `PASEO_PASSWORD`), masked UI secret placeholders (never echoed), and automatic log redaction.
-   - [ ] Deliver low-friction, guided core host workflows:
+   - [x] Serve a clean, bilingual (EN/ZH), light-first Teal management console over `node:http` bound **strictly to `127.0.0.1`** (never `0.0.0.0`).
+   - [x] Enforce non-negotiable security invariants: CSPRNG launch token exchanged once for `HttpOnly; SameSite=Strict` cookie and scrubbed from URL bar, strict `Host` validation + exact port-matched `Origin` validation on mutating requests (rejecting missing or cross-port localhost origins), strict response headers (`Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`), `0o600` `config.json` permissions with preserved env-only secret injection (`KITEON_RELAY_TOKEN`, `PASEO_PASSWORD`), masked UI secret placeholders (never echoed), and automatic log redaction.
+   - [x] Deliver low-friction, guided core host workflows:
      - Auto-discover installed local compliant hosts/engines on startup (e.g., running local Paseo daemon, `agy`, `zcode`, and standard ACP CLIs) with one-click selection;
      - Support user-configurable **custom standard ACP engine commands & optional presets** (e.g., `claude-agent-acp`, `codex-acp`, `opencode acp`, or any user-supplied stdio ACP CLI — clearly distinguished from Gate-0-verified engines in the capability card);
      - Built-in **3-step guided personal Blind Relay wizard** (1-click deploy link to user's own free Cloudflare Workers account or Docker/custom `wss://` -> paste URL & configure token -> live connectivity probe & status light) requiring zero developer servers and zero phone VPN slot usage;
      - Crisp vector SVG QR pairing & URI copy, live LAN/Relay/connected-device status + one-tap device revocation, persistent `config.json` + hot backend switching reusing `DaemonIdentityHost` (zero mobile re-pairing), live **Backend Capability Card** rendered directly from `getCapabilities()`, and local engine/bridge diagnostics + live redacted log viewer.
 3. **Zero-Binary OS-Native Lightweight System Tray & Single-Instance Lock**:
-   - [ ] Add per-`--data-dir` single-instance lock so relaunching focuses/opens the running browser console instead of colliding on ports.
-   - [ ] Implement auditable, zero-prebuilt-binary OS-native tray adapters: Windows built-in `powershell.exe` + `.NET NotifyIcon`, macOS built-in `osascript` + AppKit `NSStatusBar`, and automatic graceful headless fallback on Linux/SSH/CI (`--no-tray`).
+   - [x] Add per-`--data-dir` single-instance lock so relaunching focuses/opens the running browser console instead of colliding on ports.
+   - [x] Implement auditable, zero-prebuilt-binary OS-native tray adapters: Windows built-in `powershell.exe` + `.NET NotifyIcon`, macOS built-in `osascript` + AppKit `NSStatusBar`, and automatic graceful headless fallback on Linux/SSH/CI (`--no-tray`).
 4. **Cross-Platform Portable Desktop Daemon Distribution Bundle**:
-   - [ ] Add a deterministic build & verification script (e.g., `tools/build_daemon_bundle.py`) packaging a self-contained, no-clone portable bundle (`.zip` / `.tar.gz`, requiring Node 22+, bundling daemon, protocol, Paseo bridge, `zcode-acp`, and simple double-click/CLI launchers) with SHA-256 checksums for GitHub Releases alongside the Android APKs.
+   - [x] Add a deterministic build & verification script (`tools/build_daemon_bundle.py`) packaging a self-contained, no-clone portable bundle (`.zip` / `.tar.gz`, requiring Node 22+, bundling daemon, protocol, Paseo bridge, `zcode-acp`, self-contained `relay/`, and simple double-click/CLI launchers) with SHA-256 checksums for GitHub Releases alongside the Android APKs.
 5. **Verification & Release Finalization**:
-   - [ ] Automated unit, security (anti-DNS-rebinding, CSRF, secret redaction, loopback-only bind, single-instance lock), and bundle smoke tests; independent `flash` adversarial review (Rule 6); full `bash tools/quality_gate.sh` pass; update [docs/release-checklist-v1.0.md](release-checklist-v1.0.md) and write `docs/retro/phase-5.5-retro.md`.
+   - [x] Automated unit, security (anti-DNS-rebinding, CSRF, secret redaction, loopback-only bind, single-instance lock), and bundle smoke tests; independent `flash` adversarial review (Rule 6); full `bash tools/quality_gate.sh` pass; update [docs/release-checklist-v1.0.md](release-checklist-v1.0.md) and write [docs/retro/phase-5.5-retro.md](retro/phase-5.5-retro.md).
    - [ ] Execute explicit human sign-off (Rule 7) → tag `v1.0.0` → flip repository Public → publish GitHub Release with both Android APKs and Desktop Daemon portable bundle.
 
 ---

@@ -8,7 +8,7 @@
 ## 1. Project Snapshot & Live Status
 
 - **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry, **end-to-end encrypted universal mobile cockpit for any desktop AI coding agent** ("Switch desktop tools freely; keep one consistent Kiteon on your phone"). A lightweight local **Kiteon Daemon** acts as the desktop connector hub (bridging official desktop host protocols such as Paseo or hosting standard ACP agents/adapters such as `agy acp` and `zcode-acp`), while **Kiteon Mobile** connects exclusively to Kiteon Daemon over `kiteon-e2ee-v1`.
-- **Current Stage**: **Phase 5.5 — Pre-Public Release Finalization (`v1.0.0`)** (Phases 0–5 complete: protocol/E2EE, native Flutter mobile client, `zcode-acp`, Paseo bridge, blind relay, signed split Android APKs, 174-dep license audit, and 11-step `quality_gate.sh` all green; **Batch A** positioning, living blueprint, `ADR 0007`, and capability matrix complete) → Next: **Phase 5.5 Batch B** (Desktop Daemon portable bundle, `127.0.0.1` router-style HTML console, zero-binary OS-native tray, and runtime `BackendCapabilitiesSnapshot`) before tagging `v1.0.0` and flipping the repository Public per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
+- **Current Stage**: **Phase 5.5 Complete — Ready for `v1.0.0` Human Release Sign-Off** (Phases 0–5 & 5.5 Batch A/B all green: protocol/E2EE + `BackendCapabilitiesSnapshot` TS/Dart parity, native Flutter mobile client, `zcode-acp`, Paseo bridge, blind relay, hardened `127.0.0.1` bilingual Desktop Daemon Console, zero-binary OS-native tray, per-`--data-dir` single-instance lock, deterministic portable Desktop Daemon bundle, signed split Android APKs, 174-dep license audit, and 12-step `quality_gate.sh`) → Next: Explicit human sign-off (Rule 7) to tag `v1.0.0`, flip Public, and publish Release, followed by **Phase 6 (`v1.1`)** per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
 - **Key Reference Docs**:
   - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — **Authoritative living project blueprint & roadmap** (governed by explicit change-control)
   - [docs/backend-capability-matrix.md](docs/backend-capability-matrix.md) — Standard 3-part Backend Capability Assessment Template & Live Compatibility Matrix
@@ -28,6 +28,7 @@
   - [docs/retro/phase-2-retro.md](docs/retro/phase-2-retro.md) — Phase 2 mobile UX/reliability delivery summary, Batch 1–3 review lessons, and Phase 3 handoff
   - [docs/retro/phase-4-retro.md](docs/retro/phase-4-retro.md) — Phase 4 zero-knowledge blind relay delivery summary, adversarial review lessons, and Phase 5 handoff
   - [docs/retro/phase-5-retro.md](docs/retro/phase-5-retro.md) — Phase 5 public open-source release prep, unified quality gate, and v1.0.0 handoff
+  - [docs/retro/phase-5.5-retro.md](docs/retro/phase-5.5-retro.md) — Phase 5.5 positioning lock, Desktop Daemon Hub console/tray/bundle delivery, and adversarial review summary
 
 ---
 
@@ -58,11 +59,14 @@ kiteon/
 │   ├── adr/                        # Numbered Architecture Decision Records (0001–0007)
 │   └── retro/                      # Phase-end retrospectives
 └── tools/
+    ├── build_daemon_bundle.py      # Deterministic cross-platform portable Desktop Daemon bundle builder & smoke verifier
+    ├── test_build_daemon_bundle.py # Unit & live extract smoke tests for build_daemon_bundle.py
+    ├── build_release_apks.py       # Signed split-per-ABI Android APK builder & verifier
     ├── license-audit.py            # Automated Node / Dart / Flutter / Android Gradle license audit
     ├── test_license_audit.py       # Unit tests for license-audit.py
     ├── privacy-guard.py            # Generic pre-commit / range / full / worktree privacy guard
     ├── test_privacy_guard.py       # Unit tests for privacy-guard.py
-    ├── quality_gate.sh             # Unified pre-release & CI quality gate (11 checks)
+    ├── quality_gate.sh             # Unified pre-release & CI quality gate (12 checks)
     └── hooks/                      # Versioned git hooks (pre-commit, pre-push)
 ```
 

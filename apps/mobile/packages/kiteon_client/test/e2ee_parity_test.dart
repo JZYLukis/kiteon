@@ -274,4 +274,53 @@ void main() {
       throwsA(isA<KiteonCryptoException>()),
     );
   });
+
+  test('BackendCapabilitiesSnapshot round-trips JSON and rejects invalid grades/missing keys', () {
+    final json = <String, Object?>{
+      'schemaVersion': 1,
+      'backendId': 'paseo',
+      'displayName': 'Paseo Desktop Bridge',
+      'continuityMode': 'live_desktop',
+      'protocolSummary': 'Official @getpaseo/client',
+      'deleteSemantics': 'archive',
+      'capabilities': {
+        'compliantAccess': {'level': 'native'},
+        'sessionCrud': {'level': 'emulated', 'reason': 'Archive semantics'},
+        'turnStreaming': {'level': 'native'},
+        'losslessSync': {'level': 'emulated'},
+        'liveDesktopContinuity': {'level': 'native'},
+        'processTransparency': {'level': 'native'},
+        'structuredDiff': {'level': 'native'},
+        'permissionApproval': {'level': 'native'},
+        'runtimeControls': {'level': 'native'},
+        'imageAttachments': {'level': 'native'},
+        'historyPagination': {'level': 'native'},
+        'commandsAndContext': {'level': 'native'},
+        'workspaceHierarchy': {'level': 'native'},
+        'crossEngineHandoff': {'level': 'partial', 'reason': 'Same provider only'},
+        'providerUsage': {'level': 'native'},
+      },
+    };
+    final parsed = BackendCapabilitiesSnapshot.fromJson(json);
+    expect(parsed.isLiveDesktop, isTrue);
+    expect(parsed.deleteSemantics, equals(ThreadDeleteSemantics.archive));
+    expect(parsed.capabilities.sessionCrud.level, equals(CapabilitySupportLevel.emulated));
+    expect(parsed.capabilities.crossEngineHandoff.isSupported, isTrue);
+    expect(BackendCapabilitiesSnapshot.fromJson(parsed.toJson()).backendId, equals('paseo'));
+
+    // Reject missing capability key
+    final brokenCaps = Map<String, Object?>.from(json['capabilities']! as Map<String, Object?>)
+      ..remove('providerUsage');
+    expect(
+      () => BackendCapabilitiesSnapshot.fromJson({...json, 'capabilities': brokenCaps}),
+      throwsFormatException,
+    );
+    // Reject unknown support level
+    final badLevel = Map<String, Object?>.from(json['capabilities']! as Map<String, Object?>)
+      ..['providerUsage'] = {'level': 'magic'};
+    expect(
+      () => BackendCapabilitiesSnapshot.fromJson({...json, 'capabilities': badLevel}),
+      throwsFormatException,
+    );
+  });
 }

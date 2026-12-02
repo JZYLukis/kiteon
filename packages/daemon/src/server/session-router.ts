@@ -1,4 +1,5 @@
 import {
+  BackendCapabilitiesSnapshot,
   computeHandshakeTranscript,
   computeSharedSecret,
   DaemonMessage,
@@ -53,6 +54,14 @@ export interface HandleConnectionOptions {
   isRelay?: boolean;
 }
 
+export interface ConnectedClientInfo {
+  clientId: string;
+  clientIdentityPub: string;
+  clientLabel: string;
+  transport: "lan" | "relay";
+  connectedAt: number;
+}
+
 interface PendingHandshakeState {
   clientId: string;
   clientIdentityPubCanonical: string;
@@ -81,6 +90,7 @@ export class KiteonSessionRouter {
   private readonly maxRelayHandshakesPerMinute: number;
 
   private readonly activeSockets = new Set<KiteonTransportSocket>();
+  private readonly establishedClients = new Map<KiteonTransportSocket, ConnectedClientInfo>();
   private readonly terminateTimers = new Set<NodeJS.Timeout>();
   private resetGeneration = 0;
   private pendingHandshakeCount = 0;
@@ -106,6 +116,25 @@ export class KiteonSessionRouter {
     return this.activeSockets.size;
   }
 
+  listConnectedClients(): ConnectedClientInfo[] {
+    return Array.from(this.establishedClients.values()).map((c) => ({ ...c }));
+  }
+
+  disconnectClientByIdentityPub(
+    canonicalIdentityPub: string,
+    reason = "Device access revoked",
+  ): number {
+    let disconnected = 0;
+    for (const [sock, info] of Array.from(this.establishedClients.entries())) {
+      if (info.clientIdentityPub === canonicalIdentityPub) {
+        this.establishedClients.delete(sock);
+        disconnected += 1;
+        this.closeWithTerminateFallback(sock, 1008, reason, 250);
+      }
+    }
+    return disconnected;
+  }
+
   closeAll(code = 1001, reason = "Daemon shutting down"): void {
     this.resetGeneration += 1;
     for (const timer of this.terminateTimers) {
@@ -114,6 +143,7 @@ export class KiteonSessionRouter {
     this.terminateTimers.clear();
     const sockets = Array.from(this.activeSockets);
     this.activeSockets.clear();
+    this.establishedClients.clear();
     this.pendingHandshakeCount = 0;
     this.pendingRelayHandshakeCount = 0;
     this.pendingHandshakesByIp.clear();
@@ -270,6 +300,7 @@ export class KiteonSessionRouter {
       clearTimeout(handshakeTimer);
       releasePending();
       this.activeSockets.delete(sock);
+      this.establishedClients.delete(sock);
       pendingHandshake = null;
       channel = null;
       for (const tokens of queuedPromptsByThread.values()) {
@@ -441,9 +472,18 @@ export class KiteonSessionRouter {
 
           clearTimeout(handshakeTimer);
           releasePending();
+          const establishedIdentityPub = pendingHandshake.clientIdentityPubCanonical;
+          const establishedLabel = existingPaired ? existingPaired.label : pendingHandshake.clientLabel;
           channel = pendingHandshake.channel;
           pendingHandshake = null;
           phase = "established";
+          this.establishedClients.set(sock, {
+            clientId: authoritativeClientId,
+            clientIdentityPub: establishedIdentityPub,
+            clientLabel: establishedLabel,
+            transport: isRelay ? "relay" : "lan",
+            connectedAt: Date.now(),
+          });
 
           const activeChannel = channel;
           subscriber = {
@@ -886,6 +926,37 @@ export class KiteonSessionRouter {
             };
           }
           sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { usage } });
+          return;
+        }
+        case "get_capabilities": {
+          const capabilities: BackendCapabilitiesSnapshot = this.core.getCapabilities
+            ? await this.core.getCapabilities()
+            : {
+                schemaVersion: 1,
+                backendId: "custom",
+                displayName: "Custom Backend",
+                continuityMode: "headless_local",
+                protocolSummary: "Custom KiteonSessionBackend",
+                deleteSemantics: "delete",
+                capabilities: {
+                  compliantAccess: { level: "native" },
+                  sessionCrud: { level: "native" },
+                  turnStreaming: { level: "native" },
+                  losslessSync: { level: "native" },
+                  liveDesktopContinuity: { level: "unsupported" },
+                  processTransparency: { level: "native" },
+                  structuredDiff: { level: "native" },
+                  permissionApproval: { level: "native" },
+                  runtimeControls: { level: "native" },
+                  imageAttachments: { level: "unsupported" },
+                  historyPagination: { level: "unsupported" },
+                  commandsAndContext: { level: "unsupported" },
+                  workspaceHierarchy: { level: this.core.listWorkspaces ? "native" : "unsupported" },
+                  crossEngineHandoff: { level: "unsupported" },
+                  providerUsage: { level: this.core.getUsage ? "partial" : "unsupported" },
+                },
+              };
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { capabilities } });
           return;
         }
       }

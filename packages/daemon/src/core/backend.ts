@@ -1,4 +1,5 @@
 import {
+  BackendCapabilitiesSnapshot,
   DaemonMessage,
   EngineDescriptor,
   EngineSegment,
@@ -122,6 +123,7 @@ export interface KiteonSessionBackend extends KiteonDaemonIdentityHost {
   setConfigOption(threadId: string, configId: string, value: string): Promise<SessionConfigSnapshot>;
 
   getUsage?(options?: { forceRefresh?: boolean }): Promise<UsageReportSnapshot> | UsageReportSnapshot;
+  getCapabilities?(): Promise<BackendCapabilitiesSnapshot> | BackendCapabilitiesSnapshot;
 
   shutdown(): Promise<void>;
 }

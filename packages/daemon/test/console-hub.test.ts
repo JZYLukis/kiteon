@@ -1,0 +1,918 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+import {
+  BackendCapabilitiesSnapshot,
+  generateIdentityKeyPair,
+  parseBackendCapabilitiesSnapshot,
+  parsePairingUri,
+  toBase64Url,
+} from "@kiteon/protocol";
+import { KiteonRelayServer } from "@kiteon/relay";
+import {
+  acquireInstanceLock,
+  buildMacOsTrayScript,
+  buildWindowsTrayScript,
+  configFilePath,
+  createDefaultHostConfig,
+  DaemonCore,
+  DaemonHub,
+  DaemonLogHub,
+  discoverLocalHostsAndEngines,
+  instanceLockPath,
+  isValidLoopbackConsoleUrl,
+  isValidLoopbackHostHeader,
+  isValidLoopbackOriginHeader,
+  KiteonConsoleServer,
+  KiteonNodeClient,
+  KiteonSessionBackend,
+  loadHostConfig,
+  redactSensitiveText,
+  saveHostConfig,
+  shouldEnableSystemTray,
+  SystemTrayController,
+  toPublicHostConfig,
+  TrayAction,
+} from "../src/index.js";
+
+function mkTmpDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+interface HttpResult {
+  statusCode: number;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+}
+
+function rawHttpRequest(options: {
+  port: number;
+  method?: string;
+  path?: string;
+  headers?: Record<string, string>;
+  body?: string;
+}): Promise<HttpResult> {
+  return new Promise((resolve, reject) => {
+    const bodyBuf = options.body !== undefined ? Buffer.from(options.body, "utf8") : undefined;
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: options.port,
+        method: options.method ?? "GET",
+        path: options.path ?? "/",
+        headers: {
+          ...(bodyBuf !== undefined ? { "Content-Length": String(bodyBuf.byteLength) } : {}),
+          ...(options.headers ?? {}),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => {
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+}
+
+function extractCookiePair(setCookie: string | string[] | undefined): string {
+  const first = Array.isArray(setCookie) ? setCookie[0] : setCookie;
+  assert.ok(first, "Expected Set-Cookie header");
+  assert.match(first, /HttpOnly/i);
+  assert.match(first, /SameSite=Strict/i);
+  return first.split(";", 1)[0]!;
+}
+
+function assertStrictSecurityHeaders(headers: http.IncomingHttpHeaders): void {
+  const csp = String(headers["content-security-policy"] ?? "");
+  assert.ok(csp.includes("default-src 'self'"), `Missing default-src 'self' in CSP: ${csp}`);
+  assert.ok(csp.includes("frame-ancestors 'none'"), `Missing frame-ancestors 'none' in CSP: ${csp}`);
+  assert.equal(headers["x-content-type-options"], "nosniff");
+  assert.equal(headers["referrer-policy"], "no-referrer");
+  assert.equal(headers["cache-control"], "no-store");
+  assert.equal(headers["x-frame-options"], "DENY");
+}
+
+test("Console security guards enforce strict loopback Host, Origin, and secret redaction", () => {
+  assert.equal(isValidLoopbackHostHeader("127.0.0.1:8766", 8766), true);
+  assert.equal(isValidLoopbackHostHeader("localhost:8766", 8766), true);
+  assert.equal(isValidLoopbackHostHeader("LOCALHOST:8766", 8766), true);
+  assert.equal(isValidLoopbackHostHeader("127.0.0.1:8765", 8766), false);
+  assert.equal(isValidLoopbackHostHeader("evil.example:8766", 8766), false);
+  assert.equal(isValidLoopbackHostHeader("127.0.0.1.evil.test:8766", 8766), false);
+  assert.equal(isValidLoopbackHostHeader(undefined, 8766), false);
+
+  assert.equal(isValidLoopbackOriginHeader("http://127.0.0.1:8766", 8766), true);
+  assert.equal(isValidLoopbackOriginHeader("http://localhost:8766", 8766), true);
+  assert.equal(isValidLoopbackOriginHeader("http://127.0.0.1:3000", 8766), false);
+  assert.equal(isValidLoopbackOriginHeader("http://localhost:8765", 8766), false);
+  assert.equal(isValidLoopbackOriginHeader("https://127.0.0.1:8766", 8766), false);
+  assert.equal(isValidLoopbackOriginHeader("null", 8766), false);
+  assert.equal(isValidLoopbackOriginHeader(undefined, 8766), false);
+
+  const hub = new DaemonLogHub();
+  hub.setRedactedSecrets(["super-secret-relay-token-999", "paseo-bridge-secret-xyz"]);
+  const e1 = hub.info(
+    "relay",
+    "Failed with super-secret-relay-token-999 and uri kiteon://pair?v=1&url=ws://x&token=RAW_PAIR_TOK&pub=abc",
+  );
+  assert.ok(!e1.message.includes("super-secret-relay-token-999"));
+  assert.ok(!e1.message.includes("RAW_PAIR_TOK"));
+  assert.ok(e1.message.includes("[REDACTED]"));
+
+  const scrubbed = redactSensitiveText(
+    'Authorization: Bearer abcdef123456 {"paseoPassword":"p1","accessToken":"t2"} KITEON_RELAY_TOKEN=envTok',
+  );
+  assert.ok(!scrubbed.includes("abcdef123456"));
+  assert.ok(!scrubbed.includes('"p1"'));
+  assert.ok(!scrubbed.includes('"t2"'));
+  assert.ok(!scrubbed.includes("envTok"));
+});
+
+test("Host config uses 0o600 permissions, honors env secret precedence, and never echoes secrets", () => {
+  const dataDir = mkTmpDir("kiteon-cfg-test-");
+  try {
+    const cfg = createDefaultHostConfig("Desk Host");
+    cfg.relay.enabled = true;
+    cfg.relay.baseUrl = "wss://relay.example.test";
+    cfg.relay.accessToken = "disk-relay-secret";
+    cfg.paseo.password = "disk-paseo-secret";
+    saveHostConfig(dataDir, cfg);
+
+    if (process.platform !== "win32") {
+      const mode = fs.statSync(configFilePath(dataDir)).mode & 0o777;
+      assert.equal(mode, 0o600, "config.json must have restrictive 0o600 permissions on POSIX");
+    }
+
+    const loaded = loadHostConfig(dataDir);
+    assert.equal(loaded.daemonName, "Desk Host");
+    assert.equal(loaded.relay.accessToken, "disk-relay-secret");
+
+    // Public view with no env -> reports config source without leaking raw secrets
+    const pubDisk = toPublicHostConfig(loaded, {}, {});
+    const pubDiskJson = JSON.stringify(pubDisk);
+    assert.ok(!pubDiskJson.includes("disk-relay-secret"));
+    assert.ok(!pubDiskJson.includes("disk-paseo-secret"));
+    assert.equal(pubDisk.relay.tokenStatus.source, "config");
+    assert.equal(pubDisk.relay.tokenStatus.configured, true);
+    assert.equal(pubDisk.paseo.passwordStatus.source, "config");
+
+    // Env injection overrides config without requiring secrets on disk
+    const pubEnv = toPublicHostConfig(
+      loaded,
+      {},
+      { KITEON_RELAY_TOKEN: "env-relay-secret", PASEO_PASSWORD: "env-paseo-secret" },
+    );
+    const pubEnvJson = JSON.stringify(pubEnv);
+    assert.ok(!pubEnvJson.includes("env-relay-secret"));
+    assert.ok(!pubEnvJson.includes("env-paseo-secret"));
+    assert.equal(pubEnv.relay.tokenStatus.source, "env");
+    assert.equal(pubEnv.relay.tokenStatus.hasEnvSecret, true);
+    assert.equal(pubEnv.paseo.passwordStatus.source, "env");
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Hardened 127.0.0.1 console enforces anti-DNS-rebinding, single-use token, anti-cross-port CSRF, QR SVG, relay wizard probe, hot switch & instant revocation", async () => {
+  const dataDir = mkTmpDir("kiteon-console-e2e-");
+  const fakeAgent = path.resolve(import.meta.dirname, "./fake-acp-agent.mjs");
+  const relayToken = "relay-test-token-super-secret";
+  const relayServer = new KiteonRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    accessToken: relayToken,
+  });
+  const relayAddr = await relayServer.start();
+  const relayBaseWs = `ws://127.0.0.1:${relayAddr.port}`;
+
+  // Local redirect server to verify SSRF redirect rejection in relay probe
+  const redirectSrv = http.createServer((_req, res) => {
+    res.writeHead(302, { Location: `http://127.0.0.1:${relayAddr.port}/health` });
+    res.end();
+  });
+  await new Promise<void>((resolve) => redirectSrv.listen(0, "127.0.0.1", () => resolve()));
+  const redirectPort = (redirectSrv.address() as { port: number }).port;
+
+  let failNextPaseo = true;
+  const mockLiveCaps: BackendCapabilitiesSnapshot = {
+    schemaVersion: 1,
+    backendId: "paseo",
+    displayName: "Paseo Desktop Bridge",
+    continuityMode: "live_desktop",
+    protocolSummary: "Official @getpaseo/client (mocked)",
+    deleteSemantics: "archive",
+    capabilities: {
+      compliantAccess: { level: "native" },
+      sessionCrud: { level: "emulated", reason: "Reversible archive" },
+      turnStreaming: { level: "native" },
+      losslessSync: { level: "emulated" },
+      liveDesktopContinuity: { level: "native" },
+      processTransparency: { level: "native" },
+      structuredDiff: { level: "native" },
+      permissionApproval: { level: "native" },
+      runtimeControls: { level: "native" },
+      imageAttachments: { level: "native" },
+      historyPagination: { level: "native" },
+      commandsAndContext: { level: "native" },
+      workspaceHierarchy: { level: "native" },
+      crossEngineHandoff: { level: "partial" },
+      providerUsage: { level: "native" },
+    },
+  };
+
+  const initialCfg = createDefaultHostConfig("Console Test Host");
+  initialCfg.acp.enableAgy = false;
+  initialCfg.acp.enableZcode = false;
+  initialCfg.acp.customEngines = [
+    { id: "fake-acp", name: "Fake Custom ACP", command: process.execPath, args: [fakeAgent] },
+  ];
+  initialCfg.acp.defaultEngineId = "fake-acp";
+
+  const hub = new DaemonHub({
+    dataDir,
+    wsHost: "127.0.0.1",
+    wsPort: 0,
+    initialConfig: initialCfg,
+    env: {},
+    backendFactory: async ({ config, identityHost }) => {
+      if (config.backend === "paseo") {
+        if (failNextPaseo) {
+          throw new Error("Simulated Paseo offline");
+        }
+        const liveCore = new DaemonCore({
+          dataDir,
+          daemonName: config.daemonName,
+          identityHost,
+          engines: [{ id: "fake-acp", command: process.execPath, args: [fakeAgent] }],
+          defaultEngineId: "fake-acp",
+        });
+        const proxied: KiteonSessionBackend = Object.create(liveCore) as KiteonSessionBackend;
+        proxied.getCapabilities = () => mockLiveCaps;
+        return proxied;
+      }
+      return new DaemonCore({
+        dataDir,
+        daemonName: config.daemonName,
+        identityHost,
+        engines: config.acp.customEngines.map((e) => ({
+          id: e.id,
+          name: e.name,
+          command: e.command,
+          args: e.args,
+        })),
+        defaultEngineId: config.acp.defaultEngineId ?? config.acp.customEngines[0]!.id,
+      });
+    },
+  });
+
+  let focusTriggered = 0;
+  const wsAddr = await hub.start();
+  const consoleServer = new KiteonConsoleServer({
+    hub,
+    port: 0,
+    explicitPort: true,
+    onFocusRequest: () => {
+      focusTriggered += 1;
+    },
+  });
+  const conAddr = await consoleServer.start();
+
+  try {
+    assert.equal(conAddr.host, "127.0.0.1");
+
+    // 1. Anti-DNS-rebinding: wrong Host header rejected with 403 + strict headers
+    const badHostRes = await rawHttpRequest({
+      port: conAddr.port,
+      path: "/",
+      headers: { Host: `evil.rebind.test:${conAddr.port}` },
+    });
+    assert.equal(badHostRes.statusCode, 403);
+    assertStrictSecurityHeaders(badHostRes.headers);
+
+    const wrongPortHostRes = await rawHttpRequest({
+      port: conAddr.port,
+      path: "/",
+      headers: { Host: `127.0.0.1:${conAddr.port + 1}` },
+    });
+    assert.equal(wrongPortHostRes.statusCode, 403);
+
+    // 2. Unauthenticated GET / returns 401 locked page + strict CSP
+    const unauthRoot = await rawHttpRequest({
+      port: conAddr.port,
+      path: "/",
+      headers: { Host: `127.0.0.1:${conAddr.port}` },
+    });
+    assert.equal(unauthRoot.statusCode, 401);
+    assertStrictSecurityHeaders(unauthRoot.headers);
+
+    const unauthApi = await rawHttpRequest({
+      port: conAddr.port,
+      path: "/api/status",
+      headers: { Host: `127.0.0.1:${conAddr.port}` },
+    });
+    assert.equal(unauthApi.statusCode, 401);
+
+    // 3. Single-use CSPRNG Launch Token -> 303 redirect scrubbing URL + HttpOnly SameSite=Strict cookie
+    const { token } = consoleServer.issueLaunchToken(60_000);
+    const authRes = await rawHttpRequest({
+      port: conAddr.port,
+      path: `/auth?token=${encodeURIComponent(token)}`,
+      headers: { Host: `127.0.0.1:${conAddr.port}` },
+    });
+    assert.equal(authRes.statusCode, 303);
+    assert.equal(authRes.headers.location, "/");
+    assertStrictSecurityHeaders(authRes.headers);
+    const cookie = extractCookiePair(authRes.headers["set-cookie"]);
+
+    // Replay of the exact same single-use token MUST fail with 401
+    const replayAuth = await rawHttpRequest({
+      port: conAddr.port,
+      path: `/auth?token=${encodeURIComponent(token)}`,
+      headers: { Host: `127.0.0.1:${conAddr.port}` },
+    });
+    assert.equal(replayAuth.statusCode, 401);
+
+    // Authenticated GET / serves console HTML with strict headers
+    const okRoot = await rawHttpRequest({
+      port: conAddr.port,
+      path: "/",
+      headers: { Host: `127.0.0.1:${conAddr.port}`, Cookie: cookie },
+    });
+    assert.equal(okRoot.statusCode, 200);
+    assertStrictSecurityHeaders(okRoot.headers);
+    assert.ok(okRoot.body.includes("Kiteon Daemon Console"));
+
+    // 4. Anti-cross-port CSRF on mutating POST routes
+    const missingOrigin = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/api/pairing/issue",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        Cookie: cookie,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    assert.equal(missingOrigin.statusCode, 403);
+
+    const crossPortOrigin = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/api/pairing/issue",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        Origin: `http://127.0.0.1:${wsAddr.port}`, // Different localhost port!
+        Cookie: cookie,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    assert.equal(crossPortOrigin.statusCode, 403);
+
+    const wrongContentType = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/api/pairing/issue",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        Origin: `http://127.0.0.1:${conAddr.port}`,
+        Cookie: cookie,
+        "Content-Type": "text/plain",
+      },
+      body: "{}",
+    });
+    assert.equal(wrongContentType.statusCode, 415);
+
+    // 5. Legitimate pairing offer + opaque SVG fetch + pair real E2EE client
+    const issueRes = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/api/pairing/issue",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        Origin: `http://127.0.0.1:${conAddr.port}`,
+        Cookie: cookie,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    assert.equal(issueRes.statusCode, 200);
+    const issuedJson = JSON.parse(issueRes.body) as {
+      ok: boolean;
+      offer: { svgUrl: string; uri: string; wsUrl: string };
+    };
+    assert.equal(issuedJson.ok, true);
+    assert.match(issuedJson.offer.svgUrl, /^\/api\/pairing\/qr\/[a-f0-9]+\.svg$/);
+    // Raw pairing token must NEVER appear in the SVG URL
+    assert.ok(!issuedJson.offer.svgUrl.includes("token="));
+
+    const svgRes = await rawHttpRequest({
+      port: conAddr.port,
+      path: issuedJson.offer.svgUrl,
+      headers: { Host: `127.0.0.1:${conAddr.port}`, Cookie: cookie },
+    });
+    assert.equal(svgRes.statusCode, 200);
+    assert.ok(String(svgRes.headers["content-type"]).includes("image/svg+xml"));
+    assert.ok(svgRes.body.includes("<svg"));
+    assertStrictSecurityHeaders(svgRes.headers);
+
+    // Pair an E2EE client and verify get_capabilities over encrypted channel
+    const parsedPairing = parsePairingUri(issuedJson.offer.uri);
+    const pairingToken = parsedPairing.pairingToken;
+    const daemonPub = parsedPairing.daemonIdentityPub;
+    const clientIdentity = generateIdentityKeyPair();
+    const client = new KiteonNodeClient({
+      url: `ws://127.0.0.1:${wsAddr.port}/ws`,
+      clientId: "phone-console-1",
+      clientLabel: "Test Phone",
+      clientIdentity,
+      pinnedDaemonIdentityPub: daemonPub,
+      pairingToken,
+    });
+    const ready = await client.connect();
+    assert.equal(ready.paired, true);
+
+    const capResp = await client.request({ type: "get_capabilities" });
+    assert.equal(capResp.ok, true);
+    const parsedCaps = parseBackendCapabilitiesSnapshot(capResp.result?.capabilities);
+    assert.equal(parsedCaps.backendId, "acp");
+    assert.equal(parsedCaps.continuityMode, "headless_local");
+
+    // 6. Status endpoint shows custom engine clearly distinguished as unverified_custom
+    const statusRes = await rawHttpRequest({
+      port: conAddr.port,
+      path: "/api/status",
+      headers: { Host: `127.0.0.1:${conAddr.port}`, Cookie: cookie },
+    });
+    assert.equal(statusRes.statusCode, 200);
+    const statusJson = JSON.parse(statusRes.body) as {
+      status: {
+        engines: Array<{ id: string; verification: string }>;
+        connectedClients: Array<{ clientId: string; transport: string }>;
+      };
+    };
+    assert.equal(statusJson.status.engines[0]?.verification, "unverified_custom");
+    assert.equal(statusJson.status.connectedClients.length, 1);
+    assert.equal(statusJson.status.connectedClients[0]?.clientId, "phone-console-1");
+
+    // 7. Failed backend switch preserves existing backend & config cleanly
+    const failedSwitch = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/api/config",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        Origin: `http://127.0.0.1:${conAddr.port}`,
+        Cookie: cookie,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ backend: "paseo" }),
+    });
+    assert.equal(failedSwitch.statusCode, 400);
+    assert.match(failedSwitch.body, /Simulated Paseo offline/);
+    assert.equal(hub.currentConfig.backend, "acp");
+
+    // 8. Successful hot switch reuses DaemonIdentityHost -> mobile reconnects with ZERO re-pairing!
+    failNextPaseo = false;
+    const closedPromise = new Promise<{ code: number }>((resolve) => {
+      client.once("close", (info: { code: number }) => resolve(info));
+    });
+    const okSwitch = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/api/config",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        Origin: `http://127.0.0.1:${conAddr.port}`,
+        Cookie: cookie,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ backend: "paseo" }),
+    });
+    assert.equal(okSwitch.statusCode, 200);
+    const closeInfo = await closedPromise;
+    assert.equal(closeInfo.code, 1012);
+
+    // Reconnect WITHOUT pairingToken using exact same pinned daemon identity
+    const reconnected = new KiteonNodeClient({
+      url: `ws://127.0.0.1:${wsAddr.port}/ws`,
+      clientId: "phone-console-1",
+      clientIdentity,
+      pinnedDaemonIdentityPub: daemonPub,
+    });
+    await reconnected.connect();
+    const liveCapResp = await reconnected.request({ type: "get_capabilities" });
+    assert.equal(liveCapResp.ok, true);
+    assert.equal(parseBackendCapabilitiesSnapshot(liveCapResp.result?.capabilities).continuityMode, "live_desktop");
+
+    // 9. Blind Relay probe (success + SSRF redirect rejection) + live relay enablement without echoing token
+    const probeOk = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/api/relay/probe",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        Origin: `http://127.0.0.1:${conAddr.port}`,
+        Cookie: cookie,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ baseUrl: relayBaseWs }),
+    });
+    assert.equal(probeOk.statusCode, 200);
+    assert.equal(JSON.parse(probeOk.body).probe.ok, true);
+
+    const probeRedirect = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/api/relay/probe",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        Origin: `http://127.0.0.1:${conAddr.port}`,
+        Cookie: cookie,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ baseUrl: `ws://127.0.0.1:${redirectPort}` }),
+    });
+    assert.equal(probeRedirect.statusCode, 200);
+    assert.equal(JSON.parse(probeRedirect.body).probe.ok, false);
+
+    const enableRelayRes = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/api/config",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        Origin: `http://127.0.0.1:${conAddr.port}`,
+        Cookie: cookie,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        relay: {
+          enabled: true,
+          baseUrl: relayBaseWs,
+          tokenPatch: { mode: "set", value: relayToken },
+        },
+      }),
+    });
+    assert.equal(enableRelayRes.statusCode, 200);
+    // Secret must NEVER be echoed back in API responses or logs!
+    assert.ok(!enableRelayRes.body.includes(relayToken));
+
+    const logsRes = await rawHttpRequest({
+      port: conAddr.port,
+      path: "/api/logs",
+      headers: { Host: `127.0.0.1:${conAddr.port}`, Cookie: cookie },
+    });
+    assert.equal(logsRes.statusCode, 200);
+    assert.ok(!logsRes.body.includes(relayToken));
+    assert.ok(!logsRes.body.includes(token));
+    assert.ok(!logsRes.body.includes(pairingToken));
+
+    // 10. One-tap revocation removes trust AND immediately kicks active client socket
+    const revokedClose = new Promise<void>((resolve) => {
+      reconnected.once("close", () => resolve());
+    });
+    const revokeRes = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/api/clients/revoke",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        Origin: `http://127.0.0.1:${conAddr.port}`,
+        Cookie: cookie,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ clientIdentityPub: toBase64Url(clientIdentity.publicKey) }),
+    });
+    assert.equal(revokeRes.statusCode, 200);
+    const revJson = JSON.parse(revokeRes.body) as { revoked: boolean; disconnectedCount: number };
+    assert.equal(revJson.revoked, true);
+    assert.equal(revJson.disconnectedCount, 1);
+    await revokedClose;
+
+    const afterRevoke = new KiteonNodeClient({
+      url: `ws://127.0.0.1:${wsAddr.port}/ws`,
+      clientId: "phone-console-1",
+      clientIdentity,
+      pinnedDaemonIdentityPub: daemonPub,
+    });
+    await assert.rejects(() => afterRevoke.connect(), /UNAUTHORIZED/);
+
+    // 11. Authenticated IPC focus endpoint rejects invalid secrets & triggers callback with valid secret
+    const badIpc = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/internal/focus",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        "X-Kiteon-Ipc": "wrong-secret",
+      },
+    });
+    assert.equal(badIpc.statusCode, 401);
+
+    const goodIpc = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/internal/focus",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        "X-Kiteon-Ipc": consoleServer.ipcSecret,
+      },
+    });
+    assert.equal(goodIpc.statusCode, 200);
+    assert.equal(focusTriggered, 1);
+  } finally {
+    await consoleServer.close();
+    await hub.shutdown();
+    await relayServer.stop();
+    await new Promise<void>((resolve) => redirectSrv.close(() => resolve()));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Single-instance lock prevents collisions, focuses live instance via IPC, and reclaims stale locks", async () => {
+  const dataDir = mkTmpDir("kiteon-lock-test-");
+  try {
+    const first = await acquireInstanceLock(dataDir);
+    assert.equal(first.acquired, true);
+    if (!first.acquired) return;
+    first.handle.updateEndpoints({ consolePort: 18766, wsPort: 18765 });
+
+    // Simulated live rival instance (different PID alive) triggers focus callback
+    let receivedFocus: { port: number; secret: string } | null = null;
+    const rawLock = JSON.parse(fs.readFileSync(instanceLockPath(dataDir), "utf8")) as {
+      pid: number;
+      ipcSecret: string;
+    };
+    fs.writeFileSync(
+      instanceLockPath(dataDir),
+      JSON.stringify({ ...rawLock, pid: process.pid + 100000 }),
+      "utf8",
+    );
+
+    const second = await acquireInstanceLock(dataDir, {
+      isAliveFn: () => true,
+      focusFn: async (port, secret) => {
+        receivedFocus = { port, secret };
+        return true;
+      },
+    });
+    assert.equal(second.acquired, false);
+    if (!second.acquired) {
+      assert.equal(second.focusedExisting, true);
+      assert.equal(second.consolePort, 18766);
+    }
+    assert.deepEqual(receivedFocus, { port: 18766, secret: first.handle.ipcSecret });
+
+    // Stale lock (owner PID dead) is cleanly reclaimed
+    const third = await acquireInstanceLock(dataDir, {
+      isAliveFn: () => false,
+    });
+    assert.equal(third.acquired, true);
+    if (third.acquired) {
+      third.handle.release();
+      assert.equal(fs.existsSync(instanceLockPath(dataDir)), false);
+    }
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Zero-binary OS tray availability, loopback URL validation, and action dispatch", async () => {
+  assert.equal(shouldEnableSystemTray({ platform: "win32", env: {} }).enabled, true);
+  assert.equal(shouldEnableSystemTray({ platform: "darwin", env: {} }).enabled, true);
+  assert.equal(shouldEnableSystemTray({ platform: "linux", env: {} }).enabled, false);
+  assert.equal(shouldEnableSystemTray({ platform: "win32", env: { CI: "true" } }).enabled, false);
+  assert.equal(shouldEnableSystemTray({ platform: "darwin", env: { SSH_CONNECTION: "1" } }).enabled, false);
+  assert.equal(shouldEnableSystemTray({ platform: "win32", disabledByFlag: true, env: {} }).enabled, false);
+
+  assert.equal(isValidLoopbackConsoleUrl("http://127.0.0.1:8766/auth?token=abc"), true);
+  assert.equal(isValidLoopbackConsoleUrl("https://evil.example/auth"), false);
+  assert.equal(isValidLoopbackConsoleUrl("http://0.0.0.0:8766/"), false);
+  assert.equal(isValidLoopbackConsoleUrl("file:///C:/Windows/notepad.exe"), false);
+
+  assert.ok(buildWindowsTrayScript().includes("System.Windows.Forms.NotifyIcon"));
+  assert.ok(buildWindowsTrayScript().includes("[Console]::InputEncoding = [System.Text.Encoding]::UTF8"));
+  assert.ok(buildWindowsTrayScript().includes("DestroyIcon"));
+  assert.ok(buildMacOsTrayScript().includes("NSStatusBar"));
+  assert.ok(buildMacOsTrayScript().includes("NSFileHandleReadCompletionNotification"));
+
+  const fakeStdin = new PassThrough();
+  const fakeStdout = new PassThrough();
+  const writtenLines: string[] = [];
+  fakeStdin.on("data", (c: Buffer) => writtenLines.push(c.toString("utf8")));
+
+  const fakeProc = Object.assign(new EventEmitter(), {
+    stdin: fakeStdin,
+    stdout: fakeStdout,
+    stderr: new PassThrough(),
+    exitCode: null as number | null,
+    kill() {
+      this.exitCode = 0;
+    },
+  });
+
+  const actions: TrayAction[] = [];
+  const tray = new SystemTrayController({
+    platform: "win32",
+    env: {},
+    initialStatus: "Kiteon (ACP · LAN)",
+    spawnFn: (() => fakeProc) as unknown as typeof import("node:child_process").spawn,
+    onAction: (act) => actions.push(act),
+  });
+  assert.equal(tray.start(), true);
+  tray.updateStatus("Kiteon (Paseo · Relay: connected)");
+  fakeStdout.write("ACTION:open_console\nACTION:open_pairing\nACTION:quit\n");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(actions, ["open_console", "open_pairing", "quit"]);
+  tray.stop();
+  assert.ok(writtenLines.join("").includes("STATUS:Kiteon (Paseo · Relay: connected)"));
+  assert.ok(writtenLines.join("").includes("QUIT"));
+
+  // Local discovery skips network safely and distinguishes Gate-0 verified vs presets
+  const discovery = await discoverLocalHostsAndEngines(createDefaultHostConfig(), {
+    env: { PATH: "" },
+    skipNetworkProbe: true,
+  });
+  assert.equal(discovery.engines.find((e) => e.id === "agy")?.verification, "gate0_verified");
+  assert.equal(discovery.engines.find((e) => e.id === "zcode")?.verification, "gate0_verified");
+  assert.equal(discovery.engines.find((e) => e.presetId === "claude-agent-acp")?.verification, "unverified_custom");
+});
+
+test("Adversarial review regressions: pinned log redaction, recycled-PID lock recovery, macOS tray stdin, >8KiB probe abort, async shutdown & custom-only summary", async () => {
+  // 1. Finding #3: setRedactedSecrets must NOT wipe pinned ipcSecret or ephemeral tokens
+  const logHub = new DaemonLogHub();
+  logHub.pinRedactedSecret("pinned-ipc-secret-123456");
+  logHub.addRedactedSecret("ephemeral-cookie-654321");
+  logHub.setRedactedSecrets(["initial-relay-tok-111"]);
+  logHub.setRedactedSecrets(["updated-relay-tok-222"]);
+  const entry = logHub.info(
+    "security",
+    "Leak check pinned-ipc-secret-123456 ephemeral-cookie-654321 updated-relay-tok-222",
+  );
+  assert.ok(!entry.message.includes("pinned-ipc-secret-123456"));
+  assert.ok(!entry.message.includes("ephemeral-cookie-654321"));
+  assert.ok(!entry.message.includes("updated-relay-tok-222"));
+
+  // 2. Finding #5: macOS tray receives live STATUS updates and QUIT over stdin
+  const macStdin = new PassThrough();
+  const macWrites: string[] = [];
+  macStdin.on("data", (c: Buffer) => macWrites.push(c.toString("utf8")));
+  const macProc = Object.assign(new EventEmitter(), {
+    stdin: macStdin,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    exitCode: null as number | null,
+    kill() {
+      this.exitCode = 0;
+    },
+  });
+  const macTray = new SystemTrayController({
+    platform: "darwin",
+    env: {},
+    spawnFn: (() => macProc) as unknown as typeof import("node:child_process").spawn,
+    onAction: () => {},
+  });
+  assert.equal(macTray.start(), true);
+  macTray.updateStatus("Kiteon (Paseo · Relay: connected)");
+  macTray.stop();
+  assert.ok(macWrites.join("").includes("STATUS:Kiteon (Paseo · Relay: connected)"));
+  assert.ok(macWrites.join("").includes("QUIT"));
+
+  // 3. Finding #2: recycled-PID lockfile with ECONNREFUSED on published consolePort is safely reclaimed
+  const lockDir = mkTmpDir("kiteon-lock-recycled-");
+  try {
+    fs.writeFileSync(
+      instanceLockPath(lockDir),
+      JSON.stringify({
+        version: 1,
+        pid: process.pid + 200000,
+        startedAt: Date.now() - 30_000,
+        consolePort: 19999,
+        wsPort: 19998,
+        ipcSecret: "stale-secret-0123456789abcdef",
+      }),
+      "utf8",
+    );
+    const reclaimed = await acquireInstanceLock(lockDir, {
+      isAliveFn: () => true,
+      focusFn: async () => "connection_refused",
+    });
+    assert.equal(reclaimed.acquired, true);
+    if (reclaimed.acquired) reclaimed.handle.release();
+  } finally {
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  }
+
+  // 4. Finding #4, #6, #8: shutdown mid-backendFactory, >8KiB probe abort, tray-action 400, custom-only summary
+  const dataDir = mkTmpDir("kiteon-regress-hub-");
+  const fakeAgent = path.resolve(import.meta.dirname, "./fake-acp-agent.mjs");
+  const oversizeSrv = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.write("x".repeat(16 * 1024));
+    // Intentionally keep stream open; probeRelayHealth must abort immediately on >8 KiB
+  });
+  await new Promise<void>((resolve) => oversizeSrv.listen(0, "127.0.0.1", () => resolve()));
+  const oversizePort = (oversizeSrv.address() as { port: number }).port;
+
+  let resolveSlowBackend!: (b: KiteonSessionBackend) => void;
+  let slowBackendShutdownCalled = false;
+  let switchCalls = 0;
+
+  const cfg = createDefaultHostConfig("Regression Host");
+  cfg.acp.enableAgy = false;
+  cfg.acp.enableZcode = false;
+  cfg.acp.customEngines = [
+    { id: "only-custom", name: "Only Custom", command: process.execPath, args: [fakeAgent] },
+  ];
+  cfg.acp.defaultEngineId = "only-custom";
+
+  const hub = new DaemonHub({
+    dataDir,
+    wsHost: "127.0.0.1",
+    wsPort: 0,
+    initialConfig: cfg,
+    env: {},
+    backendFactory: async ({ config, identityHost }) => {
+      switchCalls += 1;
+      if (switchCalls === 1) {
+        return new DaemonCore({
+          dataDir,
+          daemonName: config.daemonName,
+          identityHost,
+          engines: [{ id: "only-custom", command: process.execPath, args: [fakeAgent] }],
+          defaultEngineId: "only-custom",
+        });
+      }
+      return new Promise<KiteonSessionBackend>((resolve) => {
+        resolveSlowBackend = resolve;
+      });
+    },
+  });
+
+  await hub.start();
+  const consoleSrv = new KiteonConsoleServer({ hub, port: 0, explicitPort: true });
+  const conAddr = await consoleSrv.start();
+  try {
+    // Custom-only protocolSummary must NOT claim Gate-0 verified engines
+    const caps = await hub.sessionBackend.getCapabilities();
+    assert.ok(!caps.protocolSummary.includes("Gate-0 verified"));
+    assert.ok(caps.protocolSummary.includes("custom ACP CLI"));
+
+    // Oversized unclosed relay health stream must abort immediately (<2s)
+    const probeStart = Date.now();
+    const probe = await hub.probeRelayHealth(`ws://127.0.0.1:${oversizePort}`);
+    assert.equal(probe.ok, false);
+    assert.ok(Date.now() - probeStart < 2_500, "Oversized relay probe must abort immediately");
+    assert.match(probe.error ?? "", /8 KiB/i);
+
+    // Malformed JSON on /internal/tray-action must return 400, not 500
+    const badTrayRes = await rawHttpRequest({
+      port: conAddr.port,
+      method: "POST",
+      path: "/internal/tray-action",
+      headers: {
+        Host: `127.0.0.1:${conAddr.port}`,
+        "X-Kiteon-Ipc": consoleSrv.ipcSecret,
+        "Content-Type": "application/json",
+      },
+      body: "{bad-json",
+    });
+    assert.equal(badTrayRes.statusCode, 400);
+
+    // Trigger backend swap, then shut down hub BEFORE slow backend resolves -> must clean up leaked backend
+    const swapPromise = hub.applyConfigAndReload({ backend: "paseo" });
+    await new Promise((r) => setTimeout(r, 20));
+    const shutPromise = hub.shutdown();
+    const dummyLateBackend = {
+      shutdown: async () => {
+        slowBackendShutdownCalled = true;
+      },
+    } as unknown as KiteonSessionBackend;
+    resolveSlowBackend(dummyLateBackend);
+    await assert.rejects(() => swapPromise, /shutting down/i);
+    await shutPromise;
+    assert.equal(slowBackendShutdownCalled, true);
+  } finally {
+    await consoleSrv.close();
+    await hub.shutdown();
+    oversizeSrv.closeAllConnections?.();
+    await new Promise<void>((resolve) => oversizeSrv.close(() => resolve()));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

@@ -1692,6 +1692,24 @@ class KiteonClient {
     );
   }
 
+  Future<BackendCapabilitiesSnapshot?> getCapabilities() async {
+    try {
+      final resp = await _request({'type': 'get_capabilities'});
+      final raw = resp.result?['capabilities'];
+      if (raw is Map<Object?, Object?>) {
+        return BackendCapabilitiesSnapshot.fromJson(
+            raw.map((k, v) => MapEntry(k.toString(), v)));
+      }
+      return null;
+    } on KiteonClientException catch (e) {
+      // Backward compatibility with older v1 daemons that predate get_capabilities
+      if (e.code == 'INVALID_MESSAGE') {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
   void _terminateSocket({required bool errorState, String reason = 'Closed'}) {
     final ws = _ws;
     _cleanupClosedState(errorState: errorState, reason: reason);

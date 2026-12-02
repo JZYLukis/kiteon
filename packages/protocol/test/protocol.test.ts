@@ -24,6 +24,7 @@ import {
   isPathInsideWorkspace,
   isValidRelayChannelId,
   normalizeAgentPath,
+  parseBackendCapabilitiesSnapshot,
   parseClientHello,
   parseClientMessage,
   parsePairingUri,
@@ -930,4 +931,68 @@ test("compactDiffTexts trims large identical prefix/suffix while preserving deep
   assert.ok(shiftedCompact.newText.includes("const insertedC = 3;"));
   assert.ok(!shiftedCompact.oldText!.includes("truncated 79.8 KB"));
   assert.ok(!shiftedCompact.newText.includes("truncated 79.9 KB"));
+});
+
+test("parseClientMessage validates get_capabilities and parseBackendCapabilitiesSnapshot enforces 15-item contract", () => {
+  assert.deepEqual(parseClientMessage({ type: "get_capabilities", reqId: "cap_1" }), {
+    type: "get_capabilities",
+    reqId: "cap_1",
+  });
+  assert.throws(() => parseClientMessage({ type: "get_capabilities", reqId: " bad " }));
+  assert.throws(() => parseClientMessage({ type: "get_capabilities", reqId: "bad\x00id" }));
+  assert.throws(() => parseClientMessage({ type: "get_capabilities" }));
+
+  const valid = {
+    schemaVersion: 1,
+    backendId: "paseo",
+    displayName: "Paseo Desktop Bridge",
+    continuityMode: "live_desktop",
+    protocolSummary: "Official Apache-2.0 @getpaseo/client",
+    deleteSemantics: "archive",
+    capabilities: {
+      compliantAccess: { level: "native" },
+      sessionCrud: { level: "emulated", reason: "Maps delete to reversible archive." },
+      turnStreaming: { level: "native" },
+      losslessSync: { level: "emulated", reason: "Process-local seq + syncEpoch." },
+      liveDesktopContinuity: { level: "native" },
+      processTransparency: { level: "native" },
+      structuredDiff: { level: "native" },
+      permissionApproval: { level: "native" },
+      runtimeControls: { level: "native" },
+      imageAttachments: { level: "native" },
+      historyPagination: { level: "native" },
+      commandsAndContext: { level: "native" },
+      workspaceHierarchy: { level: "native" },
+      crossEngineHandoff: { level: "partial", reason: "Same-provider model switch only." },
+      providerUsage: { level: "native" },
+    },
+  };
+  const parsed = parseBackendCapabilitiesSnapshot(valid);
+  assert.equal(parsed.backendId, "paseo");
+  assert.equal(parsed.continuityMode, "live_desktop");
+  assert.equal(parsed.deleteSemantics, "archive");
+  assert.equal(parsed.capabilities.sessionCrud.level, "emulated");
+  assert.equal(parsed.capabilities.crossEngineHandoff.level, "partial");
+
+  // Reject wrong schemaVersion
+  assert.throws(() => parseBackendCapabilitiesSnapshot({ ...valid, schemaVersion: 2 }));
+  // Reject unknown continuityMode / deleteSemantics / support level
+  assert.throws(() => parseBackendCapabilitiesSnapshot({ ...valid, continuityMode: "unknown" }));
+  assert.throws(() => parseBackendCapabilitiesSnapshot({ ...valid, deleteSemantics: "purge" }));
+  assert.throws(() =>
+    parseBackendCapabilitiesSnapshot({
+      ...valid,
+      capabilities: { ...valid.capabilities, providerUsage: { level: "unverified" } },
+    }),
+  );
+  // Reject missing capability key
+  const { providerUsage: _omitted, ...missingOne } = valid.capabilities;
+  assert.throws(() => parseBackendCapabilitiesSnapshot({ ...valid, capabilities: missingOne }));
+  // Reject control chars in reason
+  assert.throws(() =>
+    parseBackendCapabilitiesSnapshot({
+      ...valid,
+      capabilities: { ...valid.capabilities, providerUsage: { level: "partial", reason: "bad\x00note" } },
+    }),
+  );
 });

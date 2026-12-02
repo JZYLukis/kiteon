@@ -1,0 +1,622 @@
+import fs from "node:fs";
+import path from "node:path";
+import { assertStrictWebSocketUrl } from "@kiteon/protocol";
+import { DaemonBackendKind, DEFAULT_PASEO_DAEMON_URL } from "../cli-args.js";
+import { DEFAULT_AGY_ENGINE } from "../core/daemon-core.js";
+import { writeJsonAtomic } from "../store/event-journal.js";
+
+export type SecretSource = "cli" | "env" | "config" | "none";
+export type ConsoleLanguage = "en" | "zh";
+
+export interface CustomAcpEngineConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  presetId?: string;
+}
+
+export interface AcpEnginePresetDefinition {
+  presetId: string;
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  summaryEn: string;
+  summaryZh: string;
+}
+
+/**
+ * Optional community/standard stdio ACP CLI presets.
+ * Explicitly distinguished in UI & capability cards from Gate-0 verified built-in engines (`agy`, `zcode`).
+ */
+export const ACP_ENGINE_PRESETS: readonly AcpEnginePresetDefinition[] = [
+  {
+    presetId: "claude-agent-acp",
+    id: "claude-acp",
+    name: "Claude Agent ACP",
+    command: "claude-agent-acp",
+    args: [],
+    summaryEn: "Standard stdio ACP adapter for Claude Code (community / custom preset)",
+    summaryZh: "Claude Code 的标准 stdio ACP 适配器（社区 / 自定义预设）",
+  },
+  {
+    presetId: "codex-acp",
+    id: "codex-acp",
+    name: "Codex ACP",
+    command: "codex-acp",
+    args: [],
+    summaryEn: "Standard stdio ACP adapter for Codex CLI (community / custom preset)",
+    summaryZh: "Codex CLI 的标准 stdio ACP 适配器（社区 / 自定义预设）",
+  },
+  {
+    presetId: "opencode-acp",
+    id: "opencode",
+    name: "OpenCode ACP",
+    command: "opencode",
+    args: ["acp"],
+    summaryEn: "Built-in stdio ACP mode of OpenCode CLI (community / custom preset)",
+    summaryZh: "OpenCode CLI 内置标准 stdio ACP 模式（社区 / 自定义预设）",
+  },
+] as const;
+
+export interface DaemonHostConfig {
+  version: 1;
+  daemonName: string;
+  backend: DaemonBackendKind;
+  paseo: {
+    url: string;
+    allowInsecureRemote: boolean;
+    password?: string;
+  };
+  acp: {
+    agyCommand: string;
+    enableAgy: boolean;
+    enableZcode: boolean;
+    zcodeAcpBin?: string;
+    zcodeCli?: string;
+    zcodeBuiltinConfig?: string;
+    customEngines: CustomAcpEngineConfig[];
+    defaultEngineId?: string;
+  };
+  relay: {
+    enabled: boolean;
+    baseUrl?: string;
+    accessToken?: string;
+  };
+  network: {
+    explicitUrl?: string;
+    ttlSeconds: number;
+  };
+  ui: {
+    language: ConsoleLanguage;
+  };
+}
+
+export interface SecretStatusView {
+  configured: boolean;
+  source: SecretSource;
+  hasSavedConfigSecret: boolean;
+  hasEnvSecret: boolean;
+}
+
+export interface PublicDaemonHostConfig {
+  version: 1;
+  daemonName: string;
+  backend: DaemonBackendKind;
+  paseo: {
+    url: string;
+    allowInsecureRemote: boolean;
+    passwordStatus: SecretStatusView;
+  };
+  acp: {
+    agyCommand: string;
+    enableAgy: boolean;
+    enableZcode: boolean;
+    zcodeAcpBin?: string;
+    zcodeCli?: string;
+    zcodeBuiltinConfig?: string;
+    customEngines: CustomAcpEngineConfig[];
+    defaultEngineId?: string;
+  };
+  relay: {
+    enabled: boolean;
+    baseUrl?: string;
+    tokenStatus: SecretStatusView;
+  };
+  network: {
+    explicitUrl?: string;
+    ttlSeconds: number;
+  };
+  ui: {
+    language: ConsoleLanguage;
+  };
+}
+
+export interface SecretPatch {
+  mode: "keep" | "clear" | "set";
+  value?: string;
+}
+
+export interface DaemonHostConfigPatch {
+  daemonName?: string;
+  backend?: DaemonBackendKind;
+  paseo?: {
+    url?: string;
+    allowInsecureRemote?: boolean;
+    passwordPatch?: SecretPatch;
+  };
+  acp?: {
+    agyCommand?: string;
+    enableAgy?: boolean;
+    enableZcode?: boolean;
+    zcodeAcpBin?: string | null;
+    zcodeCli?: string | null;
+    zcodeBuiltinConfig?: string | null;
+    customEngines?: CustomAcpEngineConfig[];
+    defaultEngineId?: string | null;
+  };
+  relay?: {
+    enabled?: boolean;
+    baseUrl?: string | null;
+    tokenPatch?: SecretPatch;
+  };
+  network?: {
+    explicitUrl?: string | null;
+    ttlSeconds?: number;
+  };
+  ui?: {
+    language?: ConsoleLanguage;
+  };
+}
+
+export interface EffectiveSecrets {
+  relayToken?: string;
+  relayTokenSource: SecretSource;
+  paseoPassword?: string;
+  paseoPasswordSource: SecretSource;
+}
+
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+const ENGINE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const RESERVED_BUILTIN_ENGINE_IDS = new Set(["agy", "zcode"]);
+const MAX_CUSTOM_ENGINES = 16;
+const MAX_ENGINE_ARGS = 24;
+
+export function createDefaultHostConfig(daemonName = "Kiteon Host"): DaemonHostConfig {
+  return {
+    version: 1,
+    daemonName,
+    backend: "acp",
+    paseo: {
+      url: DEFAULT_PASEO_DAEMON_URL,
+      allowInsecureRemote: false,
+    },
+    acp: {
+      agyCommand: DEFAULT_AGY_ENGINE.command,
+      enableAgy: true,
+      enableZcode: true,
+      customEngines: [],
+    },
+    relay: {
+      enabled: false,
+    },
+    network: {
+      ttlSeconds: 300,
+    },
+    ui: {
+      language: "en",
+    },
+  };
+}
+
+function assertSafeString(val: unknown, field: string, maxLen: number): string {
+  if (typeof val !== "string" || val.length > maxLen || CONTROL_CHARS_RE.test(val)) {
+    throw new Error(`${field} must be a valid string <= ${maxLen} chars without control characters`);
+  }
+  const trimmed = val.trim();
+  if (!trimmed) {
+    throw new Error(`${field} must not be empty`);
+  }
+  return trimmed;
+}
+
+function normalizeOptionalString(val: unknown, field: string, maxLen: number): string | undefined {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val !== "string" || val.length > maxLen || CONTROL_CHARS_RE.test(val)) {
+    throw new Error(`${field} must be a valid string <= ${maxLen} chars without control characters`);
+  }
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function normalizeCustomAcpEngines(raw: unknown): CustomAcpEngineConfig[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new Error("acp.customEngines must be an array");
+  }
+  if (raw.length > MAX_CUSTOM_ENGINES) {
+    throw new Error(`acp.customEngines allows at most ${MAX_CUSTOM_ENGINES} entries`);
+  }
+  const seen = new Set<string>();
+  const out: CustomAcpEngineConfig[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error("Each custom ACP engine entry must be an object");
+    }
+    const rec = item as Record<string, unknown>;
+    const id = assertSafeString(rec.id, "customEngine.id", 32).toLowerCase();
+    if (!ENGINE_ID_RE.test(id)) {
+      throw new Error(
+        `Invalid custom engine ID "${id}" (use lowercase letters, numbers, '-' or '_', max 32 chars)`,
+      );
+    }
+    if (RESERVED_BUILTIN_ENGINE_IDS.has(id)) {
+      throw new Error(`Engine ID "${id}" is reserved for built-in verified engines`);
+    }
+    if (seen.has(id)) {
+      throw new Error(`Duplicate custom engine ID: "${id}"`);
+    }
+    seen.add(id);
+
+    const name = assertSafeString(rec.name ?? id, "customEngine.name", 80);
+    const command = assertSafeString(rec.command, "customEngine.command", 512);
+    const rawArgs = rec.args ?? [];
+    if (!Array.isArray(rawArgs) || rawArgs.length > MAX_ENGINE_ARGS) {
+      throw new Error(`customEngine.args for "${id}" must be an array of <= ${MAX_ENGINE_ARGS} strings`);
+    }
+    const args: string[] = [];
+    for (const arg of rawArgs) {
+      if (typeof arg !== "string" || arg.length > 512 || CONTROL_CHARS_RE.test(arg)) {
+        throw new Error(`Invalid argument in customEngine "${id}"`);
+      }
+      args.push(arg);
+    }
+    const presetId = normalizeOptionalString(rec.presetId, "customEngine.presetId", 64);
+    out.push({
+      id,
+      name,
+      command,
+      args,
+      ...(presetId ? { presetId } : {}),
+    });
+  }
+  return out;
+}
+
+export function normalizeRelayBaseUrl(raw: unknown): string | undefined {
+  const cleaned = normalizeOptionalString(raw, "relay.baseUrl", 512);
+  if (!cleaned) return undefined;
+  const parsed = assertStrictWebSocketUrl(cleaned, "relay.baseUrl");
+  if (parsed.search) {
+    throw new Error("relay.baseUrl must not contain query parameters");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("relay.baseUrl must not embed credentials");
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
+  const base = createDefaultHostConfig();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return base;
+  }
+  const obj = raw as Record<string, unknown>;
+  const daemonName =
+    obj.daemonName !== undefined ? assertSafeString(obj.daemonName, "daemonName", 128) : base.daemonName;
+  const backend: DaemonBackendKind =
+    obj.backend === "paseo" ? "paseo" : obj.backend === "acp" || obj.backend === undefined ? "acp" : (() => {
+      throw new Error(`Invalid backend: ${String(obj.backend)}`);
+    })();
+
+  const rawPaseo = (obj.paseo && typeof obj.paseo === "object" && !Array.isArray(obj.paseo)
+    ? obj.paseo
+    : {}) as Record<string, unknown>;
+  const paseoUrlRaw = normalizeOptionalString(rawPaseo.url, "paseo.url", 512) ?? DEFAULT_PASEO_DAEMON_URL;
+  const paseoUrl = assertStrictWebSocketUrl(paseoUrlRaw, "paseo.url").toString();
+  const allowInsecureRemote = rawPaseo.allowInsecureRemote === true;
+  const paseoPassword = normalizeOptionalString(rawPaseo.password, "paseo.password", 512);
+
+  const rawAcp = (obj.acp && typeof obj.acp === "object" && !Array.isArray(obj.acp)
+    ? obj.acp
+    : {}) as Record<string, unknown>;
+  const agyCommand =
+    rawAcp.agyCommand !== undefined
+      ? assertSafeString(rawAcp.agyCommand, "acp.agyCommand", 512)
+      : base.acp.agyCommand;
+  const enableAgy = rawAcp.enableAgy !== false;
+  const enableZcode = rawAcp.enableZcode !== false;
+  const zcodeAcpBin = normalizeOptionalString(rawAcp.zcodeAcpBin, "acp.zcodeAcpBin", 1024);
+  const zcodeCli = normalizeOptionalString(rawAcp.zcodeCli, "acp.zcodeCli", 1024);
+  const zcodeBuiltinConfig = normalizeOptionalString(
+    rawAcp.zcodeBuiltinConfig,
+    "acp.zcodeBuiltinConfig",
+    1024,
+  );
+  const customEngines = normalizeCustomAcpEngines(rawAcp.customEngines);
+  const defaultEngineId = normalizeOptionalString(rawAcp.defaultEngineId, "acp.defaultEngineId", 64);
+
+  const rawRelay = (obj.relay && typeof obj.relay === "object" && !Array.isArray(obj.relay)
+    ? obj.relay
+    : {}) as Record<string, unknown>;
+  const relayBaseUrl = normalizeRelayBaseUrl(rawRelay.baseUrl);
+  const relayAccessToken = normalizeOptionalString(rawRelay.accessToken, "relay.accessToken", 512);
+  const relayEnabled = rawRelay.enabled === true && Boolean(relayBaseUrl);
+
+  const rawNet = (obj.network && typeof obj.network === "object" && !Array.isArray(obj.network)
+    ? obj.network
+    : {}) as Record<string, unknown>;
+  const explicitUrlRaw = normalizeOptionalString(rawNet.explicitUrl, "network.explicitUrl", 512);
+  const explicitUrl = explicitUrlRaw
+    ? assertStrictWebSocketUrl(explicitUrlRaw, "network.explicitUrl").toString()
+    : undefined;
+  let ttlSeconds = base.network.ttlSeconds;
+  if (rawNet.ttlSeconds !== undefined) {
+    if (
+      typeof rawNet.ttlSeconds !== "number" ||
+      !Number.isInteger(rawNet.ttlSeconds) ||
+      rawNet.ttlSeconds < 30 ||
+      rawNet.ttlSeconds > 3600
+    ) {
+      throw new Error("network.ttlSeconds must be an integer between 30 and 3600");
+    }
+    ttlSeconds = rawNet.ttlSeconds;
+  }
+
+  const rawUi = (obj.ui && typeof obj.ui === "object" && !Array.isArray(obj.ui)
+    ? obj.ui
+    : {}) as Record<string, unknown>;
+  const language: ConsoleLanguage = rawUi.language === "zh" ? "zh" : "en";
+
+  return {
+    version: 1,
+    daemonName,
+    backend,
+    paseo: {
+      url: paseoUrl,
+      allowInsecureRemote,
+      ...(paseoPassword ? { password: paseoPassword } : {}),
+    },
+    acp: {
+      agyCommand,
+      enableAgy,
+      enableZcode,
+      ...(zcodeAcpBin ? { zcodeAcpBin } : {}),
+      ...(zcodeCli ? { zcodeCli } : {}),
+      ...(zcodeBuiltinConfig ? { zcodeBuiltinConfig } : {}),
+      customEngines,
+      ...(defaultEngineId ? { defaultEngineId } : {}),
+    },
+    relay: {
+      enabled: relayEnabled,
+      ...(relayBaseUrl ? { baseUrl: relayBaseUrl } : {}),
+      ...(relayAccessToken ? { accessToken: relayAccessToken } : {}),
+    },
+    network: {
+      ...(explicitUrl ? { explicitUrl } : {}),
+      ttlSeconds,
+    },
+    ui: {
+      language,
+    },
+  };
+}
+
+export function configFilePath(dataDir: string): string {
+  return path.join(dataDir, "config.json");
+}
+
+export function loadHostConfig(dataDir: string, defaultDaemonName = "Kiteon Host"): DaemonHostConfig {
+  const fp = configFilePath(dataDir);
+  if (!fs.existsSync(fp)) {
+    return createDefaultHostConfig(defaultDaemonName);
+  }
+  const raw = JSON.parse(fs.readFileSync(fp, "utf8")) as unknown;
+  return validateAndNormalizeHostConfig(raw);
+}
+
+export function saveHostConfig(dataDir: string, config: DaemonHostConfig): DaemonHostConfig {
+  const normalized = validateAndNormalizeHostConfig(config);
+  writeJsonAtomic(configFilePath(dataDir), normalized, 0o600);
+  return normalized;
+}
+
+function applySecretPatch(existing: string | undefined, patch: SecretPatch | undefined, field: string): string | undefined {
+  if (!patch || patch.mode === "keep") return existing;
+  if (patch.mode === "clear") return undefined;
+  if (patch.mode === "set") {
+    return normalizeOptionalString(patch.value, field, 512);
+  }
+  throw new Error(`Invalid secret patch mode for ${field}`);
+}
+
+export function applyHostConfigPatch(
+  current: DaemonHostConfig,
+  patch: DaemonHostConfigPatch,
+): DaemonHostConfig {
+  const nextRelayBaseUrl =
+    patch.relay?.baseUrl === null
+      ? undefined
+      : patch.relay?.baseUrl !== undefined
+        ? patch.relay.baseUrl
+        : current.relay.baseUrl;
+  const nextRelayEnabled =
+    patch.relay?.enabled !== undefined ? patch.relay.enabled : current.relay.enabled;
+
+  if (nextRelayEnabled && !normalizeRelayBaseUrl(nextRelayBaseUrl)) {
+    throw new Error("Enabling Blind Relay requires a valid wss:// or ws:// relay base URL");
+  }
+
+  const candidate: DaemonHostConfig = {
+    version: 1,
+    daemonName: patch.daemonName !== undefined ? patch.daemonName : current.daemonName,
+    backend: patch.backend !== undefined ? patch.backend : current.backend,
+    paseo: {
+      url: patch.paseo?.url !== undefined ? patch.paseo.url : current.paseo.url,
+      allowInsecureRemote:
+        patch.paseo?.allowInsecureRemote !== undefined
+          ? patch.paseo.allowInsecureRemote
+          : current.paseo.allowInsecureRemote,
+      password: applySecretPatch(current.paseo.password, patch.paseo?.passwordPatch, "paseo.password"),
+    },
+    acp: {
+      agyCommand: patch.acp?.agyCommand !== undefined ? patch.acp.agyCommand : current.acp.agyCommand,
+      enableAgy: patch.acp?.enableAgy !== undefined ? patch.acp.enableAgy : current.acp.enableAgy,
+      enableZcode: patch.acp?.enableZcode !== undefined ? patch.acp.enableZcode : current.acp.enableZcode,
+      zcodeAcpBin:
+        patch.acp?.zcodeAcpBin === null
+          ? undefined
+          : patch.acp?.zcodeAcpBin !== undefined
+            ? patch.acp.zcodeAcpBin
+            : current.acp.zcodeAcpBin,
+      zcodeCli:
+        patch.acp?.zcodeCli === null
+          ? undefined
+          : patch.acp?.zcodeCli !== undefined
+            ? patch.acp.zcodeCli
+            : current.acp.zcodeCli,
+      zcodeBuiltinConfig:
+        patch.acp?.zcodeBuiltinConfig === null
+          ? undefined
+          : patch.acp?.zcodeBuiltinConfig !== undefined
+            ? patch.acp.zcodeBuiltinConfig
+            : current.acp.zcodeBuiltinConfig,
+      customEngines:
+        patch.acp?.customEngines !== undefined ? patch.acp.customEngines : current.acp.customEngines,
+      defaultEngineId:
+        patch.acp?.defaultEngineId === null
+          ? undefined
+          : patch.acp?.defaultEngineId !== undefined
+            ? patch.acp.defaultEngineId
+            : current.acp.defaultEngineId,
+    },
+    relay: {
+      enabled: nextRelayEnabled,
+      baseUrl: nextRelayBaseUrl,
+      accessToken: applySecretPatch(
+        current.relay.accessToken,
+        patch.relay?.tokenPatch,
+        "relay.accessToken",
+      ),
+    },
+    network: {
+      explicitUrl:
+        patch.network?.explicitUrl === null
+          ? undefined
+          : patch.network?.explicitUrl !== undefined
+            ? patch.network.explicitUrl
+            : current.network.explicitUrl,
+      ttlSeconds:
+        patch.network?.ttlSeconds !== undefined
+          ? patch.network.ttlSeconds
+          : current.network.ttlSeconds,
+    },
+    ui: {
+      language: patch.ui?.language !== undefined ? patch.ui.language : current.ui.language,
+    },
+  };
+
+  return validateAndNormalizeHostConfig(candidate);
+}
+
+export function resolveEffectiveSecrets(
+  config: DaemonHostConfig,
+  cliSecrets: { relayToken?: string; paseoPassword?: string } = {},
+  env: NodeJS.ProcessEnv = process.env,
+): EffectiveSecrets {
+  const cliRelay = cliSecrets.relayToken?.trim() || undefined;
+  const envRelay = env.KITEON_RELAY_TOKEN?.trim() || undefined;
+  const cfgRelay = config.relay.accessToken?.trim() || undefined;
+
+  let relayToken: string | undefined;
+  let relayTokenSource: SecretSource = "none";
+  if (cliRelay) {
+    relayToken = cliRelay;
+    relayTokenSource = "cli";
+  } else if (envRelay) {
+    relayToken = envRelay;
+    relayTokenSource = "env";
+  } else if (cfgRelay) {
+    relayToken = cfgRelay;
+    relayTokenSource = "config";
+  }
+
+  const cliPaseo = cliSecrets.paseoPassword?.trim() || undefined;
+  const envPaseo = env.PASEO_PASSWORD?.trim() || undefined;
+  const cfgPaseo = config.paseo.password?.trim() || undefined;
+
+  let paseoPassword: string | undefined;
+  let paseoPasswordSource: SecretSource = "none";
+  if (cliPaseo) {
+    paseoPassword = cliPaseo;
+    paseoPasswordSource = "cli";
+  } else if (envPaseo) {
+    paseoPassword = envPaseo;
+    paseoPasswordSource = "env";
+  } else if (cfgPaseo) {
+    paseoPassword = cfgPaseo;
+    paseoPasswordSource = "config";
+  }
+
+  return {
+    ...(relayToken ? { relayToken } : {}),
+    relayTokenSource,
+    ...(paseoPassword ? { paseoPassword } : {}),
+    paseoPasswordSource,
+  };
+}
+
+/**
+ * Produces a public-safe configuration snapshot for the local management console.
+ * Raw secrets (`relay.accessToken`, `paseo.password`) are NEVER included.
+ */
+export function toPublicHostConfig(
+  config: DaemonHostConfig,
+  cliSecrets: { relayToken?: string; paseoPassword?: string } = {},
+  env: NodeJS.ProcessEnv = process.env,
+): PublicDaemonHostConfig {
+  const secrets = resolveEffectiveSecrets(config, cliSecrets, env);
+  return {
+    version: 1,
+    daemonName: config.daemonName,
+    backend: config.backend,
+    paseo: {
+      url: config.paseo.url,
+      allowInsecureRemote: config.paseo.allowInsecureRemote,
+      passwordStatus: {
+        configured: secrets.paseoPasswordSource !== "none",
+        source: secrets.paseoPasswordSource,
+        hasSavedConfigSecret: Boolean(config.paseo.password?.trim()),
+        hasEnvSecret: Boolean(env.PASEO_PASSWORD?.trim()),
+      },
+    },
+    acp: {
+      agyCommand: config.acp.agyCommand,
+      enableAgy: config.acp.enableAgy,
+      enableZcode: config.acp.enableZcode,
+      ...(config.acp.zcodeAcpBin ? { zcodeAcpBin: config.acp.zcodeAcpBin } : {}),
+      ...(config.acp.zcodeCli ? { zcodeCli: config.acp.zcodeCli } : {}),
+      ...(config.acp.zcodeBuiltinConfig ? { zcodeBuiltinConfig: config.acp.zcodeBuiltinConfig } : {}),
+      customEngines: config.acp.customEngines.map((e) => ({ ...e, args: [...e.args] })),
+      ...(config.acp.defaultEngineId ? { defaultEngineId: config.acp.defaultEngineId } : {}),
+    },
+    relay: {
+      enabled: config.relay.enabled,
+      ...(config.relay.baseUrl ? { baseUrl: config.relay.baseUrl } : {}),
+      tokenStatus: {
+        configured: secrets.relayTokenSource !== "none",
+        source: secrets.relayTokenSource,
+        hasSavedConfigSecret: Boolean(config.relay.accessToken?.trim()),
+        hasEnvSecret: Boolean(env.KITEON_RELAY_TOKEN?.trim()),
+      },
+    },
+    network: {
+      ...(config.network.explicitUrl ? { explicitUrl: config.network.explicitUrl } : {}),
+      ttlSeconds: config.network.ttlSeconds,
+    },
+    ui: {
+      language: config.ui.language,
+    },
+  };
+}

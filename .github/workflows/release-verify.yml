@@ -2,10 +2,11 @@
 #
 # Runs automatically when a GitHub Release is published (or manually via
 # workflow_dispatch). Uses zero private signing keys; independently verifies:
-#   1. Canonical release asset naming & complete ABI set:
-#      kiteon-<ver>-(arm64-v8a|armeabi-v7a|x86_64).apk
-#   2. Strict 1-to-1 bijection between uploaded APKs and SHA256SUMS + bit-for-bit hash match
-#   3. Zero forbidden proprietary/telemetry/HMS artifacts inside every APK (entry paths only)
+#   1. Canonical release asset naming & complete artifact sets:
+#      - Android split APKs: kiteon-<ver>-(arm64-v8a|armeabi-v7a|x86_64).apk
+#      - Desktop Daemon portable bundles (when attached): kiteon-daemon-<ver>-portable.(zip|tar.gz)
+#   2. Strict 1-to-1 bijection between uploaded release binaries and SHA256SUMS + bit-for-bit hash match
+#   3. Zero forbidden proprietary/telemetry/HMS artifacts inside APKs and zero test/dev/traversal entries in daemon bundles
 #   4. Valid Android v2/v3 APK signature via apksigner, zero debug certs (CN=Android Debug),
 #      single signer (no Signer #2), consistent certificate across all split ABIs, and exact
 #      fingerprint match when repository variable KITEON_RELEASE_CERT_SHA256 is configured.
@@ -47,46 +48,92 @@ jobs:
           ls -la assets/
           shopt -s nullglob
           apks=(assets/*.apk)
+          bundles=(assets/kiteon-daemon-*.zip assets/kiteon-daemon-*.tar.gz)
           if [ "${#apks[@]}" -eq 0 ]; then
-            echo "No APK assets attached to $TAG; skipping binary checks."
+            echo "No APK assets attached to $TAG; skipping APK checks."
             echo "HAS_APKS=0" >> "$GITHUB_ENV"
           else
             echo "HAS_APKS=1" >> "$GITHUB_ENV"
           fi
+          if [ "${#bundles[@]}" -eq 0 ]; then
+            echo "No portable daemon bundles attached to $TAG; skipping daemon bundle checks."
+            echo "HAS_BUNDLES=0" >> "$GITHUB_ENV"
+          else
+            echo "HAS_BUNDLES=1" >> "$GITHUB_ENV"
+          fi
 
-      - name: Verify APK naming, complete ABI set & SHA256SUMS bijection
-        if: env.HAS_APKS == '1'
+      - name: Verify release asset naming, complete sets & SHA256SUMS bijection
+        if: env.HAS_APKS == '1' || env.HAS_BUNDLES == '1'
         run: |
           VER="${TAG#v}"
           fail=0
           shopt -s nullglob
           apks=(assets/*.apk)
+          bundles=(assets/kiteon-daemon-*.zip assets/kiteon-daemon-*.tar.gz)
 
-          # 1. Every uploaded APK must match literal canonical naming
-          for apk in "${apks[@]}"; do
-            base="$(basename "$apk")"
+          if [ "${#apks[@]}" -gt 0 ]; then
+            # 1. Every uploaded APK must match literal canonical naming
+            for apk in "${apks[@]}"; do
+              base="$(basename "$apk")"
+              case "$base" in
+                "kiteon-${VER}-arm64-v8a.apk"|"kiteon-${VER}-armeabi-v7a.apk"|"kiteon-${VER}-x86_64.apk")
+                  ;;
+                *)
+                  echo "::error::Unexpected APK asset filename: $base"
+                  fail=1
+                  ;;
+              esac
+            done
+
+            # 2. All 3 target ABIs must be present
+            for abi in arm64-v8a armeabi-v7a x86_64; do
+              expected_apk="assets/kiteon-${VER}-${abi}.apk"
+              if [ ! -f "$expected_apk" ]; then
+                echo "::error::Missing expected split APK: $(basename "$expected_apk")"
+                fail=1
+              fi
+            done
+          fi
+
+          if [ "${#bundles[@]}" -gt 0 ]; then
+            for b in "${bundles[@]}"; do
+              base="$(basename "$b")"
+              case "$base" in
+                "kiteon-daemon-${VER}-portable.zip"|"kiteon-daemon-${VER}-portable.tar.gz")
+                  ;;
+                *)
+                  echo "::error::Unexpected daemon bundle asset filename: $base"
+                  fail=1
+                  ;;
+              esac
+            done
+            for ext in zip tar.gz; do
+              expected_bundle="assets/kiteon-daemon-${VER}-portable.${ext}"
+              if [ ! -f "$expected_bundle" ]; then
+                echo "::error::Missing expected portable daemon bundle: $(basename "$expected_bundle")"
+                fail=1
+              fi
+            done
+          fi
+
+          # 3. Reject any unexpected/unverified extra release assets outside canonical APKs, portable bundles, and SHA256SUMS
+          for f in assets/*; do
+            base="$(basename "$f")"
             case "$base" in
-              "kiteon-${VER}-arm64-v8a.apk"|"kiteon-${VER}-armeabi-v7a.apk"|"kiteon-${VER}-x86_64.apk")
+              "SHA256SUMS"|\
+              "kiteon-${VER}-arm64-v8a.apk"|"kiteon-${VER}-armeabi-v7a.apk"|"kiteon-${VER}-x86_64.apk"|\
+              "kiteon-daemon-${VER}-portable.zip"|"kiteon-daemon-${VER}-portable.tar.gz")
                 ;;
               *)
-                echo "::error::Unexpected APK asset filename: $base"
+                echo "::error::Unexpected unverified release asset attached: $base"
                 fail=1
                 ;;
             esac
           done
 
-          # 2. All 3 target ABIs must be present
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            expected_apk="assets/kiteon-${VER}-${abi}.apk"
-            if [ ! -f "$expected_apk" ]; then
-              echo "::error::Missing expected split APK: $(basename "$expected_apk")"
-              fail=1
-            fi
-          done
-
-          # 3. SHA256SUMS must exist, contain no path traversal, and match APKs 1-to-1
+          # 4. SHA256SUMS must exist, contain no path traversal, and match all release artifacts 1-to-1
           if [ ! -f assets/SHA256SUMS ]; then
-            echo "::error::APK assets are attached but SHA256SUMS is missing."
+            echo "::error::Release binary assets are attached but SHA256SUMS is missing."
             exit 1
           fi
           if grep -qE '[\\/]' assets/SHA256SUMS; then
@@ -94,12 +141,16 @@ jobs:
             fail=1
           fi
           listed="$(awk '{print $2}' assets/SHA256SUMS | sort)"
-          actual="$(for apk in "${apks[@]}"; do basename "$apk"; done | sort)"
+          actual="$(
+            for f in "${apks[@]}" "${bundles[@]}"; do
+              basename "$f"
+            done | sort
+          )"
           if [ "$listed" != "$actual" ]; then
-            echo "::error::SHA256SUMS file list does not match uploaded APKs 1-to-1."
+            echo "::error::SHA256SUMS file list does not match uploaded release artifacts 1-to-1."
             echo "Listed in SHA256SUMS:"
             echo "$listed"
-            echo "Uploaded APKs:"
+            echo "Uploaded artifacts:"
             echo "$actual"
             fail=1
           fi
@@ -107,10 +158,33 @@ jobs:
           exit "$fail"
 
       - name: Verify SHA256SUMS digests
-        if: env.HAS_APKS == '1'
+        if: env.HAS_APKS == '1' || env.HAS_BUNDLES == '1'
         run: |
           cd assets
           sha256sum -c SHA256SUMS
+
+      - name: Scan portable daemon bundles for hygiene and structure
+        if: env.HAS_BUNDLES == '1'
+        run: |
+          VER="${TAG#v}"
+          fail=0
+          for b in assets/kiteon-daemon-"${VER}"-portable.zip assets/kiteon-daemon-"${VER}"-portable.tar.gz; do
+            if [ ! -f "$b" ]; then continue; fi
+            if [[ "$b" == *.zip ]]; then
+              entries="$(unzip -Z1 "$b")"
+            else
+              entries="$(tar -tzf "$b")"
+            fi
+            if echo "$entries" | grep -qiE '(^|/)(\.git|scratch|key\.properties|\.privacy-local-patterns|dist/test|node_modules/typescript|node_modules/@types)(/|$)'; then
+              echo "::error::$(basename "$b") contains forbidden test/dev/private entries"
+              fail=1
+            fi
+            if ! echo "$entries" | grep -qF "kiteon-daemon-${VER}/bin/kiteon-daemon.mjs"; then
+              echo "::error::$(basename "$b") missing canonical entrypoint bin/kiteon-daemon.mjs"
+              fail=1
+            fi
+          done
+          exit "$fail"
 
       - name: Scan APK entry paths for forbidden telemetry/HMS artifacts
         if: env.HAS_APKS == '1'

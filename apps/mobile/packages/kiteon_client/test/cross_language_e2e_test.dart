@@ -99,6 +99,20 @@ process.stdin.on("end", async () => {
       final serverTs = await client.ping();
       expect(serverTs, greaterThan(0));
 
+      // 2b. Verify live cross-language BackendCapabilitiesSnapshot wire parity
+      final caps = await client.getCapabilities();
+      expect(caps, isNotNull);
+      expect(caps!.schemaVersion, equals(1));
+      expect(caps.backendId, equals('acp'));
+      expect(caps.continuityMode, equals(BackendContinuityMode.headlessLocal));
+      expect(caps.deleteSemantics, equals(ThreadDeleteSemantics.delete));
+      expect(caps.isLiveDesktop, isFalse);
+      expect(caps.capabilities.compliantAccess.level, equals(CapabilitySupportLevel.native));
+      expect(caps.capabilities.liveDesktopContinuity.level, equals(CapabilitySupportLevel.unsupported));
+      expect(caps.capabilities.workspaceHierarchy.level, equals(CapabilitySupportLevel.unsupported));
+      expect(caps.capabilities.crossEngineHandoff.level, equals(CapabilitySupportLevel.native));
+      expect(caps.capabilities.providerUsage.level, equals(CapabilitySupportLevel.partial));
+
       // 3. Create thread, subscribe, stream thought + tool + permission + approval
       final thread = await client.createThread(cwd: wsDir);
       final timeline = ThreadTimelineState(threadId: thread.threadId);

@@ -25,6 +25,13 @@ export interface DaemonCliOptions {
   ttlSeconds: number;
   showQr: boolean;
   invertQr: boolean;
+  consolePort: number;
+  consolePortExplicit: boolean;
+  enableConsole: boolean;
+  enableTray: boolean;
+  openBrowser: boolean;
+  help: boolean;
+  explicitFlags: Set<string>;
 }
 
 export const DEFAULT_PASEO_DAEMON_URL = "ws://127.0.0.1:6767/ws";
@@ -70,24 +77,42 @@ export function parseDaemonCliArgs(
     ttlSeconds: 300,
     showQr: true,
     invertQr: true,
+    consolePort: 8766,
+    consolePortExplicit: false,
+    enableConsole: env.KITEON_NO_CONSOLE !== "1",
+    enableTray: env.KITEON_NO_TRAY !== "1",
+    openBrowser: env.KITEON_NO_OPEN !== "1",
+    help: false,
+    explicitFlags: new Set<string>(),
   };
+
+  if (envBackend) args.explicitFlags.add("env:backend");
+  if (env.KITEON_PASEO_URL?.trim()) args.explicitFlags.add("env:paseoUrl");
+  if (env.KITEON_RELAY_URL?.trim()) args.explicitFlags.add("env:relayUrl");
 
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i]!;
-    if (flag === "--backend") {
+    if (flag === "--help" || flag === "-h") {
+      args.help = true;
+    } else if (flag === "--backend") {
       args.backend = parseBackendKind(requireFlagValue(argv, i, flag), "--backend");
+      args.explicitFlags.add("--backend");
       i += 1;
     } else if (flag === "--paseo-url") {
       const rawUrl = requireFlagValue(argv, i, flag).trim();
       args.paseoUrl = assertStrictWebSocketUrl(rawUrl, "--paseo-url").toString();
+      args.explicitFlags.add("--paseo-url");
       i += 1;
     } else if (flag === "--paseo-password") {
       args.paseoPassword = requireFlagValue(argv, i, flag).trim();
+      args.explicitFlags.add("--paseo-password");
       i += 1;
     } else if (flag === "--allow-insecure-remote-paseo") {
       args.allowInsecureRemotePaseo = true;
+      args.explicitFlags.add("--allow-insecure-remote-paseo");
     } else if (flag === "--host") {
       args.host = requireFlagValue(argv, i, flag);
+      args.explicitFlags.add("--host");
       i += 1;
     } else if (flag === "--port") {
       const next = requireFlagValue(argv, i, flag);
@@ -96,32 +121,58 @@ export function parseDaemonCliArgs(
         throw new Error(`Invalid --port value: ${next} (expected integer 0..65535)`);
       }
       args.port = parsedPort;
+      args.explicitFlags.add("--port");
       i += 1;
+    } else if (flag === "--console-port") {
+      const next = requireFlagValue(argv, i, flag);
+      const parsedPort = Number(next);
+      if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+        throw new Error(`Invalid --console-port value: ${next} (expected integer 0..65535)`);
+      }
+      args.consolePort = parsedPort;
+      args.consolePortExplicit = true;
+      args.explicitFlags.add("--console-port");
+      i += 1;
+    } else if (flag === "--no-console") {
+      args.enableConsole = false;
+      args.openBrowser = false;
+    } else if (flag === "--no-tray") {
+      args.enableTray = false;
+    } else if (flag === "--no-open") {
+      args.openBrowser = false;
     } else if (flag === "--data-dir") {
       args.dataDir = path.resolve(requireFlagValue(argv, i, flag));
+      args.explicitFlags.add("--data-dir");
       i += 1;
     } else if (flag === "--name") {
       args.daemonName = requireFlagValue(argv, i, flag);
+      args.explicitFlags.add("--name");
       i += 1;
     } else if (flag === "--agy-bin") {
       args.engineCmd = requireFlagValue(argv, i, flag);
+      args.explicitFlags.add("--agy-bin");
       i += 1;
     } else if (flag === "--zcode-acp-bin") {
       args.zcodeAcpBin = path.resolve(requireFlagValue(argv, i, flag));
+      args.explicitFlags.add("--zcode-acp-bin");
       i += 1;
     } else if (flag === "--zcode-cli") {
       args.zcodeCli = path.resolve(requireFlagValue(argv, i, flag));
+      args.explicitFlags.add("--zcode-cli");
       i += 1;
     } else if (flag === "--zcode-builtin-config") {
       args.zcodeBuiltinConfig = path.resolve(requireFlagValue(argv, i, flag));
+      args.explicitFlags.add("--zcode-builtin-config");
       i += 1;
     } else if (flag === "--default-engine") {
       args.defaultEngine = requireFlagValue(argv, i, flag);
+      args.explicitFlags.add("--default-engine");
       i += 1;
     } else if (flag === "--url") {
       const rawUrl = requireFlagValue(argv, i, flag);
       const parsedUrl = assertStrictWebSocketUrl(rawUrl, "--url");
       args.explicitUrl = parsedUrl.toString();
+      args.explicitFlags.add("--url");
       i += 1;
     } else if (flag === "--relay") {
       const rawRelay = requireFlagValue(argv, i, flag).trim();
@@ -133,9 +184,11 @@ export function parseDaemonCliArgs(
         throw new Error("--relay base URL must not contain query parameters");
       }
       args.relayUrl = parsedRelay.toString();
+      args.explicitFlags.add("--relay");
       i += 1;
     } else if (flag === "--relay-token") {
       args.relayToken = requireFlagValue(argv, i, flag).trim();
+      args.explicitFlags.add("--relay-token");
       i += 1;
     } else if (flag === "--ttl-seconds") {
       const next = requireFlagValue(argv, i, flag);
@@ -144,6 +197,7 @@ export function parseDaemonCliArgs(
         throw new Error(`Invalid --ttl-seconds value: ${next} (expected integer 30..3600)`);
       }
       args.ttlSeconds = parsedTtl;
+      args.explicitFlags.add("--ttl-seconds");
       i += 1;
     } else if (flag === "--no-qr") {
       args.showQr = false;

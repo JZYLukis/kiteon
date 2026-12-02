@@ -15,6 +15,7 @@ import {
   ThreadSyncBatchMessage,
 } from "@kiteon/daemon";
 import {
+  BackendCapabilitiesSnapshot,
   DaemonMessage,
   EngineDescriptor,
   EventRecord,
@@ -4112,6 +4113,46 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       source: "paseo",
       providers,
       localSummary,
+    };
+  }
+
+  getCapabilities(): BackendCapabilitiesSnapshot {
+    return {
+      schemaVersion: 1,
+      backendId: "paseo",
+      displayName: "Paseo Desktop Bridge",
+      continuityMode: "live_desktop",
+      protocolSummary: "Official Apache-2.0 @getpaseo/client over loopback WebSocket",
+      deleteSemantics: "archive",
+      capabilities: {
+        compliantAccess: { level: "native" },
+        sessionCrud: {
+          level: "emulated",
+          reason: "Mobile delete maps to reversible Paseo archiveAgent to protect active desktop sessions.",
+        },
+        turnStreaming: { level: "native" },
+        losslessSync: {
+          level: "emulated",
+          reason: "Process-lifetime monotonic seq with syncEpoch full resync on bridge restart.",
+        },
+        liveDesktopContinuity: { level: "native" },
+        processTransparency: { level: "native" },
+        structuredDiff: { level: "native" },
+        permissionApproval: {
+          level: "native",
+          reason: "Tool approvals and structured question/plan/mode cards stay synchronized bidirectionally with desktop.",
+        },
+        runtimeControls: { level: "native" },
+        imageAttachments: { level: "native" },
+        historyPagination: { level: "native" },
+        commandsAndContext: { level: "native" },
+        workspaceHierarchy: { level: "native" },
+        crossEngineHandoff: {
+          level: "partial",
+          reason: "Same-provider model switching is supported; cross-provider handoff inside one session is not supported by Paseo.",
+        },
+        providerUsage: { level: "native" },
+      },
     };
   }
 

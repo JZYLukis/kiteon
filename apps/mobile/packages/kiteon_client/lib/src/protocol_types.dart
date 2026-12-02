@@ -1188,6 +1188,244 @@ class UsageReportSnapshot {
   }
 }
 
+enum CapabilitySupportLevel {
+  native('native'),
+  emulated('emulated'),
+  partial('partial'),
+  unsupported('unsupported');
+
+  const CapabilitySupportLevel(this.wireValue);
+  final String wireValue;
+
+  static CapabilitySupportLevel parse(String? raw) {
+    switch (raw) {
+      case 'native':
+        return CapabilitySupportLevel.native;
+      case 'emulated':
+        return CapabilitySupportLevel.emulated;
+      case 'partial':
+        return CapabilitySupportLevel.partial;
+      case 'unsupported':
+        return CapabilitySupportLevel.unsupported;
+      default:
+        throw FormatException('Invalid capability support level: $raw');
+    }
+  }
+}
+
+enum BackendContinuityMode {
+  liveDesktop('live_desktop'),
+  headlessLocal('headless_local');
+
+  const BackendContinuityMode(this.wireValue);
+  final String wireValue;
+
+  static BackendContinuityMode parse(String? raw) {
+    switch (raw) {
+      case 'live_desktop':
+        return BackendContinuityMode.liveDesktop;
+      case 'headless_local':
+        return BackendContinuityMode.headlessLocal;
+      default:
+        throw FormatException('Invalid backend continuity mode: $raw');
+    }
+  }
+}
+
+enum ThreadDeleteSemantics {
+  delete('delete'),
+  archive('archive');
+
+  const ThreadDeleteSemantics(this.wireValue);
+  final String wireValue;
+
+  static ThreadDeleteSemantics parse(String? raw) {
+    switch (raw) {
+      case 'delete':
+        return ThreadDeleteSemantics.delete;
+      case 'archive':
+        return ThreadDeleteSemantics.archive;
+      default:
+        throw FormatException('Invalid thread delete semantics: $raw');
+    }
+  }
+}
+
+@immutable
+class CapabilityItemStatus {
+  const CapabilityItemStatus({
+    required this.level,
+    this.reason,
+  });
+
+  final CapabilitySupportLevel level;
+  final String? reason;
+
+  bool get isSupported => level != CapabilitySupportLevel.unsupported;
+
+  Map<String, Object?> toJson() => {
+        'level': level.wireValue,
+        if (reason != null && reason!.isNotEmpty) 'reason': reason,
+      };
+
+  factory CapabilityItemStatus.fromJson(Map<String, Object?> json) {
+    final level = CapabilitySupportLevel.parse(_optString(json, 'level'));
+    final reason = _optTrimmedString(json, 'reason');
+    return CapabilityItemStatus(
+      level: level,
+      reason: reason != null && reason.length > 512
+          ? reason.substring(0, 512)
+          : reason,
+    );
+  }
+}
+
+@immutable
+class BackendCapabilitiesMap {
+  const BackendCapabilitiesMap({
+    required this.compliantAccess,
+    required this.sessionCrud,
+    required this.turnStreaming,
+    required this.losslessSync,
+    required this.liveDesktopContinuity,
+    required this.processTransparency,
+    required this.structuredDiff,
+    required this.permissionApproval,
+    required this.runtimeControls,
+    required this.imageAttachments,
+    required this.historyPagination,
+    required this.commandsAndContext,
+    required this.workspaceHierarchy,
+    required this.crossEngineHandoff,
+    required this.providerUsage,
+  });
+
+  final CapabilityItemStatus compliantAccess;
+  final CapabilityItemStatus sessionCrud;
+  final CapabilityItemStatus turnStreaming;
+  final CapabilityItemStatus losslessSync;
+  final CapabilityItemStatus liveDesktopContinuity;
+  final CapabilityItemStatus processTransparency;
+  final CapabilityItemStatus structuredDiff;
+  final CapabilityItemStatus permissionApproval;
+  final CapabilityItemStatus runtimeControls;
+  final CapabilityItemStatus imageAttachments;
+  final CapabilityItemStatus historyPagination;
+  final CapabilityItemStatus commandsAndContext;
+  final CapabilityItemStatus workspaceHierarchy;
+  final CapabilityItemStatus crossEngineHandoff;
+  final CapabilityItemStatus providerUsage;
+
+  Map<String, Object?> toJson() => {
+        'compliantAccess': compliantAccess.toJson(),
+        'sessionCrud': sessionCrud.toJson(),
+        'turnStreaming': turnStreaming.toJson(),
+        'losslessSync': losslessSync.toJson(),
+        'liveDesktopContinuity': liveDesktopContinuity.toJson(),
+        'processTransparency': processTransparency.toJson(),
+        'structuredDiff': structuredDiff.toJson(),
+        'permissionApproval': permissionApproval.toJson(),
+        'runtimeControls': runtimeControls.toJson(),
+        'imageAttachments': imageAttachments.toJson(),
+        'historyPagination': historyPagination.toJson(),
+        'commandsAndContext': commandsAndContext.toJson(),
+        'workspaceHierarchy': workspaceHierarchy.toJson(),
+        'crossEngineHandoff': crossEngineHandoff.toJson(),
+        'providerUsage': providerUsage.toJson(),
+      };
+
+  static CapabilityItemStatus _reqItem(Map<String, Object?> json, String key) {
+    final raw = _castMapOrNull(json[key]);
+    if (raw == null) {
+      throw FormatException('Missing capability item "$key"');
+    }
+    return CapabilityItemStatus.fromJson(raw);
+  }
+
+  factory BackendCapabilitiesMap.fromJson(Map<String, Object?> json) {
+    return BackendCapabilitiesMap(
+      compliantAccess: _reqItem(json, 'compliantAccess'),
+      sessionCrud: _reqItem(json, 'sessionCrud'),
+      turnStreaming: _reqItem(json, 'turnStreaming'),
+      losslessSync: _reqItem(json, 'losslessSync'),
+      liveDesktopContinuity: _reqItem(json, 'liveDesktopContinuity'),
+      processTransparency: _reqItem(json, 'processTransparency'),
+      structuredDiff: _reqItem(json, 'structuredDiff'),
+      permissionApproval: _reqItem(json, 'permissionApproval'),
+      runtimeControls: _reqItem(json, 'runtimeControls'),
+      imageAttachments: _reqItem(json, 'imageAttachments'),
+      historyPagination: _reqItem(json, 'historyPagination'),
+      commandsAndContext: _reqItem(json, 'commandsAndContext'),
+      workspaceHierarchy: _reqItem(json, 'workspaceHierarchy'),
+      crossEngineHandoff: _reqItem(json, 'crossEngineHandoff'),
+      providerUsage: _reqItem(json, 'providerUsage'),
+    );
+  }
+}
+
+@immutable
+class BackendCapabilitiesSnapshot {
+  const BackendCapabilitiesSnapshot({
+    required this.schemaVersion,
+    required this.backendId,
+    required this.displayName,
+    required this.continuityMode,
+    required this.protocolSummary,
+    required this.deleteSemantics,
+    required this.capabilities,
+  });
+
+  final int schemaVersion;
+  final String backendId;
+  final String displayName;
+  final BackendContinuityMode continuityMode;
+  final String protocolSummary;
+  final ThreadDeleteSemantics deleteSemantics;
+  final BackendCapabilitiesMap capabilities;
+
+  bool get isLiveDesktop => continuityMode == BackendContinuityMode.liveDesktop;
+
+  Map<String, Object?> toJson() => {
+        'schemaVersion': schemaVersion,
+        'backendId': backendId,
+        'displayName': displayName,
+        'continuityMode': continuityMode.wireValue,
+        'protocolSummary': protocolSummary,
+        'deleteSemantics': deleteSemantics.wireValue,
+        'capabilities': capabilities.toJson(),
+      };
+
+  factory BackendCapabilitiesSnapshot.fromJson(Map<String, Object?> json) {
+    final version = _reqInt(json, 'schemaVersion');
+    if (version != 1) {
+      throw FormatException('Unsupported capabilities schemaVersion: $version');
+    }
+    final backendId = _reqString(json, 'backendId').trim();
+    final displayName = _reqString(json, 'displayName').trim();
+    final protocolSummary = _reqString(json, 'protocolSummary').trim();
+    if (backendId.isEmpty || displayName.isEmpty || protocolSummary.isEmpty) {
+      throw const FormatException(
+          'BackendCapabilitiesSnapshot requires non-empty metadata fields');
+    }
+    final rawCaps = _castMapOrNull(json['capabilities']);
+    if (rawCaps == null) {
+      throw const FormatException(
+          'BackendCapabilitiesSnapshot missing capabilities map');
+    }
+    return BackendCapabilitiesSnapshot(
+      schemaVersion: version,
+      backendId: backendId,
+      displayName: displayName,
+      continuityMode:
+          BackendContinuityMode.parse(_optString(json, 'continuityMode')),
+      protocolSummary: protocolSummary,
+      deleteSemantics:
+          ThreadDeleteSemantics.parse(_optString(json, 'deleteSemantics')),
+      capabilities: BackendCapabilitiesMap.fromJson(rawCaps),
+    );
+  }
+}
+
 @immutable
 class SessionConfigSnapshot {
   const SessionConfigSnapshot({

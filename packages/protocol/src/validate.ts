@@ -2,6 +2,14 @@ import { fromBase64 } from "./e2ee.js";
 import {
   ALLOWED_IMAGE_MIME_TYPES,
   AllowedImageMimeType,
+  BACKEND_CAPABILITY_KEYS,
+  BACKEND_CONTINUITY_MODES,
+  BackendCapabilitiesMap,
+  BackendCapabilitiesSnapshot,
+  BackendContinuityMode,
+  CAPABILITY_SUPPORT_LEVELS,
+  CapabilityItemStatus,
+  CapabilitySupportLevel,
   ClientAuthFrame,
   ClientHelloFrame,
   ClientMessage,
@@ -14,6 +22,8 @@ import {
   PROTOCOL_VERSION,
   ServerHelloFrame,
   ServerReadyFrame,
+  THREAD_DELETE_SEMANTICS,
+  ThreadDeleteSemantics,
 } from "./types.js";
 
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
@@ -817,7 +827,103 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         reqId: raw.reqId,
         ...(raw.forceRefresh !== undefined ? { forceRefresh: raw.forceRefresh } : {}),
       };
+    case "get_capabilities":
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        raw.reqId.trim() !== raw.reqId ||
+        CONTROL_CHARS_RE.test(raw.reqId)
+      ) {
+        throw new Error("get_capabilities requires a valid reqId");
+      }
+      return {
+        type: "get_capabilities",
+        reqId: raw.reqId,
+      };
     default:
       throw new Error(`Unknown client message type: ${raw.type}`);
   }
+}
+
+function isCapabilitySupportLevel(v: unknown): v is CapabilitySupportLevel {
+  return typeof v === "string" && (CAPABILITY_SUPPORT_LEVELS as readonly string[]).includes(v);
+}
+
+function isBackendContinuityMode(v: unknown): v is BackendContinuityMode {
+  return typeof v === "string" && (BACKEND_CONTINUITY_MODES as readonly string[]).includes(v);
+}
+
+function isThreadDeleteSemantics(v: unknown): v is ThreadDeleteSemantics {
+  return typeof v === "string" && (THREAD_DELETE_SEMANTICS as readonly string[]).includes(v);
+}
+
+export function parseBackendCapabilitiesSnapshot(raw: unknown): BackendCapabilitiesSnapshot {
+  if (!isRecord(raw)) {
+    throw new Error("BackendCapabilitiesSnapshot must be an object");
+  }
+  if (raw.schemaVersion !== 1) {
+    throw new Error(`Unsupported BackendCapabilitiesSnapshot schemaVersion: ${String(raw.schemaVersion)}`);
+  }
+  if (
+    !isNonEmptyString(raw.backendId, 64) ||
+    raw.backendId.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(raw.backendId)
+  ) {
+    throw new Error("BackendCapabilitiesSnapshot requires a valid backendId");
+  }
+  if (
+    !isNonEmptyString(raw.displayName, 128) ||
+    raw.displayName.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(raw.displayName)
+  ) {
+    throw new Error("BackendCapabilitiesSnapshot requires a valid displayName");
+  }
+  if (!isBackendContinuityMode(raw.continuityMode)) {
+    throw new Error(`Invalid continuityMode: ${String(raw.continuityMode)}`);
+  }
+  if (
+    !isNonEmptyString(raw.protocolSummary, 256) ||
+    raw.protocolSummary.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(raw.protocolSummary)
+  ) {
+    throw new Error("BackendCapabilitiesSnapshot requires a valid protocolSummary");
+  }
+  if (!isThreadDeleteSemantics(raw.deleteSemantics)) {
+    throw new Error(`Invalid deleteSemantics: ${String(raw.deleteSemantics)}`);
+  }
+  if (!isRecord(raw.capabilities)) {
+    throw new Error("BackendCapabilitiesSnapshot requires a capabilities object");
+  }
+
+  const capabilities = {} as BackendCapabilitiesMap;
+  for (const key of BACKEND_CAPABILITY_KEYS) {
+    const item = raw.capabilities[key];
+    if (!isRecord(item) || !isCapabilitySupportLevel(item.level)) {
+      throw new Error(`Invalid capability status for "${key}"`);
+    }
+    let reason: string | undefined;
+    if (item.reason !== undefined) {
+      if (typeof item.reason !== "string" || item.reason.length > 512 || CONTROL_CHARS_RE.test(item.reason)) {
+        throw new Error(`Invalid capability reason for "${key}"`);
+      }
+      const trimmed = item.reason.trim();
+      if (trimmed.length > 0) {
+        reason = trimmed;
+      }
+    }
+    const parsedItem: CapabilityItemStatus = {
+      level: item.level,
+      ...(reason !== undefined ? { reason } : {}),
+    };
+    capabilities[key] = parsedItem;
+  }
+
+  return {
+    schemaVersion: 1,
+    backendId: raw.backendId.trim(),
+    displayName: raw.displayName.trim(),
+    continuityMode: raw.continuityMode,
+    protocolSummary: raw.protocolSummary.trim(),
+    deleteSemantics: raw.deleteSemantics,
+    capabilities,
+  };
 }

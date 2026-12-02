@@ -29,7 +29,7 @@ function assertValidThreadId(threadId: string): void {
   }
 }
 
-function writeJsonAtomic(filePath: string, data: unknown, mode = 0o600): void {
+export function writeJsonAtomic(filePath: string, data: unknown, mode = 0o600): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
   const payload = `${JSON.stringify(data, null, 2)}\n`;
@@ -757,6 +757,18 @@ export class IdentityAndTrustStore {
   }
 
   get daemonName(): string {
+    return this.state.daemonName;
+  }
+
+  setDaemonName(nextName: string): string {
+    const trimmed = nextName.trim();
+    if (!trimmed || trimmed.length > 128 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+      throw new Error("daemonName must be a non-empty string <= 128 chars without control characters");
+    }
+    if (this.state.daemonName !== trimmed) {
+      this.state.daemonName = trimmed;
+      this.flush();
+    }
     return this.state.daemonName;
   }
 

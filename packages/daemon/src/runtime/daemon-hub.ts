@@ -1,0 +1,737 @@
+import http from "node:http";
+import https from "node:https";
+import {
+  BackendCapabilitiesSnapshot,
+  computeRelayChannelId,
+  EngineDescriptor,
+  PROTOCOL_VERSION,
+} from "@kiteon/protocol";
+import { KiteonSessionBackend } from "../core/backend.js";
+import { DaemonIdentityHost } from "../core/identity-host.js";
+import { SwitchableSessionBackend } from "../core/switchable-backend.js";
+import { renderPairingQrSvg } from "../server/lan-network.js";
+import { RelayUplinkClient, RelayUplinkStatus } from "../server/relay-uplink.js";
+import { ConnectedClientInfo } from "../server/session-router.js";
+import { KiteonWsServer } from "../server/ws-server.js";
+import { PairedClientRecord } from "../store/event-journal.js";
+import {
+  buildAcpEngineConfigs,
+  createBackendFromHostConfig,
+  CreateBackendParams,
+} from "./backend-factory.js";
+import { discoverLocalHostsAndEngines, LocalDiscoveryReport } from "./discovery.js";
+import {
+  ACP_ENGINE_PRESETS,
+  AcpEnginePresetDefinition,
+  applyHostConfigPatch,
+  DaemonHostConfig,
+  DaemonHostConfigPatch,
+  EffectiveSecrets,
+  normalizeRelayBaseUrl,
+  PublicDaemonHostConfig,
+  resolveEffectiveSecrets,
+  saveHostConfig,
+  toPublicHostConfig,
+} from "./host-config.js";
+import { DaemonLogEntry, DaemonLogHub, DaemonLogLevel } from "./log-hub.js";
+
+export interface RelayHealthProbeResult {
+  ok: boolean;
+  healthUrl: string;
+  statusCode?: number;
+  latencyMs: number;
+  service?: string;
+  protocolVersion?: number;
+  error?: string;
+}
+
+export interface PairingOfferSnapshot {
+  uri: string;
+  wsUrl: string;
+  interfaceName: string;
+  relayUrl?: string;
+  expiresAt: number;
+  ttlSeconds: number;
+  svg: string;
+}
+
+export interface EngineVerificationEntry {
+  id: string;
+  name: string;
+  verification: "gate0_verified" | "unverified_custom";
+  source: "builtin" | "preset" | "custom" | "bridge";
+  modelsCount: number;
+}
+
+export interface DaemonStatusSnapshot {
+  daemonVersion: string;
+  nodeVersion: string;
+  platform: NodeJS.Platform;
+  protocolVersion: number;
+  dataDir: string;
+  daemonId: string;
+  daemonName: string;
+  channelId: string;
+  wsListen: {
+    host: string;
+    port: number;
+    wsPath: string;
+  };
+  lanEndpoints: Array<{ url: string; interfaceName: string; isVirtual: boolean }>;
+  relay: {
+    enabled: boolean;
+    status: RelayUplinkStatus;
+    detail?: string;
+    baseUrl?: string;
+    clientUrl?: string;
+    activeClients: number;
+  };
+  capabilities: BackendCapabilitiesSnapshot;
+  engines: EngineVerificationEntry[];
+  presets: readonly AcpEnginePresetDefinition[];
+  connectedClients: ConnectedClientInfo[];
+  pairedClients: PairedClientRecord[];
+  config: PublicDaemonHostConfig;
+  discovery?: LocalDiscoveryReport;
+}
+
+export interface DaemonHubOptions {
+  dataDir: string;
+  wsHost: string;
+  wsPort: number;
+  initialConfig: DaemonHostConfig;
+  cliSecrets?: { relayToken?: string; paseoPassword?: string };
+  env?: NodeJS.ProcessEnv;
+  daemonVersion?: string;
+  backendFactory?: (params: CreateBackendParams) => Promise<KiteonSessionBackend>;
+  onStateChange?: () => void;
+  onRequestQuit?: () => void;
+}
+
+function backendConfigSignature(config: DaemonHostConfig, secrets: EffectiveSecrets): string {
+  return JSON.stringify({
+    backend: config.backend,
+    paseo:
+      config.backend === "paseo"
+        ? {
+            url: config.paseo.url,
+            allowInsecureRemote: config.paseo.allowInsecureRemote,
+            password: secrets.paseoPassword ?? "",
+          }
+        : null,
+    acp:
+      config.backend === "acp"
+        ? {
+            agyCommand: config.acp.agyCommand,
+            enableAgy: config.acp.enableAgy,
+            enableZcode: config.acp.enableZcode,
+            zcodeAcpBin: config.acp.zcodeAcpBin ?? "",
+            zcodeCli: config.acp.zcodeCli ?? "",
+            zcodeBuiltinConfig: config.acp.zcodeBuiltinConfig ?? "",
+            customEngines: config.acp.customEngines,
+            defaultEngineId: config.acp.defaultEngineId ?? "",
+          }
+        : null,
+  });
+}
+
+function relayConfigSignature(config: DaemonHostConfig, secrets: EffectiveSecrets): string {
+  return JSON.stringify({
+    enabled: config.relay.enabled,
+    baseUrl: config.relay.baseUrl ?? "",
+    token: secrets.relayToken ?? "",
+  });
+}
+
+/**
+ * Top-level Desktop Daemon Hub coordinator owning the persistent
+ * `DaemonIdentityHost`, hot-swappable `SwitchableSessionBackend`, E2EE LAN
+ * WebSocket server, outbound Blind Relay uplink, persisted `0o600` config,
+ * local engine discovery, and auto-redacted diagnostic log hub.
+ */
+export class DaemonHub {
+  readonly dataDir: string;
+  readonly identityHost: DaemonIdentityHost;
+  readonly logHub: DaemonLogHub;
+  readonly daemonVersion: string;
+
+  private readonly wsHost: string;
+  private readonly wsPort: number;
+  private readonly cliSecrets: { relayToken?: string; paseoPassword?: string };
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly backendFactory: (params: CreateBackendParams) => Promise<KiteonSessionBackend>;
+  private readonly onStateChange?: () => void;
+  private readonly onRequestQuit?: () => void;
+
+  private config: DaemonHostConfig;
+  private switchable: SwitchableSessionBackend | null = null;
+  private wsServer: KiteonWsServer | null = null;
+  private wsAddr: { host: string; port: number; wsPath: string } | null = null;
+  private relayUplink: RelayUplinkClient | null = null;
+  private relayStatus: RelayUplinkStatus = "stopped";
+  private relayDetail: string | undefined;
+  private latestDiscovery: LocalDiscoveryReport | undefined;
+  private configQueue: Promise<unknown> = Promise.resolve();
+  private started = false;
+  private shuttingDown = false;
+
+  constructor(options: DaemonHubOptions) {
+    this.dataDir = options.dataDir;
+    this.wsHost = options.wsHost;
+    this.wsPort = options.wsPort;
+    this.config = structuredClone(options.initialConfig);
+    this.cliSecrets = { ...(options.cliSecrets ?? {}) };
+    this.env = options.env ?? process.env;
+    this.daemonVersion = options.daemonVersion ?? "1.0.0";
+    this.backendFactory = options.backendFactory ?? createBackendFromHostConfig;
+    this.onStateChange = options.onStateChange;
+    this.onRequestQuit = options.onRequestQuit;
+    this.identityHost = new DaemonIdentityHost(this.dataDir, this.config.daemonName);
+    if (this.identityHost.identityStore.daemonName !== this.config.daemonName) {
+      this.identityHost.identityStore.setDaemonName(this.config.daemonName);
+    }
+    this.logHub = new DaemonLogHub();
+    this.syncRedactedSecrets();
+  }
+
+  get currentConfig(): DaemonHostConfig {
+    return structuredClone(this.config);
+  }
+
+  get sessionBackend(): SwitchableSessionBackend {
+    if (!this.switchable) {
+      throw new Error("DaemonHub has not been started yet");
+    }
+    return this.switchable;
+  }
+
+  get server(): KiteonWsServer {
+    if (!this.wsServer) {
+      throw new Error("DaemonHub has not been started yet");
+    }
+    return this.wsServer;
+  }
+
+  get addressInfo(): { host: string; port: number; wsPath: string } {
+    if (!this.wsAddr) {
+      throw new Error("DaemonHub WS server is not listening");
+    }
+    return { ...this.wsAddr };
+  }
+
+  get channelId(): string {
+    return computeRelayChannelId(this.identityHost.identityStore.identityKeyPair.publicKey);
+  }
+
+  get relayClientUrl(): string | undefined {
+    return this.relayUplink?.clientUrl;
+  }
+
+  get currentRelayStatus(): RelayUplinkStatus {
+    return this.relayStatus;
+  }
+
+  private getEffectiveSecrets(cfg: DaemonHostConfig = this.config): EffectiveSecrets {
+    return resolveEffectiveSecrets(cfg, this.cliSecrets, this.env);
+  }
+
+  private syncRedactedSecrets(): void {
+    const secrets = this.getEffectiveSecrets();
+    this.logHub.setRedactedSecrets([
+      secrets.relayToken,
+      secrets.paseoPassword,
+      this.config.relay.accessToken,
+      this.config.paseo.password,
+      this.cliSecrets.relayToken,
+      this.cliSecrets.paseoPassword,
+      this.env.KITEON_RELAY_TOKEN,
+      this.env.PASEO_PASSWORD,
+    ]);
+  }
+
+  async start(): Promise<{ host: string; port: number; wsPath: string }> {
+    if (this.started && this.wsAddr) {
+      return this.addressInfo;
+    }
+    const secrets = this.getEffectiveSecrets();
+    const initialBackend = await this.backendFactory({
+      dataDir: this.dataDir,
+      config: this.config,
+      secrets,
+      identityHost: this.identityHost,
+    });
+    this.switchable = new SwitchableSessionBackend(this.identityHost, initialBackend);
+    this.wsServer = new KiteonWsServer(this.switchable, { host: this.wsHost, port: this.wsPort });
+    try {
+      this.wsAddr = await this.wsServer.start();
+    } catch (err) {
+      await initialBackend.shutdown().catch(() => undefined);
+      this.switchable = null;
+      this.wsServer = null;
+      throw err;
+    }
+
+    this.started = true;
+    this.logHub.info(
+      "daemon",
+      `Listening on ${this.wsAddr.host}:${this.wsAddr.port}${this.wsAddr.wsPath} (backend=${this.config.backend}, daemonId=${this.identityHost.identityStore.daemonId})`,
+    );
+    await this.reconcileRelayUplink();
+    this.notifyStateChange();
+    return this.addressInfo;
+  }
+
+  getLanEndpoints(): Array<{ url: string; interfaceName: string; isVirtual: boolean }> {
+    if (this.config.network.explicitUrl) {
+      return [{ url: this.config.network.explicitUrl, interfaceName: "custom", isVirtual: false }];
+    }
+    return this.server.getLanWsEndpoints();
+  }
+
+  issuePairingOffer(options?: { interfaceUrl?: string; ttlSeconds?: number }): PairingOfferSnapshot {
+    const ttlSeconds =
+      options?.ttlSeconds !== undefined &&
+      Number.isInteger(options.ttlSeconds) &&
+      options.ttlSeconds >= 30 &&
+      options.ttlSeconds <= 3600
+        ? options.ttlSeconds
+        : this.config.network.ttlSeconds;
+
+    const endpoints = this.getLanEndpoints();
+    const selected =
+      (options?.interfaceUrl
+        ? endpoints.find((e) => e.url === options.interfaceUrl)
+        : undefined) ?? endpoints[0]!;
+    const pairing = this.identityHost.issuePairingToken(ttlSeconds * 1000);
+    // Register raw single-use token for automatic log scrubbing
+    this.logHub.addRedactedSecret(pairing.token);
+
+    const relayUrl = this.relayUplink?.clientUrl;
+    const uri = pairing.buildUri(selected.url, relayUrl);
+    const svg = renderPairingQrSvg(uri);
+    this.logHub.info(
+      "security",
+      `Issued single-use pairing code (valid ${ttlSeconds}s, iface=${selected.interfaceName}${relayUrl ? ", +relay" : ""})`,
+    );
+    return {
+      uri,
+      wsUrl: selected.url,
+      interfaceName: selected.interfaceName,
+      ...(relayUrl ? { relayUrl } : {}),
+      expiresAt: pairing.expiresAt,
+      ttlSeconds,
+      svg,
+    };
+  }
+
+  revokePairedClient(clientIdentityPub: string): { revoked: boolean; disconnectedCount: number } {
+    const trimmed = clientIdentityPub.trim();
+    if (!trimmed) {
+      throw new Error("clientIdentityPub is required");
+    }
+    const revoked = this.identityHost.identityStore.revokePairedClient(trimmed);
+    const disconnectedCount = this.wsServer
+      ? this.wsServer.sessionRouter.disconnectClientByIdentityPub(trimmed, "Device revoked by host")
+      : 0;
+    if (revoked || disconnectedCount > 0) {
+      this.logHub.warn(
+        "security",
+        `Revoked paired device (${trimmed.slice(0, 12)}…; disconnected ${disconnectedCount} active session(s))`,
+      );
+      this.notifyStateChange();
+    }
+    return { revoked, disconnectedCount };
+  }
+
+  async discoverLocal(options?: { skipNetworkProbe?: boolean }): Promise<LocalDiscoveryReport> {
+    const report = await discoverLocalHostsAndEngines(this.config, {
+      env: this.env,
+      skipNetworkProbe: options?.skipNetworkProbe,
+    });
+    this.latestDiscovery = report;
+    return report;
+  }
+
+  async probeActiveBackend(): Promise<{ engines: EngineDescriptor[]; defaultEngineId: string }> {
+    const res =
+      this.config.backend === "acp"
+        ? await this.sessionBackend.probeEngineModels({ force: true })
+        : await this.sessionBackend.listEngines();
+    const summary = res.engines.map((e) => `${e.id}:${e.models?.length ?? 0}`).join(", ");
+    this.logHub.info("backend", `Backend probe complete (${summary || "no engines"})`);
+    return res;
+  }
+
+  async probeRelayHealth(rawRelayBaseUrl?: string): Promise<RelayHealthProbeResult> {
+    const candidate = rawRelayBaseUrl ?? this.config.relay.baseUrl;
+    const normalizedWs = normalizeRelayBaseUrl(candidate);
+    if (!normalizedWs) {
+      return {
+        ok: false,
+        healthUrl: "",
+        latencyMs: 0,
+        error: "Relay base URL is not configured",
+      };
+    }
+
+    const parsed = new URL(normalizedWs);
+    const httpScheme = parsed.protocol === "wss:" ? "https:" : "http:";
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    const healthUrl = `${httpScheme}//${parsed.host}${basePath}/health`;
+    const started = Date.now();
+
+    return new Promise<RelayHealthProbeResult>((resolve) => {
+      let settled = false;
+      const finish = (result: RelayHealthProbeResult) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(overallTimer);
+        resolve(result);
+      };
+
+      const transport = httpScheme === "https:" ? https : http;
+      const req = transport.request(
+        healthUrl,
+        {
+          method: "GET",
+          timeout: 5_000,
+          headers: {
+            Accept: "application/json",
+            "User-Agent": `kiteon-daemon/${this.daemonVersion}`,
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          let totalBytes = 0;
+          const MAX_BYTES = 8 * 1024;
+          res.on("data", (chunk: Buffer) => {
+            totalBytes += chunk.length;
+            if (totalBytes > MAX_BYTES) {
+              req.destroy(new Error("Relay health response exceeded 8 KiB limit"));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on("end", () => {
+            const latencyMs = Date.now() - started;
+            const statusCode = res.statusCode ?? 0;
+            if (statusCode >= 300 && statusCode < 400) {
+              finish({
+                ok: false,
+                healthUrl,
+                statusCode,
+                latencyMs,
+                error: "Relay health check refused HTTP redirect (configure the final canonical wss:// URL)",
+              });
+              return;
+            }
+            if (statusCode !== 200) {
+              finish({
+                ok: false,
+                healthUrl,
+                statusCode,
+                latencyMs,
+                error: `Unexpected HTTP status ${statusCode}`,
+              });
+              return;
+            }
+            const body = Buffer.concat(chunks).toString("utf8");
+            try {
+              const json = JSON.parse(body) as Record<string, unknown>;
+              if (json.ok === true && json.service === "kiteon-relay") {
+                finish({
+                  ok: true,
+                  healthUrl,
+                  statusCode,
+                  latencyMs,
+                  service: "kiteon-relay",
+                  ...(typeof json.v === "number" ? { protocolVersion: json.v } : {}),
+                });
+                return;
+              }
+              finish({
+                ok: false,
+                healthUrl,
+                statusCode,
+                latencyMs,
+                error: "Endpoint did not return Kiteon Blind Relay health signature",
+              });
+            } catch {
+              finish({
+                ok: false,
+                healthUrl,
+                statusCode,
+                latencyMs,
+                error: "Health endpoint returned non-JSON body",
+              });
+            }
+          });
+        },
+      );
+      const overallTimer = setTimeout(() => {
+        req.destroy(new Error("Relay health check timed out after 5s"));
+      }, 5_000);
+      overallTimer.unref();
+      req.on("timeout", () => {
+        req.destroy(new Error("Relay health check timed out after 5s"));
+      });
+      req.on("error", (err) => {
+        finish({
+          ok: false,
+          healthUrl,
+          latencyMs: Date.now() - started,
+          error: err.message,
+        });
+      });
+      req.end();
+    });
+  }
+
+  applyConfigAndReload(patch: DaemonHostConfigPatch): Promise<{
+    config: PublicDaemonHostConfig;
+    backendSwitched: boolean;
+    relayReloaded: boolean;
+  }> {
+    const run = this.configQueue.then(() => this.applyConfigAndReloadInner(patch));
+    this.configQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async applyConfigAndReloadInner(patch: DaemonHostConfigPatch): Promise<{
+    config: PublicDaemonHostConfig;
+    backendSwitched: boolean;
+    relayReloaded: boolean;
+  }> {
+    if (this.shuttingDown) {
+      throw new Error("Daemon is shutting down");
+    }
+
+    const prevConfig = this.config;
+    const prevSecrets = this.getEffectiveSecrets(prevConfig);
+    const nextConfig = applyHostConfigPatch(prevConfig, patch);
+    const nextSecrets = this.getEffectiveSecrets(nextConfig);
+
+    // Pre-validate ACP engine list before mutating anything
+    if (nextConfig.backend === "acp") {
+      buildAcpEngineConfigs(nextConfig);
+    }
+
+    const needBackendSwap =
+      backendConfigSignature(prevConfig, prevSecrets) !==
+      backendConfigSignature(nextConfig, nextSecrets);
+    const needRelayReload =
+      relayConfigSignature(prevConfig, prevSecrets) !==
+      relayConfigSignature(nextConfig, nextSecrets);
+
+    let backendSwitched = false;
+    if (needBackendSwap && this.switchable) {
+      this.logHub.info(
+        "backend",
+        `Switching active backend (${prevConfig.backend} -> ${nextConfig.backend}) while preserving host identity`,
+      );
+      const nextBackend = await this.backendFactory({
+        dataDir: this.dataDir,
+        config: nextConfig,
+        secrets: nextSecrets,
+        identityHost: this.identityHost,
+      });
+      if (this.shuttingDown || !this.switchable) {
+        await nextBackend.shutdown().catch(() => undefined);
+        throw new Error("Daemon is shutting down");
+      }
+      const oldBackend = this.switchable.replaceBackend(nextBackend);
+      backendSwitched = true;
+      // Gracefully bounce connected clients with 1012 (Service Restart) so they
+      // automatically reconnect with pinned identity & zero re-pairing.
+      this.wsServer?.sessionRouter.closeAll(1012, "Backend switched; reconnecting");
+      await oldBackend.shutdown().catch((err) => {
+        this.logHub.warn(
+          "backend",
+          `Previous backend shutdown warning: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+      this.logHub.info(
+        "backend",
+        `Active backend switched to ${nextConfig.backend} (paired devices preserved; zero re-pairing required)`,
+      );
+    }
+
+    if (nextConfig.daemonName !== this.identityHost.identityStore.daemonName) {
+      this.identityHost.identityStore.setDaemonName(nextConfig.daemonName);
+    }
+
+    this.config = saveHostConfig(this.dataDir, nextConfig);
+    this.syncRedactedSecrets();
+
+    let relayReloaded = false;
+    if (needRelayReload) {
+      await this.reconcileRelayUplink();
+      relayReloaded = true;
+    }
+
+    this.notifyStateChange();
+    return {
+      config: toPublicHostConfig(this.config, this.cliSecrets, this.env),
+      backendSwitched,
+      relayReloaded,
+    };
+  }
+
+  private async reconcileRelayUplink(): Promise<void> {
+    if (this.relayUplink) {
+      const old = this.relayUplink;
+      this.relayUplink = null;
+      await old.stop().catch(() => undefined);
+    }
+
+    if (this.shuttingDown || !this.config.relay.enabled || !this.config.relay.baseUrl) {
+      this.relayStatus = "stopped";
+      this.relayDetail = undefined;
+      return;
+    }
+
+    if (!this.switchable || !this.wsServer) {
+      return;
+    }
+
+    const secrets = this.getEffectiveSecrets();
+    const uplink = new RelayUplinkClient({
+      core: this.switchable,
+      router: this.wsServer.sessionRouter,
+      relayBaseUrl: this.config.relay.baseUrl,
+      accessToken: secrets.relayToken,
+      onStatusChange: (status, detail) => {
+        if (this.relayUplink !== uplink) return;
+        this.relayStatus = status;
+        this.relayDetail = detail;
+        if (status === "connected") {
+          this.logHub.info("relay", `Blind Relay connected (${uplink.clientUrl})`);
+        } else if (status === "auth_failed") {
+          this.logHub.error(
+            "relay",
+            `Blind Relay auth failed (${detail ?? "check relay token / KITEON_RELAY_TOKEN"})`,
+          );
+        } else if (status === "reconnecting") {
+          this.logHub.warn("relay", `Blind Relay reconnecting (${detail ?? ""})`);
+        }
+        this.notifyStateChange();
+      },
+    });
+    this.relayUplink = uplink;
+    this.relayStatus = "connecting";
+    this.relayDetail = undefined;
+    uplink.start();
+    this.logHub.info("relay", `Blind Relay uplink started (channelId=${uplink.channelId})`);
+  }
+
+  async getStatusSnapshot(): Promise<DaemonStatusSnapshot> {
+    const capabilities = await this.sessionBackend.getCapabilities();
+    let listedEngines: EngineDescriptor[] = [];
+    try {
+      const res = await this.sessionBackend.listEngines();
+      listedEngines = res.engines;
+    } catch {
+      listedEngines = [];
+    }
+
+    const builtMetaById = new Map<string, { verification: "gate0_verified" | "unverified_custom"; source: "builtin" | "preset" | "custom" }>();
+    if (this.config.backend === "acp") {
+      try {
+        for (const item of buildAcpEngineConfigs(this.config)) {
+          builtMetaById.set(item.config.id, {
+            verification: item.verification,
+            source: item.source,
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const engines: EngineVerificationEntry[] = listedEngines.map((eng) => {
+      if (this.config.backend === "paseo") {
+        return {
+          id: eng.id,
+          name: eng.name,
+          verification: "gate0_verified",
+          source: "bridge",
+          modelsCount: eng.models?.length ?? 0,
+        };
+      }
+      const meta = builtMetaById.get(eng.id);
+      return {
+        id: eng.id,
+        name: eng.name,
+        verification: meta?.verification ?? (eng.id === "agy" || eng.id === "zcode" ? "gate0_verified" : "unverified_custom"),
+        source: meta?.source ?? "custom",
+        modelsCount: eng.models?.length ?? 0,
+      };
+    });
+
+    return {
+      daemonVersion: this.daemonVersion,
+      nodeVersion: process.version,
+      platform: process.platform,
+      protocolVersion: PROTOCOL_VERSION,
+      dataDir: this.dataDir,
+      daemonId: this.identityHost.identityStore.daemonId,
+      daemonName: this.identityHost.identityStore.daemonName,
+      channelId: this.channelId,
+      wsListen: this.addressInfo,
+      lanEndpoints: this.getLanEndpoints(),
+      relay: {
+        enabled: this.config.relay.enabled,
+        status: this.relayStatus,
+        ...(this.relayDetail ? { detail: this.relayDetail } : {}),
+        ...(this.config.relay.baseUrl ? { baseUrl: this.config.relay.baseUrl } : {}),
+        ...(this.relayUplink ? { clientUrl: this.relayUplink.clientUrl } : {}),
+        activeClients: this.relayUplink?.activeClientCount ?? 0,
+      },
+      capabilities,
+      engines,
+      presets: ACP_ENGINE_PRESETS,
+      connectedClients: this.wsServer ? this.wsServer.sessionRouter.listConnectedClients() : [],
+      pairedClients: this.identityHost.identityStore.listPairedClients(),
+      config: toPublicHostConfig(this.config, this.cliSecrets, this.env),
+      ...(this.latestDiscovery ? { discovery: this.latestDiscovery } : {}),
+    };
+  }
+
+  listLogs(options?: { limit?: number; level?: DaemonLogLevel }): DaemonLogEntry[] {
+    return this.logHub.list(options);
+  }
+
+  requestQuit(): void {
+    this.onRequestQuit?.();
+  }
+
+  private notifyStateChange(): void {
+    try {
+      this.onStateChange?.();
+    } catch {
+      // ignore listener errors
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    if (this.shuttingDown) return;
+    this.shuttingDown = true;
+    this.logHub.info("daemon", "Shutting down Kiteon Daemon...");
+    if (this.relayUplink) {
+      const uplink = this.relayUplink;
+      this.relayUplink = null;
+      await uplink.stop().catch(() => undefined);
+    }
+    this.relayStatus = "stopped";
+    if (this.wsServer) {
+      const srv = this.wsServer;
+      this.wsServer = null;
+      await srv.close().catch(() => undefined);
+    }
+    if (this.switchable) {
+      const sw = this.switchable;
+      this.switchable = null;
+      await sw.shutdown().catch(() => undefined);
+    }
+  }
+}

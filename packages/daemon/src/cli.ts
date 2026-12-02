@@ -1,246 +1,374 @@
 #!/usr/bin/env node
-import fs from "node:fs";
-import path from "node:path";
 import readline from "node:readline";
-import { pathToFileURL } from "node:url";
-import { AcpEngineConfig } from "./acp/acp-client.js";
 import { DaemonCliOptions, parseDaemonCliArgs } from "./cli-args.js";
-import { KiteonSessionBackend } from "./core/backend.js";
-import { DaemonCore } from "./core/daemon-core.js";
+import { KiteonConsoleServer } from "./console/console-server.js";
+import { DaemonHub } from "./runtime/daemon-hub.js";
+import { DaemonHostConfig, loadHostConfig } from "./runtime/host-config.js";
+import { acquireInstanceLock } from "./runtime/instance-lock.js";
+import { openLoopbackBrowserUrl, SystemTrayController } from "./runtime/system-tray.js";
 import { renderPairingQr } from "./server/lan-network.js";
-import { RelayUplinkClient } from "./server/relay-uplink.js";
-import { KiteonWsServer } from "./server/ws-server.js";
 
-interface PaseoBridgeModuleLike {
-  createPaseoBridgeBackend(options: {
-    dataDir: string;
-    daemonName?: string;
-    paseoUrl?: string;
-    paseoPassword?: string;
-    allowInsecureRemote?: boolean;
-    defaultEngineId?: string;
-  }): Promise<KiteonSessionBackend>;
+function printHelp(): void {
+  console.log(`Kiteon Daemon — End-to-End Encrypted Universal Mobile Cockpit Hub
+
+Usage:
+  kiteon-daemon [options]
+
+Backend Options:
+  --backend <acp|paseo>          Active backend connector (default: acp or saved config.json)
+  --paseo-url <ws://...|wss://>  Paseo WebSocket URL (default: ws://127.0.0.1:6767/ws)
+  --paseo-password <secret>      Paseo password (prefer PASEO_PASSWORD env var)
+  --allow-insecure-remote-paseo  Allow non-loopback ws:// Paseo URL (not recommended)
+  --agy-bin <path>               Antigravity CLI executable (default: agy)
+  --zcode-acp-bin <path>         Path to standalone zcode-acp adapter
+  --zcode-cli <path>             Path to zcode CLI executable
+  --zcode-builtin-config <path>  Path to zcode builtin provider config
+  --default-engine <id>          Default engine ID for new threads
+
+Network & Blind Relay Options:
+  --host <addr>                  E2EE WebSocket bind address (default: 0.0.0.0)
+  --port <port>                  E2EE WebSocket port (default: 8765)
+  --url <ws://...>               Override advertised LAN WebSocket URL in pairing QR
+  --relay <wss://...>            Self-hosted Blind Relay base URL (or KITEON_RELAY_URL)
+  --relay-token <secret>         Relay access token (prefer KITEON_RELAY_TOKEN env var)
+  --ttl-seconds <30..3600>       Pairing token TTL in seconds (default: 300)
+
+Console, Tray & General Options:
+  --data-dir <dir>               Data directory (default: ~/.kiteon/daemon)
+  --name <label>                 Host display name (default: Kiteon Host)
+  --console-port <port>          Loopback 127.0.0.1 console port (default: 8766)
+  --no-console                   Disable local 127.0.0.1 browser console
+  --no-tray                      Disable OS-native system tray indicator
+  --no-open                      Do not auto-open browser console on startup
+  --no-qr                        Do not render Unicode QR in terminal
+  --light-terminal               Render non-inverted terminal QR for light backgrounds
+  -h, --help                     Show this help message
+`);
 }
 
-async function loadPaseoBridgeModule(): Promise<PaseoBridgeModuleLike> {
-  const pkgName = "@kiteon/bridge-paseo";
-  try {
-    return (await import(pkgName)) as unknown as PaseoBridgeModuleLike;
-  } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") {
-      throw err;
+function mergeCliIntoHostConfig(saved: DaemonHostConfig, opts: DaemonCliOptions): DaemonHostConfig {
+  const f = opts.explicitFlags;
+  const merged: DaemonHostConfig = structuredClone(saved);
+
+  if (f.has("--name")) {
+    merged.daemonName = opts.daemonName;
+  }
+  if (f.has("--backend") || f.has("env:backend")) {
+    merged.backend = opts.backend;
+  }
+  if (f.has("--paseo-url") || f.has("env:paseoUrl")) {
+    merged.paseo.url = opts.paseoUrl;
+  }
+  if (f.has("--allow-insecure-remote-paseo")) {
+    merged.paseo.allowInsecureRemote = opts.allowInsecureRemotePaseo;
+  }
+  if (f.has("--agy-bin")) {
+    merged.acp.agyCommand = opts.engineCmd;
+  }
+  if (f.has("--zcode-acp-bin") && opts.zcodeAcpBin) {
+    merged.acp.zcodeAcpBin = opts.zcodeAcpBin;
+  }
+  if (f.has("--zcode-cli") && opts.zcodeCli) {
+    merged.acp.zcodeCli = opts.zcodeCli;
+  }
+  if (f.has("--zcode-builtin-config") && opts.zcodeBuiltinConfig) {
+    merged.acp.zcodeBuiltinConfig = opts.zcodeBuiltinConfig;
+  }
+  if (f.has("--default-engine") && opts.defaultEngine) {
+    merged.acp.defaultEngineId = opts.defaultEngine;
+  }
+  if (f.has("--relay") || f.has("env:relayUrl")) {
+    if (opts.relayUrl) {
+      merged.relay.enabled = true;
+      merged.relay.baseUrl = opts.relayUrl;
     }
   }
-
-  const siblingEntry = path.resolve(import.meta.dirname, "../../../bridges/paseo/dist/src/index.js");
-  if (fs.existsSync(siblingEntry)) {
-    return (await import(pathToFileURL(siblingEntry).href)) as unknown as PaseoBridgeModuleLike;
+  if (f.has("--url") && opts.explicitUrl) {
+    merged.network.explicitUrl = opts.explicitUrl;
+  }
+  if (f.has("--ttl-seconds")) {
+    merged.network.ttlSeconds = opts.ttlSeconds;
   }
 
-  throw new Error(
-    `Paseo bridge package "${pkgName}" is not installed or built. Build the workspace ("npm run build") or install "${pkgName}" before using --backend paseo.`,
-  );
-}
-
-async function createBackend(opts: DaemonCliOptions): Promise<KiteonSessionBackend> {
-  if (opts.backend === "paseo") {
-    const bridgeMod = await loadPaseoBridgeModule();
-    return bridgeMod.createPaseoBridgeBackend({
-      dataDir: opts.dataDir,
-      daemonName: opts.daemonName,
-      paseoUrl: opts.paseoUrl,
-      paseoPassword: opts.paseoPassword,
-      allowInsecureRemote: opts.allowInsecureRemotePaseo,
-      ...(opts.defaultEngine ? { defaultEngineId: opts.defaultEngine } : {}),
-    });
-  }
-
-  const engines: AcpEngineConfig[] = [
-    {
-      id: "agy",
-      name: "Antigravity (agy)",
-      command: opts.engineCmd,
-      args: ["acp", "--stdio", "--disable-telemetry"],
-    },
-  ];
-
-  const defaultSiblingZcodeAcp = path.resolve(
-    import.meta.dirname,
-    "../../../adapters/zcode-acp/dist/src/cli.js",
-  );
-  if (opts.zcodeAcpBin && !fs.existsSync(opts.zcodeAcpBin)) {
-    throw new Error(`--zcode-acp-bin path not found: ${opts.zcodeAcpBin}`);
-  }
-  const zcodeAcpPath =
-    opts.zcodeAcpBin ?? (fs.existsSync(defaultSiblingZcodeAcp) ? defaultSiblingZcodeAcp : undefined);
-  if (zcodeAcpPath) {
-    const isJsScript = /\.(?:c|m)?js$/i.test(zcodeAcpPath);
-    const zArgs = isJsScript ? [zcodeAcpPath] : [];
-    if (opts.zcodeCli) zArgs.push("--zcode-cli", opts.zcodeCli);
-    if (opts.zcodeBuiltinConfig) zArgs.push("--builtin-provider-config", opts.zcodeBuiltinConfig);
-    engines.push({
-      id: "zcode",
-      name: "ZCode (zcode-acp)",
-      command: isJsScript ? process.execPath : zcodeAcpPath,
-      args: zArgs,
-    });
-  }
-
-  return new DaemonCore({
-    dataDir: opts.dataDir,
-    daemonName: opts.daemonName,
-    engines,
-    ...(opts.defaultEngine ? { defaultEngineId: opts.defaultEngine } : {}),
-  });
+  return merged;
 }
 
 async function main(): Promise<void> {
   const opts = parseDaemonCliArgs(process.argv.slice(2));
-  const core = await createBackend(opts);
-
-  const server = new KiteonWsServer(core, { host: opts.host, port: opts.port });
-  let addr: Awaited<ReturnType<KiteonWsServer["start"]>>;
-  try {
-    addr = await server.start();
-  } catch (err) {
-    await core.shutdown().catch(() => undefined);
-    throw err;
+  if (opts.help) {
+    printHelp();
+    return;
   }
 
-  const endpoints = opts.explicitUrl
-    ? [{ url: opts.explicitUrl, interfaceName: "custom", isVirtual: false }]
-    : server.getLanWsEndpoints();
-
-  let relayUplink: RelayUplinkClient | null = null;
-  if (opts.relayUrl) {
-    relayUplink = new RelayUplinkClient({
-      core,
-      router: server.sessionRouter,
-      relayBaseUrl: opts.relayUrl,
-      accessToken: opts.relayToken,
-      onStatusChange: (status, detail) => {
-        if (status === "connected") {
-          console.log(`[kiteon-daemon] Blind Relay connected: ${relayUplink?.clientUrl}`);
-        } else if (status === "auth_failed") {
-          console.error(
-            `[kiteon-daemon] Blind Relay auth failed (${detail ?? "check --relay-token / KITEON_RELAY_TOKEN"})`,
-          );
-        } else if (status === "reconnecting") {
-          console.warn(`[kiteon-daemon] Blind Relay reconnecting (${detail ?? ""})`);
-        }
-      },
-    });
-    relayUplink.start();
-  }
-
-  const printPairing = () => {
-    const pairing = core.issuePairingToken(opts.ttlSeconds * 1000);
-    const primary = endpoints[0]!;
-    const relayClientUrl = relayUplink?.clientUrl;
-    const primaryUri = pairing.buildUri(primary.url, relayClientUrl);
-    console.log("");
-    console.log(
-      `[kiteon-daemon] Pairing code ready (single-use, valid ${opts.ttlSeconds}s, iface=${primary.interfaceName}${relayClientUrl ? ", +relay" : ""}):`,
-    );
-    if (opts.showQr) {
-      console.log(renderPairingQr(primaryUri, { invert: opts.invertQr }));
-    }
-    console.log(`  Primary URI: ${primaryUri}`);
-    if (relayClientUrl) {
-      console.log(`  Relay URL:   ${relayClientUrl}`);
-    }
-    if (endpoints.length > 1) {
-      console.log("  Other detected interfaces:");
-      for (const ep of endpoints.slice(1)) {
-        const tag = ep.isVirtual ? "virtual" : "lan";
-        console.log(`    [${tag} | ${ep.interfaceName}] ${pairing.buildUri(ep.url, relayClientUrl)}`);
-      }
-    }
-    if (
-      !opts.explicitUrl &&
-      process.platform === "win32" &&
-      opts.host !== "127.0.0.1" &&
-      opts.host !== "localhost" &&
-      opts.host !== "::1"
-    ) {
+  // 1. Per-dataDir single-instance lock: relaunching focuses running console instead of port collisions
+  const lockRes = await acquireInstanceLock(opts.dataDir);
+  if (!lockRes.acquired) {
+    if (lockRes.focusedExisting) {
       console.log(
-        `[kiteon-daemon] LAN tip: ensure your phone and host are on the same Wi-Fi network and Windows Firewall allows inbound TCP ${addr.port}.`,
+        `[kiteon-daemon] Already running for ${opts.dataDir} (PID ${lockRes.existingPid}); opened its local console.`,
       );
+      process.exit(0);
     }
-    if (process.stdin.isTTY) {
-      console.log("[kiteon-daemon] Type 'r' + Enter to issue a fresh pairing code, or 'q' + Enter to stop.");
+    throw new Error(
+      `Another Kiteon Daemon instance (PID ${lockRes.existingPid}) is already using ${opts.dataDir}.`,
+    );
+  }
+  const lockHandle = lockRes.handle;
+
+  let shuttingDown = false;
+  let tray: SystemTrayController | null = null;
+  let consoleServer: KiteonConsoleServer | null = null;
+  let hub: DaemonHub | null = null;
+  let rl: readline.Interface | null = null;
+
+  const formatTraySummary = (): string => {
+    if (!hub) return "Kiteon Daemon";
+    const cfg = hub.currentConfig;
+    const backendLabel = cfg.backend === "paseo" ? "Paseo" : "ACP";
+    const relayLabel = cfg.relay.enabled ? `Relay: ${hub.currentRelayStatus}` : "LAN";
+    return `Kiteon (${backendLabel} · ${relayLabel})`;
+  };
+
+  const openConsole = (targetTab?: "pairing"): void => {
+    if (!consoleServer) return;
+    const launchUrl = consoleServer.buildOneTimeLaunchUrl(targetTab);
+    const opened = openLoopbackBrowserUrl(launchUrl);
+    if (!opened) {
+      console.log(`[kiteon-daemon] Console one-time link: ${launchUrl}`);
     }
   };
 
-  console.log(`[kiteon-daemon] Listening on ${addr.host}:${addr.port}${addr.wsPath}`);
-  console.log(
-    opts.backend === "paseo"
-      ? `[kiteon-daemon] Backend: paseo (${opts.paseoUrl})`
-      : `[kiteon-daemon] Backend: acp`,
-  );
-  console.log(`[kiteon-daemon] Daemon ID: ${core.identityStore.daemonId}`);
-  if (relayUplink) {
-    console.log(`[kiteon-daemon] Blind Relay uplink enabled (channelId=${relayUplink.channelId})`);
-  }
-  printPairing();
-
-  if (opts.backend === "acp") {
-    // Warm up model catalog once for any newly configured ACP engine without cached models
-    // (non-blocking: cached engines are skipped immediately and refreshed after real conversations).
-    void core
-      .probeEngineModels({ force: false })
-      .then(({ engines: catalog }) => {
-        const summary = catalog
-          .map((e) => `${e.id}:${e.models?.length ?? 0}`)
-          .join(", ");
-        console.log(`[kiteon-daemon] Engine model catalog ready (${summary})`);
-      })
-      .catch(() => {
-        // Non-fatal: individual engines may be unavailable at boot and will refresh on use.
-      });
-  } else {
-    const { engines: catalog } = await core.listEngines();
-    const summary = catalog.map((e) => `${e.id}:${e.models?.length ?? 0}`).join(", ");
-    console.log(`[kiteon-daemon] Paseo provider catalog ready (${summary || "none"})`);
-  }
-
-  let rl: readline.Interface | null = null;
-  let shuttingDown = false;
-  const shutdown = async () => {
+  const shutdown = async (): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log("\n[kiteon-daemon] Shutting down...");
     let exitCode = 0;
     try {
       rl?.close();
-      if (relayUplink) {
-        await relayUplink.stop();
+      tray?.stop();
+      if (consoleServer) {
+        await consoleServer.close();
       }
-      await server.close();
-      await core.shutdown();
+      if (hub) {
+        await hub.shutdown();
+      }
     } catch (err) {
       exitCode = 1;
       console.error(`[kiteon-daemon] Shutdown error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
+      lockHandle.release();
       process.exit(exitCode);
     }
   };
 
-  if (process.stdin.isTTY) {
-    rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.on("line", (line) => {
-      const cmd = line.trim().toLowerCase();
-      if (cmd === "r" || cmd === "refresh") {
-        printPairing();
-      } else if (cmd === "q" || cmd === "quit" || cmd === "exit") {
-        void shutdown();
-      }
-    });
-  }
+  try {
+    const savedConfig = loadHostConfig(opts.dataDir, opts.daemonName);
+    const effectiveConfig = mergeCliIntoHostConfig(savedConfig, opts);
 
-  process.on("SIGINT", () => void shutdown());
-  process.on("SIGTERM", () => void shutdown());
+    const cliSecrets: { relayToken?: string; paseoPassword?: string } = {
+      ...(opts.explicitFlags.has("--relay-token") && opts.relayToken
+        ? { relayToken: opts.relayToken }
+        : {}),
+      ...(opts.explicitFlags.has("--paseo-password") && opts.paseoPassword
+        ? { paseoPassword: opts.paseoPassword }
+        : {}),
+    };
+
+    const explicitBackendRequested =
+      opts.explicitFlags.has("--backend") || opts.explicitFlags.has("env:backend");
+
+    const createAndStartHub = async (cfg: DaemonHostConfig) => {
+      const instance = new DaemonHub({
+        dataDir: opts.dataDir,
+        wsHost: opts.host,
+        wsPort: opts.port,
+        initialConfig: cfg,
+        cliSecrets,
+        onStateChange: () => {
+          tray?.updateStatus(formatTraySummary());
+        },
+        onRequestQuit: () => {
+          void shutdown();
+        },
+      });
+      const startedAddr = await instance.start();
+      return { instance, startedAddr };
+    };
+
+    let addr: { host: string; port: number; wsPath: string };
+    try {
+      const started = await createAndStartHub(effectiveConfig);
+      hub = started.instance;
+      addr = started.startedAddr;
+    } catch (startErr) {
+      if (effectiveConfig.backend === "paseo" && !explicitBackendRequested) {
+        const msg = startErr instanceof Error ? startErr.message : String(startErr);
+        console.warn(
+          `[kiteon-daemon] Saved Paseo backend unavailable at startup (${msg}); falling back to Native ACP so the local console remains accessible.`,
+        );
+        const fallbackConfig: DaemonHostConfig = {
+          ...effectiveConfig,
+          backend: "acp",
+          acp: {
+            ...effectiveConfig.acp,
+            enableAgy:
+              effectiveConfig.acp.enableAgy ||
+              (!effectiveConfig.acp.enableZcode && effectiveConfig.acp.customEngines.length === 0),
+          },
+        };
+        const started = await createAndStartHub(fallbackConfig);
+        hub = started.instance;
+        addr = started.startedAddr;
+        hub.logHub.warn(
+          "backend",
+          `Saved Paseo backend (${effectiveConfig.paseo.url}) was unreachable on boot; started on Native ACP fallback (switch back anytime in Backend & Engines).`,
+        );
+      } else {
+        throw startErr;
+      }
+    }
+    lockHandle.updateEndpoints({ wsPort: addr.port });
+
+    if (opts.enableConsole) {
+      consoleServer = new KiteonConsoleServer({
+        hub,
+        port: opts.consolePort,
+        explicitPort: opts.consolePortExplicit,
+        ipcSecret: lockHandle.ipcSecret,
+        onFocusRequest: (tab) => openConsole(tab),
+        onRequestQuit: () => void shutdown(),
+      });
+      const consoleAddr = await consoleServer.start();
+      lockHandle.updateEndpoints({ consolePort: consoleAddr.port, wsPort: addr.port });
+    }
+
+    tray = new SystemTrayController({
+      disabledByFlag: !opts.enableTray,
+      initialStatus: formatTraySummary(),
+      onAction: (action) => {
+        if (action === "open_console") openConsole();
+        else if (action === "open_pairing") openConsole("pairing");
+        else if (action === "quit") void shutdown();
+      },
+      onLog: (level, message) => {
+        hub?.logHub.log(level, "tray", message);
+      },
+    });
+    tray.start();
+
+    const printPairing = () => {
+      if (!hub) return;
+      const endpoints = hub.getLanEndpoints();
+      const offer = hub.issuePairingOffer({ ttlSeconds: hub.currentConfig.network.ttlSeconds });
+      console.log("");
+      console.log(
+        `[kiteon-daemon] Pairing code ready (single-use, valid ${offer.ttlSeconds}s, iface=${offer.interfaceName}${offer.relayUrl ? ", +relay" : ""}):`,
+      );
+      if (opts.showQr) {
+        console.log(renderPairingQr(offer.uri, { invert: opts.invertQr }));
+      }
+      console.log(`  Primary URI: ${offer.uri}`);
+      if (offer.relayUrl) {
+        console.log(`  Relay URL:   ${offer.relayUrl}`);
+      }
+      if (endpoints.length > 1) {
+        console.log("  Other detected interfaces:");
+        for (const ep of endpoints.slice(1)) {
+          const tag = ep.isVirtual ? "virtual" : "lan";
+          console.log(`    [${tag} | ${ep.interfaceName}] ${ep.url}`);
+        }
+      }
+      if (
+        !opts.explicitUrl &&
+        process.platform === "win32" &&
+        opts.host !== "127.0.0.1" &&
+        opts.host !== "localhost" &&
+        opts.host !== "::1"
+      ) {
+        console.log(
+          `[kiteon-daemon] LAN tip: ensure your phone and host are on the same Wi-Fi network and Windows Firewall allows inbound TCP ${addr.port}.`,
+        );
+      }
+      if (process.stdin.isTTY) {
+        console.log(
+          "[kiteon-daemon] Type 'r' + Enter for fresh pairing QR, 'c' + Enter to open console, or 'q' + Enter to stop.",
+        );
+      }
+    };
+
+    const currentCfg = hub.currentConfig;
+    console.log(`[kiteon-daemon] Listening on ${addr.host}:${addr.port}${addr.wsPath}`);
+    console.log(
+      currentCfg.backend === "paseo"
+        ? `[kiteon-daemon] Backend: paseo (${currentCfg.paseo.url})`
+        : `[kiteon-daemon] Backend: acp`,
+    );
+    console.log(`[kiteon-daemon] Daemon ID: ${hub.identityHost.identityStore.daemonId}`);
+    if (currentCfg.relay.enabled) {
+      console.log(`[kiteon-daemon] Blind Relay uplink enabled (channelId=${hub.channelId})`);
+    }
+    if (consoleServer) {
+      console.log(`[kiteon-daemon] Local Console: ${consoleServer.baseUrl} (loopback only)`);
+      const isHeadlessEnv = Boolean(process.env.CI || process.env.SSH_CONNECTION || process.env.SSH_TTY);
+      if (opts.openBrowser && !isHeadlessEnv) {
+        openConsole();
+      } else {
+        const oneTimeUrl = consoleServer.buildOneTimeLaunchUrl();
+        console.log(`[kiteon-daemon] Console one-time login URL: ${oneTimeUrl}`);
+      }
+    }
+
+    printPairing();
+
+    // Non-blocking startup discovery & model catalog warmup
+    void hub.discoverLocal().catch(() => undefined);
+    if (currentCfg.backend === "acp") {
+      void hub.sessionBackend
+        .probeEngineModels({ force: false })
+        .then(({ engines: catalog }) => {
+          const summary = catalog.map((e) => `${e.id}:${e.models?.length ?? 0}`).join(", ");
+          console.log(`[kiteon-daemon] Engine model catalog ready (${summary})`);
+        })
+        .catch(() => undefined);
+    } else {
+      const { engines: catalog } = await hub.sessionBackend.listEngines();
+      const summary = catalog.map((e) => `${e.id}:${e.models?.length ?? 0}`).join(", ");
+      console.log(`[kiteon-daemon] Paseo provider catalog ready (${summary || "none"})`);
+    }
+
+    if (process.stdin.isTTY) {
+      rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      rl.on("line", (line) => {
+        const cmd = line.trim().toLowerCase();
+        if (cmd === "r" || cmd === "refresh") {
+          printPairing();
+        } else if (cmd === "c" || cmd === "console") {
+          if (consoleServer) {
+            if (opts.openBrowser) {
+              openConsole();
+            } else {
+              console.log(`[kiteon-daemon] Console one-time login URL: ${consoleServer.buildOneTimeLaunchUrl()}`);
+            }
+          }
+        } else if (cmd === "q" || cmd === "quit" || cmd === "exit") {
+          void shutdown();
+        }
+      });
+    }
+
+    process.on("SIGINT", () => void shutdown());
+    process.on("SIGTERM", () => void shutdown());
+  } catch (err) {
+    tray?.stop();
+    if (consoleServer) {
+      await consoleServer.close().catch(() => undefined);
+    }
+    if (hub) {
+      await hub.shutdown().catch(() => undefined);
+    }
+    lockHandle.release();
+    throw err;
+  }
 }
 
 main().catch((err: unknown) => {

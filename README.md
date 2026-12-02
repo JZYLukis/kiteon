@@ -8,7 +8,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Status**: **`v1.0.0` Pre-Public Finalization** — Open-source Apache-2.0 local-first E2EE universal mobile cockpit for desktop AI coding agents, featuring mandatory `kiteon-e2ee-v1` encryption, pluggable Desktop Daemon Hub (`--backend acp` with `agy acp` / standalone `zcode-acp`, and `--backend paseo`), self-hosted zero-knowledge blind relay, native Flutter mobile client, automated license audit (`174` dependencies, zero GPL/AGPL), and unified CI & APK release verification. *(Final pre-public batch: Desktop Daemon portable bundle, `127.0.0.1` browser console, OS-native tray, and runtime `BackendCapabilities` per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).)*
+> **Status**: **`v1.0.0` Release-Ready (Pending Public Flip & Tag)** — Open-source Apache-2.0 local-first E2EE universal mobile cockpit for desktop AI coding agents, featuring mandatory `kiteon-e2ee-v1` encryption, pluggable Desktop Daemon Hub (`--backend acp` with `agy acp` / standalone `zcode-acp` / custom standard ACP CLIs, and `--backend paseo`), hardened `127.0.0.1` bilingual browser console, zero-binary OS-native tray, cross-platform portable daemon bundle, self-hosted zero-knowledge blind relay, native Flutter mobile client, automated license audit (`174` dependencies, zero GPL/AGPL), and unified CI & release verification.
 
 **Switch desktop AI coding tools freely; keep one consistent, encrypted Kiteon on your phone.**
 
@@ -127,6 +127,18 @@ Desktop AI coding tools are evolving fast — you shouldn't have to give up your
 
 ## Quick Start
 
+### Option A — Portable Desktop Daemon Bundle (No Git Clone Required, Node 22+)
+
+Download `kiteon-daemon-1.0.0-portable.zip` (Windows) or `kiteon-daemon-1.0.0-portable.tar.gz` (macOS/Linux) from GitHub Releases, extract, and launch:
+
+- **Windows**: Double-click `Start Kiteon Daemon.bat`
+- **macOS**: Double-click `start-kiteon-daemon.command`
+- **Linux / CLI**: Run `./start-kiteon-daemon.sh` (or `node bin/kiteon-daemon.mjs`)
+
+Launching starts the E2EE LAN hub (`:8765`), opens the hardened loopback-only **`127.0.0.1` management console** (`:8766`, protected by a single-use launch token) for vector QR pairing, local host/engine auto-discovery, hot backend switching, the 3-step Blind Relay wizard, and live capability inspection, and shows a zero-binary OS-native system tray indicator on Windows/macOS (automatic headless fallback on Linux/SSH/CI; pass `--no-tray` or `--no-console` to disable).
+
+### Option B — Build & Run From Source
+
 ```bash
 # 1. Configure versioned privacy-guard git hooks
 git config core.hooksPath tools/hooks
@@ -137,15 +149,17 @@ npm run build
 npm run typecheck
 npm run test
 
-# 3. Start Kiteon Daemon on LAN (add --relay wss://<your-relay> for cellular remote access,
-#    or --backend paseo to bridge a local Paseo desktop daemon)
+# 3. Start Kiteon Daemon (opens 127.0.0.1 management console + tray; add --no-open / --no-tray for headless)
 node packages/daemon/dist/src/cli.js --host 0.0.0.0 --port 8765
 
-# 4. Run Dart client & Flutter mobile tests
+# 4. Build cross-platform portable desktop daemon bundles (.zip + .tar.gz + SHA-256)
+python tools/build_daemon_bundle.py
+
+# 5. Run Dart client & Flutter mobile tests
 (cd apps/mobile/packages/kiteon_client && dart test)
 (cd apps/mobile && flutter pub get && flutter analyze && flutter test)
 
-# 5. Run the unified pre-release quality gate (privacy, licenses, Node, Dart, Flutter)
+# 6. Run the unified pre-release quality gate (privacy, licenses, Node, bundle smoke, Dart, Flutter)
 bash tools/quality_gate.sh
 ```
 
@@ -204,7 +218,7 @@ Every published GitHub Release is also independently re-verified by [`.github/wo
 
 ## Known Limitations
 
-- **Intentional Mobile-Cockpit Focus (`apps/desktop` unscheduled)**: Kiteon does not aim to replace your desktop IDE or agent host; a standalone native desktop workbench remains an unscheduled long-term option per [ADR 0007](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md). Host orchestration currently runs via `kiteon-daemon` CLI (a portable bundle with a `127.0.0.1` router-style browser console and zero-binary OS-native tray is the next pre-public batch in [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md)).
+- **Intentional Mobile-Cockpit Focus (`apps/desktop` unscheduled)**: Kiteon does not aim to replace your desktop IDE or agent host; a standalone native desktop workbench remains an unscheduled long-term option per [ADR 0007](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md). Desktop host management runs cleanly through the portable `Kiteon Daemon` bundle, hardened `127.0.0.1` browser console, and zero-binary OS-native tray (Windows/macOS, with automatic headless fallback on Linux/SSH/CI).
 - **iOS builds** are experimental source-only; no prebuilt `.ipa` artifacts or App Store releases are provided yet.
 - **Background grace window (180 s)**: Real-time background alerts stop after the grace window disconnect until you reopen the app (trade-off for battery life without a persistent foreground service).
 - **Per-backend capability boundaries**: Capabilities vary by upstream official protocol (e.g., `--backend paseo` provides live desktop continuity and workspace/worktree hierarchy while limiting switching to same-provider models; `--backend acp` provides same-thread cross-engine handoff in headless local mode). See the [Standard Backend Capability Matrix](docs/backend-capability-matrix.md) for the exact breakdown.
@@ -239,7 +253,7 @@ Every published GitHub Release is also independently re-verified by [`.github/wo
 - [ADR 0005 — Pluggable Daemon Backend & Standalone Paseo Bridge](docs/adr/0005-pluggable-daemon-backend-and-paseo-bridge.md)
 - [ADR 0006 — Optional Project/Workspace Hierarchy & Collapsible Tab Switcher](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md)
 - [ADR 0007 — Universal Mobile Cockpit, Desktop Daemon Hub & Capability Contract](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)
-- Retrospectives: [Phase 1](docs/retro/phase-1-retro.md) · [Phase 2](docs/retro/phase-2-retro.md) · [Phase 4](docs/retro/phase-4-retro.md) · [Phase 5](docs/retro/phase-5-retro.md)
+- Retrospectives: [Phase 1](docs/retro/phase-1-retro.md) · [Phase 2](docs/retro/phase-2-retro.md) · [Phase 4](docs/retro/phase-4-retro.md) · [Phase 5](docs/retro/phase-5-retro.md) · [Phase 5.5](docs/retro/phase-5.5-retro.md)
 
 ---
 

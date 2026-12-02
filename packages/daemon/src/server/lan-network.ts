@@ -1,5 +1,5 @@
 import os from "node:os";
-import { renderUnicodeCompact } from "uqr";
+import { renderSVG, renderUnicodeCompact } from "uqr";
 
 export interface RankedLanAddress {
   address: string;
@@ -90,5 +90,22 @@ export function renderPairingQr(
     ecc: "L",
     border: options.border ?? 2,
     invert: options.invert ?? true,
+  });
+}
+
+/**
+ * Renders a crisp vector SVG QR code for the local management console without
+ * external assets or inline data-URI dependencies.
+ */
+export function renderPairingQrSvg(
+  uri: string,
+  options: { border?: number; pixelSize?: number; blackColor?: string; whiteColor?: string } = {},
+): string {
+  return renderSVG(uri, {
+    ecc: "L",
+    border: options.border ?? 2,
+    pixelSize: options.pixelSize ?? 8,
+    blackColor: options.blackColor ?? "#0F172A",
+    whiteColor: options.whiteColor ?? "#FFFFFF",
   });
 }

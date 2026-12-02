@@ -8,7 +8,7 @@
 
 [English](README.md) | 简体中文
 
-> **当前状态**：**`v1.0.0` 公开发布最终收官中** — Apache-2.0 开源、本地优先、零遥测的通用 AI 编码代理端到端加密移动端遥控舱，已落地强制 `kiteon-e2ee-v1` 加密、桌面连接中枢 `Kiteon Daemon`（原生 `--backend acp`、`zcode-acp` 与 `--backend paseo`）、自部署零知识盲中继、Flutter 原生双形态移动端、全栈许可证审计（`174` 个依赖零 GPL/AGPL）以及 CI 与 Android APK 签名复验。*（公开前最后一批收官项：桌面 Daemon 便携包、`127.0.0.1` 路由器式浏览器控制台、零二进制系统托盘与运行时 `BackendCapabilities`，详见 [开发规划书](docs/PROJECT_PLAN.md)。）*
+> **当前状态**：**`v1.0.0` 发布就绪（待人工确认公开与打标）** — Apache-2.0 开源、本地优先、零遥测的通用 AI 编码代理端到端加密移动端遥控舱，已落地强制 `kiteon-e2ee-v1` 加密、桌面连接中枢 `Kiteon Daemon`（原生 `--backend acp`、`zcode-acp`、自定义标准 ACP 与 `--backend paseo`）、硬化 `127.0.0.1` 中英双语控制台、零二进制系统托盘、跨平台免源码桌面便携包、自部署零知识盲中继、Flutter 原生双形态移动端、全栈许可证审计（`174` 个依赖零 GPL/AGPL）以及 CI 与发布包复验。
 
 **桌面随便换，手机只留一个 Kiteon。**
 
@@ -127,6 +127,18 @@ flowchart LR
 
 ## 快速开始
 
+### 方式 A — 免克隆桌面便携包（推荐，仅需 Node.js 22+）
+
+从 GitHub Release 下载 `kiteon-daemon-1.0.0-portable.zip`（Windows）或 `kiteon-daemon-1.0.0-portable.tar.gz`（macOS / Linux），解压后直接启动：
+
+- **Windows**：双击 `Start Kiteon Daemon.bat`
+- **macOS**：双击 `start-kiteon-daemon.command`
+- **Linux / 终端**：运行 `./start-kiteon-daemon.sh`（或 `node bin/kiteon-daemon.mjs`）
+
+启动后会自动拉起本机 E2EE 局域网中枢（`:8765`），打开**仅监听 `127.0.0.1` 的双语管理控制台**（`:8766`，通过一次性高熵令牌换取 `HttpOnly; SameSite=Strict` 会话 Cookie）以完成矢量二维码扫码配对、本机宿主与引擎自动发现、保留主机身份的热切换后端、3 步个人盲中继向导与实时能力卡片检查，并在 Windows / macOS 显示零二进制系统托盘（Linux / SSH / CI 自动优雅降级为无头模式，亦可传入 `--no-tray` / `--no-console`）。
+
+### 方式 B — 从源码构建运行
+
 ```bash
 # 1. 启用仓库内置隐私防线 git hooks
 git config core.hooksPath tools/hooks
@@ -137,15 +149,17 @@ npm run build
 npm run typecheck
 npm run test
 
-# 3. 启动本机 Kiteon Daemon（可选 --relay wss://<你的中继> 开启公网远程访问，
-#    或 --backend paseo 桥接本机 Paseo 桌面端）
+# 3. 启动本机 Kiteon Daemon（自动开启 127.0.0.1 控制台与系统托盘；无头环境可加 --no-open --no-tray）
 node packages/daemon/dist/src/cli.js --host 0.0.0.0 --port 8765
 
-# 4. 运行纯 Dart 客户端与 Flutter 移动端分析与测试
+# 4. 打包跨平台免源码桌面便携包（.zip + .tar.gz + SHA-256）
+python tools/build_daemon_bundle.py
+
+# 5. 运行纯 Dart 客户端与 Flutter 移动端分析与测试
 (cd apps/mobile/packages/kiteon_client && dart test)
 (cd apps/mobile && flutter pub get && flutter analyze && flutter test)
 
-# 5. 一键运行发布前统一质量门禁（隐私防线、许可证审计、Node、Dart、Flutter）
+# 6. 一键运行发布前统一质量门禁（隐私防线、许可证审计、Node、便携包烟测、Dart、Flutter）
 bash tools/quality_gate.sh
 ```
 
@@ -204,7 +218,7 @@ apksigner verify --print-certs kiteon-1.0.0-arm64-v8a.apk
 
 ## 已知边界与限制
 
-- **专注移动端遥控舱（`apps/desktop` 暂不排期）**：Kiteon 无意取代你现有的桌面 IDE 或代理工作台，原生桌面端仅保留为长期可选项（详见 [ADR 0007](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)）。当前主机连接中枢以 `kiteon-daemon` 命令行运行（免源码桌面便携包 + `127.0.0.1` 浏览器控制台 + 零二进制系统托盘为公开发布前最后一批收官项，见 [开发规划书](docs/PROJECT_PLAN.md)）。
+- **专注移动端遥控舱（`apps/desktop` 暂不排期）**：Kiteon 无意取代你现有的桌面 IDE 或代理工作台，原生桌面端仅保留为长期可选项（详见 [ADR 0007](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)）。桌面宿主管理通过免源码 `Kiteon Daemon` 便携包、硬化 `127.0.0.1` 浏览器控制台与零二进制系统托盘完成（Windows / macOS，Linux / SSH / CI 自动优雅降级）。
 - **iOS 端**当前仅提供实验性源码，尚未发布预编译包或 App Store 签名版本。
 - **后台 180 秒省电断连**：超过宽限窗口退入深度休眠后，不再持续推送实时后台通知（直至重新打开应用自动补帧），以换取日常低耗电。
 - **不同后端的协议能力边界**：不同桌面端官方协议开放度不同（例如 `--backend paseo` 支持双端实时共生与工作区/Worktree 层级，但仅支持同引擎切模型；`--backend acp` 支持同窗跨引擎接力，但会话独立于闭源桌面 GUI）。完整支持/不支持清单请见 [标准后端接入能力矩阵](docs/backend-capability-matrix.md)。
@@ -239,7 +253,7 @@ apksigner verify --print-certs kiteon-1.0.0-arm64-v8a.apk
 - [ADR 0005 — 可插拔 Daemon 后端与独立 Paseo 桥接](docs/adr/0005-pluggable-daemon-backend-and-paseo-bridge.md)
 - [ADR 0006 — 可选项目/工作区层级与默认折叠 Tab 切换器](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md)
 - [ADR 0007 — 通用移动端遥控舱定位、桌面 Daemon 中枢与标准能力契约](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)
-- 阶段复盘：[Phase 1](docs/retro/phase-1-retro.md) · [Phase 2](docs/retro/phase-2-retro.md) · [Phase 4](docs/retro/phase-4-retro.md) · [Phase 5](docs/retro/phase-5-retro.md)
+- 阶段复盘：[Phase 1](docs/retro/phase-1-retro.md) · [Phase 2](docs/retro/phase-2-retro.md) · [Phase 4](docs/retro/phase-4-retro.md) · [Phase 5](docs/retro/phase-5-retro.md) · [Phase 5.5](docs/retro/phase-5.5-retro.md)
 
 ---
 

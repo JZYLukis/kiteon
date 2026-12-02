@@ -264,6 +264,56 @@ export interface UsageReportSnapshot {
   localSummary: UsageLocalSummary;
 }
 
+// ---------------------------------------------------------------------------
+// Single-Source-of-Truth Backend Capability Contract (ADR 0007)
+// ---------------------------------------------------------------------------
+
+export const CAPABILITY_SUPPORT_LEVELS = ["native", "emulated", "partial", "unsupported"] as const;
+export type CapabilitySupportLevel = (typeof CAPABILITY_SUPPORT_LEVELS)[number];
+
+export const BACKEND_CONTINUITY_MODES = ["live_desktop", "headless_local"] as const;
+export type BackendContinuityMode = (typeof BACKEND_CONTINUITY_MODES)[number];
+
+export const THREAD_DELETE_SEMANTICS = ["delete", "archive"] as const;
+export type ThreadDeleteSemantics = (typeof THREAD_DELETE_SEMANTICS)[number];
+
+export const BACKEND_CAPABILITY_KEYS = [
+  "compliantAccess",
+  "sessionCrud",
+  "turnStreaming",
+  "losslessSync",
+  "liveDesktopContinuity",
+  "processTransparency",
+  "structuredDiff",
+  "permissionApproval",
+  "runtimeControls",
+  "imageAttachments",
+  "historyPagination",
+  "commandsAndContext",
+  "workspaceHierarchy",
+  "crossEngineHandoff",
+  "providerUsage",
+] as const;
+
+export type BackendCapabilityKey = (typeof BACKEND_CAPABILITY_KEYS)[number];
+
+export interface CapabilityItemStatus {
+  level: CapabilitySupportLevel;
+  reason?: string;
+}
+
+export type BackendCapabilitiesMap = Record<BackendCapabilityKey, CapabilityItemStatus>;
+
+export interface BackendCapabilitiesSnapshot {
+  schemaVersion: 1;
+  backendId: string;
+  displayName: string;
+  continuityMode: BackendContinuityMode;
+  protocolSummary: string;
+  deleteSemantics: ThreadDeleteSemantics;
+  capabilities: BackendCapabilitiesMap;
+}
+
 export interface SessionConfigSnapshot {
   currentModelId?: string;
   currentModeId?: string;
@@ -372,7 +422,8 @@ export type ClientMessage =
     }
   | { type: "set_mode"; reqId: string; threadId: string; modeId: string }
   | { type: "set_config_option"; reqId: string; threadId: string; configId: string; value: string }
-  | { type: "get_usage"; reqId: string; forceRefresh?: boolean };
+  | { type: "get_usage"; reqId: string; forceRefresh?: boolean }
+  | { type: "get_capabilities"; reqId: string };
 
 export interface ThreadHistoryPage {
   threadId: string;

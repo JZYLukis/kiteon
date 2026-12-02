@@ -4256,4 +4256,27 @@ describe("Batch 2 adversarial review regressions", () => {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("ADR 0007: getCapabilities() returns live_desktop snapshot aligned with capability matrix", async () => {
+    const dataDir = mkTmpDir("kiteon-paseo-caps-");
+    const mock = new MockPaseoDaemonClient();
+    const bridge = await createPaseoBridgeBackend({ dataDir, clientFactory: () => mock });
+    try {
+      const caps = bridge.getCapabilities();
+      assert.equal(caps.schemaVersion, 1);
+      assert.equal(caps.backendId, "paseo");
+      assert.equal(caps.continuityMode, "live_desktop");
+      assert.equal(caps.deleteSemantics, "archive");
+      assert.equal(caps.capabilities.compliantAccess.level, "native");
+      assert.equal(caps.capabilities.sessionCrud.level, "emulated");
+      assert.equal(caps.capabilities.losslessSync.level, "emulated");
+      assert.equal(caps.capabilities.liveDesktopContinuity.level, "native");
+      assert.equal(caps.capabilities.workspaceHierarchy.level, "native");
+      assert.equal(caps.capabilities.crossEngineHandoff.level, "partial");
+      assert.equal(caps.capabilities.providerUsage.level, "native");
+    } finally {
+      await bridge.shutdown();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

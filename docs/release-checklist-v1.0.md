@@ -47,8 +47,8 @@
 
 ## 3.5 Pre-Public Finalization (Phase 5.5 Batch B — Desktop Daemon Hub)
 
-- [ ] Complete Phase 5.5 Batch B deliverables per [docs/PROJECT_PLAN.md](PROJECT_PLAN.md) (`BackendCapabilitiesSnapshot`, `127.0.0.1` router-style browser console with hardened anti-DNS-rebinding/cross-port CSRF defenses, zero-binary OS-native lightweight tray, single-instance lock, and cross-platform portable desktop daemon bundle with `SHA256SUMS`).
-- [ ] Re-run `bash tools/quality_gate.sh` and complete independent `flash` adversarial review + `docs/retro/phase-5.5-retro.md`.
+- [x] Complete Phase 5.5 Batch B deliverables per [docs/PROJECT_PLAN.md](PROJECT_PLAN.md) (`BackendCapabilitiesSnapshot` TS/Dart parity, `127.0.0.1` router-style browser console with hardened anti-DNS-rebinding/cross-port CSRF defenses, zero-binary OS-native lightweight tray, single-instance lock, and cross-platform portable desktop daemon bundle with `SHA256SUMS`).
+- [x] Re-run `bash tools/quality_gate.sh` and complete independent `flash` adversarial review + [docs/retro/phase-5.5-retro.md](retro/phase-5.5-retro.md).
 
 ---
 
