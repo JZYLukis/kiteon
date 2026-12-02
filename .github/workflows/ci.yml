@@ -52,6 +52,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -60,12 +64,16 @@ jobs:
           channel: stable
           flutter-version: '3.47.7'
           cache: true
+      - name: Build Node workspaces (required for cross-language E2EE tests)
+        run: |
+          npm ci
+          npm run build
       - name: Resolve Dart & Flutter dependencies
         run: |
           (cd apps/mobile/packages/kiteon_client && dart pub get)
           (cd apps/mobile && flutter pub get)
-      - name: Dart, Flutter & Android Gradle dependency license audit
-        run: python3 tools/license-audit.py --skip-node
+      - name: Full multi-ecosystem dependency license audit
+        run: python3 tools/license-audit.py
       - name: Analyze & test kiteon_client
         working-directory: apps/mobile/packages/kiteon_client
         run: |
@@ -89,7 +97,7 @@ jobs:
         working-directory: apps/mobile
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'

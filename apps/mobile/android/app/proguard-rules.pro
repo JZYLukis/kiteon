@@ -17,3 +17,7 @@
 # Keep CameraX & ZXing QR scanner runtime classes
 -keep class androidx.camera.** { *; }
 -keep class com.google.zxing.** { *; }
+
+# Flutter embedding references Play Core deferred components optionally;
+# Kiteon does not bundle Google Play Core / deferred components.
+-dontwarn com.google.android.play.core.**
