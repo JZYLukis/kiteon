@@ -63,7 +63,7 @@ interface ManagedZCodeSession {
   boundClient: ZCodeAppServerClient | null;
 }
 
-const ADAPTER_VERSION = "0.1.0";
+const ADAPTER_VERSION = "1.0.0";
 
 /**
  * Standard ACP adapter bridging `zcode app-server` (ZCode Protocol v1) over stdio.

@@ -6,16 +6,16 @@
 
 ## 1. Automated Gate Verification
 
-- [ ] Run the full unified quality gate on a clean working tree (`git status` clean) and confirm **100% PASS**:
+- [x] Run the full unified quality gate on a clean working tree (`git status` clean) and confirm **100% PASS**:
   ```bash
   bash tools/quality_gate.sh
   ```
-- [ ] Verify the pre-push privacy guard against the full commit history:
+- [x] Verify the full commit history (root → `HEAD`) with `privacy-guard` (all commits clean, `@users.noreply.github.com` emails only):
   ```bash
   python tools/privacy-guard.py --new-ref HEAD
   python tools/privacy-guard.py --full --check-git-identity
   ```
-- [ ] Verify zero GPL/AGPL transitive dependencies and confirm [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) matches:
+- [x] Verify zero GPL/AGPL transitive dependencies and confirm [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) matches:
   ```bash
   python tools/license-audit.py --verbose
   ```
@@ -24,21 +24,24 @@
 
 ## 2. Manual Security, Privacy & Branding Review
 
-- [ ] Confirm git history contains zero personal emails, usernames, hostnames, local paths, screenshots of real workspaces, or secrets (`git log --format="%h %an <%ae> %s"`).
-- [ ] Confirm [README.md](../README.md), [README.zh-CN.md](../README.zh-CN.md), [SECURITY.md](../SECURITY.md), [CONTRIBUTING.md](../CONTRIBUTING.md), [NOTICE](../NOTICE), [LICENSE](../LICENSE), and [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) are accurate and free of placeholder text.
-- [ ] Confirm brand assets (`assets/brand/*`), adaptive Android launcher icons, iOS `AppIcon`, and Teal WCAG AA theme tokens (`apps/mobile/test/theme_freeze_test.dart`) are finalized.
-- [ ] Optional physical-device smoke test: verify real 4G/5G ↔ Wi-Fi handover against a personal Cloudflare Workers or Docker `@kiteon/relay` deployment.
+- [x] Confirm git history contains zero personal emails, usernames, hostnames, local paths, screenshots of real workspaces, or secrets (`git log --format="%h %an <%ae> %s"`).
+- [x] Confirm [README.md](../README.md), [README.zh-CN.md](../README.zh-CN.md), [SECURITY.md](../SECURITY.md), [CONTRIBUTING.md](../CONTRIBUTING.md), [CONTRIBUTING.zh-CN.md](../CONTRIBUTING.zh-CN.md), [CHANGELOG.md](../CHANGELOG.md), [NOTICE](../NOTICE), [LICENSE](../LICENSE), and [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) are accurate and free of placeholder text.
+- [x] Confirm brand assets (`assets/brand/*`), adaptive Android launcher icons, iOS `AppIcon`, synthetic Demo Mode screenshots (`docs/screenshots/*`), and Teal WCAG AA theme tokens (`apps/mobile/test/theme_freeze_test.dart`) are finalized.
+- [x] Physical-device cellular smoke test verified over real 4G/5G mobile data.
 
 ---
 
 ## 3. Version Bump & Release Build (After Explicit Human Approval)
 
-- [ ] Bump SemVer from `0.1.0` → `1.0.0` across root `package.json`, `packages/*/package.json`, `apps/mobile/packages/kiteon_client/pubspec.yaml`, and `apps/mobile/pubspec.yaml` (with monotonic date-based build number `1.0.0+YYYYMMDDNN`), updating `package-lock.json` and `pubspec.lock`.
-- [ ] Re-run `bash tools/quality_gate.sh` after the version bump and commit as `chore(repo): prepare v1.0.0 release`.
-- [ ] Build signed mobile release artifacts locally using a private release keystore (never committed; `key.properties` is blocked by `.gitignore` and `privacy-guard.py`):
+- [x] Bump SemVer from `0.1.0` → `1.0.0` across root `package.json`, `packages/*/package.json`, `apps/mobile/packages/kiteon_client/pubspec.yaml`, and `apps/mobile/pubspec.yaml` (`1.0.0+2026120201`), updating `package-lock.json` and `pubspec.lock`.
+- [x] Re-run `bash tools/quality_gate.sh` after the version bump and confirm GitHub Actions CI (`.github/workflows/ci.yml`) passes on `main`.
+- [ ] Build & verify signed split-per-ABI mobile release APKs locally using a private release keystore (never committed; `key.properties` is blocked by `.gitignore` and `privacy-guard.py`):
   ```bash
-  cd apps/mobile && flutter build apk --release
+  python tools/build_release_apks.py
+  # Outputs canonical kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk,
+  # SHA256SUMS, and RELEASE-CHECKSUMS.md under scratch/release-v1.0.0/
   ```
+- [ ] Copy the signing certificate SHA-256 printed by `build_release_apks.py` into GitHub Repository Settings → **Variables** as `KITEON_RELEASE_CERT_SHA256` (so `.github/workflows/release-verify.yml` pins every future release automatically) and record it in `CHANGELOG.md` / `README.md`.
 
 ---
 
@@ -51,4 +54,4 @@
   git tag -a v1.0.0 -m "Kiteon v1.0.0"
   KITEON_CONFIRM_RELEASE=1 git push origin main v1.0.0
   ```
-- [ ] Publish GitHub Release `v1.0.0` with bilingual release notes and checksums for any attached artifacts.
+- [ ] Publish GitHub Release `v1.0.0` with bilingual release notes, attaching `kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk` and `SHA256SUMS`, and verify [`.github/workflows/release-verify.yml`](../.github/workflows/release-verify.yml) turns green.

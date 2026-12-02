@@ -8,7 +8,7 @@
 
 [English](README.md) | 简体中文
 
-> **当前状态**：**Phase 5 公开发布就绪** — 品牌视觉体系、中英双语文档、安全与贡献治理文件、全栈第三方许可证审计（`174` 个依赖零 GPL/AGPL）以及统一质量门禁 `tools/quality_gate.sh` 均已就绪并通过验证，等待维护者按 [v1.0.0 发布核对清单](docs/release-checklist-v1.0.md) 人工签字确认后对外发布。
+> **当前状态**：**`v1.0.0` 发布候选就绪** — 品牌视觉体系、中英双语文档与示意图、安全与贡献治理、全栈第三方许可证审计（`174` 个依赖零 GPL/AGPL）、GitHub Actions CI 与发布产物复验流程以及统一质量门禁 `tools/quality_gate.sh` 均已就绪并通过验证，待按 [v1.0.0 发布核对清单](docs/release-checklist-v1.0.md) 完成本地签名打包与公开推 Tag。
 
 **Kiteon** 是一个开源（Apache-2.0）、本地优先（Local-First）、零遥测的跨端 AI 编码代理控制端，基于开放标准 **ACP（Agent Client Protocol）** 构建。
 
@@ -165,6 +165,21 @@ flutter build apk --split-per-abi
 | `keyPassword` | 签名密钥密码 |
 
 > **切换不同签名包须知**：Android 要求覆盖安装使用同一签名证书（否则报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。在自编译包与预编译包之间切换须先卸载旧应用，卸载会清除本机数据（系统云备份默认关闭）。切勿提交 keystore 或 `key.properties`（`.gitignore` 与 `tools/privacy-guard.py` 均会强制拦截）。
+
+### 校验官方发布包（Verifying Downloads）
+
+本地打包与校验正式分 ABI APK：
+
+```bash
+# 本地签名打包、核验 apksigner 证书、扫描零遥测/HMS 并生成 SHA256SUMS
+python tools/build_release_apks.py
+
+# 下载后独立校验文件完整性与签名证书指纹
+sha256sum -c SHA256SUMS
+apksigner verify --print-certs kiteon-1.0.0-arm64-v8a.apk
+```
+
+每次发布 GitHub Release 后，[`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) 也会在无私钥环境下独立复验命名规范、`SHA256SUMS`、零遥测/HMS 产物扫描以及 `apksigner` 证书一致性与指纹锁定。
 
 ---
 

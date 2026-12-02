@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""Kiteon signed Android release APK builder & verifier.
+
+Builds split-per-ABI release APKs locally using the maintainer's private
+`apps/mobile/android/key.properties` keystore, renames them into canonical
+release artifact names, verifies signing certificates (rejecting unsigned APKs),
+scans APK entries for zero forbidden proprietary/telemetry/HMS artifacts, and
+writes `SHA256SUMS` + a Markdown checksum snippet for CHANGELOG / GitHub Release.
+
+Usage:
+  python tools/build_release_apks.py
+  python tools/build_release_apks.py --verify-only scratch/release-v1.0.0
+  python tools/build_release_apks.py --expected-cert-sha256 <64-hex-sha256>
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
+
+TARGET_ABIS: Tuple[str, ...] = ("arm64-v8a", "armeabi-v7a", "x86_64")
+
+# Forbidden proprietary / telemetry / vendor-HMS class or asset paths inside public APKs
+FORBIDDEN_APK_ENTRY_RE = re.compile(
+    r"(?:^|/)(?:agconnect|huawei|hms|libml-|mlkit|firebase|crashlytics|com/google/android/gms|com/google/mlkit)",
+    re.IGNORECASE,
+)
+
+# Regex extracting SHA-256 certificate digest from `apksigner verify --print-certs`
+APKSIGNER_SHA256_RE = re.compile(
+    r"Signer\s+#1\s+certificate\s+SHA-256\s+digest:\s*([0-9a-fA-F]{64})",
+    re.IGNORECASE,
+)
+GENERIC_SHA256_RE = re.compile(r"SHA-256\s+digest:\s*([0-9a-fA-F]{64})", re.IGNORECASE)
+DEBUG_CERT_DN_RE = re.compile(r"CN\s*=\s*Android Debug\b", re.IGNORECASE)
+MULTI_SIGNER_RE = re.compile(r"Signer\s+#2\b", re.IGNORECASE)
+PUBSPEC_VERSION_RE = re.compile(r"^\s*version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+([0-9]+))?\s*$")
+
+
+def read_mobile_version(pubspec_path: Path) -> Tuple[str, Optional[str]]:
+    """Parse SemVer and optional build number from `apps/mobile/pubspec.yaml`."""
+    for line in pubspec_path.read_text(encoding="utf-8").splitlines():
+        m = PUBSPEC_VERSION_RE.match(line)
+        if m:
+            return m.group(1), m.group(2)
+    raise ValueError(f"Could not parse 'version: x.y.z+N' in {pubspec_path}")
+
+
+def canonical_apk_name(semver: str, abi: str) -> str:
+    return f"kiteon-{semver}-{abi}.apk"
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def scan_apk_forbidden_entries(apk_path: Path) -> List[str]:
+    """Return any forbidden telemetry/HMS/proprietary zip entry paths inside an APK."""
+    hits: List[str] = []
+    with zipfile.ZipFile(apk_path, "r") as zf:
+        for name in zf.namelist():
+            if FORBIDDEN_APK_ENTRY_RE.search(name):
+                hits.append(name)
+    return hits
+
+
+def parse_apksigner_sha256(output: str) -> Optional[str]:
+    m = APKSIGNER_SHA256_RE.search(output) or GENERIC_SHA256_RE.search(output)
+    return m.group(1).lower() if m else None
+
+
+def find_apksigner() -> Optional[str]:
+    direct = shutil.which("apksigner") or shutil.which("apksigner.bat")
+    if direct:
+        return direct
+    sdk_roots: List[Path] = []
+    for env_key in ("ANDROID_SDK_ROOT", "ANDROID_HOME"):
+        val = os.environ.get(env_key)
+        if val:
+            sdk_roots.append(Path(val))
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        sdk_roots.append(Path(local_app) / "Android" / "Sdk")
+    sdk_roots.append(Path.home() / "Android" / "Sdk")
+
+    for sdk in sdk_roots:
+        bt = sdk / "build-tools"
+        if not bt.is_dir():
+            continue
+        versions = sorted((p for p in bt.iterdir() if p.is_dir()), reverse=True)
+        for ver_dir in versions:
+            for cand in ("apksigner.bat", "apksigner"):
+                exe = ver_dir / cand
+                if exe.is_file():
+                    return str(exe)
+    return None
+
+
+def verify_apk_signature(apk_path: Path, apksigner_bin: str) -> Tuple[bool, Optional[str], str]:
+    """Run `apksigner verify --print-certs` and return (ok, sha256_or_none, raw_output).
+
+    Rejects unsigned APKs, Android debug certificates (`CN=Android Debug`),
+    and unexpected multi-signer APKs (`Signer #2`).
+    """
+    cmd = [apksigner_bin, "verify", "--print-certs", str(apk_path)]
+    if os.name == "nt" and apksigner_bin.lower().endswith(".bat"):
+        cmd = ["cmd.exe", "/c", *cmd]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    digest = parse_apksigner_sha256(combined)
+    if proc.returncode != 0 or not digest:
+        return False, digest, combined.strip()
+    if DEBUG_CERT_DN_RE.search(combined):
+        return False, digest, f"Refused debug-signed APK (CN=Android Debug):\n{combined.strip()}"
+    if MULTI_SIGNER_RE.search(combined):
+        return False, digest, f"Refused multi-signer APK (unexpected Signer #2):\n{combined.strip()}"
+    return True, digest, combined.strip()
+
+
+def format_sha256sums(entries: Sequence[Tuple[str, str]]) -> str:
+    return "".join(f"{digest}  {filename}\n" for filename, digest in entries)
+
+
+def format_markdown_checksums(
+    semver: str,
+    build_number: Optional[str],
+    entries: Sequence[Tuple[str, str]],
+    cert_sha256: Optional[str],
+) -> str:
+    lines: List[str] = [
+        f"### Checksums (`v{semver}`)",
+        "",
+    ]
+    if build_number:
+        lines.append(f"Base `versionCode`: `{build_number}`.")
+        lines.append("")
+    lines.extend(
+        [
+            "| APK | SHA-256 |",
+            "| :--- | :--- |",
+        ]
+    )
+    for filename, digest in entries:
+        lines.append(f"| `{filename}` | `{digest}` |")
+    if cert_sha256:
+        lines.extend(
+            [
+                "",
+                f"Signing certificate SHA-256: `{cert_sha256}`",
+            ]
+        )
+    return "\n".join(lines) + "\n"
+
+
+def check_key_properties(mobile_dir: Path) -> Path:
+    kp = mobile_dir / "android" / "key.properties"
+    if not kp.is_file():
+        raise FileNotFoundError(
+            f"Missing release signing config: {kp}\n"
+            "Per Kiteon Rule 1, release APKs never fall back to the debug keystore.\n"
+            "Generate a private release keystore and create gitignored apps/mobile/android/key.properties with:\n"
+            "  storeFile=<path-to-keystore.jks>\n"
+            "  storePassword=<keystore-password>\n"
+            "  keyAlias=<key-alias>\n"
+            "  keyPassword=<key-password>"
+        )
+    required = {"storeFile", "storePassword", "keyAlias", "keyPassword"}
+    found: Dict[str, str] = {}
+    for raw in kp.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        found[k.strip()] = v.strip()
+    missing = sorted(k for k in required if not found.get(k))
+    if missing:
+        raise ValueError(f"{kp} is missing required keys: {', '.join(missing)}")
+
+    raw_store_file = found["storeFile"]
+    # Java .properties files treat single backslashes as escape sequences;
+    # reject unescaped backslashes so Windows paths like C:\foo\bar.jks fail fast.
+    if re.search(r"(?<!\\)\\(?!\\)", raw_store_file):
+        raise ValueError(
+            f"{kp}: storeFile contains unescaped backslashes ({raw_store_file!r}). "
+            "Use forward slashes (/) or escaped backslashes (\\\\) in Java .properties files."
+        )
+    unescaped_store = raw_store_file.replace("\\\\", "\\")
+    store_path = Path(unescaped_store)
+    if not store_path.is_absolute():
+        # Gradle's `file(it)` inside apps/mobile/android/app/build.gradle.kts resolves relative to android/app/
+        store_path = (mobile_dir / "android" / "app" / store_path).resolve()
+    if not store_path.is_file():
+        raise FileNotFoundError(
+            f"{kp}: storeFile does not exist at {store_path} "
+            "(relative paths resolve inside apps/mobile/android/app/)"
+        )
+    return kp
+
+
+def _short_git_head(repo_root: Path) -> Optional[str]:
+    proc = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode == 0:
+        sha = proc.stdout.strip()
+        if sha:
+            return sha
+    return None
+
+
+def build_split_apks(
+    repo_root: Path,
+    mobile_dir: Path,
+    semver: str,
+    build_number: Optional[str],
+    out_dir: Path,
+) -> List[Path]:
+    check_key_properties(mobile_dir)
+    flutter_bin = shutil.which("flutter.bat") or shutil.which("flutter")
+    if not flutter_bin:
+        raise FileNotFoundError("flutter executable not found in PATH")
+    full_version = f"{semver}+{build_number}" if build_number else semver
+    cmd = [
+        flutter_bin,
+        "build",
+        "apk",
+        "--release",
+        "--split-per-abi",
+        f"--dart-define=KITEON_APP_VERSION={full_version}",
+    ]
+    short_sha = _short_git_head(repo_root)
+    if short_sha:
+        cmd.append(f"--dart-define=KITEON_BUILD_SHA={short_sha}")
+    if os.name == "nt" and flutter_bin.lower().endswith(".bat"):
+        cmd = ["cmd.exe", "/c", *cmd]
+    print(f"[release-apk] Running: {' '.join(cmd)} (cwd={mobile_dir})")
+    res = subprocess.run(cmd, cwd=str(mobile_dir))
+    if res.returncode != 0:
+        raise RuntimeError(f"flutter build apk failed with exit code {res.returncode}")
+
+    apk_build_dir = mobile_dir / "build" / "app" / "outputs" / "flutter-apk"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    copied: List[Path] = []
+    for abi in TARGET_ABIS:
+        src = apk_build_dir / f"app-{abi}-release.apk"
+        if not src.is_file():
+            raise FileNotFoundError(f"Expected built APK not found: {src}")
+        dst = out_dir / canonical_apk_name(semver, abi)
+        shutil.copy2(src, dst)
+        copied.append(dst)
+    return copied
+
+
+def verify_release_dir(
+    out_dir: Path,
+    semver: str,
+    build_number: Optional[str],
+    *,
+    expected_cert_sha256: Optional[str] = None,
+    require_apksigner: bool = True,
+    verify_sig_fn: Optional[Callable[[Path], Tuple[bool, Optional[str], str]]] = None,
+) -> Tuple[List[Tuple[str, str]], Optional[str]]:
+    apks = [out_dir / canonical_apk_name(semver, abi) for abi in TARGET_ABIS]
+    for apk in apks:
+        if not apk.is_file():
+            raise FileNotFoundError(f"Expected release APK missing: {apk}")
+
+    if verify_sig_fn is None:
+        apksigner_bin = find_apksigner()
+        if require_apksigner and not apksigner_bin:
+            raise FileNotFoundError(
+                "apksigner not found on PATH or Android SDK build-tools. "
+                "Install Android SDK build-tools or pass --allow-missing-apksigner for dry checks."
+            )
+        if apksigner_bin:
+            verify_sig_fn = lambda p: verify_apk_signature(p, apksigner_bin)
+
+    expected_norm = expected_cert_sha256.strip().lower() if expected_cert_sha256 else None
+    if expected_norm and not re.fullmatch(r"[0-9a-f]{64}", expected_norm):
+        raise ValueError("--expected-cert-sha256 must be a 64-character hex SHA-256 fingerprint")
+
+    seen_certs: set[str] = set()
+    entries: List[Tuple[str, str]] = []
+
+    for apk in apks:
+        forbidden = scan_apk_forbidden_entries(apk)
+        if forbidden:
+            sample = ", ".join(forbidden[:5])
+            raise RuntimeError(f"{apk.name} contains forbidden proprietary/telemetry entries: {sample}")
+
+        if verify_sig_fn is not None:
+            ok, digest, raw_out = verify_sig_fn(apk)
+            if not ok or not digest:
+                raise RuntimeError(f"{apk.name} failed apksigner verification:\n{raw_out}")
+            seen_certs.add(digest)
+            if expected_norm and digest != expected_norm:
+                raise RuntimeError(
+                    f"{apk.name} signing cert SHA-256 ({digest}) does not match expected ({expected_norm})"
+                )
+
+        entries.append((apk.name, sha256_file(apk)))
+
+    if len(seen_certs) > 1:
+        raise RuntimeError(f"Inconsistent signing certificates across split APKs: {sorted(seen_certs)}")
+
+    cert_sha256 = next(iter(seen_certs), None)
+    sums_path = out_dir / "SHA256SUMS"
+    sums_path.write_text(format_sha256sums(entries), encoding="utf-8", newline="\n")
+
+    md_path = out_dir / "RELEASE-CHECKSUMS.md"
+    md_path.write_text(
+        format_markdown_checksums(semver, build_number, entries, cert_sha256),
+        encoding="utf-8",
+        newline="\n",
+    )
+    return entries, cert_sha256
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Build and verify signed Kiteon Android release APKs")
+    parser.add_argument("--repo-root", default=None, help="Repository root (defaults to parent of tools/)")
+    parser.add_argument("--out-dir", default=None, help="Output directory (defaults to scratch/release-v<version>)")
+    parser.add_argument(
+        "--verify-only",
+        metavar="DIR",
+        default=None,
+        help="Skip flutter build and verify existing canonical APKs in DIR",
+    )
+    parser.add_argument(
+        "--expected-cert-sha256",
+        default=None,
+        help="Optional 64-hex SHA-256 certificate fingerprint to pin against",
+    )
+    parser.add_argument(
+        "--allow-missing-apksigner",
+        action="store_true",
+        help="Allow running without apksigner (checksum & artifact scan only)",
+    )
+    args = parser.parse_args(argv)
+
+    repo_root = Path(args.repo_root).resolve() if args.repo_root else Path(__file__).resolve().parent.parent
+    mobile_dir = repo_root / "apps" / "mobile"
+    semver, build_number = read_mobile_version(mobile_dir / "pubspec.yaml")
+
+    if args.verify_only:
+        out_dir = Path(args.verify_only).resolve()
+    else:
+        out_dir = Path(args.out_dir).resolve() if args.out_dir else (repo_root / "scratch" / f"release-v{semver}")
+        build_split_apks(repo_root, mobile_dir, semver, build_number, out_dir)
+
+    entries, cert = verify_release_dir(
+        out_dir,
+        semver,
+        build_number,
+        expected_cert_sha256=args.expected_cert_sha256,
+        require_apksigner=not args.allow_missing_apksigner,
+    )
+
+    print(f"[release-apk] OK — verified {len(entries)} APK(s) in {out_dir}")
+    for name, digest in entries:
+        print(f"  {digest}  {name}")
+    if cert:
+        print(f"  Signing cert SHA-256: {cert}")
+    print(f"[release-apk] Wrote {out_dir / 'SHA256SUMS'} and {out_dir / 'RELEASE-CHECKSUMS.md'}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f"[release-apk] ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)

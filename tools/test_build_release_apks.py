@@ -1,0 +1,145 @@
+import importlib.util
+import pathlib
+import sys
+import tempfile
+import unittest
+import zipfile
+
+_MOD_PATH = pathlib.Path(__file__).resolve().parent / "build_release_apks.py"
+_SPEC = importlib.util.spec_from_file_location("build_release_apks", _MOD_PATH)
+assert _SPEC and _SPEC.loader
+rel_tool = importlib.util.module_from_spec(_SPEC)
+sys.modules["build_release_apks"] = rel_tool
+_SPEC.loader.exec_module(rel_tool)
+
+
+class BuildReleaseApksTests(unittest.TestCase):
+    def test_reads_semver_and_build_number(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pub = pathlib.Path(tmp) / "pubspec.yaml"
+            pub.write_text("name: kiteon_mobile\nversion: 1.0.0+2026120201\n", encoding="utf-8")
+            self.assertEqual(rel_tool.read_mobile_version(pub), ("1.0.0", "2026120201"))
+
+    def test_parses_apksigner_sha256_digest(self) -> None:
+        sample = (
+            "Signer #1 certificate DN: CN=Kiteon\n"
+            "Signer #1 certificate SHA-256 digest: A1B2C3D4" + ("0" * 56) + "\n"
+            "Signer #1 certificate SHA-1 digest: deadbeef\n"
+        )
+        self.assertEqual(
+            rel_tool.parse_apksigner_sha256(sample),
+            "a1b2c3d4" + ("0" * 56),
+        )
+        self.assertIsNone(rel_tool.parse_apksigner_sha256("DOES NOT VERIFY"))
+
+    def test_rejects_debug_and_multi_signer_cert_output(self) -> None:
+        debug_out = (
+            "Signer #1 certificate DN: C=US, O=Android, CN=Android Debug\n"
+            "Signer #1 certificate SHA-256 digest: " + ("a" * 64) + "\n"
+        )
+        self.assertIsNotNone(rel_tool.DEBUG_CERT_DN_RE.search(debug_out))
+        multi_out = (
+            "Signer #1 certificate DN: CN=Kiteon\n"
+            "Signer #1 certificate SHA-256 digest: " + ("a" * 64) + "\n"
+            "Signer #2 certificate DN: CN=Other\n"
+        )
+        self.assertIsNotNone(rel_tool.MULTI_SIGNER_RE.search(multi_out))
+
+    def test_check_key_properties_fails_closed_when_missing_or_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mobile_dir = pathlib.Path(tmp)
+            with self.assertRaises(FileNotFoundError):
+                rel_tool.check_key_properties(mobile_dir)
+
+            kp = mobile_dir / "android" / "key.properties"
+            kp.parent.mkdir(parents=True)
+            kp.write_text("storeFile=release.jks\nkeyAlias=kiteon\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                rel_tool.check_key_properties(mobile_dir)
+
+            # Missing keystore file on disk must fail
+            kp.write_text(
+                "storeFile=release.jks\nstorePassword=<test-store-pass>\nkeyAlias=kiteon\nkeyPassword=<test-key-pass>\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(FileNotFoundError):
+                rel_tool.check_key_properties(mobile_dir)
+
+            # Unescaped single backslash in Windows path must fail
+            kp.write_text(
+                "storeFile=keys\\release.jks\nstorePassword=<test-store-pass>\nkeyAlias=kiteon\nkeyPassword=<test-key-pass>\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                rel_tool.check_key_properties(mobile_dir)
+
+            # Existing keystore resolved relative to apps/mobile/android/app/ passes
+            app_dir = mobile_dir / "android" / "app"
+            app_dir.mkdir(parents=True)
+            (app_dir / "release.jks").write_bytes(b"fake-keystore")
+            kp.write_text(
+                "storeFile=release.jks\nstorePassword=<test-store-pass>\nkeyAlias=kiteon\nkeyPassword=<test-key-pass>\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(rel_tool.check_key_properties(mobile_dir), kp)
+
+    def test_scan_apk_forbidden_entries_and_verify_release_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp)
+            for abi in rel_tool.TARGET_ABIS:
+                apk = out / rel_tool.canonical_apk_name("1.0.0", abi)
+                with zipfile.ZipFile(apk, "w") as zf:
+                    zf.writestr("AndroidManifest.xml", b"ok")
+                    zf.writestr("classes.dex", b"ok")
+
+            fake_cert = "a" * 64
+            entries, cert = rel_tool.verify_release_dir(
+                out,
+                "1.0.0",
+                "2026120201",
+                expected_cert_sha256=fake_cert,
+                verify_sig_fn=lambda _p: (True, fake_cert, "ok"),
+            )
+            self.assertEqual(cert, fake_cert)
+            self.assertEqual(len(entries), 3)
+            sums = (out / "SHA256SUMS").read_text(encoding="utf-8")
+            self.assertIn("kiteon-1.0.0-arm64-v8a.apk", sums)
+            md = (out / "RELEASE-CHECKSUMS.md").read_text(encoding="utf-8")
+            self.assertIn("`kiteon-1.0.0-x86_64.apk`", md)
+            self.assertIn(fake_cert, md)
+
+            # Certificate pin mismatch MUST fail
+            with self.assertRaises(RuntimeError):
+                rel_tool.verify_release_dir(
+                    out,
+                    "1.0.0",
+                    "2026120201",
+                    expected_cert_sha256="b" * 64,
+                    verify_sig_fn=lambda _p: (True, fake_cert, "ok"),
+                )
+
+            # Inconsistent certificates across split ABIs MUST fail
+            certs = iter(["a" * 64, "b" * 64, "a" * 64])
+            with self.assertRaises(RuntimeError):
+                rel_tool.verify_release_dir(
+                    out,
+                    "1.0.0",
+                    "2026120201",
+                    verify_sig_fn=lambda _p: (True, next(certs), "ok"),
+                )
+
+            # Injecting a forbidden telemetry/HMS entry MUST fail verification
+            bad_apk = out / rel_tool.canonical_apk_name("1.0.0", "arm64-v8a")
+            with zipfile.ZipFile(bad_apk, "a") as zf:
+                zf.writestr("com/google/mlkit/vision/barcode/Barcode.class", b"bad")
+            with self.assertRaises(RuntimeError):
+                rel_tool.verify_release_dir(
+                    out,
+                    "1.0.0",
+                    "2026120201",
+                    verify_sig_fn=lambda _p: (True, fake_cert, "ok"),
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

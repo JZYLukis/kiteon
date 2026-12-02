@@ -54,7 +54,7 @@ GENERIC_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bimage-[0-9a-f]{20,}\b", re.I), "attachment hash"),
     (
         re.compile(
-            r"(?:storePassword|keyPassword)\s*=\s*(?!keystoreProperties\.getProperty\(|System\.getenv\(|providers\.environmentVariable\()\S+|\"(?:client_secret|api_key)\"\s*:\s*\"[^\"<][^\"\s]*\""
+            r"(?:storePassword|keyPassword)\s*=\s*(?!keystoreProperties\.getProperty\(|System\.getenv\(|providers\.environmentVariable\()(?![<])\S+|\"(?:client_secret|api_key)\"\s*:\s*\"[^\"<][^\"\s]*\""
         ),
         "credential assignment",
     ),

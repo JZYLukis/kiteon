@@ -330,7 +330,7 @@ export class AcpClient extends EventEmitter {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
       },
-      clientInfo: { name: "kiteon-daemon", version: "0.1.0" },
+      clientInfo: { name: "kiteon-daemon", version: "1.0.0" },
     });
   }
 

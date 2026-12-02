@@ -96,6 +96,8 @@ class PrivacyGuardTests(unittest.TestCase):
     def test_gradle_property_lookup_allowed_while_hardcoded_password_blocked(self) -> None:
         safe = 'storePassword = keystoreProperties.getProperty("storePassword")'
         self.assertIsNone(guard.check_line("build.gradle.kts:43", safe, [], []))
+        placeholder = "storePassword=<keystore-password>"
+        self.assertIsNone(guard.check_line("docs:1", placeholder, [], []))
         unsafe = "store" + 'Password = "mySecretPassword123"'
         self.assertIsNotNone(guard.check_line("build.gradle.kts:43", unsafe, [], []))
 

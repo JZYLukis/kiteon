@@ -8,7 +8,7 @@ import '../state/ui_prefs.dart';
 import 'kiteon_logo.dart';
 
 const String _kAppVersion = String.fromEnvironment('KITEON_APP_VERSION',
-    defaultValue: '0.1.0+2026112701');
+    defaultValue: '1.0.0+2026120201');
 const String _kBuildSha = String.fromEnvironment('KITEON_BUILD_SHA');
 
 /// Monochrome grouped Settings page covering appearance, language, syntax

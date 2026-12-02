@@ -148,8 +148,8 @@ else
 fi
 run_step "Working-tree privacy audit (uncommitted & untracked files)" "$PY" tools/privacy-guard.py --worktree
 
-# 2. Dependency License Audit
-run_step "License audit unit tests" "$PY" -m unittest tools/test_license_audit.py
+# 2. Dependency License Audit & Release Tool Tests
+run_step "License audit & release tool unit tests" "$PY" -m unittest tools/test_license_audit.py tools/test_build_release_apks.py
 if [ "$SKIP_MOBILE" -eq 1 ]; then
   run_step "Dependency license audit (Node + Android Gradle)" "$PY" tools/license-audit.py --skip-dart
 else

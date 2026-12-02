@@ -8,7 +8,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Status**: **Phase 5 Release-Ready** — Brand identity, bilingual documentation, security/governance policies, third-party license audit (`174` audited dependencies, zero GPL/AGPL), and unified `tools/quality_gate.sh` are complete and verified. Ready for human sign-off via the [v1.0.0 Release Checklist](docs/release-checklist-v1.0.md).
+> **Status**: **`v1.0.0` Release Candidate Ready** — Brand identity, bilingual documentation, security/governance policies, third-party license audit (`174` audited dependencies, zero GPL/AGPL), GitHub Actions CI & release-asset verification, and unified `tools/quality_gate.sh` are complete and verified. Ready for final keystore signing & Public Release publication via the [v1.0.0 Release Checklist](docs/release-checklist-v1.0.md).
 
 **Kiteon** is an open-source (Apache-2.0), local-first, zero-telemetry cross-device controller for AI coding agents built on the open **ACP (Agent Client Protocol)** standard.
 
@@ -165,6 +165,21 @@ To sign your own release builds, create gitignored `apps/mobile/android/key.prop
 | `keyPassword` | Signing key password |
 
 > **Switching between builds**: Android requires an identical signing certificate for in-place updates (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Switching between self-signed and prebuilt APKs requires uninstalling first, which clears local app data (cloud backups are disabled by design). Never commit keystores or `key.properties` — both `.gitignore` and `tools/privacy-guard.py` block them.
+
+### Verifying Official Release APKs
+
+When building or verifying official release APKs locally:
+
+```bash
+# Build signed split APKs, verify apksigner cert, scan for zero telemetry/HMS, and write SHA256SUMS
+python tools/build_release_apks.py
+
+# Independently verify downloaded release APKs against SHA256SUMS & certificate fingerprint
+sha256sum -c SHA256SUMS
+apksigner verify --print-certs kiteon-1.0.0-arm64-v8a.apk
+```
+
+Every published GitHub Release is also independently re-verified by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) (naming, `SHA256SUMS`, zero telemetry/HMS scan, and `apksigner` certificate consistency/pinning).
 
 ---
 

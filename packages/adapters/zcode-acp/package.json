@@ -1,6 +1,6 @@
 {
   "name": "@kiteon/adapter-zcode",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Standalone standard stdio ACP server bridging local zcode app-server (usable in Kiteon or any ACP client).",
   "license": "Apache-2.0",
   "type": "module",
@@ -16,7 +16,7 @@
     }
   },
   "dependencies": {
-    "@kiteon/adapter-sdk": "0.1.0"
+    "@kiteon/adapter-sdk": "1.0.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

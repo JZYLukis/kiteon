@@ -1,0 +1,195 @@
+# Independent post-release asset verification for Kiteon GitHub Releases.
+#
+# Runs automatically when a GitHub Release is published (or manually via
+# workflow_dispatch). Uses zero private signing keys; independently verifies:
+#   1. Canonical release asset naming & complete ABI set:
+#      kiteon-<ver>-(arm64-v8a|armeabi-v7a|x86_64).apk
+#   2. Strict 1-to-1 bijection between uploaded APKs and SHA256SUMS + bit-for-bit hash match
+#   3. Zero forbidden proprietary/telemetry/HMS artifacts inside every APK (entry paths only)
+#   4. Valid Android v2/v3 APK signature via apksigner, zero debug certs (CN=Android Debug),
+#      single signer (no Signer #2), consistent certificate across all split ABIs, and exact
+#      fingerprint match when repository variable KITEON_RELEASE_CERT_SHA256 is configured.
+name: Release Verify
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to verify (e.g. v1.0.0)'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Release APKs, Checksums & Signatures
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      EXPECTED_CERT_SHA256: ${{ vars.KITEON_RELEASE_CERT_SHA256 }}
+    steps:
+      - name: Inspect and download release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "Verifying Kiteon release: $TAG"
+          asset_count="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"
+          if [ "$asset_count" -eq 0 ]; then
+            echo "Release $TAG has zero uploaded binary assets (source-only release); skipping APK checks."
+            echo "HAS_APKS=0" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          mkdir -p assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets --clobber
+          ls -la assets/
+          shopt -s nullglob
+          apks=(assets/*.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "No APK assets attached to $TAG; skipping binary checks."
+            echo "HAS_APKS=0" >> "$GITHUB_ENV"
+          else
+            echo "HAS_APKS=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Verify APK naming, complete ABI set & SHA256SUMS bijection
+        if: env.HAS_APKS == '1'
+        run: |
+          VER="${TAG#v}"
+          fail=0
+          shopt -s nullglob
+          apks=(assets/*.apk)
+
+          # 1. Every uploaded APK must match literal canonical naming
+          for apk in "${apks[@]}"; do
+            base="$(basename "$apk")"
+            case "$base" in
+              "kiteon-${VER}-arm64-v8a.apk"|"kiteon-${VER}-armeabi-v7a.apk"|"kiteon-${VER}-x86_64.apk")
+                ;;
+              *)
+                echo "::error::Unexpected APK asset filename: $base"
+                fail=1
+                ;;
+            esac
+          done
+
+          # 2. All 3 target ABIs must be present
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            expected_apk="assets/kiteon-${VER}-${abi}.apk"
+            if [ ! -f "$expected_apk" ]; then
+              echo "::error::Missing expected split APK: $(basename "$expected_apk")"
+              fail=1
+            fi
+          done
+
+          # 3. SHA256SUMS must exist, contain no path traversal, and match APKs 1-to-1
+          if [ ! -f assets/SHA256SUMS ]; then
+            echo "::error::APK assets are attached but SHA256SUMS is missing."
+            exit 1
+          fi
+          if grep -qE '[\\/]' assets/SHA256SUMS; then
+            echo "::error::SHA256SUMS must list bare filenames only (no directory separators)."
+            fail=1
+          fi
+          listed="$(awk '{print $2}' assets/SHA256SUMS | sort)"
+          actual="$(for apk in "${apks[@]}"; do basename "$apk"; done | sort)"
+          if [ "$listed" != "$actual" ]; then
+            echo "::error::SHA256SUMS file list does not match uploaded APKs 1-to-1."
+            echo "Listed in SHA256SUMS:"
+            echo "$listed"
+            echo "Uploaded APKs:"
+            echo "$actual"
+            fail=1
+          fi
+
+          exit "$fail"
+
+      - name: Verify SHA256SUMS digests
+        if: env.HAS_APKS == '1'
+        run: |
+          cd assets
+          sha256sum -c SHA256SUMS
+
+      - name: Scan APK entry paths for forbidden telemetry/HMS artifacts
+        if: env.HAS_APKS == '1'
+        run: |
+          fail=0
+          for apk in assets/*.apk; do
+            if unzip -Z1 "$apk" | grep -qiE "(^|/)(agconnect|huawei|hms|libml-|mlkit|firebase|crashlytics|com/google/android/gms|com/google/mlkit)"; then
+              echo "::error::$(basename "$apk") contains forbidden proprietary/telemetry/HMS entries"
+              fail=1
+            fi
+          done
+          exit "$fail"
+
+      - name: Set up Android build-tools (apksigner)
+        if: env.HAS_APKS == '1'
+        run: |
+          APKSIGNER_BIN=""
+          if [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -d "$ANDROID_SDK_ROOT/build-tools" ]; then
+            APKSIGNER_BIN="$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner -type f | sort -r | head -1)"
+          fi
+          if [ -z "$APKSIGNER_BIN" ]; then
+            curl -sSLo /tmp/cmdt.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            mkdir -p ~/sdk/cmdline-tools
+            unzip -q /tmp/cmdt.zip -d ~/sdk/cmdline-tools
+            mv ~/sdk/cmdline-tools/cmdline-tools ~/sdk/cmdline-tools/latest
+            SDKM=~/sdk/cmdline-tools/latest/bin/sdkmanager
+            yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+            "$SDKM" --install "build-tools;35.0.0" >/dev/null
+            APKSIGNER_BIN="$(find ~/sdk -name apksigner -type f | head -1)"
+          fi
+          if [ -z "$APKSIGNER_BIN" ]; then
+            echo "::error::Failed to locate apksigner"
+            exit 1
+          fi
+          BT="$(dirname "$APKSIGNER_BIN")"
+          echo "Using apksigner at: $BT"
+          echo "PATH=$BT:$PATH" >> "$GITHUB_ENV"
+
+      - name: Verify APK signatures, reject debug/multi-signer & check certificate pin
+        if: env.HAS_APKS == '1'
+        run: |
+          fail=0
+          first_cert=""
+          expected="$(echo "${EXPECTED_CERT_SHA256:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          for apk in assets/*.apk; do
+            if ! out="$(apksigner verify --print-certs "$apk" 2>&1)"; then
+              echo "::error::apksigner verify failed for $(basename "$apk"): $out"
+              fail=1
+              continue
+            fi
+            if echo "$out" | grep -qiE "CN\s*=\s*Android Debug\b"; then
+              echo "::error::$(basename "$apk") is signed with an Android Debug certificate"
+              fail=1
+              continue
+            fi
+            if echo "$out" | grep -qiE "Signer\s+#2\b"; then
+              echo "::error::$(basename "$apk") has unexpected multiple signers (Signer #2)"
+              fail=1
+              continue
+            fi
+            digest="$(echo "$out" | grep -i "Signer #1 certificate SHA-256 digest:" | head -1 | awk '{print tolower($NF)}')"
+            echo "$(basename "$apk"): SHA-256 cert = $digest"
+            if [ -z "$digest" ]; then
+              echo "::error::Could not extract SHA-256 certificate digest from $(basename "$apk")"
+              fail=1
+              continue
+            fi
+            if [ -z "$first_cert" ]; then
+              first_cert="$digest"
+            elif [ "$digest" != "$first_cert" ]; then
+              echo "::error::Signing certificate mismatch across split APKs ($digest != $first_cert)"
+              fail=1
+            fi
+            if [ -n "$expected" ] && [ "$digest" != "$expected" ]; then
+              echo "::error::$(basename "$apk") signing cert ($digest) does not match KITEON_RELEASE_CERT_SHA256 ($expected)"
+              fail=1
+            fi
+          done
+          if [ -z "$expected" ]; then
+            echo "::notice::KITEON_RELEASE_CERT_SHA256 repo variable is not set yet; verified signature validity, non-debug cert, single signer, and cross-ABI consistency."
+          fi
+          exit "$fail"

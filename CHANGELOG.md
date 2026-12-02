@@ -7,7 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using S
 
 ## [Unreleased]
 
-Preparing for initial public release (`v1.0.0`).
+---
+
+## [1.0.0] - 2026-12-02
+
+Initial public release (`versionCode` base `2026120201`).
 
 ### Added
 
@@ -38,3 +42,7 @@ Preparing for initial public release (`v1.0.0`).
 - **iOS client** sources live under `apps/mobile/ios/`, but official prebuilt packages and physical App Store signing are not yet provided.
 - **Background grace window**: Kiteon Mobile disconnects cleanly ~180 seconds after backgrounding by design to preserve battery, and automatically reconnects + catches up via `seq` delta sync on foreground resume.
 - **Cross-engine handoff in `--backend paseo`**: In-place model switching within the same provider is supported; switching across different providers returns `UNSUPPORTED_IN_BRIDGE` (Paseo binds one agent to one provider).
+
+### Release Verification
+
+Signed Android split APKs (`kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk`) and `SHA256SUMS` are built locally with `python tools/build_release_apks.py` (never using debug signing) and independently verified after publication by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml). Checksums and the signing certificate SHA-256 fingerprint are published alongside the GitHub Release assets.

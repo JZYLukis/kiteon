@@ -84,7 +84,7 @@ export async function runAcpConformanceSuite(options: AcpConformanceOptions): Pr
     const init = await proc.call<AcpInitializeResult>("initialize", {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: "kiteon-conformance", version: "0.1.0" },
+      clientInfo: { name: "kiteon-conformance", version: "1.0.0" },
     });
     assert.equal(init.protocolVersion, ACP_PROTOCOL_VERSION);
     assert.equal(typeof init.agentInfo?.name, "string");
