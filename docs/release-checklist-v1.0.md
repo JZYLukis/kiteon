@@ -45,13 +45,20 @@
 
 ---
 
+## 3.5 Pre-Public Finalization (Phase 5.5 Batch B — Desktop Daemon Hub)
+
+- [ ] Complete Phase 5.5 Batch B deliverables per [docs/PROJECT_PLAN.md](PROJECT_PLAN.md) (`BackendCapabilitiesSnapshot`, `127.0.0.1` router-style browser console with hardened anti-DNS-rebinding/cross-port CSRF defenses, zero-binary OS-native lightweight tray, single-instance lock, and cross-platform portable desktop daemon bundle with `SHA256SUMS`).
+- [ ] Re-run `bash tools/quality_gate.sh` and complete independent `flash` adversarial review + `docs/retro/phase-5.5-retro.md`.
+
+---
+
 ## 4. Repository Flip & Tag Publication
 
-- [x] Confirm GitHub repository settings: enable **Private vulnerability reporting** (GitHub Security Advisories) to match [SECURITY.md](../SECURITY.md).
-- [x] Flip repository visibility from **Private** to **Public** (explicit human sign-off received).
-- [x] Create annotated release tag `v1.0.0` with privacy-preserving `@users.noreply.github.com` tagger identity and push with explicit confirmation env var:
+- [ ] Confirm GitHub repository settings: enable **Private vulnerability reporting** (GitHub Security Advisories) to match [SECURITY.md](../SECURITY.md).
+- [ ] Flip repository visibility from **Private** to **Public** (explicit human sign-off required).
+- [ ] Create annotated release tag `v1.0.0` with privacy-preserving `@users.noreply.github.com` tagger identity and push with explicit confirmation env var:
   ```bash
   git tag -a v1.0.0 -m "Kiteon v1.0.0"
   KITEON_CONFIRM_RELEASE=1 git push origin main v1.0.0
   ```
-- [x] Publish GitHub Release `v1.0.0` with bilingual release notes, attaching `kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk` and `SHA256SUMS`, and verify [`.github/workflows/release-verify.yml`](../.github/workflows/release-verify.yml) turns green.
+- [ ] Publish GitHub Release `v1.0.0` with bilingual release notes, attaching `kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk`, the Desktop Daemon portable bundle, and `SHA256SUMS`, and verify [`.github/workflows/release-verify.yml`](../.github/workflows/release-verify.yml) turns green.

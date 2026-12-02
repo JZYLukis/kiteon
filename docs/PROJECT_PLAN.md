@@ -1,111 +1,146 @@
-# Kiteon Development Plan & Milestones
+# Kiteon Living Project Blueprint & Development Plan
 
-> **Principle**: Build in vertical slices with clear phase exit gates. Prioritize **Core Protocol + Lightweight Daemon + Modular ACP Adapters + Native Mobile (Flutter)** in Phases 1–2, then expand to **Desktop + Cross-Engine Handoff** (Phase 3) and **Zero-Server Public Relay** (Phase 4).
-
----
-
-## Phase 0 — Verification & Clean Repository Bootstrap (Done)
-
-- [x] **Gate 0**: Real-machine protocol probe of `agy acp` (1.5.13) and `zcode app-server` (0.18.0); capability matrix & Windows caveats archived in [gate0-protocol-verification.md](gate0-protocol-verification.md).
-- [x] **Gate 1**: Architecture & modular building blocks recorded in [ADR 0001](adr/0001-architecture-and-modular-boundaries.md) — standalone lightweight `packages/daemon`, pluggable standalone stdio ACP adapters (`packages/adapter-sdk` + `packages/adapters/*`), mobile-first Phase 1–2, desktop deferred to Phase 3.
-- [x] **Gate 3**: Clean Route-A repository initialized with Apache-2.0 `LICENSE`, `NOTICE`, full-stack `.gitignore`, `AGENTS.md`, bilingual `README`, `tools/privacy-guard.py` (generic rules + gitignored local pattern file), and versioned git hooks.
+> **Document Role**: Authoritative living development blueprint ("规划书") for **Kiteon**.
+>
+> **Change-Control Discipline (Mandatory)**: This blueprint is intentionally a **living document** — real-world findings during implementation may warrant adjustments. However, **neither contributors nor AI sessions may silently modify, bypass, or drift from** Kiteon's core positioning, capability tiers (`L0`/`L1`/`L2`), mobile restraint red lines, desktop modification boundaries, security invariants, or phase deliverables during development. Any change MUST follow three steps before editing this document or diverging in code:
+> 1. **Explicit Discussion** — surface the concrete motivation, trade-offs, and impact;
+> 2. **Explicit Human Approval** — obtain maintainer sign-off;
+> 3. **Recorded Revision** — log the approved change in [Section 7 — Blueprint Revision Log](#7-blueprint-revision-log) (and record an ADR for architectural shifts).
 
 ---
 
-## Phase 1 — Core Skeleton & Minimal E2EE LAN Loop (MVP v0.1) (Done)
+## 1. Product Positioning & Architectural Division (Locked per [ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md))
 
-**Goal**: Prove the entire local-first chain end-to-end on LAN before porting rich UI polish.
-
-### Deliverables
-1. **`packages/protocol`**:
-   - [x] Define v1 JSON wire schema: `Thread`, `EngineSegment` (`1 Thread : N ACP Sessions`), monotonic `seq` event envelope (`thought_chunk`, `message_chunk`, `tool_call`, `tool_call_update`, `permission_request`, `permission_resolved`, `usage_update`, `commands_update`, `turn_completed`) and thread status updates (`thread_updated`), client commands (`send_prompt`, `cancel_turn`, `reply_permission`, `set_mode`, `set_config_option`), and application-layer E2EE envelope (pinned Ed25519 + ephemeral X25519 + HKDF-SHA256 + AES-256-GCM).
-   - [x] Provide parity test vectors shared between TypeScript and Dart (`packages/protocol/test-vectors/e2ee-v1.json`).
-2. **`packages/daemon` (Minimal)**:
-   - [x] Spawn & supervise standard stdio ACP servers (`agy acp --stdio --disable-telemetry` first), including Windows path normalization (`C:\...`, `/C:/...`, URL-encoded drive letters).
-   - [x] Persist ordered session events locally with strictly monotonic `seq` for lossless reconnect delta sync.
-   - [x] Expose local LAN WebSocket server with mandatory application-layer E2EE and QR pairing token exchange.
-3. **`apps/mobile/packages/kiteon_client` + Minimal Flutter Shell (`apps/mobile`)**:
-   - [x] Standalone UI-agnostic Dart package implementing E2EE framing, pairing, reconnect, and `seq` delta replay.
-   - [x] Minimal Flutter UI supporting: QR pair → encrypted LAN connect → send prompt → stream thought & message chunks → approve/reject tool permission → cancel in-flight turn → reconnect without frame loss.
-
-### Exit Criteria
-- [x] Real `agy acp` conversation completes over encrypted LAN from Flutter client: prompt → streaming thought/text → tool permission approval → cancel → disconnect/reconnect with zero lost events.
-- [x] Protocol parity tests (TS & Dart), daemon state-machine tests, and `privacy-guard` all green.
-- [x] Write `docs/retro/phase-1-retro.md`.
-
----
-
-## Phase 2 — Native Mobile Experience & Selective UI Reuse (Done)
-
-**Goal**: Bring `apps/mobile` to polished, daily-driver native quality by cleanly integrating high-value original Flutter UI/UX components decoupled from legacy protocols.
-
-### Deliverables
-1. **Clean Selective Reuse (Zero legacy protocol or vendor coupling)**:
-   - [x] Light-first physical surface design system, bilingual l10n (`en` / `zh-CN`), and `600dp` responsive layout (narrow single-pane / wide dual-pane).
-   - [x] Anchored chat list (anti-jump scrolling), Markdown + syntax highlighting, inline & full-screen Diff viewer, in-session search, draft persistence, offline send queue, screenshot annotation & image attachments, app lock (`FLAG_SECURE` / iOS privacy veil), and OS backup exclusion. *(Note: system speech input uses native OS keyboard dictation rather than a custom microphone permission flow; tracked as optional post-Phase 2 polish if needed.)*
-   - [x] Offline demo fixture mode for deterministic automated UI and visual baseline regression testing.
-2. **Mobile Power & Instant-Resume Architecture**:
-   - [x] Local SWR cache for instant first-frame paint + background `seq` catch-up.
-   - [x] Active platform network-change listeners (Wi-Fi ↔ cellular) to rebuild stale sockets cleanly *(delivered in Phase 4 Batch 3 alongside LAN-vs-relay transport racing)*.
-   - [x] Background short grace window (75 s) followed by clean disconnect into deep sleep; lightweight local notifications for pending approvals or turn completion.
-
-### Exit Criteria
-- [x] Daily-driver mobile UX verified across narrow single-pane and wide dual-pane layouts.
-- [x] Behavioral regression suite + visual baseline checks + full license audit of Flutter dependencies green.
-- [x] Write `docs/retro/phase-2-retro.md`.
+- **One-Line Identity**: **One open-source (Apache-2.0), local-first, zero-telemetry, E2EE mobile cockpit for any desktop AI coding agent.** ("Switch desktop tools freely; keep one consistent Kiteon on your phone.")
+- **Core Differentiators & Compounding Moats (Market-Validated)**:
+  - **Stable Desktop Host Execution**: All model calls, file edits, and official CLI credentials stay strictly on your desktop machine's stable network — your phone never logs into AI vendor accounts or calls provider APIs from fluctuating cellular/roaming networks.
+  - **Low-Friction, Zero-Developer-Server Connectivity (Non-VPN-Conflicting)**: Zero-config E2EE direct LAN over home/office Wi-Fi (`150 ms` head-start), plus a guided 3-step self-hosted zero-knowledge blind relay on your own free Cloudflare Workers account (or Docker) over standard `wss://` — never occupying your phone's system VPN slot.
+  - **Four Compounding Moats**: (1) Battle-tested connector ecosystem & standardized Capability Matrix (leveraging the open ACP Registry + flagship live-continuity desktop bridges), (2) obsessive anti-bloat native Flutter UX craft (Windows + Android single/dual-pane + bilingual EN/ZH first-class), (3) verifiable zero-trust security & license hygiene, and (4) cross-host synthesis single-vendor apps structurally cannot build (multi-backend aggregation in one daemon hub + same-thread cross-engine handoff).
+- **Clean Two-Tier Division of Labor**:
+  1. **`Kiteon Mobile` (Invariant Away-from-Desk Cockpit)**:
+     - Connects **exclusively** to `Kiteon Daemon` over mandatory `kiteon-e2ee-v1` (LAN `150 ms` head-start + self-hosted zero-knowledge blind relay).
+     - Focuses relentlessly on daily-driver mobile UI/UX polish (turn-grouped reading, inline/full-screen Diff, permission approvals, offline drafts/send queue, dual-pane wide layout, reliability).
+     - **Anti-Bloat Discipline**: New mobile capabilities are gated by two rulers — real away-from-desk user value and minimal visual/cognitive impact on core UI. Out-of-scope red lines (no mobile code editor/file-tree IDE, no PTY/xterm terminal, no all-in-one IM/office suite, no dynamically downloaded mobile UI plugin code) are enforced per [docs/backend-capability-matrix.md](backend-capability-matrix.md).
+  2. **`Kiteon Daemon` (Desktop Universal Connection Hub)**:
+     - Runs on the developer's computer as the single pluggable "connector hub" (`KiteonSessionBackend`).
+     - Owns Ed25519 host identity, QR pairing, device revocation, blind relay uplink, monotonic `seq` sync, local diagnostics, and pluggable connectors (**official desktop host bridges** such as `--backend paseo` + **standard ACP hosts/adapters** such as `agy acp` and `zcode-acp`).
+     - Hosts the **router-style `127.0.0.1` browser console** and **zero-binary OS-native lightweight tray** so heavy setup, pairing, backend switching, capability inspection, and troubleshooting stay on the desktop and never clutter the mobile app.
+- **Standard Capability Contract & Balanced UI Degradation**:
+  - Every backend connector is evaluated against the standardized 3-part template in [docs/backend-capability-matrix.md](backend-capability-matrix.md) (Top Continuity Verdict `Live Desktop Continuity` vs `Headless Local Host` + 5-grade `L0`/`L1`/`L2` matrix + Built-in Invariants).
+  - **99% daily mobile UI stays silent & uncluttered** (unsupported controls hidden cleanly); **1% setup/inspection surfaces stay transparent** (live Capability Card in the Desktop Daemon Console before pairing, plus a dismissible onboarding summary and inspectable Capability Card inside mobile connection details in `v1.1`).
+- **Desktop Host Modification Boundary**:
+  - Default strictly to the **zero-invasive three-step ladder** (external bridge/adapter emulation → upstream official plugin or PR → honest `Unsupported`/`Partial` matrix grade + graceful degradation). Never reverse-engineer or binary-patch closed-source software.
+  - Gated exception: for a tiny handful of high-value, permissively licensed (`MIT`/`Apache-2.0`) core open-source desktop hosts, Kiteon may maintain an official companion plugin or tracked integration outside `@kiteon/daemon` core with explicit maintainer approval.
+- **Status of `apps/desktop`**: A standalone native Kiteon Desktop IDE/workbench is **not** a v1.0/v1.1 goal and is kept solely as an unscheduled long-term optional direction.
 
 ---
 
-## Phase 3 — Modular ACP Adapters, Same-Thread Multi-Engine Handoff & Desktop Workbench (Batches 1–2 Done; Desktop Deferred)
+## 2. Completed Foundation (Phases 0–5)
 
-**Goal**: Deliver Kiteon's two biggest architectural differentiators — reusable standalone ACP adapters for non-ACP engines, same-thread cross-engine handoff, and seamless desktop + mobile sync.
+### Phase 0 — Verification & Clean Repository Bootstrap (Done)
+- [x] **Gate 0**: Real-machine protocol probe of `agy acp` (`1.5.13`) and `zcode app-server` (`0.18.0`); capability matrix & Windows caveats archived in [gate0-protocol-verification.md](gate0-protocol-verification.md).
+- [x] **Gate 1**: Architecture & modular building blocks recorded in [ADR 0001](adr/0001-architecture-and-modular-boundaries.md).
+- [x] **Gate 3**: Clean Route-A repository initialized with Apache-2.0 `LICENSE`, `NOTICE`, `.gitignore`, `AGENTS.md`, bilingual `README`, `tools/privacy-guard.py`, and versioned git hooks.
 
-### Deliverables
-1. **`packages/adapter-sdk` & `packages/adapters/zcode-acp`**:
-   - [x] Extract reusable stdio ACP server SDK (JSON-RPC framing, capability negotiation, Windows path normalizer, reverse-RPC helper, clean subprocess shutdown).
-   - [x] Build standalone `zcode-acp` stdio ACP server wrapping `zcode app-server` (handling provider config injection, non-`jsonrpc` Zod wire format, reverse requests like `session/requestRuntimePreferences`, `session/subscribe`, and projection diffing into standard ACP `session/update` chunks).
-   - [x] Verify `zcode-acp` works both inside `Kiteon Daemon` and standalone inside external ACP clients.
-2. **Same-Thread Multi-Engine Handoff (`1 Thread : N ACP Sessions`)**:
-   - [x] Switch engine mid-thread (e.g., Engine A architecture/plan → Engine B implementation → Engine A final review).
-   - [x] Daemon spawns target ACP engine in the same workspace, injects compact high-signal handoff context (recent messages + workspace diff summary + user note), and renders a lightweight divider chip in the unified timeline.
-3. **`apps/desktop` (Desktop Workbench)** *(Deferred per maintainer priority)*:
-   - [ ] Finalize desktop implementation choice via ADR (informed by real-world trials).
-   - [ ] Connect `apps/desktop` to the same `packages/daemon` so desktop and mobile stay 100% live-synchronized, including shared permission arbitration.
+### Phase 1 — Core Skeleton & Minimal E2EE LAN Loop (Done)
+- [x] **`packages/protocol`**: v1 wire schema, `1 Thread : N ACP Sessions` model, monotonic `seq` envelope, mandatory `kiteon-e2ee-v1` (pinned Ed25519 + ephemeral X25519 + HKDF-SHA256 + AES-256-GCM), and TS/Dart golden parity test vectors.
+- [x] **`packages/daemon` (Minimal)**: Stdio ACP supervision (`agy acp`), Windows path normalization, persistent monotonic `seq` journal, E2EE LAN WebSocket server, and QR pairing.
+- [x] **`apps/mobile/packages/kiteon_client` & Minimal Flutter Shell**: Full encrypted LAN loop verified end-to-end; retrospective archived in [docs/retro/phase-1-retro.md](retro/phase-1-retro.md).
 
-### Exit Criteria
-- [ ] End-to-end desktop + mobile journey *(deferred with `apps/desktop`)*.
-- [x] Standalone `zcode-acp` passes ACP conformance test suite independently of `Kiteon Daemon`.
-- [ ] Write `docs/retro/phase-3-retro.md` *(deferred until `apps/desktop` closes Phase 3)*.
+### Phase 2 — Native Mobile Experience & Selective UI Reuse (Done)
+- [x] Light-first Teal design system (`#0F766E` / `#14B8A6`), bilingual EN/ZH l10n, responsive `< 600dp` single-pane / `>= 600dp` wide dual-pane layout, turn-grouped document flow ([ADR 0004](adr/0004-conversation-turn-flow-and-progressive-disclosure.md)), inline/full-screen Diff viewer, Markdown syntax highlighting, in-session search, draft persistence, offline send queue, image attachments, SWR instant-paint cache, app lock (`FLAG_SECURE` / privacy veil), OS cloud backup exclusion, and offline Demo Mode fixtures.
+- [x] Background grace window & local approval/completion notifications; retrospective archived in [docs/retro/phase-2-retro.md](retro/phase-2-retro.md).
 
----
+### Phase 3 — Modular ACP Adapters, Same-Thread Multi-Engine Handoff & Pluggable Backends (Done for Core Scope)
+- [x] **`packages/adapter-sdk` & `packages/adapters/zcode-acp`**: Reusable stdio ACP server SDK, black-box conformance suite, and standalone `zcode-acp` adapter usable in Kiteon or external ACP clients.
+- [x] **Same-Thread Multi-Engine Handoff (`1 Thread : N ACP Sessions`)**: Mid-thread engine switching with compact context handoff in native `--backend acp`.
+- [x] **Pluggable Daemon Backend & Paseo Bridge ([ADR 0005](adr/0005-pluggable-daemon-backend-and-paseo-bridge.md) & [ADR 0006](adr/0006-optional-workspace-hierarchy-and-tab-switcher.md))**: Extracted `DaemonIdentityHost` & `KiteonSessionBackend`, shipped zero-coupling `@kiteon/bridge-paseo`, optional `Project -> Workspace -> Tab` hierarchy, mobile workspace CRUD, collapsible Tab switcher, and provider usage quick view.
+- *(Note: `apps/desktop` was originally grouped under Phase 3 and is formally moved to [Section 6 — Long-Term Optional Directions](#6-long-term-optional-directions-unscheduled) per [ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md).)*
 
-## Phase 4 — Zero-Server Public Connectivity (BYO E2EE Blind Relay) (Done)
+### Phase 4 — Zero-Server Public Connectivity (BYO E2EE Blind Relay) (Done)
+- [x] **`packages/relay`**: Stateless zero-knowledge E2EE blind WebSocket relay for Cloudflare Workers Durable Objects (Free & Paid) and Docker ([ADR 0003](adr/0003-zero-knowledge-blind-relay-and-transport-racing.md)).
+- [x] **Transport Racing & Resilience**: Daemon outbound relay uplink, mobile Happy-Eyeballs LAN-head-start + blind-relay racing, native Android `ConnectivityManager.NetworkCallback` debounced recovery, and automated zero-plaintext verification; retrospective archived in [docs/retro/phase-4-retro.md](retro/phase-4-retro.md).
 
-**Goal**: Enable seamless remote control from cellular / external networks with zero developer-operated servers and zero plaintext exposure.
-
-### Deliverables
-1. **`packages/relay`**:
-   - [x] Stateless zero-knowledge E2EE blind WebSocket relay supporting both **Cloudflare Workers (Durable Objects)** and **self-hosted Docker**, plus custom user-supplied `wss://` tunnel URLs (see [ADR 0003](adr/0003-zero-knowledge-blind-relay-and-transport-racing.md)).
-2. **Transport Racing & Resilience**:
-   - [x] Daemon outbound relay uplink (`--relay`, `--relay-token` / `KITEON_RELAY_TOKEN`) sharing `KiteonSessionRouter` with LAN WebSocket transport.
-   - [x] Mobile Happy-Eyeballs LAN-head-start (`400 ms`) + Blind Relay racing (fastest authenticated pinned handshake wins; loser immediately disposed) and native Android `ConnectivityManager.NetworkCallback` debounced recovery.
-3. **Security & Privacy Hardening**:
-   - [x] Automated Node, cross-language Dart, and Android emulator packet-capture verification confirming relay sees zero plaintext prompts, replies, reasoning, diffs, or raw pairing tokens.
-   - [x] Permissive dependency license discipline (zero GPL/AGPL) and full-repo `privacy-guard --full` verification.
-
-### Exit Criteria
-- [x] Remote blind relay E2EE flow verified end-to-end across Node, Dart `kiteon_client`, and Android API 36 emulator with zero plaintext leakage *(physical-device cellular validation pending user hardware connection)*.
-- [x] Write [docs/retro/phase-4-retro.md](retro/phase-4-retro.md).
+### Phase 5 — Public Open-Source Governance, Release Tooling & Mobile APK Pipeline (Done)
+- [x] Finalized brand identity (`assets/brand/*`), WCAG AA theme freeze tests, automated 174-package license audit (`tools/license-audit.py`), working-tree privacy guard (`--worktree`), 11-step `tools/quality_gate.sh`, GitHub Actions CI & `release-verify.yml`, bilingual governance docs (`SECURITY.md`, `CONTRIBUTING*.md`, `THIRD-PARTY-NOTICES.md`), synthetic Demo Mode screenshots, and signed split Android APK pipeline (`tools/build_release_apks.py` with pinned certificate SHA-256). Retrospective archived in [docs/retro/phase-5-retro.md](retro/phase-5-retro.md).
 
 ---
 
-## Phase 5 — Public Open-Source Release (v1.0) & v1.1 Backlog (Done — v1.0.0 Published)
+## 3. Active Milestone — Phase 5.5: Pre-Public Positioning Lock & Desktop Daemon Console (`v1.0.0` Finalization)
 
-### Deliverables
-1. [x] Finalize Kiteon brand visual identity: project & app logo mark (`assets/brand/*`), adaptive Android & iOS mobile app icons, and final Teal brand accent color token (`#0F766E` light / `#14B8A6` & `#2DD4BF` dark, WCAG AA frozen in `apps/mobile/test/theme_freeze_test.dart`).
-2. [x] Complete bilingual `README.md` / `README.zh-CN.md`, self-hosted relay guides (`packages/relay/README.md` + `README.zh-CN.md`), adapter authoring guide (`docs/adapter-authoring-guide.md` + `packages/adapter-sdk/README.md`), Paseo bridge guide (`packages/bridges/paseo/README.md`), `CONTRIBUTING.md`, `CONTRIBUTING.zh-CN.md`, `SECURITY.md`, `CHANGELOG.md`, `THIRD-PARTY-NOTICES.md`, synthetic Demo Mode screenshots, GitHub Actions CI & release-asset verification, and `docs/release-checklist-v1.0.md`.
-3. [x] Build and pass unified `tools/quality_gate.sh` (privacy guard unit + HEAD + worktree audits, `tools/license-audit.py` across 174 Node/Dart/Gradle dependencies, Node workspaces build/typecheck/tests, Dart `kiteon_client` analyze/tests, Flutter mobile analyze + 173 unit/behavioral/WCAG/responsive tests) and write [docs/retro/phase-5-retro.md](retro/phase-5-retro.md).
-4. [x] Execute explicit human release checklist ([docs/release-checklist-v1.0.md](release-checklist-v1.0.md)) → bump to `v1.0.0` → build signed split APKs → flip repository to Public → publish `v1.0.0`.
-5. **v1.1 Backlog (Deferred)**:
+**Goal**: Complete Kiteon's two-piece `v1.0.0` public release story (**Desktop Daemon Hub + Mobile Cockpit**) so users downloading `v1.0.0` get both signed Android APKs and an immediately usable, visual, secure desktop daemon — without needing to clone the repository or memorize CLI flags.
+
+### Batch A — Positioning Alignment, Standard Capability Matrix & Living-Plan Governance (Done)
+- [x] Author [ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md) locking universal mobile cockpit positioning, Desktop Daemon Hub division, capability contract, desktop modification ladder, mobile restraint rules, console security invariants, and living-plan change-control governance.
+- [x] Author [docs/backend-capability-matrix.md](backend-capability-matrix.md) defining the 3-part assessment template, 5-grade rubric, `L0`/`L1`/`L2` tiers, mobile red lines, live verified matrix (`acp` vs `paseo`), and runtime `BackendCapabilitiesSnapshot` schema.
+- [x] Upgrade `docs/PROJECT_PLAN.md` into the change-controlled living project blueprint and align `AGENTS.md`, `README.md`, and `README.zh-CN.md`.
+
+### Batch B — Desktop Daemon Portable Bundle, `127.0.0.1` HTML Console, OS Tray & `BackendCapabilities` (Next — Pre-Public Gate)
+1. **Single-Source-of-Truth `BackendCapabilitiesSnapshot` (`@kiteon/protocol` & `@kiteon/daemon`)**:
+   - [ ] Add additive, backward-compatible `BackendCapabilitiesSnapshot` types & validators in `@kiteon/protocol` (with TS/Dart parity).
+   - [ ] Implement `getCapabilities()` on `KiteonSessionBackend` (`DaemonCore` and `PaseoBridgeBackend`) and expose additive `get_capabilities` query / capability summary without breaking existing `v1` clients.
+2. **Router-Style `127.0.0.1` Local Browser Console (`@kiteon/daemon`, Zero New Runtime Dependencies)**:
+   - [ ] Serve a clean, bilingual (EN/ZH), light-first Teal management console over `node:http` bound **strictly to `127.0.0.1`** (never `0.0.0.0`).
+   - [ ] Enforce non-negotiable security invariants: CSPRNG launch token exchanged once for `HttpOnly; SameSite=Strict` cookie and scrubbed from URL bar, strict `Host` validation + exact port-matched `Origin` validation on mutating requests (rejecting missing or cross-port localhost origins), strict response headers (`Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`), `0o600` `config.json` permissions with preserved env-only secret injection (`KITEON_RELAY_TOKEN`, `PASEO_PASSWORD`), masked UI secret placeholders (never echoed), and automatic log redaction.
+   - [ ] Deliver low-friction, guided core host workflows:
+     - Auto-discover installed local compliant hosts/engines on startup (e.g., running local Paseo daemon, `agy`, `zcode`, and standard ACP CLIs) with one-click selection;
+     - Support user-configurable **custom standard ACP engine commands & optional presets** (e.g., `claude-agent-acp`, `codex-acp`, `opencode acp`, or any user-supplied stdio ACP CLI — clearly distinguished from Gate-0-verified engines in the capability card);
+     - Built-in **3-step guided personal Blind Relay wizard** (1-click deploy link to user's own free Cloudflare Workers account or Docker/custom `wss://` -> paste URL & configure token -> live connectivity probe & status light) requiring zero developer servers and zero phone VPN slot usage;
+     - Crisp vector SVG QR pairing & URI copy, live LAN/Relay/connected-device status + one-tap device revocation, persistent `config.json` + hot backend switching reusing `DaemonIdentityHost` (zero mobile re-pairing), live **Backend Capability Card** rendered directly from `getCapabilities()`, and local engine/bridge diagnostics + live redacted log viewer.
+3. **Zero-Binary OS-Native Lightweight System Tray & Single-Instance Lock**:
+   - [ ] Add per-`--data-dir` single-instance lock so relaunching focuses/opens the running browser console instead of colliding on ports.
+   - [ ] Implement auditable, zero-prebuilt-binary OS-native tray adapters: Windows built-in `powershell.exe` + `.NET NotifyIcon`, macOS built-in `osascript` + AppKit `NSStatusBar`, and automatic graceful headless fallback on Linux/SSH/CI (`--no-tray`).
+4. **Cross-Platform Portable Desktop Daemon Distribution Bundle**:
+   - [ ] Add a deterministic build & verification script (e.g., `tools/build_daemon_bundle.py`) packaging a self-contained, no-clone portable bundle (`.zip` / `.tar.gz`, requiring Node 22+, bundling daemon, protocol, Paseo bridge, `zcode-acp`, and simple double-click/CLI launchers) with SHA-256 checksums for GitHub Releases alongside the Android APKs.
+5. **Verification & Release Finalization**:
+   - [ ] Automated unit, security (anti-DNS-rebinding, CSRF, secret redaction, loopback-only bind, single-instance lock), and bundle smoke tests; independent `flash` adversarial review (Rule 6); full `bash tools/quality_gate.sh` pass; update [docs/release-checklist-v1.0.md](release-checklist-v1.0.md) and write `docs/retro/phase-5.5-retro.md`.
+   - [ ] Execute explicit human sign-off (Rule 7) → tag `v1.0.0` → flip repository Public → publish GitHub Release with both Android APKs and Desktop Daemon portable bundle.
+
+---
+
+## 4. Phase 6 — `v1.1` Focused Roadmap (Post-v1.0.0)
+
+*Strict focus: polish mobile UX, close the runtime capability loop on mobile, and expand pluggable desktop connectors cleanly — without feature bloat.*
+
+1. **Mobile UI/UX Deep Polish (Restraint-First)**:
+   - Systematic UX refinement driven by real daily-driver usage (scroll/reading ergonomics, Diff readability, reconnect/background-resume smoothness, animation restraint, zero unnecessary chrome).
+2. **Mobile Consumption of `BackendCapabilitiesSnapshot`**:
+   - Consume runtime capability snapshots in `kiteon_client` and `apps/mobile`:
+     - Keep 99% daily surfaces silent (automatically hide unsupported actions rather than failing after tap);
+     - Show a one-time dismissible capability summary upon initial pairing or backend switch;
+     - Render the live **Backend Capability Card** inside the Connection Details sheet (`✅`/`🟡`/`⚠️`/`❌` + concise reason).
+3. **New Desktop & Agent Connector Expansion — Compounding Connector Moat (Gate 0 Evidence-First)**:
+   - Audit and evaluate high-priority ecosystems using the copyable Gate 0 card in [docs/backend-capability-matrix.md](backend-capability-matrix.md) before writing code:
+     - Prioritize open desktop hosts capable of **`🔗 Live Desktop Continuity`** that lack a restrained, zero-developer-server E2EE mobile cockpit — starting with **OpenCode Server (`opencode serve`)** and **Codex `app-server`**, alongside verifying official ZCode desktop connection protocols;
+     - Gate-0-verified turnkey ACP presets & adapters (`claude-agent-acp`, `codex-acp`, `opencode acp`, and community connectors riding the open ACP Registry);
+     - Author a dedicated **Backend Bridge Authoring Guide** (`docs/bridge-authoring-guide.md`) complementing [docs/adapter-authoring-guide.md](adapter-authoring-guide.md);
+     - Build **Single-Daemon Multi-Backend Aggregation** so one `Kiteon Daemon` hub can mount multiple desktop hosts/engines concurrently and surface all active tasks in one unified mobile Recent feed over one E2EE tunnel.
+4. **Away-from-Desk Wake-Up, Platform & Connectivity Polish**:
+   - **Optional Zero-Plaintext BYO Wake-Up Notifications**: Add an opt-in, user-configured blind wake-up channel (e.g., user's own `ntfy` / UnifiedPush / Webhook emitting opaque pings such as `"Kiteon: Action needed"` after the 180 s battery-saving background disconnect — zero code plaintext, zero developer servers, zero FCM/HMS telemetry SDKs).
+   - iOS build, signing, and distribution readiness.
    - Gate 2 evaluation & optional embedded userspace `tsnet` transport plugin (non-VPN-conflicting mobile mesh).
-   - Additional turnkey engine presets (`codex-acp`, `claude-agent-acp`, `opencode acp`, and community adapters).
+
+---
+
+## 5. Quality, Review & Release Gates (Always-On)
+
+- Every phase/batch follows [AGENTS.md](../AGENTS.md) Rules 1–8 and [docs/testing-principles.md](testing-principles.md).
+- No batch closes without automated tests, `bash tools/quality_gate.sh` green, and an independent `flash` adversarial review with all confirmed defects fixed and regression-tested.
+- No version bump, release tag, public flip, or release push occurs without explicit human approval (Rule 7).
+
+---
+
+## 6. Long-Term Optional Directions (Unscheduled)
+
+- **`apps/desktop` Native Workbench**: Retained as an optional long-term exploration with no committed schedule; never blocks `v1.0` or `v1.1` priorities.
+- **Lightweight Native System-Tray Wrapper (`.exe` / `.dmg`)**: Optional future polish only if real user feedback shows the portable Node 22+ bundle + OS-native tray + browser console leaves meaningful onboarding friction.
+
+---
+
+## 7. Blueprint Revision Log
+
+| Date | Revision | Summary of Approved Change | Reference |
+| :--- | :--- | :--- | :--- |
+| `2026-11-26` | `v1.0-plan` | Initial phased roadmap (Phases 0–5) established at repository inception. | [docs/INCEPTION.md](INCEPTION.md), [ADR 0001](adr/0001-architecture-and-modular-boundaries.md) |
+| `2026-12-02` | `v2.0-blueprint` | Maintainer-approved strategic alignment ahead of public release: sharpened positioning to Universal E2EE Mobile Cockpit + Desktop Daemon Hub; added 3-part Standard Backend Capability Template & Matrix (elevating Live Desktop Continuity to L1 + headline verdict); codified mobile anti-bloat & desktop modification boundaries; added Phase 5.5 Batch B (Desktop Daemon portable bundle, `127.0.0.1` HTML console, OS-native zero-binary tray, `BackendCapabilitiesSnapshot`); demoted `apps/desktop` to unscheduled long-term optional; established formal living-plan change-control governance. | [ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md), [docs/backend-capability-matrix.md](backend-capability-matrix.md) |
+| `2026-12-02` | `v2.1-blueprint` | Maintainer-approved refinement following live competitive & network-topology research: expanded Phase 5.5 Batch B console with local engine auto-discovery, user-configurable custom standard ACP commands/presets, and a guided 3-step personal free Cloudflare Workers / Docker Blind Relay wizard ("zero-prerequisite self-setup"); focused Phase 6 (`v1.1`) moat priorities on OpenCode Server (`opencode serve`) & Codex `app-server` live-continuity bridges, single-daemon multi-backend aggregation, and optional zero-plaintext BYO wake-up alerts (`ntfy`/Webhook); clarified stable desktop host execution and non-VPN-conflicting relay differentiators in bilingual READMEs. | [ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md) |

@@ -7,11 +7,13 @@
 
 ## 1. Project Snapshot & Live Status
 
-- **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry cross-device AI coding agent controller built on the open **ACP (Agent Client Protocol)** standard.
-- **Current Stage**: **`v1.0.0` Published (Public Apache-2.0)** (All workspace packages & mobile client at `1.0.0` / `1.0.0+2026120201`; signed split Android APKs verified with pinned certificate SHA-256 and `release-verify.yml`; full git history privacy audit, `tools/license-audit.py` across 174 dependencies, GitHub Actions CI, and 11-step `tools/quality_gate.sh` all green; Desktop Workbench `apps/desktop` and v1.1 backlog remain deferred) → Next: **Community maintenance & v1.1 backlog** per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
+- **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry, **end-to-end encrypted universal mobile cockpit for any desktop AI coding agent** ("Switch desktop tools freely; keep one consistent Kiteon on your phone"). A lightweight local **Kiteon Daemon** acts as the desktop connector hub (bridging official desktop host protocols such as Paseo or hosting standard ACP agents/adapters such as `agy acp` and `zcode-acp`), while **Kiteon Mobile** connects exclusively to Kiteon Daemon over `kiteon-e2ee-v1`.
+- **Current Stage**: **Phase 5.5 — Pre-Public Release Finalization (`v1.0.0`)** (Phases 0–5 complete: protocol/E2EE, native Flutter mobile client, `zcode-acp`, Paseo bridge, blind relay, signed split Android APKs, 174-dep license audit, and 11-step `quality_gate.sh` all green; **Batch A** positioning, living blueprint, `ADR 0007`, and capability matrix complete) → Next: **Phase 5.5 Batch B** (Desktop Daemon portable bundle, `127.0.0.1` router-style HTML console, zero-binary OS-native tray, and runtime `BackendCapabilitiesSnapshot`) before tagging `v1.0.0` and flipping the repository Public per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
 - **Key Reference Docs**:
+  - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — **Authoritative living project blueprint & roadmap** (governed by explicit change-control)
+  - [docs/backend-capability-matrix.md](docs/backend-capability-matrix.md) — Standard 3-part Backend Capability Assessment Template & Live Compatibility Matrix
+  - [docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md) — Universal mobile cockpit positioning, Desktop Daemon Hub, capability contract, console security invariants & change-control governance
   - [docs/INCEPTION.md](docs/INCEPTION.md) — Founding blueprint and design rationale
-  - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — Phased roadmap, milestones, and exit criteria
   - [docs/gate0-protocol-verification.md](docs/gate0-protocol-verification.md) — Verified protocol behavior for `agy acp` and `zcode app-server`
   - [docs/adr/0001-architecture-and-modular-boundaries.md](docs/adr/0001-architecture-and-modular-boundaries.md) — Gate 1 architecture & modular "building blocks" decision
   - [docs/adr/0002-protocol-and-e2ee-design.md](docs/adr/0002-protocol-and-e2ee-design.md) — Wire schema & `kiteon-e2ee-v1` authenticated encryption contract
@@ -36,23 +38,24 @@ Only clear cross-project boundaries are extracted into standalone modules:
 ```text
 kiteon/
 ├── apps/
-│   ├── mobile/                     # Flutter native client (Phase 1–2 priority; includes packages/kiteon_client)
-│   └── desktop/                    # Desktop workbench (deferred to Phase 3 per ADR 0001)
+│   ├── mobile/                     # Flutter native mobile cockpit (primary UI; includes packages/kiteon_client)
+│   └── desktop/                    # (not created) Optional native desktop workbench — unscheduled long-term direction per ADR 0007
 ├── packages/
-│   ├── protocol/                   # Shared wire schema & E2EE envelope contract (TS + Dart parity)
+│   ├── protocol/                   # Shared wire schema, capability contract & E2EE envelope (TS + Dart parity)
 │   ├── adapter-sdk/                # Reusable stdio ACP server SDK (JSON-RPC, Windows path normalization, lifecycle)
 │   ├── adapters/
 │   │   └── zcode-acp/              # Standalone stdio ACP server bridging local `zcode app-server`
 │   ├── bridges/
 │   │   └── paseo/                  # Optional standalone Paseo bridge backend (`--backend paseo`, zero core coupling)
-│   ├── daemon/                     # Lightweight local host daemon (pluggable backend, ACP orchestration, seq log, E2EE, handoff)
+│   ├── daemon/                     # Desktop universal connection hub (pluggable backends, ACP, seq log, E2EE, local console & tray)
 │   └── relay/                      # ~200-line stateless E2EE blind relay (Cloudflare Workers + Docker)
 ├── docs/
 │   ├── INCEPTION.md
-│   ├── PROJECT_PLAN.md
+│   ├── PROJECT_PLAN.md             # Authoritative living project blueprint & roadmap (change-controlled)
+│   ├── backend-capability-matrix.md # Standard 3-part backend assessment template & live compatibility matrix
 │   ├── gate0-protocol-verification.md
 │   ├── testing-principles.md
-│   ├── adr/                        # Numbered Architecture Decision Records
+│   ├── adr/                        # Numbered Architecture Decision Records (0001–0007)
 │   └── retro/                      # Phase-end retrospectives
 └── tools/
     ├── license-audit.py            # Automated Node / Dart / Flutter / Android Gradle license audit
@@ -82,8 +85,9 @@ kiteon/
 - **Never hardcode personal strings into tracked files** (including inside `privacy-guard.py`). Put machine-specific strings only in gitignored `.privacy-local-patterns.txt` or `~/.kiteon-privacy-local.txt`.
 - Maintain strict **public-facing neutrality** across all code, comments, docs, ADRs, issues, and changelogs: zero real usernames, hostnames, local absolute paths, device serials, specific personal hardware models, or maintainer usage habits. Use neutral terms (e.g., "narrow/single-pane vs. wide/dual-pane layout", "varies by device/ROM").
 
-### Rule 4 — Phased Execution, ADRs & UI Semantics First
+### Rule 4 — Living Blueprint Change-Control, Phased Execution, ADRs & UI Semantics First
 - Execute strictly in phase order per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md). Write `docs/retro/phase-N-retro.md` upon closing each phase.
+- **Living Blueprint Change-Control**: [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md), [ADR 0007](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md), and [docs/backend-capability-matrix.md](docs/backend-capability-matrix.md) are Kiteon's active living blueprint — they may evolve as development proceeds, **but MUST NEVER be modified or diverged from silently**. Any change to product positioning, capability tiering (`L0`/`L1`/`L2`), mobile anti-bloat red lines, desktop modification boundaries, security invariants, or phase deliverables requires explicit discussion, explicit human approval, and a logged blueprint revision / ADR first.
 - Record non-trivial architecture trade-offs in `docs/adr/NNNN-*.md`. Always confirm irreversible actions, security boundary changes, or core aesthetic shifts with the user first.
 - Before coding UI changes affecting navigation hierarchy, default expansion, state ownership, or cross-engine switching mental models, align 2–3 concrete user scenarios first.
 

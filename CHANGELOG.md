@@ -7,11 +7,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using S
 
 ## [Unreleased]
 
+### Changed
+- **Pre-Public Positioning, Living Blueprint & Standard Capability Matrix (Phase 5.5 Batch A)**:
+  - Sharpened public positioning to an **E2EE universal mobile cockpit for any desktop AI coding agent** paired with a local **Kiteon Daemon** connection hub ([ADR 0007](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)), emphasizing stable desktop host execution, zero-prerequisite LAN access, and non-VPN-conflicting self-hosted blind relays.
+  - Added the standardized 3-part Backend Capability Assessment Template & Live Compatibility Matrix ([docs/backend-capability-matrix.md](docs/backend-capability-matrix.md)) and upgraded [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) (`v2.1-blueprint`) with formal living-plan change-control governance, guided Desktop Daemon console requirements, and `v1.1` moat priorities.
+
 ---
 
-## [1.0.0] - 2026-12-02
+## [1.0.0] - Pre-Public Finalization (Pending `v1.0.0` Tag & Public Flip)
 
-Initial public release (`versionCode` base `2026120201`).
+Initial public release candidate baseline (`versionCode` base `2026120201`; awaiting Phase 5.5 Batch B Desktop Daemon portable bundle, `127.0.0.1` console, OS tray, and human sign-off before tagging `v1.0.0`).
 
 ### Added
 

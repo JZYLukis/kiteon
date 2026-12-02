@@ -48,7 +48,7 @@ To prevent unauthorized parties from squatting or hijacking `/d/<channelId>` wit
 ### 4. Happy-Eyeballs LAN-Head-Start Racing & Network-Change Rebuild
 - When a paired host has both a LAN `url` and a `relayUrl`:
   1. Start the LAN E2EE attempt at `t = 0`.
-  2. Start the Relay E2EE attempt after a **400 ms** LAN head-start — or immediately if LAN fails fast (e.g., `EHOSTUNREACH` / `Connection refused`).
+  2. Start the Relay E2EE attempt after a **150 ms** LAN head-start *(tuned from initial 400 ms during mobile latency optimization)* — or immediately if LAN fails fast (e.g., `EHOSTUNREACH` / `Connection refused`).
   3. The first connection to complete the full authenticated `kiteon-e2ee-v1` handshake (`server_ready`) wins; the losing attempt is immediately disposed to avoid duplicate daemon sessions or leaked sockets.
 - On mobile, platform network-change notifications (Android `ConnectivityManager.NetworkCallback` via lightweight `EventChannel`, zero extra third-party plugins) trigger a debounced reconnect/re-race when switching between Wi-Fi and cellular so stale sockets recover promptly without aggressive background polling.
 

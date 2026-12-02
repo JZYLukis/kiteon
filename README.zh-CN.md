@@ -8,11 +8,15 @@
 
 [English](README.md) | 简体中文
 
-> **当前状态**：**`v1.0.0` 正式发布** — Apache-2.0 开源、本地优先 ACP 编码代理控制端，提供强制 `kiteon-e2ee-v1` 端到端加密、独立 `zcode-acp` 适配器、自部署零知识盲中继、可选 Paseo 桥接、Flutter 原生双形态移动端、全栈许可证审计（`174` 个依赖零 GPL/AGPL）以及 CI 与发布包独立复验。
+> **当前状态**：**`v1.0.0` 公开发布最终收官中** — Apache-2.0 开源、本地优先、零遥测的通用 AI 编码代理端到端加密移动端遥控舱，已落地强制 `kiteon-e2ee-v1` 加密、桌面连接中枢 `Kiteon Daemon`（原生 `--backend acp`、`zcode-acp` 与 `--backend paseo`）、自部署零知识盲中继、Flutter 原生双形态移动端、全栈许可证审计（`174` 个依赖零 GPL/AGPL）以及 CI 与 Android APK 签名复验。*（公开前最后一批收官项：桌面 Daemon 便携包、`127.0.0.1` 路由器式浏览器控制台、零二进制系统托盘与运行时 `BackendCapabilities`，详见 [开发规划书](docs/PROJECT_PLAN.md)。）*
 
-**Kiteon** 是一个开源（Apache-2.0）、本地优先（Local-First）、零遥测的跨端 AI 编码代理控制端，基于开放标准 **ACP（Agent Client Protocol）** 构建。
+**桌面随便换，手机只留一个 Kiteon。**
 
-本机运行的轻量 **Kiteon Daemon** 负责托管本地 ACP 编码代理（或通过 `--backend paseo` 桥接本机已运行的 **Paseo** 桌面守护进程）并持久化严格递增的事件流；**Kiteon Mobile**（Flutter 原生，支持 `< 600dp` 窄屏单栏与 `>= 600dp` 宽屏双栏）经强制应用层**端到端加密（`kiteon-e2ee-v1`）**直连局域网或经你自部署的零知识盲中继连接 Daemon，实现桌面级实时流式体验、零厂商绑定与零开发者服务器。
+**Kiteon** 是一个开源（Apache-2.0）、本地优先（Local-First）、零遥测、**强制端到端加密的通用 AI 编码代理移动端遥控舱**——就像攥在手里的加密风筝线，AI 编码代理继续在你电脑上运行，你离开工位后随时在手机上稳稳掌控。
+
+本机运行的轻量 **Kiteon Daemon** 充当电脑端「万能连接中枢（积木插线板）」：按官方开放协议接入桌面宿主（如通过 `--backend paseo` 实现桌面 ↔ 手机实时共生接力），或托管标准 **ACP（Agent Client Protocol）** 编码代理与适配器（`agy acp`、`zcode-acp` 及自定义 `@kiteon/adapter-sdk`）；**Kiteon Mobile**（Flutter 原生，支持 `< 600dp` 窄屏单栏与 `>= 600dp` 宽屏双栏）**永远只连你的 Kiteon Daemon**，经强制应用层**端到端加密（`kiteon-e2ee-v1`）**直连局域网或经个人自部署的零知识盲中继通信，确保无论桌面端怎么换，手机端始终保持完全一致的原生交互体验、零厂商绑定与零开发者服务器。
+
+> 各后端接入后具体支持哪些能力、不支持哪些能力，请参阅 [标准后端接入能力模板与兼容矩阵（docs/backend-capability-matrix.md）](docs/backend-capability-matrix.md)（一目了然标明 `双端无缝接力` vs `独立无头托管`、`L0`/`L1`/`L2` 分层及移动端克制边界）。
 
 ---
 
@@ -82,11 +86,13 @@ flowchart LR
 
 ## 为什么选择 Kiteon？
 
-如果你大多数时间都坐在电脑前，直接用本机 CLI/IDE 代理就已足够。Kiteon 专注解决**离开工位后的真实协作痛点**：
+桌面端 AI 编码工具百花齐放，你不需要放弃自己顺手的桌面工作流，更不该在手机上装五六个体验割裂的配套 App。Kiteon 专注打磨**离开工位后的统一移动端体验**：
 
-- **长任务跑起来后放心走开**：在手机上实时查看流式推理与结构化 Diff、审批或拒绝高危工具权限、随时中止跑偏的回合。
+- **桌面随便换，手机只用一个 Kiteon**：电脑上插上对应桌面端或 CLI 代理的连接积木，手机端永远保持同一套原生 Flutter 界面、Diff 查看器、权限审批与加密传输通道。
+- **电脑稳定出口执行，手机零厂商账号直连**：所有模型调用、代码读写与本地凭据均严格发生在你固定桌面主机的稳定网络环境中——手机端不登录任何 AI 厂商账号、不从波动的蜂窝/漫游网络直连模型服务，同时严守正门合规（绝不逆向闭源软件）。
+- **零前置局域网 + 不占手机 VPN 的个人免费远程连接**：在家同 Wi-Fi 下零注册零服务器直连（`150 ms` 局域网抢跑）；出门 4G/5G 时可将约 200 行的零知识盲中继一键部署到**你自己名下的免费 Cloudflare Workers 账号**（或自有 Docker），走标准 `wss://` 端到端加密转发——完全不依赖开发者服务器，也不会抢占手机系统 VPN 槽位。
+- **长任务跑起来后放心走开**：在手机上实时查看流式推理与结构化 Diff、审批或拒绝高危工具权限、随时中止跑偏的回合；在支持官方桌面协议的宿主上实现**桌面干活 → 手机接力 → 回桌无缝继续**（详见 [能力兼容矩阵](docs/backend-capability-matrix.md)）。
 - **为弱网与频繁中断而生**：草稿按会话隔离落盘、断网时发出的消息进入本地队列按序补发、重连后按递增 `seq` 精准补帧不丢不跳。
-- **零厂商绑定、零开发者云**：一套开放 ACP 协议同时服务原生 ACP 引擎、独立适配器（`zcode-acp`）与可选桌面桥接（`--backend paseo`），所有公网流量均经你自己的零知识盲中继端到端加密传输。
 - **窄屏与宽屏双形态**：`< 600dp` 手机保持紧凑单栏；`>= 600dp` 平板或大屏展开为左侧任务列表 + 右侧实时会话双栏。
 
 ---
@@ -198,10 +204,10 @@ apksigner verify --print-certs kiteon-1.0.0-arm64-v8a.apk
 
 ## 已知边界与限制
 
-- **桌面端工作台（`apps/desktop`）**暂延后；当前可通过命令行 `kiteon-daemon` 直接托管，或通过 `--backend paseo` 桥接本机 Paseo 桌面端。
+- **专注移动端遥控舱（`apps/desktop` 暂不排期）**：Kiteon 无意取代你现有的桌面 IDE 或代理工作台，原生桌面端仅保留为长期可选项（详见 [ADR 0007](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)）。当前主机连接中枢以 `kiteon-daemon` 命令行运行（免源码桌面便携包 + `127.0.0.1` 浏览器控制台 + 零二进制系统托盘为公开发布前最后一批收官项，见 [开发规划书](docs/PROJECT_PLAN.md)）。
 - **iOS 端**当前仅提供实验性源码，尚未发布预编译包或 App Store 签名版本。
 - **后台 180 秒省电断连**：超过宽限窗口退入深度休眠后，不再持续推送实时后台通知（直至重新打开应用自动补帧），以换取日常低耗电。
-- **`--backend paseo` 下的跨引擎切换**：支持同引擎内切换模型；跨不同提供方切换会返回 `UNSUPPORTED_IN_BRIDGE`（Paseo 约束单个 Agent 绑定单一提供方）。
+- **不同后端的协议能力边界**：不同桌面端官方协议开放度不同（例如 `--backend paseo` 支持双端实时共生与工作区/Worktree 层级，但仅支持同引擎切模型；`--backend acp` 支持同窗跨引擎接力，但会话独立于闭源桌面 GUI）。完整支持/不支持清单请见 [标准后端接入能力矩阵](docs/backend-capability-matrix.md)。
 - **签名隔离**：不同签名密钥构建的 APK 不可直接覆盖安装，切换前须卸载并重新配对。
 
 ---
@@ -220,9 +226,10 @@ apksigner verify --print-certs kiteon-1.0.0-arm64-v8a.apk
 - [可选 Paseo 桥接指南（`--backend paseo`）](packages/bridges/paseo/README.md)
 - [v1.0.0 公开发布人工核对清单](docs/release-checklist-v1.0.md)
 
-### 架构设计、路线图与阶段复盘
+### 架构设计、规划书与阶段复盘
+- [项目开发规划书与路线图（含严格变更控制）](docs/PROJECT_PLAN.md)
+- [标准后端接入能力模板与兼容矩阵](docs/backend-capability-matrix.md)
 - [立项蓝图与创始规则](docs/INCEPTION.md)
-- [分阶段开发计划与验收口径](docs/PROJECT_PLAN.md)
 - [测试分层与质量守则](docs/testing-principles.md)
 - [Gate 0 协议实测验证报告](docs/gate0-protocol-verification.md)
 - [ADR 0001 — 架构与积木化模块边界](docs/adr/0001-architecture-and-modular-boundaries.md)
@@ -231,6 +238,7 @@ apksigner verify --print-certs kiteon-1.0.0-arm64-v8a.apk
 - [ADR 0004 — 回合聚合文档流对话界面与渐进式展开](docs/adr/0004-conversation-turn-flow-and-progressive-disclosure.md)
 - [ADR 0005 — 可插拔 Daemon 后端与独立 Paseo 桥接](docs/adr/0005-pluggable-daemon-backend-and-paseo-bridge.md)
 - [ADR 0006 — 可选项目/工作区层级与默认折叠 Tab 切换器](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md)
+- [ADR 0007 — 通用移动端遥控舱定位、桌面 Daemon 中枢与标准能力契约](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)
 - 阶段复盘：[Phase 1](docs/retro/phase-1-retro.md) · [Phase 2](docs/retro/phase-2-retro.md) · [Phase 4](docs/retro/phase-4-retro.md) · [Phase 5](docs/retro/phase-5-retro.md)
 
 ---

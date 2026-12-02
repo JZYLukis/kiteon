@@ -8,11 +8,15 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Status**: **`v1.0.0` Released** — Open-source Apache-2.0 local-first ACP coding agent controller with mandatory `kiteon-e2ee-v1` encryption, standalone `zcode-acp` adapter, self-hosted zero-knowledge blind relay, optional Paseo bridge, native Flutter mobile client, automated license audit (`174` dependencies, zero GPL/AGPL), and unified CI & release-asset verification.
+> **Status**: **`v1.0.0` Pre-Public Finalization** — Open-source Apache-2.0 local-first E2EE universal mobile cockpit for desktop AI coding agents, featuring mandatory `kiteon-e2ee-v1` encryption, pluggable Desktop Daemon Hub (`--backend acp` with `agy acp` / standalone `zcode-acp`, and `--backend paseo`), self-hosted zero-knowledge blind relay, native Flutter mobile client, automated license audit (`174` dependencies, zero GPL/AGPL), and unified CI & APK release verification. *(Final pre-public batch: Desktop Daemon portable bundle, `127.0.0.1` browser console, OS-native tray, and runtime `BackendCapabilities` per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).)*
 
-**Kiteon** is an open-source (Apache-2.0), local-first, zero-telemetry cross-device controller for AI coding agents built on the open **ACP (Agent Client Protocol)** standard.
+**Switch desktop AI coding tools freely; keep one consistent, encrypted Kiteon on your phone.**
 
-A single lightweight **Kiteon Daemon** running on your machine orchestrates local ACP-compatible coding agents (or bridges an existing local **Paseo** desktop daemon via `--backend paseo`) and streams strictly ordered events. **Kiteon Mobile** (native Flutter, responsive single-pane `< 600dp` and wide dual-pane `>= 600dp`) connects over mandatory application-layer **End-to-End Encryption (`kiteon-e2ee-v1`)** — directly over LAN or through your own self-hosted zero-knowledge blind relay — with zero vendor lock-in and zero developer-operated servers.
+**Kiteon** is an open-source (Apache-2.0), local-first, zero-telemetry, **end-to-end encrypted universal mobile cockpit for any local AI coding agent** — like a kite tether in your pocket while your agents run on your desktop machine.
+
+A lightweight local **Kiteon Daemon** acts as your desktop connector hub: plug in **official desktop host bridges** (such as `--backend paseo` for live desk ↔ mobile session continuity) or **open-standard ACP agents & adapters** (`agy acp`, `zcode-acp`, and custom `@kiteon/adapter-sdk` servers). **Kiteon Mobile** (native Flutter, `< 600dp` single-pane & `>= 600dp` dual-pane) connects exclusively to your Kiteon Daemon over mandatory application-layer **End-to-End Encryption (`kiteon-e2ee-v1`)** — directly over LAN or via your own self-hosted zero-knowledge blind relay — delivering one crisp, uncluttered mobile UX with zero vendor lock-in and zero developer-operated servers.
+
+> See the [Standard Backend Capability Template & Compatibility Matrix](docs/backend-capability-matrix.md) for an at-a-glance breakdown of what each connector supports (`Live Desktop Continuity` vs. `Headless Local Host`, `L0`/`L1`/`L2` tiers, and mobile restraint boundaries).
 
 ---
 
@@ -82,11 +86,13 @@ flowchart LR
 
 ## Why Kiteon?
 
-If you spend most of your time at your desk, local CLI/IDE agents are already enough. Kiteon is built for the real away-from-desk moments:
+Desktop AI coding tools are evolving fast — you shouldn't have to give up your favorite desktop workflow, nor install five fragmented companion apps on your phone. Kiteon is built for the real away-from-desk moments:
 
-- **Step away while long tasks run**: Approve or reject tool permissions, inspect structured diffs, or cancel a runaway turn from your phone over LAN or your own blind relay.
+- **One mobile cockpit for any desktop agent**: Keep your preferred desktop host or CLI agent; plug the matching connector into **Kiteon Daemon** and keep the exact same native Flutter UI, Diff viewer, permission approvals, and encrypted transport on your phone.
+- **Stable desktop execution, zero mobile vendor login**: All model calls, local credentials, and workspace actions execute strictly from your desktop machine's stable network environment — your phone never logs into AI provider accounts or sends direct provider traffic over fluctuating cellular/roaming networks.
+- **Zero-prerequisite LAN + free, non-VPN-conflicting remote access**: Works over local Wi-Fi with zero accounts or servers (`150 ms` LAN head-start); for cellular access, deploy the ~200-line zero-knowledge blind relay to your own free Cloudflare Workers account (or Docker) over standard `wss://` — zero developer servers and never occupying your phone's system VPN slot.
+- **Step away while long tasks run**: Approve or reject tool permissions, inspect structured diffs, or cancel a runaway turn from your phone — with **live desk ↔ mobile continuity** on supported desktop bridges (see [Capability Matrix](docs/backend-capability-matrix.md)).
 - **Built for flaky mobile networks**: Drafts persist locally per thread, messages typed while offline queue cleanly and flush in order on reconnect, and strictly monotonic `seq` delta sync recovers missed frames with zero duplication or jumpiness.
-- **No vendor lock-in, no developer cloud**: One open ACP wire contract works across native ACP agents, standalone adapters (`zcode-acp`), and optional desktop bridges (`--backend paseo`), with all remote traffic encrypted end-to-end through your own relay.
 - **Single-pane phones & dual-pane wide screens**: Narrow screens (`< 600dp`) stay focused and compact; tablets and unfolded wide screens (`>= 600dp`) show a persistent dual-pane task list + live conversation view.
 
 ---
@@ -198,10 +204,10 @@ Every published GitHub Release is also independently re-verified by [`.github/wo
 
 ## Known Limitations
 
-- **Desktop Workbench (`apps/desktop`)** is deferred; host orchestration currently runs via headless `kiteon-daemon` CLI or bridges an existing local Paseo desktop daemon (`--backend paseo`).
+- **Intentional Mobile-Cockpit Focus (`apps/desktop` unscheduled)**: Kiteon does not aim to replace your desktop IDE or agent host; a standalone native desktop workbench remains an unscheduled long-term option per [ADR 0007](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md). Host orchestration currently runs via `kiteon-daemon` CLI (a portable bundle with a `127.0.0.1` router-style browser console and zero-binary OS-native tray is the next pre-public batch in [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md)).
 - **iOS builds** are experimental source-only; no prebuilt `.ipa` artifacts or App Store releases are provided yet.
 - **Background grace window (180 s)**: Real-time background alerts stop after the grace window disconnect until you reopen the app (trade-off for battery life without a persistent foreground service).
-- **Cross-engine switching in `--backend paseo`**: In-place model switching within the same provider works cleanly, while switching across different providers returns `UNSUPPORTED_IN_BRIDGE` (Paseo binds one agent to one provider).
+- **Per-backend capability boundaries**: Capabilities vary by upstream official protocol (e.g., `--backend paseo` provides live desktop continuity and workspace/worktree hierarchy while limiting switching to same-provider models; `--backend acp` provides same-thread cross-engine handoff in headless local mode). See the [Standard Backend Capability Matrix](docs/backend-capability-matrix.md) for the exact breakdown.
 - **Release signing**: Self-built APKs signed with your own keystore cannot in-place upgrade prebuilt APKs signed with another key without uninstalling first.
 
 ---
@@ -221,8 +227,9 @@ Every published GitHub Release is also independently re-verified by [`.github/wo
 - [v1.0.0 Public Release Checklist](docs/release-checklist-v1.0.md)
 
 ### Architecture, Planning & Retrospectives
+- [Living Project Blueprint & Roadmap (Change-Controlled)](docs/PROJECT_PLAN.md)
+- [Standard Backend Capability Template & Compatibility Matrix](docs/backend-capability-matrix.md)
 - [Inception Blueprint (zh-CN)](docs/INCEPTION.md)
-- [Development Plan & Milestones](docs/PROJECT_PLAN.md)
 - [Testing Principles & Quality Discipline](docs/testing-principles.md)
 - [Gate 0 Protocol Verification Report](docs/gate0-protocol-verification.md)
 - [ADR 0001 — Architecture & Modular Boundaries](docs/adr/0001-architecture-and-modular-boundaries.md)
@@ -231,6 +238,7 @@ Every published GitHub Release is also independently re-verified by [`.github/wo
 - [ADR 0004 — Turn-Grouped Document-Flow Conversation UI](docs/adr/0004-conversation-turn-flow-and-progressive-disclosure.md)
 - [ADR 0005 — Pluggable Daemon Backend & Standalone Paseo Bridge](docs/adr/0005-pluggable-daemon-backend-and-paseo-bridge.md)
 - [ADR 0006 — Optional Project/Workspace Hierarchy & Collapsible Tab Switcher](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md)
+- [ADR 0007 — Universal Mobile Cockpit, Desktop Daemon Hub & Capability Contract](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)
 - Retrospectives: [Phase 1](docs/retro/phase-1-retro.md) · [Phase 2](docs/retro/phase-2-retro.md) · [Phase 4](docs/retro/phase-4-retro.md) · [Phase 5](docs/retro/phase-5-retro.md)
 
 ---
