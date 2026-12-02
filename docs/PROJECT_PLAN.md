@@ -119,10 +119,10 @@
 - [x] Build zero-core-coupling bridges under `packages/bridges/*` for L0-admitted flagship targets per Gate 0 findings (`@kiteon/bridge-opencode`), integrate them into multi-backend `DaemonHub`, console discovery, and `tools/build_daemon_bundle.py`, confirm zero GPL/AGPL dependencies via `tools/license-audit.py`, and author `docs/bridge-authoring-guide.md`.
 - [x] Full conformance/bridge/E2EE/bundle tests + independent `flash` adversarial review (Rule 6).
 
-### Batch 5.6-D — Final Artifact Refresh, Quality Gate & Human Release Sign-Off
-- [ ] Refresh bilingual user docs (`README.md`, `README.zh-CN.md`, `CHANGELOG.md`, `THIRD-PARTY-NOTICES.md`) and synthetic Demo Mode screenshots if mobile surfaces changed materially.
-- [ ] Rebuild signed split Android APKs (`tools/build_release_apks.py`) and cross-platform portable Desktop Daemon bundles (`tools/build_daemon_bundle.py --update-combined-sha256sums`), updating unified `SHA256SUMS`.
-- [ ] Run full `bash tools/quality_gate.sh` and `python tools/privacy-guard.py --full --check-git-identity`, update [docs/release-checklist-v1.0.md](release-checklist-v1.0.md), and archive `docs/retro/phase-5.6-retro.md`.
+### Batch 5.6-D — Final Artifact Refresh, Quality Gate & Human Release Sign-Off (Awaiting Rule 7 Human Sign-Off)
+- [x] Refresh bilingual user docs (`README.md`, `README.zh-CN.md`, `CHANGELOG.md`, `THIRD-PARTY-NOTICES.md`, `AGENTS.md`); Demo Mode screenshots remain accurate for primary surfaces.
+- [x] Rebuild signed split Android APKs (`tools/build_release_apks.py`) and cross-platform portable Desktop Daemon bundles (`tools/build_daemon_bundle.py --update-combined-sha256sums`), updating unified `SHA256SUMS`.
+- [x] Run full `bash tools/quality_gate.sh` and `python tools/privacy-guard.py --full --check-git-identity`, update [docs/release-checklist-v1.0.md](release-checklist-v1.0.md), and archive [docs/retro/phase-5.6-retro.md](retro/phase-5.6-retro.md).
 - [ ] Execute explicit human sign-off (Rule 7) → tag `v1.0.0` → flip repository Public → publish GitHub Release with both Android APKs and Desktop Daemon portable bundle.
 
 ---
