@@ -16,6 +16,56 @@ A single lightweight **Kiteon Daemon** running on your machine orchestrates loca
 
 ---
 
+## Architecture Overview
+
+```mermaid
+flowchart LR
+  Mobile["Kiteon Mobile (Flutter)<br/>Single-Pane &lt;600dp · Dual-Pane 600dp+"]
+
+  subgraph Transport["Mandatory kiteon-e2ee-v1 (Ed25519 + X25519 + AES-256-GCM)"]
+    LAN["Direct LAN WebSocket<br/>(150 ms Happy-Eyeballs head start)"]
+    Relay["Self-Hosted Blind Relay<br/>(CF Workers DO / Docker — opaque ciphertext only)"]
+  end
+
+  Daemon["Kiteon Daemon (Local Host)<br/>KiteonSessionRouter · Monotonic seq Log · Permission Arbitration"]
+
+  subgraph Backends["Pluggable Execution Backends"]
+    ACP["Native ACP (--backend acp)<br/>agy acp · zcode-acp · custom @kiteon/adapter-sdk"]
+    Paseo["Optional Paseo Bridge (--backend paseo)<br/>Loopback ws://127.0.0.1:6767/ws"]
+  end
+
+  Mobile -- "Wi-Fi fast path" --> LAN --> Daemon
+  Mobile -- "Cellular / external fallback" --> Relay --> Daemon
+  Daemon --> ACP
+  Daemon --> Paseo
+```
+
+---
+
+## Screenshots
+
+> All screenshots below are captured from Kiteon Mobile's built-in offline **Demo Mode** using synthetic sample fixtures — zero real workspaces or user data.
+
+### Light Mode
+
+| Task Home | Conversation, Diff & Markdown |
+| :---: | :---: |
+| <img src="docs/screenshots/home-light-en.png" alt="Task Home (Light)" width="320" /> | <img src="docs/screenshots/conversation-light-en.png" alt="Conversation (Light)" width="320" /> |
+| **Permission Approval & Inline Diff** | **Usage Quick View** |
+| <img src="docs/screenshots/approval-light-en.png" alt="Permission Approval (Light)" width="320" /> | <img src="docs/screenshots/usage-light-en.png" alt="Usage Quick View (Light)" width="320" /> |
+
+### Dark Mode
+
+| Task Home (Dark) | Conversation (Dark) |
+| :---: | :---: |
+| <img src="docs/screenshots/home-dark-en.png" alt="Task Home (Dark)" width="320" /> | <img src="docs/screenshots/conversation-dark-en.png" alt="Conversation (Dark)" width="320" /> |
+
+### Wide-Screen Dual-Pane (`>= 600dp`)
+
+<img src="docs/screenshots/dual-pane-light-en.png" alt="Wide-Screen Dual-Pane Layout" width="760" />
+
+---
+
 ## Highlights
 
 - **100% Standard & Compliant**: Connects exclusively through official public CLI/ACP entrypoints (`agy acp`, `zcode-acp`, and opt-in official SDK bridges such as `@kiteon/bridge-paseo`). Never reverse-engineers private protocols, never bundles proprietary binaries, and emits zero telemetry.

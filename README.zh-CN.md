@@ -16,6 +16,56 @@
 
 ---
 
+## 架构与加密链路示意
+
+```mermaid
+flowchart LR
+  Mobile["Kiteon Mobile (Flutter)<br/>窄屏单栏 &lt;600dp · 宽屏双栏 600dp+"]
+
+  subgraph Transport["强制应用层加密 kiteon-e2ee-v1 (Ed25519 + X25519 + AES-256-GCM)"]
+    LAN["局域网直连 WebSocket<br/>(150 ms Happy-Eyeballs 抢跑)"]
+    Relay["个人自部署零知识盲中继<br/>(CF Workers DO / Docker — 仅转发密文)"]
+  end
+
+  Daemon["Kiteon Daemon (本机守护进程)<br/>KiteonSessionRouter · 递增 seq 日志 · 权限仲裁"]
+
+  subgraph Backends["可插拔执行后端"]
+    ACP["原生 ACP (--backend acp)<br/>agy acp · zcode-acp · 自定义 @kiteon/adapter-sdk"]
+    Paseo["可选 Paseo 桥接 (--backend paseo)<br/>仅本机回环 ws://127.0.0.1:6767/ws"]
+  end
+
+  Mobile -- "在家 Wi-Fi 优先直连" --> LAN --> Daemon
+  Mobile -- "蜂窝 / 外部网络自动切换" --> Relay --> Daemon
+  Daemon --> ACP
+  Daemon --> Paseo
+```
+
+---
+
+## 界面预览
+
+> 以下所有界面均截取自 Kiteon Mobile 内置离线 **演示模式（Demo Mode）** 的合成示例数据，不包含任何真实工作区或个人数据。
+
+### 浅色模式（设计基线）
+
+| 任务主页 | 对话流、内联 Diff 与 Markdown |
+| :---: | :---: |
+| <img src="docs/screenshots/home-light-zh.png" alt="任务主页（浅色）" width="320" /> | <img src="docs/screenshots/conversation-light-zh.png" alt="对话流（浅色）" width="320" /> |
+| **工具权限审批与 Diff 预览** | **用量速览** |
+| <img src="docs/screenshots/approval-light-zh.png" alt="权限审批（浅色）" width="320" /> | <img src="docs/screenshots/usage-light-zh.png" alt="用量速览（浅色）" width="320" /> |
+
+### 深色模式
+
+| 任务主页（深色） | 对话流（深色） |
+| :---: | :---: |
+| <img src="docs/screenshots/home-dark-zh.png" alt="任务主页（深色）" width="320" /> | <img src="docs/screenshots/conversation-dark-zh.png" alt="对话流（深色）" width="320" /> |
+
+### 宽屏 / 折叠屏展开双栏（`>= 600dp`）
+
+<img src="docs/screenshots/dual-pane-light-zh.png" alt="宽屏双栏布局" width="760" />
+
+---
+
 ## 核心特性
 
 - **100% 正门合规接入**：仅对接官方公开 CLI / ACP 标准入口（`agy acp`、`zcode-acp` 以及可选的官方 SDK 桥接 `@kiteon/bridge-paseo`）；绝不逆向私有协议，不打包闭源二进制，零遥测埋点。

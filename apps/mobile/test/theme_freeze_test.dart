@@ -62,6 +62,14 @@ void main() {
 
     expect(lightTheme.extension<AppThemeSpec>(), same(AppThemeSpec.light));
     expect(darkTheme.extension<AppThemeSpec>(), same(AppThemeSpec.dark));
+    expect(
+      lightTheme.appBarTheme.titleTextStyle?.fontFamily,
+      equals(lightTheme.textTheme.titleLarge?.fontFamily),
+    );
+    expect(
+      darkTheme.appBarTheme.titleTextStyle?.fontFamily,
+      equals(darkTheme.textTheme.titleLarge?.fontFamily),
+    );
 
     final dc = AppThemeSpec.dark.colors;
     expect(dc.brandAccent, equals(const Color(0xFF14B8A6)));

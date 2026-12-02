@@ -111,6 +111,7 @@ IMAGE_SILENT_PREFIXES = (
     "apps/mobile/ios/Runner/Assets.xcassets/",
     "apps/mobile/test/goldens/",
     "apps/desktop/assets/",
+    "docs/screenshots/",
 )
 
 

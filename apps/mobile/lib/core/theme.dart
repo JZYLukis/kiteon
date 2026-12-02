@@ -298,7 +298,7 @@ ThemeData buildKiteonTheme([Brightness brightness = Brightness.light]) {
       scrolledUnderElevation: 0,
       surfaceTintColor: Colors.transparent,
       centerTitle: false,
-      titleTextStyle: TextStyle(
+      titleTextStyle: (base.textTheme.titleLarge ?? const TextStyle()).copyWith(
         color: c.foreground,
         fontSize: AppType.uiLg,
         fontWeight: FontWeight.w600,
