@@ -314,23 +314,29 @@ class ComposerContextDetailsCard extends StatelessWidget {
     required this.config,
     required this.engineId,
     required this.workspaceCwd,
+    this.showContextUsage = true,
+    this.showModel = true,
   });
 
   final KiteonStrings strings;
   final SessionConfigSnapshot config;
   final String engineId;
   final String workspaceCwd;
+  final bool showContextUsage;
+  final bool showModel;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final used = config.contextUsed ?? 0;
     final size = config.contextSize ?? 0;
-    final hasUsage = size > 0;
+    final hasUsage = showContextUsage && size > 0;
     final ratio = hasUsage ? (used / size).clamp(0.0, 1.0) : 0.0;
     final pct = (ratio * 100).round();
     final warn = ratio >= 0.85;
-    final modelName = formatShortModelName(config.currentModelId, config.configOptions);
+    final modelName = showModel
+        ? formatShortModelName(config.currentModelId, config.configOptions)
+        : '';
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
@@ -569,18 +575,19 @@ class UnifiedComposerBar extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(6, 2, 8, 5),
           child: Row(
             children: [
-              SizedBox(
-                width: 36,
-                height: 36,
-                child: IconButton(
-                  key: const Key('composer_add_btn'),
-                  padding: EdgeInsets.zero,
-                  visualDensity: VisualDensity.compact,
-                  tooltip: strings.addTriggerTooltip,
-                  onPressed: sending ? null : onAddTap,
-                  icon: Icon(Icons.add, size: 20, color: c.foreground),
+              if (onAddTap != null)
+                SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: IconButton(
+                    key: const Key('composer_add_btn'),
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    tooltip: strings.addTriggerTooltip,
+                    onPressed: sending ? null : onAddTap,
+                    icon: Icon(Icons.add, size: 20, color: c.foreground),
+                  ),
                 ),
-              ),
               Expanded(
                 child: Align(
                   alignment: Alignment.centerRight,

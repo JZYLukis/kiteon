@@ -11,6 +11,7 @@ import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
+import 'backend_capability_card.dart';
 import 'conversation_pane.dart';
 import 'host_switcher_sheet.dart';
 import 'qr_scan_page.dart';
@@ -79,6 +80,8 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
   final Set<String> _collapsedGroups = {};
   final Map<String, int> _groupVisibleCounts = {};
   final Set<String> _fullyExpandedGroups = {};
+  final Map<String, String> _sessionDismissedCapSigs = {};
+  Set<String> _knownSavedHostPubs = {};
   String? _lastHostKey;
   String? _lastThreadId;
   String? _lastWorkspaceId;
@@ -91,6 +94,9 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     super.initState();
     _seedPrefs();
     _lastHostKey = widget.controller.activeHostKey;
+    _knownSavedHostPubs = {
+      for (final h in widget.controller.savedHosts) h.daemonIdentityPub,
+    };
     _lastThreadId = widget.controller.selectedThreadId;
     _lastWorkspaceId = widget.controller.selectedWorkspaceId;
     widget.controller.addListener(_onControllerHostChanged);
@@ -107,6 +113,9 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
       _subscribeCompletionAlerts(widget.controller);
       _dismissCompletionAlert(notify: false);
       _lastHostKey = widget.controller.activeHostKey;
+      _knownSavedHostPubs = {
+        for (final h in widget.controller.savedHosts) h.daemonIdentityPub,
+      };
       _lastThreadId = widget.controller.selectedThreadId;
       _lastWorkspaceId = widget.controller.selectedWorkspaceId;
       _tabDropdownOpen = false;
@@ -176,6 +185,15 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
 
   void _onControllerHostChanged() {
     if (!mounted) return;
+    final currentSavedPubs = {
+      for (final h in widget.controller.savedHosts) h.daemonIdentityPub,
+    };
+    for (final removedPub in _knownSavedHostPubs.difference(currentSavedPubs)) {
+      _sessionDismissedCapSigs.remove(removedPub);
+      unawaited(
+          widget.uiPrefs?.removeAcknowledgedBackendCapabilities(removedPub));
+    }
+    _knownSavedHostPubs = currentSavedPubs;
     final nextHost = widget.controller.activeHostKey;
     final nextThread = widget.controller.selectedThreadId;
     final nextWs = widget.controller.selectedWorkspaceId;
@@ -396,6 +414,28 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     }
   }
 
+  void _acknowledgeCapabilityBanner(
+      String hostKey, BackendCapabilitiesSnapshot snapshot) {
+    final sig = capabilityBannerSignature(snapshot);
+    setState(() {
+      _sessionDismissedCapSigs[hostKey] = sig;
+    });
+    unawaited(widget.uiPrefs?.acknowledgeBackendCapabilities(hostKey, sig));
+  }
+
+  void _openBackendCapabilities(
+      String hostKey, BackendCapabilitiesSnapshot snapshot) {
+    _acknowledgeCapabilityBanner(hostKey, snapshot);
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(
+      showBackendCapabilitiesSheet(
+        context: context,
+        controller: widget.controller,
+        strings: widget.strings,
+      ),
+    );
+  }
+
   void _openHostSwitcher() {
     FocusManager.instance.primaryFocus?.unfocus();
     showHostSwitcherSheet(
@@ -529,12 +569,26 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                         key: const Key('thread_action_delete'),
                         dense: true,
                         enabled: canModify,
-                        leading: Icon(Icons.delete_outline,
-                            size: 19, color: canModify ? c.destructive : null),
+                        leading: Icon(
+                            ctrl.usesArchiveDeleteSemantics
+                                ? Icons.archive_outlined
+                                : Icons.delete_outline,
+                            size: 19,
+                            color: canModify
+                                ? (ctrl.usesArchiveDeleteSemantics
+                                    ? c.foregroundSubtle
+                                    : c.destructive)
+                                : null),
                         title: Text(
-                          s.deleteThreadAction,
+                          ctrl.usesArchiveDeleteSemantics
+                              ? s.archiveThreadAction
+                              : s.deleteThreadAction,
                           style: TextStyle(
-                              color: canModify ? c.destructive : null),
+                              color: canModify
+                                  ? (ctrl.usesArchiveDeleteSemantics
+                                      ? c.foreground
+                                      : c.destructive)
+                                  : null),
                         ),
                         onTap: canModify
                             ? () => Navigator.of(sheetCtx).pop('delete')
@@ -579,14 +633,18 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     } else if (action == 'delete') {
       final isActive =
           thread.status == 'running' || thread.status == 'waiting_permission';
+      final isArchive = ctrl.usesArchiveDeleteSemantics;
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (dlgCtx) {
           final dc = dlgCtx.colors;
           return AlertDialog(
-            title: Text(s.deleteThreadConfirmTitle),
-            content: Text(
-                s.deleteThreadConfirmBody(displayTitle, isActive: isActive)),
+            title: Text(isArchive
+                ? s.archiveThreadConfirmTitle
+                : s.deleteThreadConfirmTitle),
+            content: Text(isArchive
+                ? s.archiveThreadConfirmBody(displayTitle, isActive: isActive)
+                : s.deleteThreadConfirmBody(displayTitle, isActive: isActive)),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(dlgCtx).pop(false),
@@ -595,14 +653,15 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
               FilledButton(
                 key: const Key('confirm_delete_thread_btn'),
                 style: FilledButton.styleFrom(
-                  backgroundColor: dc.destructive,
-                  foregroundColor:
-                      Theme.of(dlgCtx).brightness == Brightness.dark
+                  backgroundColor: isArchive ? dc.brandAccent : dc.destructive,
+                  foregroundColor: isArchive
+                      ? dc.onBrandAccent
+                      : (Theme.of(dlgCtx).brightness == Brightness.dark
                           ? dc.onBrand
-                          : Colors.white,
+                          : Colors.white),
                 ),
                 onPressed: () => Navigator.of(dlgCtx).pop(true),
-                child: Text(s.deleteAction),
+                child: Text(isArchive ? s.archiveAction : s.deleteAction),
               ),
             ],
           );
@@ -611,7 +670,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
       if (!mounted || confirmed != true) return;
       final ok = await ctrl.deleteThread(thread.threadId);
       if (ok && mounted) {
-        _showNotice(s.threadDeletedNotice);
+        _showNotice(isArchive ? s.threadArchivedNotice : s.threadDeletedNotice);
       }
     }
   }
@@ -636,14 +695,18 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     final displayTitle = threadDisplayTitle(thread, fallback: s.otherWorkspace);
     final isActive =
         thread.status == 'running' || thread.status == 'waiting_permission';
+    final isArchive = ctrl.usesArchiveDeleteSemantics;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dlgCtx) {
         final dc = dlgCtx.colors;
         return AlertDialog(
-          title: Text(s.deleteThreadConfirmTitle),
-          content:
-              Text(s.deleteThreadConfirmBody(displayTitle, isActive: isActive)),
+          title: Text(isArchive
+              ? s.archiveThreadConfirmTitle
+              : s.deleteThreadConfirmTitle),
+          content: Text(isArchive
+              ? s.archiveThreadConfirmBody(displayTitle, isActive: isActive)
+              : s.deleteThreadConfirmBody(displayTitle, isActive: isActive)),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dlgCtx).pop(false),
@@ -652,13 +715,15 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
             FilledButton(
               key: const Key('confirm_delete_thread_btn'),
               style: FilledButton.styleFrom(
-                backgroundColor: dc.destructive,
-                foregroundColor: Theme.of(dlgCtx).brightness == Brightness.dark
-                    ? dc.onBrand
-                    : Colors.white,
+                backgroundColor: isArchive ? dc.brandAccent : dc.destructive,
+                foregroundColor: isArchive
+                    ? dc.onBrandAccent
+                    : (Theme.of(dlgCtx).brightness == Brightness.dark
+                        ? dc.onBrand
+                        : Colors.white),
               ),
               onPressed: () => Navigator.of(dlgCtx).pop(true),
-              child: Text(s.deleteAction),
+              child: Text(isArchive ? s.archiveAction : s.deleteAction),
             ),
           ],
         );
@@ -667,7 +732,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     if (!mounted || confirmed != true) return;
     final ok = await ctrl.deleteThread(thread.threadId);
     if (ok && mounted) {
-      _showNotice(s.threadDeletedNotice);
+      _showNotice(isArchive ? s.threadArchivedNotice : s.threadDeletedNotice);
     }
   }
 
@@ -682,6 +747,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
         widget.controller.draftStore,
         widget.controller.sendQueueStore,
         widget.controller.readStateStore,
+        widget.uiPrefs,
       ]),
       builder: (context, _) {
         final ctrl = widget.controller;
@@ -841,6 +907,30 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                  if (!ctrl.isDemoMode &&
+                      ctrl.isConnected &&
+                      ctrl.backendCapabilities != null &&
+                      ctrl.activeHostKey != null &&
+                      (widget.uiPrefs?.isLoaded ?? true) &&
+                      !(widget.uiPrefs?.isBackendCapabilitiesAcknowledged(
+                              ctrl.activeHostKey!,
+                              capabilityBannerSignature(
+                                  ctrl.backendCapabilities!)) ??
+                          false) &&
+                      _sessionDismissedCapSigs[ctrl.activeHostKey!] !=
+                          capabilityBannerSignature(ctrl.backendCapabilities!))
+                    BackendCapabilitiesBanner(
+                      snapshot: ctrl.backendCapabilities!,
+                      strings: s,
+                      onInspect: () => _openBackendCapabilities(
+                        ctrl.activeHostKey!,
+                        ctrl.backendCapabilities!,
+                      ),
+                      onDismiss: () => _acknowledgeCapabilityBanner(
+                        ctrl.activeHostKey!,
+                        ctrl.backendCapabilities!,
                       ),
                     ),
                   if (!ctrl.isConnected &&

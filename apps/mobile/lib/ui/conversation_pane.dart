@@ -681,6 +681,10 @@ class _ConversationPaneState extends State<ConversationPane> {
       setState(() => _resetThreadViewState(threadId, seq));
       return;
     }
+    if (!widget.controller.supportsImageAttachments &&
+        _pendingAttachments.isNotEmpty) {
+      setState(() => _pendingAttachments.clear());
+    }
     if (workspaceId != _trackedWorkspaceId) {
       _trackedWorkspaceId = workspaceId;
       if (_tabDropdownOpen) {
@@ -877,6 +881,7 @@ class _ConversationPaneState extends State<ConversationPane> {
             pos.pixels >= pos.maxScrollExtent - 8.0);
     if (tid != null &&
         tl != null &&
+        widget.controller.supportsHistoryPagination &&
         !tl.isCachedPreview &&
         tl.hasOlderHistory &&
         nearTopTrigger &&
@@ -1234,7 +1239,11 @@ class _ConversationPaneState extends State<ConversationPane> {
   Future<void> _openEngineHandoffSheet(ThreadSummary thread) async {
     FocusManager.instance.primaryFocus?.unfocus();
     final ctrl = widget.controller;
-    if (!ctrl.isConnected || ctrl.availableEngines.length < 2) return;
+    if (!ctrl.isConnected ||
+        !ctrl.supportsCrossEngineHandoff ||
+        ctrl.availableEngines.length < 2) {
+      return;
+    }
     final origHostKey = ctrl.activeHostKey;
     final origThreadId = thread.threadId;
     final res = await showModalBottomSheet<
@@ -1304,6 +1313,10 @@ class _ConversationPaneState extends State<ConversationPane> {
 
   void _showAddSheet() {
     FocusManager.instance.primaryFocus?.unfocus();
+    final ctrl = widget.controller;
+    final allowImages = ctrl.supportsImageAttachments;
+    final allowSlash = ctrl.supportsCommandsAndContext;
+    if (!allowImages && !allowSlash) return;
     final s = widget.strings;
     showModalBottomSheet<void>(
       context: context,
@@ -1327,24 +1340,26 @@ class _ConversationPaneState extends State<ConversationPane> {
                 spacing: 12,
                 runSpacing: 12,
                 children: [
-                  AddActionTile(
-                    key: const Key('attach_image_btn'),
-                    icon: Icons.photo_library_outlined,
-                    label: s.addPhotoLabel,
-                    onTap: () {
-                      Navigator.of(sheetCtx).pop();
-                      unawaited(_pickImage());
-                    },
-                  ),
-                  AddActionTile(
-                    key: const Key('add_slash_command_btn'),
-                    icon: Icons.terminal,
-                    label: s.addSlashCommandLabel,
-                    onTap: () {
-                      Navigator.of(sheetCtx).pop();
-                      _insertIntoComposer('/', prependIfNonEmpty: true);
-                    },
-                  ),
+                  if (allowImages)
+                    AddActionTile(
+                      key: const Key('attach_image_btn'),
+                      icon: Icons.photo_library_outlined,
+                      label: s.addPhotoLabel,
+                      onTap: () {
+                        Navigator.of(sheetCtx).pop();
+                        unawaited(_pickImage());
+                      },
+                    ),
+                  if (allowSlash)
+                    AddActionTile(
+                      key: const Key('add_slash_command_btn'),
+                      icon: Icons.terminal,
+                      label: s.addSlashCommandLabel,
+                      onTap: () {
+                        Navigator.of(sheetCtx).pop();
+                        _insertIntoComposer('/', prependIfNonEmpty: true);
+                      },
+                    ),
                 ],
               ),
             ],
@@ -1741,7 +1756,10 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   Widget? _buildPendingAttachmentsBar(AppColors c) {
-    if (_pendingAttachments.isEmpty) return null;
+    if (!widget.controller.supportsImageAttachments ||
+        _pendingAttachments.isEmpty) {
+      return null;
+    }
     return SizedBox(
       height: 76,
       child: ListView.separated(
@@ -2013,6 +2031,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   Future<void> _pickImage() async {
+    if (!widget.controller.supportsImageAttachments) return;
     final s = widget.strings;
     if (_pendingAttachments.length >= maxPromptAttachments) {
       _showNotice(s.attachmentLimitError);
@@ -2225,15 +2244,17 @@ class _ConversationPaneState extends State<ConversationPane> {
       selection: TextSelection.collapsed(offset: item.text.length),
     );
     final restored = <_PendingAttachment>[];
-    for (final a in item.attachments) {
-      try {
-        restored.add(_PendingAttachment(
-          bytes: Uint8List.fromList(base64Decode(a.data)),
-          mimeType: a.mimeType,
-          fileName: _sanitizeAttachmentName(a.fileName, a.mimeType),
-        ));
-      } catch (_) {
-        // ignore malformed cached base64
+    if (widget.controller.supportsImageAttachments) {
+      for (final a in item.attachments) {
+        try {
+          restored.add(_PendingAttachment(
+            bytes: Uint8List.fromList(base64Decode(a.data)),
+            mimeType: a.mimeType,
+            fileName: _sanitizeAttachmentName(a.fileName, a.mimeType),
+          ));
+        } catch (_) {
+          // ignore malformed cached base64
+        }
       }
     }
     setState(() {
@@ -2407,6 +2428,7 @@ class _ConversationPaneState extends State<ConversationPane> {
         entries.every((e) => e.kind == TimelineEntryKind.segmentDivider);
     final showOlderHistoryHeader = thread != null &&
         timeline != null &&
+        ctrl.supportsHistoryPagination &&
         !timeline.isCachedPreview &&
         timeline.hasOlderHistory;
     final olderHeaderCount = showOlderHistoryHeader ? 1 : 0;
@@ -2691,7 +2713,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 size: 19, color: c.foregroundSubtle),
                             onPressed: () => _openFullDiff(allDiffs),
                           ),
-                        if (thread != null && ctrl.availableEngines.length >= 2)
+                        if (thread != null &&
+                            ctrl.supportsCrossEngineHandoff &&
+                            ctrl.availableEngines.length >= 2)
                           IconButton(
                             key: const Key('engine_picker_btn'),
                             visualDensity: VisualDensity.compact,
@@ -2782,18 +2806,26 @@ class _ConversationPaneState extends State<ConversationPane> {
                                     child: Row(
                                       children: [
                                         Icon(
-                                          Icons.delete_outline,
+                                          ctrl.usesArchiveDeleteSemantics
+                                              ? Icons.archive_outlined
+                                              : Icons.delete_outline,
                                           size: 17,
                                           color: canMutate
-                                              ? mc.destructive
+                                              ? (ctrl.usesArchiveDeleteSemantics
+                                                  ? mc.foregroundSubtle
+                                                  : mc.destructive)
                                               : mc.foregroundSubtlest,
                                         ),
                                         const SizedBox(width: 10),
                                         Text(
-                                          s.deleteThreadAction,
+                                          ctrl.usesArchiveDeleteSemantics
+                                              ? s.archiveThreadAction
+                                              : s.deleteThreadAction,
                                           style: TextStyle(
                                             color: canMutate
-                                                ? mc.destructive
+                                                ? (ctrl.usesArchiveDeleteSemantics
+                                                    ? mc.foreground
+                                                    : mc.destructive)
                                                 : mc.foregroundSubtlest,
                                           ),
                                         ),
@@ -3179,9 +3211,12 @@ class _ConversationPaneState extends State<ConversationPane> {
                                                                     .length) {
                                                           return _EmptyThreadStarter(
                                                             thread: thread,
-                                                            commands: timeline
-                                                                .config
-                                                                .availableCommands,
+                                                            commands: ctrl
+                                                                    .supportsCommandsAndContext
+                                                                ? timeline
+                                                                    .config
+                                                                    .availableCommands
+                                                                : const [],
                                                             strings: s,
                                                             onSelectCommand:
                                                                 (cmd) {
@@ -3392,7 +3427,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                                       crossAxisAlignment:
                                           CrossAxisAlignment.stretch,
                                       children: [
-                                        if (timeline != null &&
+                                        if (ctrl.supportsCommandsAndContext &&
+                                            timeline != null &&
                                             timeline.config.availableCommands
                                                 .isNotEmpty)
                                           Padding(
@@ -3431,17 +3467,35 @@ class _ConversationPaneState extends State<ConversationPane> {
                                             config: timeline.config,
                                             engineId: thread.activeEngineId,
                                             workspaceCwd: thread.cwd,
+                                            showContextUsage:
+                                                ctrl.supportsCommandsAndContext,
+                                            showModel:
+                                                ctrl.supportsRuntimeControls,
                                           ),
                                         if (timeline != null && thread != null)
                                           ComposerInfoRow(
                                             strings: s,
                                             connected: ctrl.isConnected,
-                                            contextUsed: ctxUsed,
-                                            contextSize: ctxSize,
-                                            modeId: modeId,
-                                            modeLabel: localizedModeLabel,
-                                            onModeTap: () =>
-                                                _openModePicker(thread),
+                                            contextUsed:
+                                                ctrl.supportsCommandsAndContext
+                                                    ? ctxUsed
+                                                    : null,
+                                            contextSize:
+                                                ctrl.supportsCommandsAndContext
+                                                    ? ctxSize
+                                                    : null,
+                                            modeId: ctrl.supportsRuntimeControls
+                                                ? modeId
+                                                : null,
+                                            modeLabel:
+                                                ctrl.supportsRuntimeControls
+                                                    ? localizedModeLabel
+                                                    : null,
+                                            onModeTap:
+                                                ctrl.supportsRuntimeControls
+                                                    ? () =>
+                                                        _openModePicker(thread)
+                                                    : null,
                                           ),
                                         UnifiedComposerBar(
                                           controller: widget.promptController,
@@ -3450,28 +3504,47 @@ class _ConversationPaneState extends State<ConversationPane> {
                                           connected: ctrl.isConnected,
                                           running: isRunning,
                                           sending: _sending,
-                                          hasAttachments:
+                                          hasAttachments: ctrl
+                                                  .supportsImageAttachments &&
                                               _pendingAttachments.isNotEmpty,
                                           canQueue: ctrl.sendQueueStore != null,
                                           statusColor:
                                               _composerStatusColor(ctrl, c),
-                                          statusProgress: contextRatio,
+                                          statusProgress:
+                                              ctrl.supportsCommandsAndContext
+                                                  ? contextRatio
+                                                  : null,
                                           onStatusTap: (timeline != null &&
                                                   thread != null)
                                               ? () => setState(() =>
                                                   _contextCardOpen =
                                                       !_contextCardOpen)
                                               : null,
-                                          modelLabel: composerModelShortName,
-                                          thoughtSubLabel: composerThoughtLabel,
-                                          modelBrandAsset: composerBrandAsset,
-                                          onModelTap: thread != null
+                                          modelLabel:
+                                              ctrl.supportsRuntimeControls
+                                                  ? composerModelShortName
+                                                  : '',
+                                          thoughtSubLabel:
+                                              ctrl.supportsRuntimeControls
+                                                  ? composerThoughtLabel
+                                                  : null,
+                                          modelBrandAsset:
+                                              ctrl.supportsRuntimeControls
+                                                  ? composerBrandAsset
+                                                  : null,
+                                          onModelTap: (thread != null &&
+                                                  ctrl.supportsRuntimeControls)
                                               ? () =>
                                                   _openSessionControls(thread)
                                               : null,
                                           attachmentsBar:
                                               _buildPendingAttachmentsBar(c),
-                                          onAddTap: _showAddSheet,
+                                          onAddTap: (ctrl
+                                                      .supportsImageAttachments ||
+                                                  ctrl
+                                                      .supportsCommandsAndContext)
+                                              ? _showAddSheet
+                                              : null,
                                           onSend: () => unawaited(_submitPrompt(
                                               widget.promptController.text)),
                                           onQueue: () => unawaited(
@@ -3510,6 +3583,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                           },
                           onRenameTab: widget.onRenameThread,
                           onDeleteTab: widget.onDeleteThread,
+                          useArchiveSemantics: ctrl.usesArchiveDeleteSemantics,
                           onRenameWorkspace: widget.onRenameWorkspace != null
                               ? () {
                                   setState(() => _setTabDropdownOpen(false));

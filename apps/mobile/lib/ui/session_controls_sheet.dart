@@ -461,7 +461,7 @@ Future<void> showSessionControlsSheet({
                           ],
                         ),
                       ],
-                      if (hasUsage) ...[
+                      if (hasUsage && controller.supportsCommandsAndContext) ...[
                         const SizedBox(height: 14),
                         Container(
                           key: const Key('session_context_usage_card'),
@@ -527,7 +527,9 @@ Future<void> showSessionControlsSheet({
                           ),
                         ),
                       ],
-                      if (onOpenEngineHandoff != null && controller.availableEngines.length >= 2) ...[
+                      if (onOpenEngineHandoff != null &&
+                          controller.supportsCrossEngineHandoff &&
+                          controller.availableEngines.length >= 2) ...[
                         const SizedBox(height: 14),
                         const Divider(height: 1),
                         const SizedBox(height: 8),

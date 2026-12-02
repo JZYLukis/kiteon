@@ -169,6 +169,7 @@ class SessionController extends ChangeNotifier {
   UsageReportSnapshot? _usageSnapshot;
   bool _loadingUsage = false;
   int _usageEpoch = 0;
+  BackendCapabilitiesSnapshot? _backendCapabilities;
 
   List<HostProfile> get savedHosts => _savedHosts;
   HostProfile? get activeHost => _activeHost;
@@ -212,7 +213,28 @@ class SessionController extends ChangeNotifier {
 
   String? get lastError => _lastError;
   List<ThreadSummary> get threads => _threads;
-  bool get workspaceHierarchySupported => _workspaceHierarchySupported;
+  BackendCapabilitiesSnapshot? get backendCapabilities => _backendCapabilities;
+  bool get workspaceHierarchySupported =>
+      _workspaceHierarchySupported &&
+      (_backendCapabilities?.capabilities.workspaceHierarchy.isSupported ??
+          true);
+  bool get supportsImageAttachments =>
+      _backendCapabilities?.capabilities.imageAttachments.isSupported ?? true;
+  bool get supportsCrossEngineHandoff {
+    final level = _backendCapabilities?.capabilities.crossEngineHandoff.level;
+    return level == null ||
+        level == CapabilitySupportLevel.native ||
+        level == CapabilitySupportLevel.emulated;
+  }
+
+  bool get supportsRuntimeControls =>
+      _backendCapabilities?.capabilities.runtimeControls.isSupported ?? true;
+  bool get supportsCommandsAndContext =>
+      _backendCapabilities?.capabilities.commandsAndContext.isSupported ?? true;
+  bool get supportsHistoryPagination =>
+      _backendCapabilities?.capabilities.historyPagination.isSupported ?? true;
+  bool get usesArchiveDeleteSemantics =>
+      _backendCapabilities?.deleteSemantics == ThreadDeleteSemantics.archive;
   List<ProjectDescriptor> get projects => _projects;
   List<WorkspaceDescriptor> get workspaces => _workspaces;
   String? get selectedWorkspaceId => _selectedWorkspaceId;
@@ -231,6 +253,7 @@ class SessionController extends ChangeNotifier {
       _selectedThreadId != null && isThreadLoading(_selectedThreadId!);
 
   WorkspaceDescriptor? get activeWorkspace {
+    if (!workspaceHierarchySupported) return null;
     final wsId = _selectedWorkspaceId ?? activeThread?.workspaceId;
     if (wsId == null || wsId.isEmpty) return null;
     for (final ws in _workspaces) {
@@ -969,7 +992,10 @@ class SessionController extends ChangeNotifier {
       _threads = await client.listThreads();
       if (_disposed || epoch != _connectEpoch) return false;
       _reconcileThreadsForCompletions(_threads, detectCompletions: false);
-      await _refreshEnginesBestEffort(client, epoch);
+      await Future.wait<void>([
+        _refreshEnginesBestEffort(client, epoch),
+        _refreshCapabilitiesBestEffort(client, epoch),
+      ]);
       if (_disposed || epoch != _connectEpoch) return false;
 
       _busy = false;
@@ -1089,7 +1115,10 @@ class SessionController extends ChangeNotifier {
         return false;
       }
       _reconcileThreadsForCompletions(_threads, detectCompletions: true);
-      await _refreshEnginesBestEffort(client, epoch);
+      await Future.wait<void>([
+        _refreshEnginesBestEffort(client, epoch),
+        _refreshCapabilitiesBestEffort(client, epoch),
+      ]);
       if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return false;
       }
@@ -1136,6 +1165,46 @@ class SessionController extends ChangeNotifier {
           catalog.defaultEngineId.isNotEmpty ? catalog.defaultEngineId : null;
     } catch (_) {
       // Backwards-compatible fallback for older daemons or minimal unit test fakes.
+    }
+  }
+
+  Future<void> _refreshCapabilitiesBestEffort(
+    KiteonClient client,
+    int epoch, {
+    bool notify = false,
+  }) async {
+    try {
+      final snap = await client
+          .getCapabilities()
+          .timeout(const Duration(seconds: 8));
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
+        return;
+      }
+      final changed = _backendCapabilities != snap;
+      _backendCapabilities = snap;
+      var clearedWs = false;
+      if (snap != null &&
+          !snap.capabilities.workspaceHierarchy.isSupported &&
+          _selectedWorkspaceId != null) {
+        _selectedWorkspaceId = null;
+        clearedWs = true;
+      }
+      if (notify && (changed || clearedWs)) {
+        _safeNotify();
+      }
+    } catch (err) {
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
+        return;
+      }
+      if (err is KiteonClientException &&
+          (err.code == 'INVALID_MESSAGE' ||
+              err.code == 'UNSUPPORTED_BY_BACKEND')) {
+        final hadValue = _backendCapabilities != null;
+        _backendCapabilities = null;
+        if (notify && hadValue) {
+          _safeNotify();
+        }
+      }
     }
   }
 
@@ -1267,6 +1336,7 @@ class SessionController extends ChangeNotifier {
     _usageSnapshot = null;
     _loadingUsage = false;
     _usageEpoch += 1;
+    _backendCapabilities = null;
   }
 
   /// Queries live subscription & host session usage from the connected backend
@@ -1793,6 +1863,12 @@ class SessionController extends ChangeNotifier {
           _refreshEnginesBestEffort(client, epoch, preflight: boot?.engines);
       final workspacesFuture = _refreshWorkspacesBestEffort(client, epoch,
           preflight: boot?.workspaces);
+      // Fire get_capabilities concurrently and allow a brief settle window so
+      // responsive hosts populate capabilities before first paint without ever
+      // blocking on legacy/minimal servers that ignore unknown RPCs.
+      final capabilitiesFuture =
+          _refreshCapabilitiesBestEffort(client, epoch, notify: true);
+      unawaited(capabilitiesFuture);
       final staleBootSubId = (boot?.subscribedThreadId != null &&
               boot!.subscribedThreadId != preSelected)
           ? boot.subscribedThreadId!
@@ -1842,6 +1918,10 @@ class SessionController extends ChangeNotifier {
       await Future.wait<void>([
         enginesFuture,
         workspacesFuture,
+        capabilitiesFuture.timeout(
+          const Duration(milliseconds: 150),
+          onTimeout: () {},
+        ),
         if (preSubFuture != null) preSubFuture,
       ]);
       if (_disposed || epoch != _connectEpoch) return false;
@@ -2034,6 +2114,9 @@ class SessionController extends ChangeNotifier {
       final threadsFuture = client.listThreads();
       final enginesFuture = _refreshEnginesBestEffort(client, epoch);
       final workspacesFuture = _refreshWorkspacesBestEffort(client, epoch);
+      final capabilitiesFuture =
+          _refreshCapabilitiesBestEffort(client, epoch, notify: true);
+      unawaited(capabilitiesFuture);
       final list = await threadsFuture;
       if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return;
@@ -2042,7 +2125,14 @@ class SessionController extends ChangeNotifier {
       _syncWorkspaceMetadataIntoThreads();
       _reconcileThreadsForCompletions(_threads, detectCompletions: true);
       _safeNotify();
-      await Future.wait<void>([enginesFuture, workspacesFuture]);
+      await Future.wait<void>([
+        enginesFuture,
+        workspacesFuture,
+        capabilitiesFuture.timeout(
+          const Duration(milliseconds: 150),
+          onTimeout: () {},
+        ),
+      ]);
       if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return;
       }
@@ -2157,6 +2247,7 @@ class SessionController extends ChangeNotifier {
       _usageSnapshot = null;
       _loadingUsage = false;
       _usageEpoch += 1;
+      _backendCapabilities = null;
     }
     _connectionState = KiteonConnectionState.disconnected;
     _safeNotify();
@@ -2998,6 +3089,11 @@ class SessionController extends ChangeNotifier {
       _safeNotify();
       return false;
     }
+    if (!supportsImageAttachments && attachments.isNotEmpty) {
+      _lastError = 'Image attachments are not supported by this backend';
+      _safeNotify();
+      return false;
+    }
     _lastError = null;
     _clearTurnTrackingForActiveRun(threadId, clearCancel: true);
     _safeNotify();
@@ -3097,6 +3193,16 @@ class SessionController extends ChangeNotifier {
         return;
       }
       if (!_threads.any((t) => t.threadId == threadId)) {
+        return;
+      }
+      if (!supportsImageAttachments && next.attachments.isNotEmpty) {
+        if (shouldRequeueForHost()) {
+          await queue.requeueFront(next);
+        }
+        if (!_disposed && identical(_client, client)) {
+          _lastError = 'Image attachments are not supported by this backend';
+          _safeNotify();
+        }
         return;
       }
       try {

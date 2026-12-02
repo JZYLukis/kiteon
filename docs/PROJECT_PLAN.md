@@ -101,11 +101,11 @@
 
 **Goal**: Make Kiteon's initial public `v1.0.0` release substantially stronger and more complete by closing the mobile runtime capability loop, enabling single-daemon multi-backend aggregation, and expanding Gate-0-audited ecosystem connectors — before flipping the repository Public.
 
-### Batch 5.6-A — Mobile Consumption of `BackendCapabilitiesSnapshot`
-- [ ] Consume `getCapabilities()` inside `SessionController` and `DemoClient` on initial connection, reconnect, and daemon hot backend switch (gracefully falling back to permissive defaults when connected to older daemons).
-- [ ] Enforce the **99% silent daily UI** rule without bloating mobile chrome: hide unsupported controls cleanly (e.g., composer image attachment picker when `imageAttachments` is `unsupported`, cross-engine handoff when `crossEngineHandoff` is unavailable, workspace/tab CRUD when `workspaceHierarchy` is `unsupported`, adaptive delete vs. archive confirmation wording from `deleteSemantics`).
-- [ ] Deliver the **1% transparent inspection surfaces**: a one-time dismissible onboarding/switch capability summary banner plus an inspectable live **Backend Capability Card** inside the Connection / Host Details surface (`✅`/`🟡`/`⚠️`/`❌`, continuity verdict badge, and concise neutral reasons; bilingual EN/ZH, WCAG AA, `< 600dp` and `>= 600dp`).
-- [ ] Unit/widget regression tests + independent `flash` adversarial review (Rule 6).
+### Batch 5.6-A — Mobile Consumption of `BackendCapabilitiesSnapshot` (Done)
+- [x] Consume `getCapabilities()` inside `SessionController` and `DemoClient` on initial connection, reconnect, and daemon hot backend switch (gracefully falling back to permissive defaults when connected to older daemons).
+- [x] Enforce the **99% silent daily UI** rule without bloating mobile chrome: hide unsupported controls cleanly (e.g., composer image attachment picker when `imageAttachments` is `unsupported`, cross-engine handoff when `crossEngineHandoff` is unavailable, workspace/tab CRUD when `workspaceHierarchy` is `unsupported`, adaptive delete vs. archive confirmation wording from `deleteSemantics`).
+- [x] Deliver the **1% transparent inspection surfaces**: a one-time dismissible onboarding/switch capability summary banner plus an inspectable live **Backend Capability Card** inside the Connection / Host Details surface (`✅`/`🟡`/`⚠️`/`❌`, continuity verdict badge, and concise neutral reasons; bilingual EN/ZH, WCAG AA, `< 600dp` and `>= 600dp`).
+- [x] Unit/widget regression tests + independent `flash` adversarial review (Rule 6).
 
 ### Batch 5.6-B — Single-Daemon Multi-Backend Aggregation
 - [ ] Author [ADR 0008](adr/0008-single-daemon-multi-backend-aggregation.md) defining multi-connector routing, deterministic thread/workspace ID namespacing, connector fault isolation (one offline backend never breaks healthy connectors), additive per-connector capability reporting (`connectors[]` on `BackendCapabilitiesSnapshot` while maintaining backward compatibility), and unified mobile Recent feed / task creation semantics.

@@ -5,6 +5,7 @@ import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/host_store.dart';
 import '../state/session_controller.dart';
+import 'backend_capability_card.dart';
 import 'pairing_page.dart';
 import 'qr_scan_page.dart';
 
@@ -69,6 +70,80 @@ Future<void> showHostSwitcherSheet({
                     ],
                   ),
                   const SizedBox(height: 8),
+                  if (controller.isConnected &&
+                      controller.backendCapabilities != null) ...[
+                    Builder(
+                      builder: (_) {
+                        final capSnap = controller.backendCapabilities!;
+                        final supported =
+                            countSupportedCapabilities(capSnap.capabilities);
+                        final isLive = capSnap.isLiveDesktop;
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Card(
+                            key: const Key('host_sheet_capability_summary'),
+                            child: ListTile(
+                              dense: true,
+                              leading: Icon(
+                                isLive
+                                    ? Icons.sync_alt
+                                    : Icons.terminal_outlined,
+                                size: 20,
+                                color: isLive
+                                    ? c.brandAccentBright
+                                    : c.foregroundSubtle,
+                              ),
+                              title: Text(
+                                capSnap.displayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: AppType.uiBase,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '${isLive ? strings.continuityLiveDesktop : strings.continuityHeadlessLocal} · ${strings.capabilitiesSupportedCount(supported, 15)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: AppType.uiXs,
+                                  color: c.foregroundSubtle,
+                                ),
+                              ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    strings.capabilitiesDetailsAction,
+                                    style: TextStyle(
+                                      fontSize: AppType.uiXs,
+                                      fontWeight: FontWeight.w600,
+                                      color: c.brandAccentBright,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Icon(
+                                    Icons.chevron_right,
+                                    size: 18,
+                                    color: c.foregroundSubtle,
+                                  ),
+                                ],
+                              ),
+                              onTap: () {
+                                Navigator.of(sheetCtx).pop();
+                                showBackendCapabilitiesSheet(
+                                  context: context,
+                                  controller: controller,
+                                  strings: strings,
+                                );
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
                   if (controller.lastError != null && controller.lastError!.trim().isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 10),

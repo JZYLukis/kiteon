@@ -1278,6 +1278,16 @@ class CapabilityItemStatus {
           : reason,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CapabilityItemStatus &&
+          level == other.level &&
+          reason == other.reason;
+
+  @override
+  int get hashCode => Object.hash(level, reason);
 }
 
 @immutable
@@ -1361,6 +1371,45 @@ class BackendCapabilitiesMap {
       providerUsage: _reqItem(json, 'providerUsage'),
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BackendCapabilitiesMap &&
+          compliantAccess == other.compliantAccess &&
+          sessionCrud == other.sessionCrud &&
+          turnStreaming == other.turnStreaming &&
+          losslessSync == other.losslessSync &&
+          liveDesktopContinuity == other.liveDesktopContinuity &&
+          processTransparency == other.processTransparency &&
+          structuredDiff == other.structuredDiff &&
+          permissionApproval == other.permissionApproval &&
+          runtimeControls == other.runtimeControls &&
+          imageAttachments == other.imageAttachments &&
+          historyPagination == other.historyPagination &&
+          commandsAndContext == other.commandsAndContext &&
+          workspaceHierarchy == other.workspaceHierarchy &&
+          crossEngineHandoff == other.crossEngineHandoff &&
+          providerUsage == other.providerUsage;
+
+  @override
+  int get hashCode => Object.hashAll([
+        compliantAccess,
+        sessionCrud,
+        turnStreaming,
+        losslessSync,
+        liveDesktopContinuity,
+        processTransparency,
+        structuredDiff,
+        permissionApproval,
+        runtimeControls,
+        imageAttachments,
+        historyPagination,
+        commandsAndContext,
+        workspaceHierarchy,
+        crossEngineHandoff,
+        providerUsage,
+      ]);
 }
 
 @immutable
@@ -1424,6 +1473,29 @@ class BackendCapabilitiesSnapshot {
       capabilities: BackendCapabilitiesMap.fromJson(rawCaps),
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BackendCapabilitiesSnapshot &&
+          schemaVersion == other.schemaVersion &&
+          backendId == other.backendId &&
+          displayName == other.displayName &&
+          continuityMode == other.continuityMode &&
+          protocolSummary == other.protocolSummary &&
+          deleteSemantics == other.deleteSemantics &&
+          capabilities == other.capabilities;
+
+  @override
+  int get hashCode => Object.hash(
+        schemaVersion,
+        backendId,
+        displayName,
+        continuityMode,
+        protocolSummary,
+        deleteSemantics,
+        capabilities,
+      );
 }
 
 @immutable

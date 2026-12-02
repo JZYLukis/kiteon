@@ -27,6 +27,7 @@ class UiPrefsController extends ChangeNotifier {
     bool initialNotificationsEnabled = true,
     bool initialDualPaneCollapsed = false,
     Set<String> initialHomeCollapsedGroups = const {},
+    Map<String, String> initialAcknowledgedBackendCapsByHost = const {},
   })  : _locale = initialLocale,
         _themeMode = initialThemeMode,
         _codeHighlightEnabled = initialCodeHighlight,
@@ -37,7 +38,9 @@ class UiPrefsController extends ChangeNotifier {
         _autoDrainQueue = initialAutoDrainQueue,
         _notificationsEnabled = initialNotificationsEnabled,
         _dualPaneCollapsed = initialDualPaneCollapsed,
-        _homeCollapsedGroups = Set<String>.of(initialHomeCollapsedGroups);
+        _homeCollapsedGroups = Set<String>.of(initialHomeCollapsedGroups),
+        _acknowledgedBackendCapsByHost =
+            Map<String, String>.of(initialAcknowledgedBackendCapsByHost);
 
   final LocalBlobStore _store;
   Locale _locale;
@@ -51,6 +54,8 @@ class UiPrefsController extends ChangeNotifier {
   bool _notificationsEnabled;
   bool _dualPaneCollapsed;
   final Set<String> _homeCollapsedGroups;
+  final Map<String, String> _acknowledgedBackendCapsByHost;
+  final Set<String> _removedAcknowledgedCapHosts = {};
   bool _loaded = false;
   bool _disposed = false;
   Future<void> _persistQueue = Future<void>.value();
@@ -68,6 +73,8 @@ class UiPrefsController extends ChangeNotifier {
   bool get notificationsEnabled => _notificationsEnabled;
   bool get dualPaneCollapsed => _dualPaneCollapsed;
   Set<String> get homeCollapsedGroups => Set.unmodifiable(_homeCollapsedGroups);
+  bool isBackendCapabilitiesAcknowledged(String hostKey, String signature) =>
+      _acknowledgedBackendCapsByHost[hostKey] == signature;
   bool get isLoaded => _loaded;
 
   void _safeNotify() {
@@ -148,6 +155,33 @@ class UiPrefsController extends ChangeNotifier {
           ..addAll((decoded['homeCollapsedGroups']! as List)
               .whereType<String>()
               .take(200));
+      }
+      if (decoded['acknowledgedBackendCapsByHost'] is Map) {
+        final diskEntries = <String, String>{};
+        for (final entry
+            in (decoded['acknowledgedBackendCapsByHost']! as Map).entries) {
+          if (diskEntries.length >= 50) break;
+          if (entry.key is String && entry.value is String) {
+            final k = (entry.key as String).trim();
+            final v = (entry.value as String).trim();
+            if (k.isNotEmpty &&
+                v.isNotEmpty &&
+                !_removedAcknowledgedCapHosts.contains(k)) {
+              diskEntries[k] = v;
+            }
+          }
+        }
+        // Merge persisted host acknowledgements underneath any early in-memory
+        // mutations so acknowledging Host B before load() completes never wipes Host A.
+        final inMemory = Map<String, String>.of(_acknowledgedBackendCapsByHost);
+        _acknowledgedBackendCapsByHost
+          ..clear()
+          ..addAll(diskEntries)
+          ..addAll(inMemory);
+        while (_acknowledgedBackendCapsByHost.length > 50) {
+          _acknowledgedBackendCapsByHost
+              .remove(_acknowledgedBackendCapsByHost.keys.first);
+        }
       }
     } catch (_) {
       // Ignore corrupt prefs file
@@ -269,6 +303,35 @@ class UiPrefsController extends ChangeNotifier {
     await _persist();
   }
 
+  Future<void> acknowledgeBackendCapabilities(
+      String hostKey, String signature) async {
+    final k = hostKey.trim();
+    final v = signature.trim();
+    if (k.isEmpty || v.isEmpty) return;
+    _removedAcknowledgedCapHosts.remove(k);
+    if (_acknowledgedBackendCapsByHost[k] == v) return;
+    _acknowledgedBackendCapsByHost.remove(k);
+    _acknowledgedBackendCapsByHost[k] = v;
+    while (_acknowledgedBackendCapsByHost.length > 50) {
+      _acknowledgedBackendCapsByHost
+          .remove(_acknowledgedBackendCapsByHost.keys.first);
+    }
+    _dirtyFields.add('acknowledgedBackendCapsByHost');
+    _safeNotify();
+    await _persist();
+  }
+
+  Future<void> removeAcknowledgedBackendCapabilities(String hostKey) async {
+    final k = hostKey.trim();
+    if (k.isEmpty) return;
+    _removedAcknowledgedCapHosts.add(k);
+    final removed = _acknowledgedBackendCapsByHost.remove(k) != null;
+    if (!removed) return;
+    _dirtyFields.add('acknowledgedBackendCapsByHost');
+    _safeNotify();
+    await _persist();
+  }
+
   Future<void> _persist() {
     final pendingLoad = _loadCompleter?.future;
     _persistQueue = _persistQueue.then((_) async {
@@ -292,6 +355,8 @@ class UiPrefsController extends ChangeNotifier {
         'notificationsEnabled': _notificationsEnabled,
         'dualPaneCollapsed': _dualPaneCollapsed,
         'homeCollapsedGroups': _homeCollapsedGroups.toList(growable: false),
+        'acknowledgedBackendCapsByHost':
+            Map<String, String>.of(_acknowledgedBackendCapsByHost),
       });
       try {
         await _store.write(_kUiPrefsBlobKey, payload);

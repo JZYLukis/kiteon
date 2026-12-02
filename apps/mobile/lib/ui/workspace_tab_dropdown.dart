@@ -240,6 +240,7 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
     required this.onDismiss,
     this.onRenameTab,
     this.onDeleteTab,
+    this.useArchiveSemantics = false,
     this.onRenameWorkspace,
     this.onArchiveWorkspace,
     this.unreadThreadIds = const {},
@@ -257,6 +258,7 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
   final VoidCallback onDismiss;
   final ValueChanged<ThreadSummary>? onRenameTab;
   final ValueChanged<ThreadSummary>? onDeleteTab;
+  final bool useArchiveSemantics;
   final VoidCallback? onRenameWorkspace;
   final VoidCallback? onArchiveWorkspace;
   final Set<String> unreadThreadIds;
@@ -505,18 +507,26 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
                                 child: Row(
                                   children: [
                                     Icon(
-                                      Icons.delete_outline,
+                                      useArchiveSemantics
+                                          ? Icons.archive_outlined
+                                          : Icons.delete_outline,
                                       size: 16,
                                       color: canMutate
-                                          ? mc.destructive
+                                          ? (useArchiveSemantics
+                                              ? mc.foregroundSubtle
+                                              : mc.destructive)
                                           : mc.foregroundSubtlest,
                                     ),
                                     const SizedBox(width: 8),
                                     Text(
-                                      strings.deleteThreadAction,
+                                      useArchiveSemantics
+                                          ? strings.archiveThreadAction
+                                          : strings.deleteThreadAction,
                                       style: TextStyle(
                                         color: canMutate
-                                            ? mc.destructive
+                                            ? (useArchiveSemantics
+                                                ? mc.foreground
+                                                : mc.destructive)
                                             : mc.foregroundSubtlest,
                                       ),
                                     ),

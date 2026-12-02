@@ -1,0 +1,796 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kiteon_client/kiteon_client.dart';
+import 'package:kiteon_mobile/state/file_kv_store.dart';
+import 'package:kiteon_mobile/state/host_store.dart';
+import 'package:kiteon_mobile/state/send_queue_store.dart';
+import 'package:kiteon_mobile/state/session_controller.dart';
+import 'package:kiteon_mobile/state/ui_prefs.dart';
+import 'package:kiteon_mobile/ui/backend_capability_card.dart';
+import 'package:kiteon_mobile/ui/kiteon_app.dart';
+
+BackendCapabilitiesSnapshot _makeSnapshot({
+  String backendId = 'paseo',
+  String displayName = 'Paseo Desktop Bridge',
+  BackendContinuityMode continuityMode = BackendContinuityMode.liveDesktop,
+  String protocolSummary = 'Official @getpaseo/client over loopback WebSocket',
+  ThreadDeleteSemantics deleteSemantics = ThreadDeleteSemantics.archive,
+  CapabilitySupportLevel imageAttachments = CapabilitySupportLevel.native,
+  CapabilitySupportLevel commandsAndContext = CapabilitySupportLevel.native,
+  CapabilitySupportLevel crossEngineHandoff = CapabilitySupportLevel.partial,
+  CapabilitySupportLevel runtimeControls = CapabilitySupportLevel.native,
+  CapabilitySupportLevel historyPagination = CapabilitySupportLevel.native,
+  CapabilitySupportLevel workspaceHierarchy = CapabilitySupportLevel.native,
+}) {
+  return BackendCapabilitiesSnapshot(
+    schemaVersion: 1,
+    backendId: backendId,
+    displayName: displayName,
+    continuityMode: continuityMode,
+    protocolSummary: protocolSummary,
+    deleteSemantics: deleteSemantics,
+    capabilities: BackendCapabilitiesMap(
+      compliantAccess:
+          const CapabilityItemStatus(level: CapabilitySupportLevel.native),
+      sessionCrud: CapabilityItemStatus(
+        level: deleteSemantics == ThreadDeleteSemantics.archive
+            ? CapabilitySupportLevel.emulated
+            : CapabilitySupportLevel.native,
+        reason: deleteSemantics == ThreadDeleteSemantics.archive
+            ? 'Mobile delete maps to reversible archive.'
+            : null,
+      ),
+      turnStreaming:
+          const CapabilityItemStatus(level: CapabilitySupportLevel.native),
+      losslessSync:
+          const CapabilityItemStatus(level: CapabilitySupportLevel.native),
+      liveDesktopContinuity: CapabilityItemStatus(
+        level: continuityMode == BackendContinuityMode.liveDesktop
+            ? CapabilitySupportLevel.native
+            : CapabilitySupportLevel.unsupported,
+        reason: continuityMode == BackendContinuityMode.liveDesktop
+            ? null
+            : 'Headless local host.',
+      ),
+      processTransparency:
+          const CapabilityItemStatus(level: CapabilitySupportLevel.native),
+      structuredDiff:
+          const CapabilityItemStatus(level: CapabilitySupportLevel.native),
+      permissionApproval:
+          const CapabilityItemStatus(level: CapabilitySupportLevel.native),
+      runtimeControls: CapabilityItemStatus(level: runtimeControls),
+      imageAttachments: CapabilityItemStatus(
+        level: imageAttachments,
+        reason: imageAttachments == CapabilitySupportLevel.unsupported
+            ? 'Text-only protocol.'
+            : null,
+      ),
+      historyPagination: CapabilityItemStatus(level: historyPagination),
+      commandsAndContext: CapabilityItemStatus(level: commandsAndContext),
+      workspaceHierarchy: CapabilityItemStatus(level: workspaceHierarchy),
+      crossEngineHandoff: CapabilityItemStatus(
+        level: crossEngineHandoff,
+        reason: crossEngineHandoff == CapabilitySupportLevel.partial
+            ? 'Same-provider model switching only.'
+            : null,
+      ),
+      providerUsage:
+          const CapabilityItemStatus(level: CapabilitySupportLevel.native),
+    ),
+  );
+}
+
+class _CapFakeClient extends KiteonClient {
+  _CapFakeClient(
+    super.options, {
+    required this.snapshotProvider,
+    this.throwInvalidMessage = false,
+  });
+
+  final BackendCapabilitiesSnapshot? Function() snapshotProvider;
+  final bool throwInvalidMessage;
+
+  bool _connected = false;
+  final List<String> deletedThreadIds = [];
+  final List<({String text, List<PromptImageAttachment> attachments})>
+      sentPrompts = [];
+  bool emptyInitialEvents = false;
+
+  final _ev = StreamController<EventRecord>.broadcast();
+  final _sync = StreamController<SyncBatch>.broadcast();
+  final _upd = StreamController<ThreadSummary>.broadcast();
+  final _del = StreamController<String>.broadcast();
+  final _st = StreamController<KiteonConnectionState>.broadcast();
+
+  final List<ThreadSummary> _threads = [
+    const ThreadSummary(
+      threadId: 'thr_1',
+      title: 'Fix auth token refresh',
+      cwd: '/workspace/demo',
+      activeSegmentId: 'seg_1',
+      activeEngineId: 'claude',
+      status: 'idle',
+      latestSeq: 2,
+      createdAt: 1763000000000,
+      updatedAt: 1763000200000,
+    ),
+  ];
+
+  @override
+  bool get isConnected => _connected;
+  @override
+  Stream<EventRecord> get events => _ev.stream;
+  @override
+  Stream<SyncBatch> get syncBatches => _sync.stream;
+  @override
+  Stream<ThreadSummary> get threadUpdates => _upd.stream;
+  @override
+  Stream<String> get threadDeletes => _del.stream;
+  @override
+  Stream<KiteonConnectionState> get connectionStates => _st.stream;
+
+  @override
+  Future<ServerReadyInfo> connect() async {
+    _connected = true;
+    _st.add(KiteonConnectionState.connected);
+    return const ServerReadyInfo(
+      daemonId: 'd_cap_1',
+      daemonName: 'Studio Desktop',
+      paired: true,
+    );
+  }
+
+  @override
+  Future<List<ThreadSummary>> listThreads() async => List.of(_threads);
+
+  @override
+  Future<EngineCatalog> listEngines() async => const EngineCatalog(
+        defaultEngineId: 'claude',
+        engines: [
+          EngineDescriptor(id: 'claude', name: 'Claude', isDefault: true),
+          EngineDescriptor(id: 'codex', name: 'Codex'),
+        ],
+      );
+
+  @override
+  Future<WorkspaceDirectorySnapshot> listWorkspaces() async =>
+      const WorkspaceDirectorySnapshot(
+        supported: true,
+        projects: [
+          ProjectDescriptor(
+            projectId: 'p1',
+            name: 'Demo Repo',
+            rootPath: '/workspace/demo',
+            kind: 'git',
+          ),
+        ],
+        workspaces: [
+          WorkspaceDescriptor(
+            workspaceId: 'ws_1',
+            title: 'main',
+            cwd: '/workspace/demo',
+            kind: 'directory',
+            projectId: 'p1',
+            projectName: 'Demo Repo',
+          ),
+        ],
+      );
+
+  @override
+  Future<BackendCapabilitiesSnapshot?> getCapabilities() async {
+    if (throwInvalidMessage) {
+      throw KiteonClientException(
+        'Unknown message type',
+        code: 'INVALID_MESSAGE',
+      );
+    }
+    return snapshotProvider();
+  }
+
+  @override
+  Future<SyncBatch> subscribeThread(
+    String threadId, {
+    int afterSeq = 0,
+    String? syncEpoch,
+  }) async {
+    final t = _threads.firstWhere((x) => x.threadId == threadId);
+    final batch = SyncBatch(
+      threadId: threadId,
+      thread: t,
+      segments: const [],
+      latestSeq: 2,
+      hasOlder: true,
+      historyCursor: '1',
+      pendingPermissions: const [],
+      config: const SessionConfigSnapshot(
+        currentModelId: 'claude-sonnet',
+        currentModeId: 'code',
+        contextUsed: 12000,
+        contextSize: 200000,
+        availableCommands: [
+          SlashCommandInfo(name: 'review', description: 'Review diff'),
+        ],
+        configOptions: [
+          ConfigOption(
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            currentValue: 'claude-sonnet',
+            options: [
+              ConfigOptionValue(value: 'claude-sonnet', name: 'Claude Sonnet'),
+            ],
+          ),
+          ConfigOption(
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            currentValue: 'code',
+            options: [
+              ConfigOptionValue(value: 'code', name: 'Code'),
+              ConfigOptionValue(value: 'plan', name: 'Plan'),
+            ],
+          ),
+        ],
+      ),
+      events: emptyInitialEvents
+          ? const []
+          : [
+              EventRecord(
+                seq: 1,
+                ts: 1763000100000,
+                threadId: threadId,
+                segmentId: 'seg_1',
+                kind: 'user_message',
+                payload: const {'text': 'Check auth refresh'},
+              ),
+              EventRecord(
+                seq: 2,
+                ts: 1763000150000,
+                threadId: threadId,
+                segmentId: 'seg_1',
+                kind: 'message_chunk',
+                payload: const {'text': 'Looks clean.'},
+              ),
+            ],
+    );
+    _sync.add(batch);
+    return batch;
+  }
+
+  @override
+  Future<void> sendPrompt(
+    String threadId,
+    String text, {
+    String? clientMessageId,
+    List<PromptImageAttachment> attachments = const [],
+  }) async {
+    sentPrompts.add((text: text, attachments: attachments));
+  }
+
+  @override
+  Future<void> deleteThread(String threadId) async {
+    deletedThreadIds.add(threadId);
+    _threads.removeWhere((t) => t.threadId == threadId);
+    _del.add(threadId);
+  }
+
+  @override
+  Future<void> disconnect() async {
+    _connected = false;
+    _st.add(KiteonConnectionState.disconnected);
+  }
+
+  @override
+  Future<void> dispose() async {
+    _connected = false;
+    await _ev.close();
+    await _sync.close();
+    await _upd.close();
+    await _del.close();
+    await _st.close();
+    await super.dispose();
+  }
+}
+
+Future<SessionController> _createConnectedController({
+  required BackendCapabilitiesSnapshot? Function() snapshotProvider,
+  bool throwInvalidMessage = false,
+  HostStore? hostStore,
+}) async {
+  final store = hostStore ?? HostStore(InMemoryKeyValueStore());
+  final host = HostProfile(
+    daemonId: 'd_cap_1',
+    daemonName: 'Studio Desktop',
+    url: 'ws://192.168.1.20:8787/ws',
+    daemonIdentityPub: 'pub_cap_host_1',
+    addedAt: 1763000000000,
+  );
+  await store.saveHost(host);
+
+  final ctrl = SessionController(
+    hostStore: store,
+    clientFactory: (opts) => _CapFakeClient(
+      opts,
+      snapshotProvider: snapshotProvider,
+      throwInvalidMessage: throwInvalidMessage,
+    ),
+  );
+  await ctrl.initialize(autoConnect: false);
+  await ctrl.connectSavedHost(host);
+  return ctrl;
+}
+
+void main() {
+  test('SessionController falls back permissively on older daemons without get_capabilities',
+      () async {
+    final ctrl = await _createConnectedController(
+      snapshotProvider: () => null,
+      throwInvalidMessage: true,
+    );
+    addTearDown(ctrl.dispose);
+
+    expect(ctrl.isConnected, isTrue);
+    expect(ctrl.backendCapabilities, isNull);
+    expect(ctrl.supportsImageAttachments, isTrue);
+    expect(ctrl.supportsCrossEngineHandoff, isTrue);
+    expect(ctrl.supportsRuntimeControls, isTrue);
+    expect(ctrl.supportsCommandsAndContext, isTrue);
+    expect(ctrl.supportsHistoryPagination, isTrue);
+    expect(ctrl.usesArchiveDeleteSemantics, isFalse);
+    expect(ctrl.workspaceHierarchySupported, isTrue);
+  });
+
+  testWidgets(
+      'One-time onboarding banner dismisses persistently, opens capability card, and resurfaces on backend switch',
+      (tester) async {
+    tester.view.physicalSize = const Size(420, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    var currentSnap = _makeSnapshot(
+      backendId: 'paseo',
+      displayName: 'Paseo Desktop Bridge',
+      continuityMode: BackendContinuityMode.liveDesktop,
+      deleteSemantics: ThreadDeleteSemantics.archive,
+    );
+    final prefsStore = InMemoryBlobStore();
+    final uiPrefs = UiPrefsController(prefsStore);
+    await uiPrefs.load();
+
+    final ctrl = await _createConnectedController(
+      snapshotProvider: () => currentSnap,
+    );
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      KiteonApp(
+        controller: ctrl,
+        uiPrefs: uiPrefs,
+        initialLocale: const Locale('en'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Banner appears once on real connected host
+    expect(find.byKey(const Key('backend_capabilities_onboarding_banner')),
+        findsOneWidget);
+    expect(find.textContaining('Paseo Desktop Bridge'), findsOneWidget);
+    expect(find.textContaining('Live Desktop Continuity'), findsOneWidget);
+
+    // Tapping "Details" opens full 15-item Backend Capability Card AND dismisses banner
+    await tester.tap(find.byKey(const Key('open_capabilities_from_banner_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('backend_capabilities_sheet')), findsOneWidget);
+    expect(find.byKey(const Key('backend_capability_card')), findsOneWidget);
+    expect(find.byKey(const Key('capability_continuity_verdict')),
+        findsOneWidget);
+    expect(find.text('L0.1'), findsOneWidget);
+    expect(find.text('L1.1'), findsOneWidget);
+    expect(find.text('L2.6'), findsOneWidget);
+    expect(find.text('Safe archive on delete'), findsOneWidget);
+
+    // Close sheet -> banner stays dismissed
+    await tester.tap(find.byKey(const Key('close_capabilities_sheet_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('backend_capabilities_onboarding_banner')),
+        findsNothing);
+    expect(
+      uiPrefs.isBackendCapabilitiesAcknowledged(
+        'pub_cap_host_1',
+        capabilityBannerSignature(currentSnap),
+      ),
+      isTrue,
+    );
+
+    // Inspecting capabilities is still 1 tap away inside Host Switcher sheet
+    await tester.tap(find.text('Studio Desktop'));
+    await tester.pumpAndSettle();
+    expect(
+        find.byKey(const Key('host_sheet_capability_summary')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('host_sheet_capability_summary')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('backend_capability_card')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('close_capabilities_sheet_btn')));
+    await tester.pumpAndSettle();
+
+    // Simulate desktop daemon hot-switching from Paseo -> Native ACP
+    currentSnap = _makeSnapshot(
+      backendId: 'acp',
+      displayName: 'Native ACP Host',
+      continuityMode: BackendContinuityMode.headlessLocal,
+      deleteSemantics: ThreadDeleteSemantics.delete,
+      crossEngineHandoff: CapabilitySupportLevel.native,
+      workspaceHierarchy: CapabilitySupportLevel.unsupported,
+    );
+    await ctrl.reconnectAndSync();
+    await tester.pumpAndSettle();
+
+    // Banner resurfaces once for the new backend signature
+    expect(find.byKey(const Key('backend_capabilities_onboarding_banner')),
+        findsOneWidget);
+    expect(find.textContaining('Native ACP Host'), findsOneWidget);
+    expect(find.textContaining('Headless Local Host'), findsOneWidget);
+    expect(ctrl.workspaceHierarchySupported, isFalse);
+
+    // Dismissing via X hides and persists new signature
+    await tester.tap(find.byKey(const Key('dismiss_capabilities_banner_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('backend_capabilities_onboarding_banner')),
+        findsNothing);
+
+    // Verify persistence across a fresh UiPrefsController load
+    final reloadedPrefs = UiPrefsController(prefsStore);
+    await reloadedPrefs.load();
+    expect(
+      reloadedPrefs.isBackendCapabilitiesAcknowledged(
+        'pub_cap_host_1',
+        capabilityBannerSignature(currentSnap),
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets(
+      '99% silent daily UI hides unsupported image, slash, handoff, runtime controls, pagination & adapts archive semantics',
+      (tester) async {
+    tester.view.physicalSize = const Size(960, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final restrictedSnap = _makeSnapshot(
+      backendId: 'paseo',
+      displayName: 'Restricted Bridge',
+      continuityMode: BackendContinuityMode.liveDesktop,
+      deleteSemantics: ThreadDeleteSemantics.archive,
+      imageAttachments: CapabilitySupportLevel.unsupported,
+      commandsAndContext: CapabilitySupportLevel.unsupported,
+      crossEngineHandoff: CapabilitySupportLevel.partial,
+      runtimeControls: CapabilitySupportLevel.unsupported,
+      historyPagination: CapabilitySupportLevel.unsupported,
+      workspaceHierarchy: CapabilitySupportLevel.unsupported,
+    );
+
+    final ctrl = await _createConnectedController(
+      snapshotProvider: () => restrictedSnap,
+    );
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      KiteonApp(
+        controller: ctrl,
+        initialLocale: const Locale('zh', 'CN'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open thread in dual-pane view
+    await ctrl.selectThread('thr_1');
+    await tester.pumpAndSettle();
+
+    // Unsupported controls stay completely hidden (zero broken buttons)
+    expect(find.byKey(const Key('engine_picker_btn')), findsNothing);
+    expect(find.byKey(const Key('composer_add_btn')), findsNothing);
+    expect(find.byKey(const Key('composer_model_chip')), findsNothing);
+    expect(find.byKey(const Key('mode_picker_btn')), findsNothing);
+    expect(find.byKey(const Key('context_usage_hairline')), findsNothing);
+    expect(find.text('加载更早消息'), findsNothing);
+
+    // Archive semantics adapt conversation more menu + confirm dialog in Chinese
+    await tester.tap(find.byKey(const Key('conversation_more_menu')));
+    await tester.pumpAndSettle();
+    expect(find.text('归档会话'), findsOneWidget);
+    expect(find.text('删除会话'), findsNothing);
+
+    await tester.tap(find.text('归档会话'));
+    await tester.pumpAndSettle();
+    expect(find.text('归档此会话？'), findsOneWidget);
+    expect(find.text('归档'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('confirm_delete_thread_btn')));
+    await tester.pumpAndSettle();
+    expect(ctrl.threads, isEmpty);
+  });
+
+  testWidgets(
+      'Partial composer capabilities hide only unsupported image tile while keeping slash command tile and native handoff button',
+      (tester) async {
+    tester.view.physicalSize = const Size(960, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final textOnlyAcpSnap = _makeSnapshot(
+      backendId: 'acp',
+      displayName: 'Text ACP Host',
+      continuityMode: BackendContinuityMode.headlessLocal,
+      deleteSemantics: ThreadDeleteSemantics.delete,
+      imageAttachments: CapabilitySupportLevel.unsupported,
+      commandsAndContext: CapabilitySupportLevel.native,
+      crossEngineHandoff: CapabilitySupportLevel.native,
+      runtimeControls: CapabilitySupportLevel.native,
+      historyPagination: CapabilitySupportLevel.native,
+      workspaceHierarchy: CapabilitySupportLevel.unsupported,
+    );
+
+    final ctrl = await _createConnectedController(
+      snapshotProvider: () => textOnlyAcpSnap,
+    );
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      KiteonApp(
+        controller: ctrl,
+        initialLocale: const Locale('en'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await ctrl.selectThread('thr_1');
+    await tester.pumpAndSettle();
+
+    // Native cross-engine handoff button IS shown when >= 2 engines
+    expect(find.byKey(const Key('engine_picker_btn')), findsOneWidget);
+    expect(find.byKey(const Key('composer_model_chip')), findsOneWidget);
+    expect(find.byKey(const Key('mode_picker_btn')), findsOneWidget);
+
+    // + button opens sheet with Slash command ONLY (photo tile hidden)
+    expect(find.byKey(const Key('composer_add_btn')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('composer_add_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('attach_image_btn')), findsNothing);
+    expect(find.byKey(const Key('add_slash_command_btn')), findsOneWidget);
+  });
+
+  testWidgets(
+      'Demo mode stays free of onboarding banner while exposing Capability Card in Host sheet',
+      (tester) async {
+    final ctrl =
+        SessionController(hostStore: HostStore(InMemoryKeyValueStore()));
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize(autoConnect: false);
+    await ctrl.enterDemoMode();
+
+    await tester.pumpWidget(
+      KiteonApp(
+        controller: ctrl,
+        initialLocale: const Locale('en'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('demo_mode_banner')), findsOneWidget);
+    expect(find.byKey(const Key('backend_capabilities_onboarding_banner')),
+        findsNothing);
+    expect(ctrl.backendCapabilities, isNotNull);
+    expect(ctrl.backendCapabilities!.backendId, 'demo');
+
+    // Open Host Switcher sheet and inspect Demo Capability Card
+    await tester.tap(find.text('Demo'));
+    await tester.pumpAndSettle();
+    expect(
+        find.byKey(const Key('host_sheet_capability_summary')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('host_sheet_capability_summary')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('backend_capability_card')), findsOneWidget);
+    expect(find.text('Kiteon Offline Demo'), findsOneWidget);
+  });
+
+  test(
+      'Batch 5.6-A regressions: refreshThreads/disconnect sync capabilities, image queue preserved when unsupported, value equality & prefs merge',
+      () async {
+    // 1. Value equality on BackendCapabilitiesSnapshot
+    final snapA = _makeSnapshot(backendId: 'paseo');
+    final snapACopy = BackendCapabilitiesSnapshot.fromJson(snapA.toJson());
+    expect(snapA, equals(snapACopy));
+    expect(snapA.hashCode, equals(snapACopy.hashCode));
+
+    // 2. UiPrefsController merges disk host acknowledgements when acknowledging before load()
+    final blobStore = InMemoryBlobStore();
+    final seededPrefs = UiPrefsController(blobStore);
+    await seededPrefs.load();
+    await seededPrefs.acknowledgeBackendCapabilities(
+        'host_a', 'paseo|live_desktop|archive');
+    seededPrefs.dispose();
+
+    final racingPrefs = UiPrefsController(blobStore);
+    final loadFut = racingPrefs.load();
+    await racingPrefs.acknowledgeBackendCapabilities(
+        'host_b', 'acp|headless_local|delete');
+    await loadFut;
+    expect(
+      racingPrefs.isBackendCapabilitiesAcknowledged(
+          'host_a', 'paseo|live_desktop|archive'),
+      isTrue,
+    );
+    expect(
+      racingPrefs.isBackendCapabilitiesAcknowledged(
+          'host_b', 'acp|headless_local|delete'),
+      isTrue,
+    );
+    await racingPrefs.removeAcknowledgedBackendCapabilities('host_a');
+    expect(
+      racingPrefs.isBackendCapabilitiesAcknowledged(
+          'host_a', 'paseo|live_desktop|archive'),
+      isFalse,
+    );
+    racingPrefs.dispose();
+
+    // 3. refreshThreads updates capabilities & clears dangling workspace; disconnect clears capabilities;
+    //    unsupported image attachments are rejected and preserved in SendQueueStore instead of dropped.
+    var snap = _makeSnapshot(
+      backendId: 'paseo',
+      workspaceHierarchy: CapabilitySupportLevel.native,
+      imageAttachments: CapabilitySupportLevel.native,
+    );
+    late _CapFakeClient fakeClient;
+    final store = HostStore(InMemoryKeyValueStore());
+    final queueStore = SendQueueStore(InMemoryBlobStore());
+    await queueStore.load();
+    final host = HostProfile(
+      daemonId: 'd_cap_1',
+      daemonName: 'Studio Desktop',
+      url: 'ws://192.168.1.20:8787/ws',
+      daemonIdentityPub: 'pub_cap_host_1',
+      addedAt: 1763000000000,
+    );
+    await store.saveHost(host);
+    final ctrl = SessionController(
+      hostStore: store,
+      sendQueueStore: queueStore,
+      clientFactory: (opts) {
+        fakeClient = _CapFakeClient(opts, snapshotProvider: () => snap);
+        return fakeClient;
+      },
+    );
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize(autoConnect: false);
+    await ctrl.connectSavedHost(host);
+    await ctrl.selectWorkspace('ws_1');
+    expect(ctrl.activeWorkspace?.workspaceId, 'ws_1');
+
+    // Queue an image prompt before backend becomes text-only
+    await ctrl.selectThread('thr_1');
+    await queueStore.enqueue(
+      hostKey: 'pub_cap_host_1',
+      threadId: 'thr_1',
+      text: 'Check this screenshot',
+      attachments: const [
+        PromptImageAttachment(
+          mimeType: 'image/png',
+          data: 'iVBORw0KGgo=',
+          fileName: 'shot.png',
+        ),
+      ],
+    );
+
+    // Backend changes to text-only & no workspace hierarchy -> refreshThreads picks it up
+    snap = _makeSnapshot(
+      backendId: 'text_only',
+      workspaceHierarchy: CapabilitySupportLevel.unsupported,
+      imageAttachments: CapabilitySupportLevel.unsupported,
+      deleteSemantics: ThreadDeleteSemantics.delete,
+    );
+    await ctrl.refreshThreads();
+    expect(ctrl.backendCapabilities?.backendId, 'text_only');
+    expect(ctrl.workspaceHierarchySupported, isFalse);
+    expect(ctrl.activeWorkspace, isNull);
+    expect(ctrl.usesArchiveDeleteSemantics, isFalse);
+
+    // Direct sendPrompt rejects unsupported image attachments
+    final directOk = await ctrl.sendPrompt(
+      'With image',
+      attachments: const [
+        PromptImageAttachment(mimeType: 'image/png', data: 'iVBORw0KGgo='),
+      ],
+    );
+    expect(directOk, isFalse);
+    expect(fakeClient.sentPrompts, isEmpty);
+
+    // Auto-drain preserves queued image prompt instead of sending or dropping it
+    await ctrl.triggerQueueDrain('thr_1');
+    expect(fakeClient.sentPrompts, isEmpty);
+    expect(queueStore.itemsFor('pub_cap_host_1', 'thr_1').length, 1);
+
+    // Disconnect clears stale backend capabilities
+    await ctrl.disconnect();
+    expect(ctrl.backendCapabilities, isNull);
+  });
+
+  testWidgets(
+      'Batch 5.6-A regressions: ComposerContextDetailsCard, EmptyThreadStarter & 360dp @ 2.0x text scale dark/light have zero overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final restricted = _makeSnapshot(
+      backendId: 'paseo',
+      displayName: 'Paseo Desktop Bridge',
+      continuityMode: BackendContinuityMode.liveDesktop,
+      deleteSemantics: ThreadDeleteSemantics.archive,
+      commandsAndContext: CapabilitySupportLevel.unsupported,
+      runtimeControls: CapabilitySupportLevel.unsupported,
+      imageAttachments: CapabilitySupportLevel.unsupported,
+      crossEngineHandoff: CapabilitySupportLevel.partial,
+    );
+
+    final store = HostStore(InMemoryKeyValueStore());
+    final host = HostProfile(
+      daemonId: 'd_cap_1',
+      daemonName: 'Studio Desktop',
+      url: 'ws://192.168.1.20:8787/ws',
+      daemonIdentityPub: 'pub_cap_host_1',
+      addedAt: 1763000000000,
+    );
+    await store.saveHost(host);
+    final ctrl = SessionController(
+      hostStore: store,
+      clientFactory: (opts) =>
+          _CapFakeClient(opts, snapshotProvider: () => restricted)
+            ..emptyInitialEvents = true,
+    );
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize(autoConnect: false);
+    await ctrl.connectSavedHost(host);
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(
+          size: Size(360, 640),
+          textScaler: TextScaler.linear(2.0),
+        ),
+        child: KiteonApp(
+          controller: ctrl,
+          initialLocale: const Locale('zh', 'CN'),
+          initialThemeMode: ThemeMode.dark,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Banner at 360dp @ 2.0x dark mode renders cleanly without overflow
+    expect(find.byKey(const Key('backend_capabilities_onboarding_banner')),
+        findsOneWidget);
+    await tester.tap(find.byKey(const Key('open_capabilities_from_banner_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('backend_capability_card')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('close_capabilities_sheet_btn')));
+    await tester.pumpAndSettle();
+
+    // Open empty thread: _EmptyThreadStarter hides slash chips and
+    // ComposerContextDetailsCard hides token usage and model name.
+    await ctrl.selectThread('thr_1');
+    await tester.pumpAndSettle();
+    expect(find.text('/review'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('composer_status_ring')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('composer_context_details_card')),
+        findsOneWidget);
+    expect(find.textContaining('200K'), findsNothing);
+    expect(find.textContaining('Claude Sonnet'), findsNothing);
+
+    expect(tester.takeException(), isNull);
+  });
+}

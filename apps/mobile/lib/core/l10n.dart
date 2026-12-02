@@ -1,4 +1,5 @@
 import 'package:flutter/widgets.dart';
+import 'package:kiteon_client/kiteon_client.dart';
 
 /// Bilingual (English + Simplified Chinese) string bundle for Kiteon Mobile.
 class KiteonStrings {
@@ -276,8 +277,20 @@ class KiteonStrings {
           ? '确定永久删除「$title」及电脑端的历史记录吗？'
           : 'Permanently delete “$title” and its event log from the host?');
   String get deleteAction => isZh ? '删除' : 'Delete';
+  String get archiveThreadAction => isZh ? '归档会话' : 'Archive thread';
+  String get archiveThreadConfirmTitle =>
+      isZh ? '归档此会话？' : 'Archive this thread?';
+  String archiveThreadConfirmBody(String title, {bool isActive = false}) =>
+      isActive
+          ? (isZh
+              ? '「$title」正在运行或等待审批。归档将移出活跃列表并暂停当前轮次，电脑端会话历史仍会安全保留。'
+              : '“$title” is currently active. Archiving moves it out of your active list while keeping its desktop session history preserved.')
+          : (isZh
+              ? '确定将「$title」归档吗？桌面端的原始会话历史仍会安全保留。'
+              : 'Archive “$title”? Its desktop session history stays safely preserved.');
   String get threadRenamedNotice => isZh ? '会话已重命名' : 'Thread renamed';
   String get threadDeletedNotice => isZh ? '会话已删除' : 'Thread deleted';
+  String get threadArchivedNotice => isZh ? '会话已归档' : 'Thread archived';
   String get offlineThreadActionHint => isZh
       ? '连接主机后才可重命名或删除会话'
       : 'Connect to the host to rename or delete threads';
@@ -821,4 +834,70 @@ class KiteonStrings {
   String get loadEarlierMessages => isZh ? '加载更早消息' : 'Load earlier messages';
   String get loadingEarlierMessages =>
       isZh ? '正在加载更早消息…' : 'Loading earlier messages…';
+
+  // Phase 5.6-A: Backend Capabilities Card & Onboarding Summary (ADR 0007)
+  String get capabilitiesTitle => isZh ? '后端能力详情' : 'Backend Capabilities';
+  String get activeBackendCapabilitiesTitle =>
+      isZh ? '当前主机后端能力' : 'Active Backend Capabilities';
+  String get capabilitiesDetailsAction => isZh ? '能力详情' : 'Details';
+  String capabilitiesBannerSummary(String backendName, String verdict) => isZh
+      ? '已连接 $backendName · $verdict'
+      : 'Connected to $backendName · $verdict';
+  String get continuityLiveDesktop =>
+      isZh ? '桌面实时接续' : 'Live Desktop Continuity';
+  String get continuityHeadlessLocal =>
+      isZh ? '本地无头托管' : 'Headless Local Host';
+  String get deleteSemanticsArchive =>
+      isZh ? '删除映射为可逆归档' : 'Safe archive on delete';
+  String get deleteSemanticsDelete =>
+      isZh ? '永久删除本地记录' : 'Permanent local delete';
+  String capabilitiesSupportedCount(int supported, int total) =>
+      isZh ? '支持 $supported/$total 项' : '$supported/$total supported';
+  String get connectionDetailsE2eeVerified =>
+      isZh ? '端到端加密 (E2EE)' : 'E2EE Verified';
+  String get capabilitiesUnavailableHint => isZh
+      ? '当前连接的守护进程未上报能力清单，已按兼容模式运行。'
+      : 'This daemon did not report a capability snapshot; running in compatibility mode.';
+  String capabilityLevelLabel(CapabilitySupportLevel level) => switch (level) {
+        CapabilitySupportLevel.native => isZh ? '原生' : 'Native',
+        CapabilitySupportLevel.emulated => isZh ? '桥接模拟' : 'Emulated',
+        CapabilitySupportLevel.partial => isZh ? '部分支持' : 'Partial',
+        CapabilitySupportLevel.unsupported => isZh ? '不支持' : 'Unsupported',
+      };
+  String get capabilityTierL0 =>
+      isZh ? 'L0 · 基础接入基线' : 'L0 · Admission Baseline';
+  String get capabilityTierL1 =>
+      isZh ? 'L1 · 核心移动编码体验' : 'L1 · Core Coding Experience';
+  String get capabilityTierL2 =>
+      isZh ? 'L2 · 按需能力扩展' : 'L2 · Optional Extensions';
+  String get capL01CompliantAccess =>
+      isZh ? '合规协议与生命周期' : 'Compliant access & lifecycle';
+  String get capL02SessionCrud =>
+      isZh ? '会话列表与增删改' : 'Session discovery & CRUD';
+  String get capL03TurnStreaming =>
+      isZh ? '流式输出与取消' : 'Turn streaming & cancel';
+  String get capL04LosslessSync =>
+      isZh ? '断线重连与增量同步' : 'Reconnect & lossless sync';
+  String get capL11LiveDesktop =>
+      isZh ? '桌面实时会话接续' : 'Live desktop continuity';
+  String get capL12ProcessTransparency =>
+      isZh ? '思考过程与工具卡片' : 'Process transparency (thought + tools)';
+  String get capL13StructuredDiff =>
+      isZh ? '结构化代码 Diff' : 'Structured code diff';
+  String get capL14PermissionApproval =>
+      isZh ? '权限审批与交互确认' : 'Permission approval & prompts';
+  String get capL15RuntimeControls =>
+      isZh ? '模型 / 模式 / 深度控制' : 'Runtime controls (model / mode)';
+  String get capL21ImageAttachments =>
+      isZh ? '图片附件发送' : 'Image attachments';
+  String get capL22HistoryPagination =>
+      isZh ? '向上加载历史记录' : 'Upward history pagination';
+  String get capL23CommandsAndContext =>
+      isZh ? '斜杠命令与上下文进度' : 'Slash commands & context meter';
+  String get capL24WorkspaceHierarchy =>
+      isZh ? '项目 / 工作区 / 标签页层级' : 'Project / workspace / tab hierarchy';
+  String get capL25CrossEngineHandoff =>
+      isZh ? '同会话跨引擎接力' : 'Same-thread cross-engine handoff';
+  String get capL26ProviderUsage =>
+      isZh ? '供应商额度与用量速览' : 'Provider usage & quota view';
 }

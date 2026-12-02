@@ -5,9 +5,13 @@ import 'package:kiteon_client/kiteon_client.dart';
 /// Fully offline simulated [KiteonClient] for Demo Mode and deterministic UI
 /// testing. Makes zero network calls and never writes to secure storage.
 class DemoKiteonClient extends KiteonClient {
-  DemoKiteonClient(super.options) {
+  DemoKiteonClient(super.options,
+      {BackendCapabilitiesSnapshot? demoCapabilities})
+      : _demoCapabilities = demoCapabilities {
     _seedDemoData();
   }
+
+  final BackendCapabilitiesSnapshot? _demoCapabilities;
 
   bool _connected = false;
   bool _disposed = false;
@@ -1020,6 +1024,56 @@ class DemoKiteonClient extends KiteonClient {
         byEngine: byEngine,
       ),
     );
+  }
+
+  @override
+  Future<BackendCapabilitiesSnapshot?> getCapabilities() async {
+    _requireConnected();
+    return _demoCapabilities ??
+        const BackendCapabilitiesSnapshot(
+          schemaVersion: 1,
+          backendId: 'demo',
+          displayName: 'Kiteon Offline Demo',
+          continuityMode: BackendContinuityMode.headlessLocal,
+          protocolSummary: 'Offline synthetic fixture (ACP + Workspaces)',
+          deleteSemantics: ThreadDeleteSemantics.delete,
+          capabilities: BackendCapabilitiesMap(
+            compliantAccess: CapabilityItemStatus(
+                level: CapabilitySupportLevel.emulated,
+                reason:
+                    'Runs locally inside the app with synthetic sample data.'),
+            sessionCrud:
+                CapabilityItemStatus(level: CapabilitySupportLevel.native),
+            turnStreaming:
+                CapabilityItemStatus(level: CapabilitySupportLevel.native),
+            losslessSync:
+                CapabilityItemStatus(level: CapabilitySupportLevel.native),
+            liveDesktopContinuity: CapabilityItemStatus(
+                level: CapabilitySupportLevel.unsupported,
+                reason: 'Offline demo has no connected desktop host.'),
+            processTransparency:
+                CapabilityItemStatus(level: CapabilitySupportLevel.native),
+            structuredDiff:
+                CapabilityItemStatus(level: CapabilitySupportLevel.native),
+            permissionApproval:
+                CapabilityItemStatus(level: CapabilitySupportLevel.native),
+            runtimeControls:
+                CapabilityItemStatus(level: CapabilitySupportLevel.native),
+            imageAttachments:
+                CapabilityItemStatus(level: CapabilitySupportLevel.native),
+            historyPagination:
+                CapabilityItemStatus(level: CapabilitySupportLevel.native),
+            commandsAndContext:
+                CapabilityItemStatus(level: CapabilitySupportLevel.native),
+            workspaceHierarchy:
+                CapabilityItemStatus(level: CapabilitySupportLevel.native),
+            crossEngineHandoff:
+                CapabilityItemStatus(level: CapabilitySupportLevel.native),
+            providerUsage: CapabilityItemStatus(
+                level: CapabilitySupportLevel.emulated,
+                reason: 'Displays synthetic demo quota windows.'),
+          ),
+        );
   }
 
   @override
