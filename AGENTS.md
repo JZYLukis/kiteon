@@ -8,7 +8,7 @@
 ## 1. Project Snapshot & Live Status
 
 - **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry cross-device AI coding agent controller built on the open **ACP (Agent Client Protocol)** standard.
-- **Current Stage**: **`v1.0.0` Release Candidate Prepared** (All workspace packages & mobile client bumped to `1.0.0` / `1.0.0+2026120201` with human approval; full 35-commit git history privacy audit passed; `tools/build_release_apks.py`, `.github/workflows/ci.yml`, `.github/workflows/release-verify.yml`, synthetic Demo Mode screenshots, Mermaid architecture diagrams, bilingual governance docs, `tools/license-audit.py` across 174 dependencies, and 11-step `tools/quality_gate.sh` all green; Desktop Workbench `apps/desktop` remains deferred) → Next: **Configure local release keystore (`key.properties`), run `python tools/build_release_apks.py`, flip Private repo to Public, and push `v1.0.0` tag with `KITEON_CONFIRM_RELEASE=1`** via [docs/release-checklist-v1.0.md](docs/release-checklist-v1.0.md).
+- **Current Stage**: **`v1.0.0` Published (Public Apache-2.0)** (All workspace packages & mobile client at `1.0.0` / `1.0.0+2026120201`; signed split Android APKs verified with pinned certificate SHA-256 and `release-verify.yml`; full git history privacy audit, `tools/license-audit.py` across 174 dependencies, GitHub Actions CI, and 11-step `tools/quality_gate.sh` all green; Desktop Workbench `apps/desktop` and v1.1 backlog remain deferred) → Next: **Community maintenance & v1.1 backlog** per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
 - **Key Reference Docs**:
   - [docs/INCEPTION.md](docs/INCEPTION.md) — Founding blueprint and design rationale
   - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — Phased roadmap, milestones, and exit criteria

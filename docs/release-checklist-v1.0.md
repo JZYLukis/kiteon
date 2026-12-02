@@ -35,23 +35,23 @@
 
 - [x] Bump SemVer from `0.1.0` → `1.0.0` across root `package.json`, `packages/*/package.json`, `apps/mobile/packages/kiteon_client/pubspec.yaml`, and `apps/mobile/pubspec.yaml` (`1.0.0+2026120201`), updating `package-lock.json` and `pubspec.lock`.
 - [x] Re-run `bash tools/quality_gate.sh` after the version bump and confirm GitHub Actions CI (`.github/workflows/ci.yml`) passes on `main`.
-- [ ] Build & verify signed split-per-ABI mobile release APKs locally using a private release keystore (never committed; `key.properties` is blocked by `.gitignore` and `privacy-guard.py`):
+- [x] Build & verify signed split-per-ABI mobile release APKs locally using a private release keystore (never committed; `key.properties` is blocked by `.gitignore` and `privacy-guard.py`):
   ```bash
   python tools/build_release_apks.py
   # Outputs canonical kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk,
   # SHA256SUMS, and RELEASE-CHECKSUMS.md under scratch/release-v1.0.0/
   ```
-- [ ] Copy the signing certificate SHA-256 printed by `build_release_apks.py` into GitHub Repository Settings → **Variables** as `KITEON_RELEASE_CERT_SHA256` (so `.github/workflows/release-verify.yml` pins every future release automatically) and record it in `CHANGELOG.md` / `README.md`.
+- [x] Copy the signing certificate SHA-256 (`97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0`) into GitHub Repository Settings → **Variables** as `KITEON_RELEASE_CERT_SHA256` and record it in `CHANGELOG.md` / `README.md` / `README.zh-CN.md`.
 
 ---
 
 ## 4. Repository Flip & Tag Publication
 
-- [ ] Confirm GitHub repository settings: enable **Private vulnerability reporting** (GitHub Security Advisories) to match [SECURITY.md](../SECURITY.md).
-- [ ] Flip repository visibility from **Private** to **Public** (explicit human action in GitHub Settings).
-- [ ] Create annotated release tag `v1.0.0` with privacy-preserving `@users.noreply.github.com` tagger identity and push with explicit confirmation env var:
+- [x] Confirm GitHub repository settings: enable **Private vulnerability reporting** (GitHub Security Advisories) to match [SECURITY.md](../SECURITY.md).
+- [x] Flip repository visibility from **Private** to **Public** (explicit human sign-off received).
+- [x] Create annotated release tag `v1.0.0` with privacy-preserving `@users.noreply.github.com` tagger identity and push with explicit confirmation env var:
   ```bash
   git tag -a v1.0.0 -m "Kiteon v1.0.0"
   KITEON_CONFIRM_RELEASE=1 git push origin main v1.0.0
   ```
-- [ ] Publish GitHub Release `v1.0.0` with bilingual release notes, attaching `kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk` and `SHA256SUMS`, and verify [`.github/workflows/release-verify.yml`](../.github/workflows/release-verify.yml) turns green.
+- [x] Publish GitHub Release `v1.0.0` with bilingual release notes, attaching `kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk` and `SHA256SUMS`, and verify [`.github/workflows/release-verify.yml`](../.github/workflows/release-verify.yml) turns green.

@@ -8,7 +8,7 @@
 
 [English](README.md) | 简体中文
 
-> **当前状态**：**`v1.0.0` 发布候选就绪** — 品牌视觉体系、中英双语文档与示意图、安全与贡献治理、全栈第三方许可证审计（`174` 个依赖零 GPL/AGPL）、GitHub Actions CI 与发布产物复验流程以及统一质量门禁 `tools/quality_gate.sh` 均已就绪并通过验证，待按 [v1.0.0 发布核对清单](docs/release-checklist-v1.0.md) 完成本地签名打包与公开推 Tag。
+> **当前状态**：**`v1.0.0` 正式发布** — Apache-2.0 开源、本地优先 ACP 编码代理控制端，提供强制 `kiteon-e2ee-v1` 端到端加密、独立 `zcode-acp` 适配器、自部署零知识盲中继、可选 Paseo 桥接、Flutter 原生双形态移动端、全栈许可证审计（`174` 个依赖零 GPL/AGPL）以及 CI 与发布包独立复验。
 
 **Kiteon** 是一个开源（Apache-2.0）、本地优先（Local-First）、零遥测的跨端 AI 编码代理控制端，基于开放标准 **ACP（Agent Client Protocol）** 构建。
 
@@ -168,18 +168,21 @@ flutter build apk --split-per-abi
 
 ### 校验官方发布包（Verifying Downloads）
 
-本地打包与校验正式分 ABI APK：
+所有官方预编译 Android APK 均使用同一长期正式签名证书签发：
+
+```text
+Certificate SHA-256: 97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0
+```
+
+下载后请核验 `SHA256SUMS` 与签名证书指纹：
 
 ```bash
-# 本地签名打包、核验 apksigner 证书、扫描零遥测/HMS 并生成 SHA256SUMS
-python tools/build_release_apks.py
-
-# 下载后独立校验文件完整性与签名证书指纹
+# 独立校验文件完整性与签名证书指纹
 sha256sum -c SHA256SUMS
 apksigner verify --print-certs kiteon-1.0.0-arm64-v8a.apk
 ```
 
-每次发布 GitHub Release 后，[`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) 也会在无私钥环境下独立复验命名规范、`SHA256SUMS`、零遥测/HMS 产物扫描以及 `apksigner` 证书一致性与指纹锁定。
+每次发布 GitHub Release 后，[`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) 也会在无私钥环境下独立复验命名规范、`SHA256SUMS` 严格 1 对 1 校验、零遥测/HMS 产物扫描以及 `apksigner` 证书指纹锁定。维护者本地打包命令：`python tools/build_release_apks.py`。
 
 ---
 

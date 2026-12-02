@@ -45,4 +45,7 @@ Initial public release (`versionCode` base `2026120201`).
 
 ### Release Verification
 
-Signed Android split APKs (`kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk`) and `SHA256SUMS` are built locally with `python tools/build_release_apks.py` (never using debug signing) and independently verified after publication by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml). Checksums and the signing certificate SHA-256 fingerprint are published alongside the GitHub Release assets.
+Signed Android split APKs (`kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk`) and `SHA256SUMS` are built locally with `python tools/build_release_apks.py` (never using debug signing) and independently verified after publication by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml).
+
+- **Official signing certificate SHA-256**: `97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0`
+- Per-APK `SHA256SUMS` are attached directly to the `v1.0.0` GitHub Release.

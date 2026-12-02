@@ -8,7 +8,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Status**: **`v1.0.0` Release Candidate Ready** — Brand identity, bilingual documentation, security/governance policies, third-party license audit (`174` audited dependencies, zero GPL/AGPL), GitHub Actions CI & release-asset verification, and unified `tools/quality_gate.sh` are complete and verified. Ready for final keystore signing & Public Release publication via the [v1.0.0 Release Checklist](docs/release-checklist-v1.0.md).
+> **Status**: **`v1.0.0` Released** — Open-source Apache-2.0 local-first ACP coding agent controller with mandatory `kiteon-e2ee-v1` encryption, standalone `zcode-acp` adapter, self-hosted zero-knowledge blind relay, optional Paseo bridge, native Flutter mobile client, automated license audit (`174` dependencies, zero GPL/AGPL), and unified CI & release-asset verification.
 
 **Kiteon** is an open-source (Apache-2.0), local-first, zero-telemetry cross-device controller for AI coding agents built on the open **ACP (Agent Client Protocol)** standard.
 
@@ -168,18 +168,21 @@ To sign your own release builds, create gitignored `apps/mobile/android/key.prop
 
 ### Verifying Official Release APKs
 
-When building or verifying official release APKs locally:
+All official prebuilt Android APKs are signed with the same persistent release certificate:
+
+```text
+Certificate SHA-256: 97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0
+```
+
+Verify downloaded release APKs against `SHA256SUMS` and the certificate fingerprint:
 
 ```bash
-# Build signed split APKs, verify apksigner cert, scan for zero telemetry/HMS, and write SHA256SUMS
-python tools/build_release_apks.py
-
 # Independently verify downloaded release APKs against SHA256SUMS & certificate fingerprint
 sha256sum -c SHA256SUMS
 apksigner verify --print-certs kiteon-1.0.0-arm64-v8a.apk
 ```
 
-Every published GitHub Release is also independently re-verified by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) (naming, `SHA256SUMS`, zero telemetry/HMS scan, and `apksigner` certificate consistency/pinning).
+Every published GitHub Release is also independently re-verified by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) (canonical naming, `SHA256SUMS` 1-to-1 match, zero telemetry/HMS scan, and `apksigner` certificate pin). Maintainers build signed split APKs locally with `python tools/build_release_apks.py`.
 
 ---
 
