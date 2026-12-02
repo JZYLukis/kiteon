@@ -118,9 +118,33 @@ export class KiteonWsServer {
     });
 
     await new Promise<void>((resolve, reject) => {
-      httpServer.once("error", reject);
+      let settled = false;
+      const onError = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        httpServer.off("error", onError);
+        wss.off("error", onError);
+        try {
+          wss.close();
+        } catch {
+          // ignore
+        }
+        try {
+          httpServer.close();
+        } catch {
+          // ignore
+        }
+        reject(err);
+      };
+      // Attach BOTH httpServer and wss error listeners BEFORE listen():
+      // `ws` forwards httpServer EADDRINUSE onto `wss`, which otherwise throws an uncaught EventEmitter crash.
+      httpServer.once("error", onError);
+      wss.once("error", onError);
       httpServer.listen(this.requestedPort, this.host, () => {
-        httpServer.off("error", reject);
+        if (settled) return;
+        settled = true;
+        httpServer.off("error", onError);
+        wss.off("error", onError);
         resolve();
       });
     });

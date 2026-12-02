@@ -11,6 +11,8 @@ import { DaemonHub } from "../src/runtime/daemon-hub.js";
 import { createDefaultHostConfig, loadHostConfig } from "../src/runtime/host-config.js";
 import { DaemonLogHub } from "../src/runtime/log-hub.js";
 import { ManagedServerSupervisor, parseLoopbackHttpTarget } from "../src/runtime/managed-servers.js";
+import { KiteonWsServer } from "../src/server/ws-server.js";
+import { DaemonCore } from "../src/core/daemon-core.js";
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -202,6 +204,27 @@ test("Console wizard assets parse cleanly and uphold DOM safety invariants", () 
     'id="qwen-managed-check"',
   ]) {
     assert.ok(CONSOLE_APP_HTML.includes(id), `Expected ${id} in CONSOLE_APP_HTML`);
+  }
+});
+
+test("KiteonWsServer.start rejects cleanly with EADDRINUSE instead of throwing unhandled WebSocketServer error", async () => {
+  const dir = makeTempDir("kiteon-ws-eaddrinuse-");
+  const blocker = net.createServer();
+  await new Promise<void>((r) => blocker.listen(0, "127.0.0.1", r));
+  const addr = blocker.address();
+  const busyPort = addr && typeof addr !== "string" ? addr.port : 0;
+  const core = new DaemonCore({ dataDir: dir });
+  const srv = new KiteonWsServer(core, { host: "127.0.0.1", port: busyPort });
+  try {
+    await assert.rejects(
+      () => srv.start(),
+      (err: unknown) => (err as NodeJS.ErrnoException | null)?.code === "EADDRINUSE",
+    );
+  } finally {
+    await srv.close().catch(() => undefined);
+    await core.shutdown().catch(() => undefined);
+    await new Promise<void>((r) => blocker.close(() => r()));
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

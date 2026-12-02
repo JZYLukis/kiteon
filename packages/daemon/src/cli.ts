@@ -249,7 +249,9 @@ async function main(): Promise<void> {
       hub = started.instance;
       addr = started.startedAddr;
     } catch (startErr) {
+      const startErrCode = (startErr as NodeJS.ErrnoException | null)?.code;
       if (
+        startErrCode !== "EADDRINUSE" &&
         !effectiveConfig.enabledBackends.includes("acp") &&
         effectiveConfig.enabledBackends.length > 0 &&
         effectiveConfig.enabledBackends.every((k) => k === "paseo" || k === "opencode" || k === "qwen") &&
@@ -430,6 +432,17 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  console.error(`[kiteon-daemon] Fatal: ${err instanceof Error ? err.message : String(err)}`);
+  const errObj = err as (NodeJS.ErrnoException & { port?: number }) | null;
+  if (errObj?.code === "EADDRINUSE") {
+    const busyPort = errObj.port ? ` ${errObj.port}` : "";
+    console.error(
+      `[kiteon-daemon] Fatal: Port${busyPort} is already in use by another process (for example, an older Kiteon Daemon instance or another local service).`,
+    );
+    console.error(
+      `[kiteon-daemon] Tip: Stop the existing process occupying port${busyPort}, or launch with --port <free-port> (端口${busyPort} 已被占用，请先关闭旧进程或使用 --port 指定空闲端口).`,
+    );
+  } else {
+    console.error(`[kiteon-daemon] Fatal: ${err instanceof Error ? err.message : String(err)}`);
+  }
   process.exit(1);
 });
