@@ -3,7 +3,7 @@ import path from "node:path";
 import { assertStrictWebSocketUrl } from "@kiteon/protocol";
 import { DEFAULT_AGY_ENGINE } from "./core/daemon-core.js";
 
-export const SUPPORTED_DAEMON_BACKENDS = ["acp", "paseo"] as const;
+export const SUPPORTED_DAEMON_BACKENDS = ["acp", "paseo", "opencode"] as const;
 export type DaemonBackendKind = (typeof SUPPORTED_DAEMON_BACKENDS)[number];
 
 export interface DaemonCliOptions {
@@ -12,6 +12,10 @@ export interface DaemonCliOptions {
   paseoUrl: string;
   paseoPassword?: string;
   allowInsecureRemotePaseo: boolean;
+  opencodeUrl: string;
+  opencodeUsername?: string;
+  opencodePassword?: string;
+  allowInsecureRemoteOpenCode: boolean;
   host: string;
   port: number;
   dataDir: string;
@@ -37,6 +41,27 @@ export interface DaemonCliOptions {
 }
 
 export const DEFAULT_PASEO_DAEMON_URL = "ws://127.0.0.1:6767/ws";
+export const DEFAULT_OPENCODE_URL = "http://127.0.0.1:4096";
+export const DEFAULT_OPENCODE_USERNAME = "opencode";
+
+export function assertStrictHttpUrl(rawUrl: string, label: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid ${label} URL: ${rawUrl}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`${label} must use http:// or https:// (got ${parsed.protocol})`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`${label} must not embed credentials`);
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error(`${label} must not contain query parameters or fragments`);
+  }
+  return parsed;
+}
 
 function requireFlagValue(argv: string[], index: number, flag: string): string {
   const val = argv[index + 1];
@@ -95,6 +120,10 @@ export function parseDaemonCliArgs(
     paseoUrl: env.KITEON_PASEO_URL?.trim() || DEFAULT_PASEO_DAEMON_URL,
     paseoPassword: env.PASEO_PASSWORD?.trim() || undefined,
     allowInsecureRemotePaseo: false,
+    opencodeUrl: env.KITEON_OPENCODE_URL?.trim() || DEFAULT_OPENCODE_URL,
+    opencodeUsername: env.OPENCODE_SERVER_USERNAME?.trim() || undefined,
+    opencodePassword: env.OPENCODE_SERVER_PASSWORD?.trim() || undefined,
+    allowInsecureRemoteOpenCode: false,
     host: "0.0.0.0",
     port: 8765,
     dataDir: path.join(os.homedir(), ".kiteon", "daemon"),
@@ -122,6 +151,8 @@ export function parseDaemonCliArgs(
   if (envBackend) args.explicitFlags.add("env:backend");
   if (envBackends) args.explicitFlags.add("env:backends");
   if (env.KITEON_PASEO_URL?.trim()) args.explicitFlags.add("env:paseoUrl");
+  if (env.KITEON_OPENCODE_URL?.trim()) args.explicitFlags.add("env:opencodeUrl");
+  if (env.OPENCODE_SERVER_USERNAME?.trim()) args.explicitFlags.add("env:opencodeUsername");
   if (env.KITEON_RELAY_URL?.trim()) args.explicitFlags.add("env:relayUrl");
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -159,6 +190,22 @@ export function parseDaemonCliArgs(
     } else if (flag === "--allow-insecure-remote-paseo") {
       args.allowInsecureRemotePaseo = true;
       args.explicitFlags.add("--allow-insecure-remote-paseo");
+    } else if (flag === "--opencode-url") {
+      const rawUrl = requireFlagValue(argv, i, flag).trim();
+      args.opencodeUrl = assertStrictHttpUrl(rawUrl, "--opencode-url").toString().replace(/\/+$/, "");
+      args.explicitFlags.add("--opencode-url");
+      i += 1;
+    } else if (flag === "--opencode-username") {
+      args.opencodeUsername = requireFlagValue(argv, i, flag).trim();
+      args.explicitFlags.add("--opencode-username");
+      i += 1;
+    } else if (flag === "--opencode-password") {
+      args.opencodePassword = requireFlagValue(argv, i, flag).trim();
+      args.explicitFlags.add("--opencode-password");
+      i += 1;
+    } else if (flag === "--allow-insecure-remote-opencode") {
+      args.allowInsecureRemoteOpenCode = true;
+      args.explicitFlags.add("--allow-insecure-remote-opencode");
     } else if (flag === "--host") {
       args.host = requireFlagValue(argv, i, flag);
       args.explicitFlags.add("--host");
@@ -266,6 +313,11 @@ export function parseDaemonCliArgs(
   }
   if (args.enabledBackends.includes("paseo")) {
     args.paseoUrl = assertStrictWebSocketUrl(args.paseoUrl, "KITEON_PASEO_URL").toString();
+  }
+  if (args.enabledBackends.includes("opencode")) {
+    args.opencodeUrl = assertStrictHttpUrl(args.opencodeUrl, "KITEON_OPENCODE_URL")
+      .toString()
+      .replace(/\/+$/, "");
   }
 
   return args;

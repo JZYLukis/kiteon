@@ -20,17 +20,17 @@ const SECRET_PATTERNS: Array<{ re: RegExp; replacement: string }> = [
   },
   // JSON / key-value secret fields
   {
-    re: /("(?:accessToken|relayToken|paseoPassword|password|pairingToken|pairingProof|ipcSecret|launchToken|identityPrivateKey|secret)"\s*:\s*")[^"]*(")/gi,
+    re: /("(?:accessToken|relayToken|paseoPassword|opencodePassword|password|pairingToken|pairingProof|ipcSecret|launchToken|identityPrivateKey|secret)"\s*:\s*")[^"]*(")/gi,
     replacement: "$1[REDACTED]$2",
   },
   // HTTP headers & cookies
   {
-    re: /((?:authorization\s*:\s*bearer\s+|x-kiteon-ipc\s*:\s*|cookie\s*:\s*[^\r\n]*?kiteon_console=))[^\s;,"']+/gi,
+    re: /((?:authorization\s*:\s*(?:bearer|basic)\s+|x-kiteon-ipc\s*:\s*|cookie\s*:\s*[^\r\n]*?kiteon_console=))[^\s;,"']+/gi,
     replacement: "$1[REDACTED]",
   },
   // Environment variable assignments
   {
-    re: /\b((?:KITEON_RELAY_TOKEN|PASEO_PASSWORD|RELAY_ACCESS_TOKEN|KITEON_IPC_SECRET)=)[^\s"'`]+/g,
+    re: /\b((?:KITEON_RELAY_TOKEN|PASEO_PASSWORD|OPENCODE_SERVER_PASSWORD|RELAY_ACCESS_TOKEN|KITEON_IPC_SECRET)=)[^\s"'`]+/g,
     replacement: "$1[REDACTED]",
   },
 ];

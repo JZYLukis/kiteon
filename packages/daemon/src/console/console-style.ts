@@ -447,7 +447,7 @@ body {
 
 .backend-choice {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
   margin: 10px 0 14px;
 }
@@ -702,6 +702,13 @@ export const CONSOLE_APP_HTML = `<!doctype html>
             </div>
             <div class="small" id="t-choice-paseo-desc">Bridges your running local Paseo daemon over official @getpaseo/client for shared desk &harr; mobile sessions.</div>
           </button>
+          <button class="choice-card" id="choice-opencode" type="button" aria-pressed="false">
+            <div class="row-between">
+              <strong id="t-choice-opencode-title">OpenCode Server Bridge</strong>
+              <span class="pill pill-ok" id="t-choice-opencode-tag">Live Desktop Continuity</span>
+            </div>
+            <div class="small" id="t-choice-opencode-desc">Bridges your local opencode serve HTTP REST + SSE server (MIT) for shared desktop &harr; mobile sessions.</div>
+          </button>
         </div>
 
         <div id="paseo-settings" class="hidden">
@@ -720,6 +727,29 @@ export const CONSOLE_APP_HTML = `<!doctype html>
           <label class="checkbox-row">
             <input type="checkbox" id="paseo-insecure-check" />
             <span id="t-paseo-insecure">Allow non-loopback ws:// Paseo URL (not recommended)</span>
+          </label>
+        </div>
+
+        <div id="opencode-settings" class="hidden">
+          <div class="field">
+            <label for="opencode-url-input" id="t-opencode-url">OpenCode Server URL</label>
+            <input class="input mono" id="opencode-url-input" type="text" placeholder="http://127.0.0.1:4096" />
+          </div>
+          <div class="field">
+            <label for="opencode-user-input" id="t-opencode-user">OpenCode Username (Optional, default: opencode)</label>
+            <input class="input mono" id="opencode-user-input" type="text" placeholder="opencode" />
+          </div>
+          <div class="field">
+            <label for="opencode-pass-input" id="t-opencode-pass">OpenCode Server Password (Optional)</label>
+            <div class="row">
+              <input class="input mono" id="opencode-pass-input" type="password" autocomplete="off" />
+              <button class="btn btn-sm" id="btn-clear-opencode-pass" type="button">Clear Saved</button>
+            </div>
+            <div class="small" id="opencode-pass-status"></div>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="opencode-insecure-check" />
+            <span id="t-opencode-insecure">Allow non-loopback http:// OpenCode URL (not recommended)</span>
           </label>
         </div>
 

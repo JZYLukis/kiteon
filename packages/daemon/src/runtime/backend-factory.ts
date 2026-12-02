@@ -48,6 +48,45 @@ export async function loadPaseoBridgeModule(): Promise<PaseoBridgeModuleLike> {
   );
 }
 
+export interface OpenCodeBridgeModuleLike {
+  createOpenCodeBridgeBackend(options: {
+    dataDir: string;
+    daemonName?: string;
+    identityHost?: KiteonDaemonIdentityHost;
+    opencodeUrl?: string;
+    opencodeUsername?: string;
+    opencodePassword?: string;
+    allowInsecureRemote?: boolean;
+    defaultEngineId?: string;
+  }): Promise<KiteonSessionBackend>;
+}
+
+export async function loadOpenCodeBridgeModule(): Promise<OpenCodeBridgeModuleLike> {
+  const pkgName = "@kiteon/bridge-opencode";
+  try {
+    return (await import(pkgName)) as unknown as OpenCodeBridgeModuleLike;
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") {
+      throw err;
+    }
+  }
+
+  const siblingCandidates = [
+    path.resolve(import.meta.dirname, "../../../../bridges/opencode/dist/src/index.js"),
+    path.resolve(import.meta.dirname, "../../../../bridge-opencode/dist/src/index.js"),
+  ];
+  for (const siblingEntry of siblingCandidates) {
+    if (fs.existsSync(siblingEntry)) {
+      return (await import(pathToFileURL(siblingEntry).href)) as unknown as OpenCodeBridgeModuleLike;
+    }
+  }
+
+  throw new Error(
+    `OpenCode bridge package "${pkgName}" is not installed or built. Build the workspace ("npm run build") or install "${pkgName}" before using --backend opencode.`,
+  );
+}
+
 export interface BuiltAcpEngineMetadata {
   config: AcpEngineConfig;
   verification: "gate0_verified" | "unverified_custom";
@@ -143,6 +182,20 @@ export async function createSingleBackendForKind(
     });
   }
 
+  if (kind === "opencode") {
+    const bridgeMod = await loadOpenCodeBridgeModule();
+    return bridgeMod.createOpenCodeBridgeBackend({
+      dataDir,
+      daemonName: config.daemonName,
+      identityHost,
+      opencodeUrl: config.opencode.url,
+      ...(config.opencode.username ? { opencodeUsername: config.opencode.username } : {}),
+      ...(secrets.opencodePassword ? { opencodePassword: secrets.opencodePassword } : {}),
+      allowInsecureRemote: config.opencode.allowInsecureRemote,
+      ...(config.acp.defaultEngineId ? { defaultEngineId: config.acp.defaultEngineId } : {}),
+    });
+  }
+
   const built = buildAcpEngineConfigs(config);
   const engines = built.map((b) => b.config);
   const requestedDefault = config.acp.defaultEngineId;
@@ -169,6 +222,16 @@ function buildConnectorSpec(kind: DaemonBackendKind, params: CreateBackendParams
       protocolSummary: "Official Apache-2.0 @getpaseo/client over loopback WebSocket",
       deleteSemantics: "archive",
       create: () => createSingleBackendForKind("paseo", params),
+    };
+  }
+  if (kind === "opencode") {
+    return {
+      connectorId: "opencode",
+      displayName: "OpenCode Server Bridge",
+      continuityMode: "live_desktop",
+      protocolSummary: "Official OpenCode HTTP REST + SSE Server API (MIT, opencode serve)",
+      deleteSemantics: "delete",
+      create: () => createSingleBackendForKind("opencode", params),
     };
   }
   return {

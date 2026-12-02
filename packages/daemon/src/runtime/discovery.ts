@@ -3,7 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { ACP_ENGINE_PRESETS, DaemonHostConfig } from "./host-config.js";
 
-export type EngineVerificationLevel = "gate0_verified" | "unverified_custom";
+export type EngineVerificationLevel = "gate0_verified" | "contract_verified" | "unverified_custom";
 
 export interface DiscoveredAcpEngine {
   id: string;
@@ -26,9 +26,18 @@ export interface DiscoveredPaseoHost {
   detail?: string;
 }
 
+export interface DiscoveredOpenCodeHost {
+  url: string;
+  reachable: boolean;
+  bridgeAvailable: boolean;
+  latencyMs?: number;
+  detail?: string;
+}
+
 export interface LocalDiscoveryReport {
   scannedAt: number;
   paseo: DiscoveredPaseoHost;
+  opencode: DiscoveredOpenCodeHost;
   engines: DiscoveredAcpEngine[];
 }
 
@@ -115,6 +124,15 @@ export function isPaseoBridgePackageAvailable(): boolean {
   return candidates.some((cand) => fs.existsSync(cand));
 }
 
+export function isOpenCodeBridgePackageAvailable(): boolean {
+  const candidates = [
+    path.resolve(import.meta.dirname, "../../../../bridges/opencode/dist/src/index.js"),
+    path.resolve(import.meta.dirname, "../../../../bridge-opencode/dist/src/index.js"),
+    path.resolve(import.meta.dirname, "../../../../../node_modules/@kiteon/bridge-opencode/dist/src/index.js"),
+  ];
+  return candidates.some((cand) => fs.existsSync(cand));
+}
+
 function probeTcpReachable(host: string, port: number, timeoutMs = 800): Promise<{ ok: boolean; latencyMs?: number }> {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -149,6 +167,7 @@ export async function discoverLocalHostsAndEngines(
 ): Promise<LocalDiscoveryReport> {
   const env = options?.env ?? process.env;
   const bridgeAvailable = isPaseoBridgePackageAvailable();
+  const opencodeBridgeAvailable = isOpenCodeBridgePackageAvailable();
 
   let paseoReachable = false;
   let paseoLatencyMs: number | undefined;
@@ -170,6 +189,32 @@ export async function discoverLocalHostsAndEngines(
     }
   } catch {
     paseoDetail = "Invalid Paseo URL";
+  }
+
+  let opencodeReachable = false;
+  let opencodeLatencyMs: number | undefined;
+  let opencodeDetail: string | undefined;
+  try {
+    const parsed = new URL(config.opencode.url);
+    const port = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+    if (options?.skipNetworkProbe) {
+      opencodeDetail = "Network probe skipped";
+    } else if (
+      !isLoopbackHost(parsed.hostname) &&
+      !config.opencode.allowInsecureRemote &&
+      parsed.protocol === "http:"
+    ) {
+      opencodeDetail = "Non-loopback http:// skipped (requires https:// or explicit allowInsecureRemote)";
+    } else {
+      const probe = await probeTcpReachable(parsed.hostname, port, 800);
+      opencodeReachable = probe.ok;
+      opencodeLatencyMs = probe.latencyMs;
+      if (!probe.ok) {
+        opencodeDetail = `Not listening on ${parsed.hostname}:${port}`;
+      }
+    }
+  } catch {
+    opencodeDetail = "Invalid OpenCode URL";
   }
 
   const engines: DiscoveredAcpEngine[] = [];
@@ -261,6 +306,13 @@ export async function discoverLocalHostsAndEngines(
       bridgeAvailable,
       ...(paseoLatencyMs !== undefined ? { latencyMs: paseoLatencyMs } : {}),
       ...(paseoDetail ? { detail: paseoDetail } : {}),
+    },
+    opencode: {
+      url: config.opencode.url,
+      reachable: opencodeReachable,
+      bridgeAvailable: opencodeBridgeAvailable,
+      ...(opencodeLatencyMs !== undefined ? { latencyMs: opencodeLatencyMs } : {}),
+      ...(opencodeDetail ? { detail: opencodeDetail } : {}),
     },
     engines,
   };

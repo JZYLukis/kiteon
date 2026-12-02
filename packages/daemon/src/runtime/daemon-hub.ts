@@ -58,7 +58,7 @@ export interface PairingOfferSnapshot {
 export interface EngineVerificationEntry {
   id: string;
   name: string;
-  verification: "gate0_verified" | "unverified_custom";
+  verification: "gate0_verified" | "contract_verified" | "unverified_custom";
   source: "builtin" | "preset" | "custom" | "bridge";
   modelsCount: number;
 }
@@ -100,7 +100,7 @@ export interface DaemonHubOptions {
   wsHost: string;
   wsPort: number;
   initialConfig: DaemonHostConfig;
-  cliSecrets?: { relayToken?: string; paseoPassword?: string };
+  cliSecrets?: { relayToken?: string; paseoPassword?: string; opencodePassword?: string };
   env?: NodeJS.ProcessEnv;
   daemonVersion?: string;
   backendFactory?: (params: CreateBackendParams) => Promise<KiteonSessionBackend>;
@@ -111,6 +111,7 @@ export interface DaemonHubOptions {
 function backendConfigSignature(config: DaemonHostConfig, secrets: EffectiveSecrets): string {
   const enabled = config.enabledBackends;
   const hasPaseo = enabled.includes("paseo");
+  const hasOpenCode = enabled.includes("opencode");
   const hasAcp = enabled.includes("acp");
   return JSON.stringify({
     backend: config.backend,
@@ -120,6 +121,14 @@ function backendConfigSignature(config: DaemonHostConfig, secrets: EffectiveSecr
           url: config.paseo.url,
           allowInsecureRemote: config.paseo.allowInsecureRemote,
           password: secrets.paseoPassword ?? "",
+        }
+      : null,
+    opencode: hasOpenCode
+      ? {
+          url: config.opencode.url,
+          username: config.opencode.username ?? "",
+          allowInsecureRemote: config.opencode.allowInsecureRemote,
+          password: secrets.opencodePassword ?? "",
         }
       : null,
     acp: hasAcp
@@ -159,7 +168,7 @@ export class DaemonHub {
 
   private readonly wsHost: string;
   private readonly wsPort: number;
-  private readonly cliSecrets: { relayToken?: string; paseoPassword?: string };
+  private readonly cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string };
   private readonly env: NodeJS.ProcessEnv;
   private readonly backendFactory: (params: CreateBackendParams) => Promise<KiteonSessionBackend>;
   private readonly onStateChange?: () => void;
@@ -242,12 +251,16 @@ export class DaemonHub {
     this.logHub.setRedactedSecrets([
       secrets.relayToken,
       secrets.paseoPassword,
+      secrets.opencodePassword,
       this.config.relay.accessToken,
       this.config.paseo.password,
+      this.config.opencode.password,
       this.cliSecrets.relayToken,
       this.cliSecrets.paseoPassword,
+      this.cliSecrets.opencodePassword,
       this.env.KITEON_RELAY_TOKEN,
       this.env.PASEO_PASSWORD,
+      this.env.OPENCODE_SERVER_PASSWORD,
     ]);
   }
 
@@ -658,6 +671,15 @@ export class DaemonHub {
           id: eng.id,
           name: eng.connectorName ? `${eng.name} (${eng.connectorName})` : eng.name,
           verification: "gate0_verified",
+          source: "bridge",
+          modelsCount: eng.models?.length ?? 0,
+        };
+      }
+      if (origin === "opencode") {
+        return {
+          id: eng.id,
+          name: eng.connectorName ? `${eng.name} (${eng.connectorName})` : eng.name,
+          verification: "contract_verified",
           source: "bridge",
           modelsCount: eng.models?.length ?? 0,
         };

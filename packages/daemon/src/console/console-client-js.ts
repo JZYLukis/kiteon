@@ -60,17 +60,19 @@ export const CONSOLE_APP_JS = `(function () {
       revoke: "Revoke",
       revokeConfirm: "Revoke this device and disconnect its active sessions immediately?",
       discTitle: "Local Host & Engine Auto-Discovery",
-      discDesc: "Checks official local CLI executables on PATH and loopback Paseo reachability (zero reverse engineering).",
+      discDesc: "Checks official local CLI executables on PATH and configured loopback Paseo / OpenCode ports (zero reverse engineering).",
       rescan: "Rescan Local Hosts",
       installed: "Installed",
       notFound: "Not Found",
       reachable: "Reachable",
       notListening: "Not Listening",
       usePaseo: "Use Paseo Bridge",
+      useOpenCode: "Use OpenCode Bridge",
       enableEngine: "Enable",
       addPreset: "Add Preset",
       configured: "Configured",
-      gate0Verified: "Gate-0 Verified",
+      gate0Verified: "Gate-0 Live-Verified",
+      contractVerified: "Official-Spec & Contract-Tested",
       customUnverified: "Custom / Unverified ACP",
       backendTitle: "Active Connectors & Hot Switching",
       identityNote: "Enable one or multiple connectors simultaneously. All changes reuse the exact same Ed25519 host identity — paired phones reconnect automatically with zero re-pairing.",
@@ -83,10 +85,16 @@ export const CONSOLE_APP_JS = `(function () {
       choiceAcpDesc: "Runs standard stdio ACP CLIs (agy acp, zcode-acp, or custom ACP commands) directly on your repo.",
       choicePaseoTitle: "Paseo Desktop Bridge",
       choicePaseoDesc: "Bridges your running local Paseo daemon over official @getpaseo/client for shared desk <-> mobile sessions.",
+      choiceOpenCodeTitle: "OpenCode Server Bridge",
+      choiceOpenCodeDesc: "Bridges your running local opencode serve HTTP REST + SSE server (MIT) for shared desk <-> mobile sessions.",
       paseoUrl: "Paseo WebSocket URL",
       paseoPass: "Paseo Password (Optional)",
       clearSaved: "Clear Saved",
       paseoInsecure: "Allow non-loopback ws:// Paseo URL (not recommended)",
+      opencodeUrl: "OpenCode Server URL",
+      opencodeUser: "OpenCode Username (Optional, default: opencode)",
+      opencodePass: "OpenCode Server Password (Optional)",
+      opencodeInsecure: "Allow non-loopback http:// OpenCode URL (not recommended)",
       builtinEngines: "Gate-0 Verified Built-in Engines",
       agyCmd: "agy executable / path",
       defaultEngine: "Default Engine",
@@ -186,17 +194,19 @@ export const CONSOLE_APP_JS = `(function () {
       revoke: "撤销",
       revokeConfirm: "确定撤销该设备并立即断开其活跃连接吗？",
       discTitle: "本机宿主与引擎自动发现",
-      discDesc: "仅检测 PATH 中的官方本地 CLI 可执行文件与本机回环 Paseo 端口（零逆向）。",
+      discDesc: "仅检测 PATH 中的官方本地 CLI 可执行文件与已配置的本机回环 Paseo / OpenCode 端口（零逆向）。",
       rescan: "重新扫描本机",
       installed: "已安装",
       notFound: "未检测到",
       reachable: "可连接",
       notListening: "未运行",
-      usePaseo: "切换为 Paseo 桥接",
+      usePaseo: "启用 Paseo 桥接",
+      useOpenCode: "启用 OpenCode 桥接",
       enableEngine: "启用",
       addPreset: "添加预设",
       configured: "已启用",
-      gate0Verified: "Gate-0 已验证",
+      gate0Verified: "Gate-0 实机已验证",
+      contractVerified: "官方协议契约已测",
       customUnverified: "自定义 / 未验证 ACP",
       backendTitle: "运行连接器与热切换",
       identityNote: "支持同时启用一个或多个连接器（单 Daemon 多后端聚合）。所有切换均复用完全相同的 Ed25519 宿主机身份——已配对手机自动重连，无需重新扫码。",
@@ -209,10 +219,16 @@ export const CONSOLE_APP_JS = `(function () {
       choiceAcpDesc: "直接托管标准 stdio ACP CLI（agy acp、zcode-acp 或自定义 ACP 命令）。",
       choicePaseoTitle: "Paseo 桌面桥接",
       choicePaseoDesc: "通过官方 @getpaseo/client 连接本机 Paseo 守护进程，实现桌面与手机实时续接同一会话。",
+      choiceOpenCodeTitle: "OpenCode 服务桥接",
+      choiceOpenCodeDesc: "通过官方 MIT HTTP REST + SSE 接口连接本机 opencode serve，实现桌面与手机实时续接。",
       paseoUrl: "Paseo WebSocket 地址",
       paseoPass: "Paseo 密码（可选）",
       clearSaved: "清除已保存",
       paseoInsecure: "允许非回环 ws:// 地址（不推荐）",
+      opencodeUrl: "OpenCode 服务地址",
+      opencodeUser: "OpenCode 用户名（可选，默认 opencode）",
+      opencodePass: "OpenCode 服务密码（可选）",
+      opencodeInsecure: "允许非回环 http:// 地址（不推荐）",
       builtinEngines: "Gate-0 已验证内置引擎",
       agyCmd: "agy 可执行命令或路径",
       defaultEngine: "默认引擎",
@@ -310,6 +326,7 @@ export const CONSOLE_APP_JS = `(function () {
     enabledBackends: ["acp"],
     customEnginesDraft: [],
     clearPaseoPass: false,
+    clearOpenCodePass: false,
     clearRelayToken: false,
     toastTimer: null,
     countdownTimer: null,
@@ -453,10 +470,18 @@ export const CONSOLE_APP_JS = `(function () {
     setText("t-choice-paseo-title", "choicePaseoTitle");
     setText("t-choice-paseo-tag", "liveDesktop");
     setText("t-choice-paseo-desc", "choicePaseoDesc");
+    setText("t-choice-opencode-title", "choiceOpenCodeTitle");
+    setText("t-choice-opencode-tag", "liveDesktop");
+    setText("t-choice-opencode-desc", "choiceOpenCodeDesc");
     setText("t-paseo-url", "paseoUrl");
     setText("t-paseo-pass", "paseoPass");
     setText("btn-clear-paseo-pass", "clearSaved");
     setText("t-paseo-insecure", "paseoInsecure");
+    setText("t-opencode-url", "opencodeUrl");
+    setText("t-opencode-user", "opencodeUser");
+    setText("t-opencode-pass", "opencodePass");
+    setText("btn-clear-opencode-pass", "clearSaved");
+    setText("t-opencode-insecure", "opencodeInsecure");
     setText("t-builtin-engines", "builtinEngines");
     setText("t-agy-cmd", "agyCmd");
     setText("t-default-engine", "defaultEngine");
@@ -661,6 +686,7 @@ export const CONSOLE_APP_JS = `(function () {
       return { id: e.id, name: e.name, command: e.command, args: (e.args || []).slice(), presetId: e.presetId };
     });
     state.clearPaseoPass = false;
+    state.clearOpenCodePass = false;
     state.clearRelayToken = false;
 
     document.getElementById("paseo-url-input").value = cfg.paseo.url || "";
@@ -671,6 +697,17 @@ export const CONSOLE_APP_JS = `(function () {
     document.getElementById("paseo-pass-status").textContent = secretStatusText(cfg.paseo.passwordStatus);
     document.getElementById("btn-clear-paseo-pass").disabled = !cfg.paseo.passwordStatus.hasSavedConfigSecret;
     document.getElementById("paseo-insecure-check").checked = Boolean(cfg.paseo.allowInsecureRemote);
+
+    var ocCfg = cfg.opencode || { url: "http://127.0.0.1:4096", allowInsecureRemote: false, passwordStatus: { configured: false, source: "none", hasSavedConfigSecret: false, hasEnvSecret: false } };
+    document.getElementById("opencode-url-input").value = ocCfg.url || "";
+    document.getElementById("opencode-user-input").value = ocCfg.username || "";
+    document.getElementById("opencode-pass-input").value = "";
+    document.getElementById("opencode-pass-input").placeholder = ocCfg.passwordStatus.configured
+      ? tr("placeholderMasked")
+      : tr("placeholderSecret");
+    document.getElementById("opencode-pass-status").textContent = secretStatusText(ocCfg.passwordStatus);
+    document.getElementById("btn-clear-opencode-pass").disabled = !ocCfg.passwordStatus.hasSavedConfigSecret;
+    document.getElementById("opencode-insecure-check").checked = Boolean(ocCfg.allowInsecureRemote);
 
     document.getElementById("acp-enable-agy").checked = Boolean(cfg.acp.enableAgy);
     document.getElementById("acp-agy-cmd").value = cfg.acp.agyCommand || "agy";
@@ -692,17 +729,23 @@ export const CONSOLE_APP_JS = `(function () {
   function renderBackendChoiceUi() {
     var acpBtn = document.getElementById("choice-acp");
     var paseoBtn = document.getElementById("choice-paseo");
+    var opencodeBtn = document.getElementById("choice-opencode");
     var acpPanel = document.getElementById("acp-settings");
     var paseoPanel = document.getElementById("paseo-settings");
+    var opencodePanel = document.getElementById("opencode-settings");
     var multiPill = document.getElementById("multi-backend-pill");
     var hasAcp = state.enabledBackends.indexOf("acp") !== -1;
     var hasPaseo = state.enabledBackends.indexOf("paseo") !== -1;
+    var hasOpenCode = state.enabledBackends.indexOf("opencode") !== -1;
     acpBtn.classList.toggle("selected", hasAcp);
     acpBtn.setAttribute("aria-pressed", hasAcp ? "true" : "false");
     paseoBtn.classList.toggle("selected", hasPaseo);
     paseoBtn.setAttribute("aria-pressed", hasPaseo ? "true" : "false");
+    opencodeBtn.classList.toggle("selected", hasOpenCode);
+    opencodeBtn.setAttribute("aria-pressed", hasOpenCode ? "true" : "false");
     acpPanel.classList.toggle("hidden", !hasAcp);
     paseoPanel.classList.toggle("hidden", !hasPaseo);
+    opencodePanel.classList.toggle("hidden", !hasOpenCode);
     if (multiPill) {
       multiPill.classList.toggle("hidden", state.enabledBackends.length < 2);
     }
@@ -846,6 +889,38 @@ export const CONSOLE_APP_JS = `(function () {
     ]);
     box.appendChild(paseoRow);
 
+    if (d.opencode) {
+      var opencodeRow = el("div", { className: "list-item row-between" }, [
+        el("div", null, [
+          el("div", { className: "row" }, [
+            el("strong", { textContent: "OpenCode Server (opencode serve)" }),
+            el("span", { className: "pill pill-info", textContent: tr("contractVerified") }),
+            el("span", {
+              className: d.opencode.reachable ? "pill pill-ok" : "pill pill-neutral",
+              textContent: d.opencode.reachable
+                ? tr("reachable") + (d.opencode.latencyMs !== undefined ? " (" + d.opencode.latencyMs + "ms)" : "")
+                : tr("notListening"),
+            }),
+          ]),
+          el("div", { className: "small mono", textContent: d.opencode.url + (d.opencode.detail ? " · " + d.opencode.detail : "") }),
+        ]),
+        el("button", {
+          className: "btn btn-sm btn-primary",
+          type: "button",
+          textContent: tr("useOpenCode"),
+          onClick: function () {
+            if (state.enabledBackends.indexOf("opencode") === -1) {
+              state.enabledBackends.push("opencode");
+            }
+            state.selectedBackend = "opencode";
+            renderBackendChoiceUi();
+            saveBackendSettings();
+          },
+        }),
+      ]);
+      box.appendChild(opencodeRow);
+    }
+
     (d.engines || []).forEach(function (eng) {
       var verPill = eng.verification === "gate0_verified"
         ? el("span", { className: "pill pill-ok", textContent: tr("gate0Verified") })
@@ -953,13 +1028,25 @@ export const CONSOLE_APP_JS = `(function () {
     if (s.engines && s.engines.length > 0) {
       var engRow = el("div", { className: "row" });
       s.engines.forEach(function (eng) {
+        var verCls =
+          eng.verification === "gate0_verified"
+            ? "pill pill-ok"
+            : eng.verification === "contract_verified"
+              ? "pill pill-info"
+              : "pill pill-warn";
+        var verLabel =
+          eng.verification === "gate0_verified"
+            ? tr("gate0Verified")
+            : eng.verification === "contract_verified"
+              ? tr("contractVerified")
+              : tr("customUnverified");
         engRow.appendChild(
           el("span", {
-            className: eng.verification === "gate0_verified" ? "pill pill-ok" : "pill pill-warn",
+            className: verCls,
             textContent:
               eng.name +
               " · " +
-              (eng.verification === "gate0_verified" ? tr("gate0Verified") : tr("customUnverified")) +
+              verLabel +
               (eng.modelsCount > 0 ? " (" + eng.modelsCount + " models)" : ""),
           })
         );
@@ -1115,10 +1202,22 @@ export const CONSOLE_APP_JS = `(function () {
     var paseoPatch = {
       url: document.getElementById("paseo-url-input").value.trim(),
       allowInsecureRemote: document.getElementById("paseo-insecure-check").checked,
-      passwordPatch: state.clearPaseoPass
-        ? { mode: "clear" }
-        : paseoPassRaw
-          ? { mode: "set", value: paseoPassRaw }
+      passwordPatch: paseoPassRaw
+        ? { mode: "set", value: paseoPassRaw }
+        : state.clearPaseoPass
+          ? { mode: "clear" }
+          : { mode: "keep" },
+    };
+    var opencodePassRaw = document.getElementById("opencode-pass-input").value.trim();
+    var opencodeUserRaw = document.getElementById("opencode-user-input").value.trim();
+    var opencodePatch = {
+      url: document.getElementById("opencode-url-input").value.trim(),
+      username: opencodeUserRaw ? opencodeUserRaw : null,
+      allowInsecureRemote: document.getElementById("opencode-insecure-check").checked,
+      passwordPatch: opencodePassRaw
+        ? { mode: "set", value: opencodePassRaw }
+        : state.clearOpenCodePass
+          ? { mode: "clear" }
           : { mode: "keep" },
     };
     var acpPatch = {
@@ -1132,6 +1231,7 @@ export const CONSOLE_APP_JS = `(function () {
       backend: state.selectedBackend,
       enabledBackends: state.enabledBackends,
       paseo: paseoPatch,
+      opencode: opencodePatch,
       acp: acpPatch,
     })
       .then(function (data) {
@@ -1143,6 +1243,7 @@ export const CONSOLE_APP_JS = `(function () {
         showToast(tr("saved"), false);
       })
       .catch(function (err) {
+        syncBackendFormFromStatus();
         showToast(err.message, true);
       });
   }
@@ -1212,12 +1313,29 @@ export const CONSOLE_APP_JS = `(function () {
     document.getElementById("choice-paseo").addEventListener("click", function () {
       toggleConnectorSelection("paseo");
     });
+    document.getElementById("choice-opencode").addEventListener("click", function () {
+      toggleConnectorSelection("opencode");
+    });
     document.getElementById("acp-enable-agy").addEventListener("change", renderDefaultEngineSelect);
     document.getElementById("acp-enable-zcode").addEventListener("change", renderDefaultEngineSelect);
+    document.getElementById("paseo-pass-input").addEventListener("input", function () {
+      state.clearPaseoPass = false;
+    });
+    document.getElementById("opencode-pass-input").addEventListener("input", function () {
+      state.clearOpenCodePass = false;
+    });
+    document.getElementById("relay-token-input").addEventListener("input", function () {
+      state.clearRelayToken = false;
+    });
     document.getElementById("btn-clear-paseo-pass").addEventListener("click", function () {
       state.clearPaseoPass = true;
       document.getElementById("paseo-pass-input").value = "";
       showToast("Marked saved password for removal — click Save & Apply Backend", false);
+    });
+    document.getElementById("btn-clear-opencode-pass").addEventListener("click", function () {
+      state.clearOpenCodePass = true;
+      document.getElementById("opencode-pass-input").value = "";
+      showToast("Marked saved OpenCode password for removal — click Save & Apply Backend", false);
     });
     document.getElementById("btn-add-custom-engine").addEventListener("click", function () {
       var id = document.getElementById("new-eng-id").value.trim().toLowerCase();
@@ -1276,10 +1394,10 @@ export const CONSOLE_APP_JS = `(function () {
         relay: {
           enabled: enabled,
           baseUrl: baseUrl || null,
-          tokenPatch: state.clearRelayToken
-            ? { mode: "clear" }
-            : tokenRaw
-              ? { mode: "set", value: tokenRaw }
+          tokenPatch: tokenRaw
+            ? { mode: "set", value: tokenRaw }
+            : state.clearRelayToken
+              ? { mode: "clear" }
               : { mode: "keep" },
         },
       })

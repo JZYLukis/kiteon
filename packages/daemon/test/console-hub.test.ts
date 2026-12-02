@@ -32,6 +32,7 @@ import {
   KiteonNodeClient,
   KiteonSessionBackend,
   loadHostConfig,
+  parseDaemonCliArgs,
   redactSensitiveText,
   saveHostConfig,
   shouldEnableSystemTray,
@@ -913,6 +914,173 @@ test("Adversarial review regressions: pinned log redaction, recycled-PID lock re
     await hub.shutdown();
     oversizeSrv.closeAllConnections?.();
     await new Promise<void>((resolve) => oversizeSrv.close(() => resolve()));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("OpenCode connector: CLI flags, lossless v1 config migration, secret masking/redaction, discovery & contract_verified status", async () => {
+  // 1. CLI parsing for single & multi-backend OpenCode + env overrides + strict URL validation
+  const cli = parseDaemonCliArgs(
+    [
+      "--backends",
+      "paseo,opencode,acp",
+      "--opencode-url",
+      "http://127.0.0.1:4199/",
+      "--opencode-username",
+      "devuser",
+      "--opencode-password",
+      "cli-oc-secret-999",
+      "--allow-insecure-remote-opencode",
+    ],
+    {},
+  );
+  assert.deepEqual(cli.enabledBackends, ["paseo", "opencode", "acp"]);
+  assert.equal(cli.backend, "paseo");
+  assert.equal(cli.opencodeUrl, "http://127.0.0.1:4199");
+  assert.equal(cli.opencodeUsername, "devuser");
+  assert.equal(cli.opencodePassword, "cli-oc-secret-999");
+  assert.equal(cli.allowInsecureRemoteOpenCode, true);
+
+  const envCli = parseDaemonCliArgs(
+    ["--backend", "opencode"],
+    {
+      KITEON_OPENCODE_URL: "http://127.0.0.1:4098/",
+      OPENCODE_SERVER_USERNAME: "envuser",
+      OPENCODE_SERVER_PASSWORD: "env-oc-secret-777",
+    },
+  );
+  assert.deepEqual(envCli.enabledBackends, ["opencode"]);
+  assert.equal(envCli.opencodeUrl, "http://127.0.0.1:4098");
+  assert.equal(envCli.opencodeUsername, "envuser");
+  assert.equal(envCli.opencodePassword, "env-oc-secret-777");
+
+  assert.throws(
+    () => parseDaemonCliArgs(["--opencode-url", "http://user:pass@127.0.0.1:4096"], {}),
+    /must not embed credentials/i,
+  );
+  assert.throws(
+    () => parseDaemonCliArgs(["--opencode-url", "http://127.0.0.1:4096/?foo=bar"], {}),
+    /must not contain query parameters/i,
+  );
+  assert.throws(
+    () => parseDaemonCliArgs(["--opencode-url", "ws://127.0.0.1:4096"], {}),
+    /must use http:\/\/ or https:\/\//i,
+  );
+
+  // 2. Lossless v1 config migration (config.json without `opencode` block loads cleanly)
+  const dataDir = mkTmpDir("kiteon-opencode-cfg-");
+  try {
+    fs.writeFileSync(
+      configFilePath(dataDir),
+      JSON.stringify({
+        version: 1,
+        daemonName: "Legacy Host",
+        backend: "acp",
+        paseo: { url: "ws://127.0.0.1:6767/ws", allowInsecureRemote: false },
+      }),
+      "utf8",
+    );
+    const loaded = loadHostConfig(dataDir);
+    assert.equal(loaded.opencode.url, "http://127.0.0.1:4096");
+    assert.equal(loaded.opencode.allowInsecureRemote, false);
+    assert.equal(loaded.opencode.password, undefined);
+
+    // 3. Secret masking & precedence (env overrides saved config; raw password NEVER appears in public view)
+    loaded.opencode.password = "saved-oc-secret-123";
+    saveHostConfig(dataDir, loaded);
+    const publicSaved = toPublicHostConfig(loaded, {}, {});
+    assert.equal(publicSaved.opencode.passwordStatus.configured, true);
+    assert.equal(publicSaved.opencode.passwordStatus.source, "config");
+    assert.equal(publicSaved.opencode.passwordStatus.hasSavedConfigSecret, true);
+    assert.ok(!JSON.stringify(publicSaved).includes("saved-oc-secret-123"));
+
+    const publicEnv = toPublicHostConfig(loaded, {}, { OPENCODE_SERVER_PASSWORD: "env-oc-secret-456" });
+    assert.equal(publicEnv.opencode.passwordStatus.source, "env");
+    assert.equal(publicEnv.opencode.passwordStatus.hasEnvSecret, true);
+    assert.ok(!JSON.stringify(publicEnv).includes("env-oc-secret-456"));
+
+    // 4. Local discovery reports OpenCode host safely
+    const disc = await discoverLocalHostsAndEngines(loaded, { env: { PATH: "" }, skipNetworkProbe: true });
+    assert.equal(disc.opencode.url, "http://127.0.0.1:4096");
+    assert.equal(disc.opencode.reachable, false);
+    assert.equal(typeof disc.opencode.bridgeAvailable, "boolean");
+
+    // 5. DaemonHub redacts OpenCode password in logs & marks OpenCode engines `contract_verified`
+    const fakeAgent = path.resolve(import.meta.dirname, "./fake-acp-agent.mjs");
+    const hub = new DaemonHub({
+      dataDir,
+      wsHost: "127.0.0.1",
+      wsPort: 0,
+      initialConfig: {
+        ...loaded,
+        backend: "opencode",
+        enabledBackends: ["opencode"],
+      },
+      cliSecrets: { opencodePassword: "cli-super-secret-oc" },
+      env: {},
+      backendFactory: async ({ identityHost }) => {
+        const inner = new DaemonCore({
+          dataDir,
+          daemonName: loaded.daemonName,
+          identityHost,
+          engines: [{ id: "anthropic", name: "Anthropic", command: process.execPath, args: [fakeAgent] }],
+          defaultEngineId: "anthropic",
+        });
+        return {
+          identityStore: inner.identityStore,
+          issuePairingToken: (ttl) => inner.issuePairingToken(ttl),
+          hasValidPairingTokenId: (id) => inner.hasValidPairingTokenId(id),
+          verifyAndConsumePairingProof: (id, hash, proof) =>
+            inner.verifyAndConsumePairingProof(id, hash, proof),
+          registerConnection: (s) => inner.registerConnection(s),
+          unregisterConnection: (s) => inner.unregisterConnection(s),
+          listEngines: async () => ({
+            engines: [{ id: "anthropic", name: "Anthropic", connectorId: "opencode", connectorName: "OpenCode Server Bridge", models: [{ value: "anthropic/claude-sonnet-4", name: "Claude Sonnet 4" }] }],
+            defaultEngineId: "anthropic",
+          }),
+          probeEngineModels: (o) => inner.probeEngineModels(o),
+          listThreads: () => inner.listThreads(),
+          createThread: (c, e, t, m) => inner.createThread(c, e, t, m),
+          renameThread: (id, t) => inner.renameThread(id, t),
+          deleteThread: (id) => inner.deleteThread(id),
+          switchEngine: (id, t, o) => inner.switchEngine(id, t, o),
+          subscribeThread: (id, s, sub, ep) => inner.subscribeThread(id, s, sub, ep),
+          getThreadHistory: (id, cur, ep) => inner.getThreadHistory(id, cur, ep),
+          unsubscribeThread: (id, sub) => inner.unsubscribeThread(id, sub),
+          sendPrompt: (id, txt, cm, att) => inner.sendPrompt(id, txt, cm, att),
+          cancelTurn: (id) => inner.cancelTurn(id),
+          replyPermission: (id, r, o, opt, by, ex) => inner.replyPermission(id, r, o, opt, by, ex),
+          setMode: (id, m) => inner.setMode(id, m),
+          setConfigOption: (id, k, v) => inner.setConfigOption(id, k, v),
+          getCapabilities: () => inner.getCapabilities(),
+          shutdown: () => inner.shutdown(),
+        };
+      },
+    });
+    await hub.start();
+    try {
+      const logEntry = hub.logHub.info("backend", "Leak check cli-super-secret-oc saved-oc-secret-123");
+      assert.ok(!logEntry.message.includes("cli-super-secret-oc"));
+      assert.ok(!logEntry.message.includes("saved-oc-secret-123"));
+
+      // Static pattern redaction catches short OpenCode secrets & HTTP Basic Authorization headers
+      const staticRedacted = redactSensitiveText(
+        'Authorization: Basic dXNlcjpwYXNz OPENCODE_SERVER_PASSWORD=abc {"opencodePassword":"xyz"}',
+      );
+      assert.ok(!staticRedacted.includes("dXNlcjpwYXNz"));
+      assert.ok(!staticRedacted.includes("=abc"));
+      assert.ok(!staticRedacted.includes('"xyz"'));
+
+      const snap = await hub.getStatusSnapshot();
+      assert.equal(snap.engines.length, 1);
+      assert.equal(snap.engines[0]?.verification, "contract_verified");
+      assert.equal(snap.engines[0]?.source, "bridge");
+      assert.ok(!JSON.stringify(snap).includes("cli-super-secret-oc"));
+      assert.ok(!JSON.stringify(snap).includes("saved-oc-secret-123"));
+    } finally {
+      await hub.shutdown();
+    }
+  } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });

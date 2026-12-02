@@ -87,34 +87,39 @@ When an upstream desktop host's official protocol lacks an L1/L2 capability:
 
 ## 4. Live Verified Compatibility Matrix
 
-> Only backends verified against real protocol captures and automated tests in this repository receive `Native` / `Emulated` / `Partial` / `Unsupported` marks. Future targets remain `🔍 Unverified` until Gate 0 verification completes.
+> **Two-Tier Verification Honesty (Rule 2)**: Kiteon never claims live-machine verification for a target that has not been probed on a live installation. Every admitted connector explicitly reports one of two honest verification tiers:
+> - **`Live-Verified` (`gate0_verified`)**: Verified against a real running local host/CLI installation plus automated integration tests (`agy acp`, `zcode-acp`, and `Paseo Desktop Bridge`).
+> - **`Official-Spec & Contract-Tested` (`contract_verified`)**: Audited against official permissively-licensed upstream documentation and source code ([docs/gate0-ecosystem-connectors.md](gate0-ecosystem-connectors.md)) and verified with deterministic HTTP/SSE + E2EE protocol contract tests, without requiring maintainer vendor accounts (`OpenCode Server Bridge`).
+> - **`Custom / Unverified ACP` (`unverified_custom`)**: Standard stdio ACP adapters (including official Apache-2.0 community presets `claude-agent-acp` and `codex-acp` via `--backend acp`) that work out of the box when installed on `PATH`, honestly marked unverified until live-tested by the user or a future Gate 0 capture.
 
-| Part / Tier | Capability | Native ACP (`--backend acp`: `agy acp` / `zcode-acp`) | Paseo Desktop Bridge (`--backend paseo`) | Future Desktop / CLI Candidates (e.g., Codex / Claude Code / OpenCode / ZCode Desktop Protocol) |
-| :--- | :--- | :--- | :--- | :--- |
-| **Header** | **Continuity Verdict** | **`🧭 Headless Local Host`** | **`🔗 Live Desktop Continuity`** | `🔍 Unverified` |
-| **Header** | **Official Protocol Source** | Standard stdio ACP (`agy acp`; `zcode-acp` wrapping `zcode app-server`) | Official Apache-2.0 `@getpaseo/client` over loopback `ws://127.0.0.1:6767/ws` | `🔍 Requires Gate 0 official protocol audit` |
-| **Header** | **Verified Status** | Verified (`v1.0.0`) | Verified (`v1.0.0`) | `🔍 Planned (v1.1+)` |
-| `L0.1` | Compliant Access & Lifecycle | `✅ Native` | `✅ Native` | `🔍 Unverified` |
-| `L0.2` | Session Discovery & CRUD | `✅ Native` (persisted local threads; hard delete) | `🟡 Emulated` (delete mapped to reversible `archiveAgent` to protect desktop sessions) | `🔍 Unverified` |
-| `L0.3` | Core Turn Streaming & Cancel | `✅ Native` | `✅ Native` | `🔍 Unverified` |
-| `L0.4` | Reconnect & Lossless Sync | `✅ Native` (persistent JSONL monotonic `seq`) | `🟡 Emulated` (process-lifetime `seq` + `syncEpoch` full resync on bridge restart) | `🔍 Unverified` |
-| `L1.1` | **Live Desktop Continuity** | `❌ Unsupported` (files/git shared on disk; conversation separate from desktop GUI) | `✅ Native` (live shared desktop sessions & dual-end permission sync) | `🔍 Key Gate 0 focus` |
-| `L1.2` | Process Transparency (Thought + Tools) | `✅ Native` | `✅ Native` | `🔍 Unverified` |
-| `L1.3` | Structured Code Diff | `✅ Native` (normalized Windows/POSIX diffs) | `✅ Native` | `🔍 Unverified` |
-| `L1.4` | Permission Approval & Prompts | `✅ Native` (ACP `session/request_permission` + dual-client daemon arbitration; structured `question` / `plan` / `mode` cards supported by `DaemonCore` & `zcode-acp`) | `✅ Native` (tool approvals + structured `question` / `plan` / `mode` cards synced with desktop) | `🔍 Unverified` |
-| `L1.5` | Runtime Controls (Models / Modes / Thought) | `✅ Native` | `✅ Native` | `🔍 Unverified` |
-| `L2.1` | Image Attachments | `✅ Native` (`agy` / `zcode-acp` image blocks; subject to active model support) | `✅ Native` | `🔍 Unverified` |
-| `L2.2` | Upward History Pagination | `✅ Native` (`get_thread_history` cursor over local journal) | `✅ Native` | `🔍 Unverified` |
-| `L2.3` | Slash Commands & Context Meter | `✅ Native` (`available_commands_update` & `usage_update`) | `✅ Native` (per underlying provider support) | `🔍 Unverified` |
-| `L2.4` | Project / Workspace / Tab Hierarchy | `❌ Unsupported` (cleanly degrades to `cwd` grouping) | `✅ Native` (projects, local/worktree CRUD, collapsible Tab switcher) | `🔍 Unverified` |
-| `L2.5` | Same-Thread Cross-Engine Handoff | `✅ Native` (`1 Thread : N ACP Sessions` with compact context handoff) | `⚠️ Partial` (same-provider model switching supported; cross-provider returns `UNSUPPORTED_IN_BRIDGE` by Paseo design) | `🔍 Unverified` |
-| `L2.6` | Provider Usage & Quota Quick View | `⚠️ Partial` (local daemon activity summary only; no upstream subscription quota RPC) | `✅ Native` (live provider quota windows & reset timers) | `🔍 Unverified` |
+| Part / Tier | Capability | Native ACP (`--backend acp`: `agy acp` / `zcode-acp` + ACP presets) | Paseo Desktop Bridge (`--backend paseo`) | OpenCode Server Bridge (`--backend opencode`) | Future Candidates (e.g., ZCode Desktop Live Server) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Header** | **Continuity Verdict** | **`🧭 Headless Local Host`** | **`🔗 Live Desktop Continuity`** | **`🔗 Live Desktop Continuity`** | `🔍 Unverified` |
+| **Header** | **Official Protocol Source** | Standard stdio ACP (`agy acp`, `zcode-acp`, plus Apache-2.0 presets `claude-agent-acp`, `codex-acp`) | Official Apache-2.0 `@getpaseo/client` over loopback `ws://127.0.0.1:6767/ws` | Official MIT OpenCode HTTP REST + SSE API (`opencode serve`, default `http://127.0.0.1:4096`) | `🔍 Requires Gate 0 official protocol audit` |
+| **Header** | **Verification Tier** | **`Live-Verified`** (`agy`, `zcode`); presets `unverified_custom` | **`Live-Verified`** (`v1.0.0`) | **`Official-Spec & Contract-Tested`** (`v1.0.0`) | `🔍 Planned (v1.1+)` |
+| `L0.1` | Compliant Access & Lifecycle | `✅ Native` | `✅ Native` | `✅ Native` (loopback/TLS-enforced HTTP REST + SSE + optional HTTP Basic Auth) | `🔍 Unverified` |
+| `L0.2` | Session Discovery & CRUD | `✅ Native` (persisted local threads; hard delete) | `🟡 Emulated` (delete mapped to reversible `archiveAgent` to protect desktop sessions) | `✅ Native` (`GET/POST/PATCH/DELETE /session`) | `🔍 Unverified` |
+| `L0.3` | Core Turn Streaming & Cancel | `✅ Native` | `✅ Native` | `✅ Native` (`POST /session/:id/prompt_async`, SSE `message.part.updated`/`delta`, `POST /session/:id/abort`) | `🔍 Unverified` |
+| `L0.4` | Reconnect & Lossless Sync | `✅ Native` (persistent JSONL monotonic `seq`) | `🟡 Emulated` (process-lifetime `seq` + `syncEpoch` full resync on bridge restart) | `🟡 Emulated` (process-lifetime `seq` + `syncEpoch` + history hydration via `GET /session/:id/message`) | `🔍 Unverified` |
+| `L1.1` | **Live Desktop Continuity** | `❌ Unsupported` (files/git shared on disk; conversation separate from desktop GUI) | `✅ Native` (live shared desktop sessions & dual-end permission sync) | `✅ Native` (shared live sessions & bidirectional permissions with `opencode attach` / `opencode web` / Desktop) | `🔍 Key Gate 0 focus` |
+| `L1.2` | Process Transparency (Thought + Tools) | `✅ Native` | `✅ Native` | `✅ Native` (`reasoning` parts -> `thought_chunk`; `tool` parts -> `tool_call` / `tool_call_update`) | `🔍 Unverified` |
+| `L1.3` | Structured Code Diff | `✅ Native` (normalized Windows/POSIX diffs) | `✅ Native` | `✅ Native` (tool `filediff` / `patch` parts mapped to normalized `DiffContent`) | `🔍 Unverified` |
+| `L1.4` | Permission Approval & Prompts | `✅ Native` (ACP `session/request_permission` + dual-client daemon arbitration; structured `question` / `plan` / `mode` cards supported by `DaemonCore` & `zcode-acp`) | `✅ Native` (tool approvals + structured `question` / `plan` / `mode` cards synced with desktop) | `✅ Native` (tool approvals via `permission.asked`/`permission.updated` + `POST /permission/:id/reply` with v1 fallback; multi-client arbitration) | `🔍 Unverified` |
+| `L1.5` | Runtime Controls (Models / Modes / Thought) | `✅ Native` | `✅ Native` | `✅ Native` (provider/model catalog from `/config/providers`, per-prompt `model` & `agent` mode selection) | `🔍 Unverified` |
+| `L2.1` | Image Attachments | `✅ Native` (`agy` / `zcode-acp` image blocks; subject to active model support) | `✅ Native` | `🟡 Emulated` (`data:` URI `file` parts in `POST /session/:id/prompt_async`; subject to active OpenCode model vision support) | `🔍 Unverified` |
+| `L2.2` | Upward History Pagination | `✅ Native` (`get_thread_history` cursor over local journal) | `✅ Native` | `❌ Unsupported` (full snapshot loaded via `GET /session/:id/message` on subscribe) | `🔍 Unverified` |
+| `L2.3` | Slash Commands & Context Meter | `✅ Native` (`available_commands_update` & `usage_update`) | `✅ Native` (per underlying provider support) | `⚠️ Partial` (token/context meter derived from message `tokens` metadata; no slash command directory RPC) | `🔍 Unverified` |
+| `L2.4` | Project / Workspace / Tab Hierarchy | `❌ Unsupported` (cleanly degrades to `cwd` grouping) | `✅ Native` (projects, local/worktree CRUD, collapsible Tab switcher) | `❌ Unsupported` (sessions grouped cleanly by `directory` / `cwd` in Task Home) | `🔍 Unverified` |
+| `L2.5` | Same-Thread Cross-Engine Handoff | `✅ Native` (`1 Thread : N ACP Sessions` with compact context handoff) | `⚠️ Partial` (same-provider model switching supported; cross-provider returns `UNSUPPORTED_IN_BRIDGE` by Paseo design) | `🟡 Emulated` (`switch_engine` switches active provider/model on the same OpenCode session with synthetic `segment_started`) | `🔍 Unverified` |
+| `L2.6` | Provider Usage & Quota Quick View | `⚠️ Partial` (local daemon activity summary only; no upstream subscription quota RPC) | `✅ Native` (live provider quota windows & reset timers) | `⚠️ Partial` (local session/bridge activity summary; OpenCode exposes no upstream subscription quota RPC) | `🔍 Unverified` |
+
+> **Single-Daemon Multi-Backend Aggregation ([ADR 0008](adr/0008-single-daemon-multi-backend-aggregation.md))**: You can mount multiple connectors simultaneously on a single `Kiteon Daemon` (for example `--backends paseo,opencode,acp` or toggling multiple cards in the local `127.0.0.1` console). The aggregate snapshot advertises `backendId: "aggregate"` with a `connectors[]` roster, while Kiteon Mobile evaluates capabilities per-thread so each session keeps its exact honest capability set.
 
 ---
 
 ## 5. Runtime Contract Blueprint (`BackendCapabilitiesSnapshot`)
 
-To keep documentation, the Desktop Daemon Console, and (in v1.1) Kiteon Mobile driven by **one single source of truth**, `packages/protocol` and `packages/daemon` adopt the following additive capability snapshot structure (implemented in Phase 5.5 Batch B):
+To keep documentation, the Desktop Daemon Console, and Kiteon Mobile driven by **one single source of truth**, `packages/protocol` and `packages/daemon` (TS + Dart parity) implement the following additive capability snapshot structure:
 
 ```ts
 export type CapabilitySupportLevel = "native" | "emulated" | "partial" | "unsupported";
@@ -126,34 +131,27 @@ export interface CapabilityItemStatus {
   reason?: string; // Short, neutral user-facing explanation when emulated / partial / unsupported
 }
 
+export interface ConnectorCapabilitySummary {
+  connectorId: string;
+  displayName: string;
+  continuityMode: BackendContinuityMode;
+  protocolSummary: string;
+  deleteSemantics: ThreadDeleteSemantics;
+  online: boolean;
+  error?: string;
+  capabilities: BackendCapabilitiesMap;
+}
+
 export interface BackendCapabilitiesSnapshot {
   schemaVersion: 1;
-  backendId: string;               // e.g. "acp", "paseo"
-  displayName: string;             // e.g. "Native ACP Host", "Paseo Desktop Bridge"
+  backendId: string;               // e.g. "acp", "paseo", "opencode", "aggregate"
+  displayName: string;             // e.g. "Native ACP Host", "Paseo Desktop Bridge", "OpenCode Server Bridge"
   continuityMode: BackendContinuityMode;
   protocolSummary: string;         // e.g. "Standard ACP over stdio"
   deleteSemantics: ThreadDeleteSemantics;
+  connectors?: ConnectorCapabilitySummary[]; // Present when multiple connectors are mounted on one Daemon
   // Strictly 1-to-1 with the 15 template items (L0.1–L0.4, L1.1–L1.5, L2.1–L2.6)
-  capabilities: {
-    // L0 — Admission Baseline
-    compliantAccess: CapabilityItemStatus;       // L0.1
-    sessionCrud: CapabilityItemStatus;           // L0.2
-    turnStreaming: CapabilityItemStatus;         // L0.3
-    losslessSync: CapabilityItemStatus;          // L0.4
-    // L1 — Core Away-from-Desk Coding Experience
-    liveDesktopContinuity: CapabilityItemStatus; // L1.1
-    processTransparency: CapabilityItemStatus;   // L1.2
-    structuredDiff: CapabilityItemStatus;        // L1.3
-    permissionApproval: CapabilityItemStatus;    // L1.4 (tool approvals; note structured question/plan support in reason/details)
-    runtimeControls: CapabilityItemStatus;       // L1.5
-    // L2 — Capability-Negotiated Extensions
-    imageAttachments: CapabilityItemStatus;      // L2.1
-    historyPagination: CapabilityItemStatus;     // L2.2
-    commandsAndContext: CapabilityItemStatus;    // L2.3
-    workspaceHierarchy: CapabilityItemStatus;    // L2.4
-    crossEngineHandoff: CapabilityItemStatus;    // L2.5
-    providerUsage: CapabilityItemStatus;         // L2.6
-  };
+  capabilities: BackendCapabilitiesMap;
 }
 ```
 

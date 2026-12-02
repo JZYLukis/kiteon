@@ -1,7 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { assertStrictWebSocketUrl } from "@kiteon/protocol";
-import { DaemonBackendKind, DEFAULT_PASEO_DAEMON_URL, SUPPORTED_DAEMON_BACKENDS } from "../cli-args.js";
+import {
+  assertStrictHttpUrl,
+  DaemonBackendKind,
+  DEFAULT_OPENCODE_URL,
+  DEFAULT_PASEO_DAEMON_URL,
+  SUPPORTED_DAEMON_BACKENDS,
+} from "../cli-args.js";
 import { DEFAULT_AGY_ENGINE } from "../core/daemon-core.js";
 import { writeJsonAtomic } from "../store/event-journal.js";
 
@@ -70,6 +76,12 @@ export interface DaemonHostConfig {
     allowInsecureRemote: boolean;
     password?: string;
   };
+  opencode: {
+    url: string;
+    username?: string;
+    allowInsecureRemote: boolean;
+    password?: string;
+  };
   acp: {
     agyCommand: string;
     enableAgy: boolean;
@@ -111,6 +123,12 @@ export interface PublicDaemonHostConfig {
     allowInsecureRemote: boolean;
     passwordStatus: SecretStatusView;
   };
+  opencode: {
+    url: string;
+    username?: string;
+    allowInsecureRemote: boolean;
+    passwordStatus: SecretStatusView;
+  };
   acp: {
     agyCommand: string;
     enableAgy: boolean;
@@ -149,6 +167,12 @@ export interface DaemonHostConfigPatch {
     allowInsecureRemote?: boolean;
     passwordPatch?: SecretPatch;
   };
+  opencode?: {
+    url?: string;
+    username?: string | null;
+    allowInsecureRemote?: boolean;
+    passwordPatch?: SecretPatch;
+  };
   acp?: {
     agyCommand?: string;
     enableAgy?: boolean;
@@ -178,6 +202,8 @@ export interface EffectiveSecrets {
   relayTokenSource: SecretSource;
   paseoPassword?: string;
   paseoPasswordSource: SecretSource;
+  opencodePassword?: string;
+  opencodePasswordSource: SecretSource;
 }
 
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
@@ -194,6 +220,10 @@ export function createDefaultHostConfig(daemonName = "Kiteon Host"): DaemonHostC
     enabledBackends: ["acp"],
     paseo: {
       url: DEFAULT_PASEO_DAEMON_URL,
+      allowInsecureRemote: false,
+    },
+    opencode: {
+      url: DEFAULT_OPENCODE_URL,
       allowInsecureRemote: false,
     },
     acp: {
@@ -353,6 +383,15 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
   const allowInsecureRemote = rawPaseo.allowInsecureRemote === true;
   const paseoPassword = normalizeOptionalString(rawPaseo.password, "paseo.password", 512);
 
+  const rawOpenCode = (obj.opencode && typeof obj.opencode === "object" && !Array.isArray(obj.opencode)
+    ? obj.opencode
+    : {}) as Record<string, unknown>;
+  const opencodeUrlRaw = normalizeOptionalString(rawOpenCode.url, "opencode.url", 512) ?? DEFAULT_OPENCODE_URL;
+  const opencodeUrl = assertStrictHttpUrl(opencodeUrlRaw, "opencode.url").toString().replace(/\/+$/, "");
+  const opencodeUsername = normalizeOptionalString(rawOpenCode.username, "opencode.username", 128);
+  const opencodeAllowInsecureRemote = rawOpenCode.allowInsecureRemote === true;
+  const opencodePassword = normalizeOptionalString(rawOpenCode.password, "opencode.password", 512);
+
   const rawAcp = (obj.acp && typeof obj.acp === "object" && !Array.isArray(obj.acp)
     ? obj.acp
     : {}) as Record<string, unknown>;
@@ -413,6 +452,12 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
       url: paseoUrl,
       allowInsecureRemote,
       ...(paseoPassword ? { password: paseoPassword } : {}),
+    },
+    opencode: {
+      url: opencodeUrl,
+      ...(opencodeUsername ? { username: opencodeUsername } : {}),
+      allowInsecureRemote: opencodeAllowInsecureRemote,
+      ...(opencodePassword ? { password: opencodePassword } : {}),
     },
     acp: {
       agyCommand,
@@ -516,6 +561,24 @@ export function applyHostConfigPatch(
           : current.paseo.allowInsecureRemote,
       password: applySecretPatch(current.paseo.password, patch.paseo?.passwordPatch, "paseo.password"),
     },
+    opencode: {
+      url: patch.opencode?.url !== undefined ? patch.opencode.url : current.opencode.url,
+      username:
+        patch.opencode?.username === null
+          ? undefined
+          : patch.opencode?.username !== undefined
+            ? patch.opencode.username
+            : current.opencode.username,
+      allowInsecureRemote:
+        patch.opencode?.allowInsecureRemote !== undefined
+          ? patch.opencode.allowInsecureRemote
+          : current.opencode.allowInsecureRemote,
+      password: applySecretPatch(
+        current.opencode.password,
+        patch.opencode?.passwordPatch,
+        "opencode.password",
+      ),
+    },
     acp: {
       agyCommand: patch.acp?.agyCommand !== undefined ? patch.acp.agyCommand : current.acp.agyCommand,
       enableAgy: patch.acp?.enableAgy !== undefined ? patch.acp.enableAgy : current.acp.enableAgy,
@@ -578,7 +641,7 @@ export function applyHostConfigPatch(
 
 export function resolveEffectiveSecrets(
   config: DaemonHostConfig,
-  cliSecrets: { relayToken?: string; paseoPassword?: string } = {},
+  cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string } = {},
   env: NodeJS.ProcessEnv = process.env,
 ): EffectiveSecrets {
   const cliRelay = cliSecrets.relayToken?.trim() || undefined;
@@ -615,21 +678,40 @@ export function resolveEffectiveSecrets(
     paseoPasswordSource = "config";
   }
 
+  const cliOpenCode = cliSecrets.opencodePassword?.trim() || undefined;
+  const envOpenCode = env.OPENCODE_SERVER_PASSWORD?.trim() || undefined;
+  const cfgOpenCode = config.opencode.password?.trim() || undefined;
+
+  let opencodePassword: string | undefined;
+  let opencodePasswordSource: SecretSource = "none";
+  if (cliOpenCode) {
+    opencodePassword = cliOpenCode;
+    opencodePasswordSource = "cli";
+  } else if (envOpenCode) {
+    opencodePassword = envOpenCode;
+    opencodePasswordSource = "env";
+  } else if (cfgOpenCode) {
+    opencodePassword = cfgOpenCode;
+    opencodePasswordSource = "config";
+  }
+
   return {
     ...(relayToken ? { relayToken } : {}),
     relayTokenSource,
     ...(paseoPassword ? { paseoPassword } : {}),
     paseoPasswordSource,
+    ...(opencodePassword ? { opencodePassword } : {}),
+    opencodePasswordSource,
   };
 }
 
 /**
  * Produces a public-safe configuration snapshot for the local management console.
- * Raw secrets (`relay.accessToken`, `paseo.password`) are NEVER included.
+ * Raw secrets (`relay.accessToken`, `paseo.password`, `opencode.password`) are NEVER included.
  */
 export function toPublicHostConfig(
   config: DaemonHostConfig,
-  cliSecrets: { relayToken?: string; paseoPassword?: string } = {},
+  cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string } = {},
   env: NodeJS.ProcessEnv = process.env,
 ): PublicDaemonHostConfig {
   const secrets = resolveEffectiveSecrets(config, cliSecrets, env);
@@ -646,6 +728,17 @@ export function toPublicHostConfig(
         source: secrets.paseoPasswordSource,
         hasSavedConfigSecret: Boolean(config.paseo.password?.trim()),
         hasEnvSecret: Boolean(env.PASEO_PASSWORD?.trim()),
+      },
+    },
+    opencode: {
+      url: config.opencode.url,
+      ...(config.opencode.username ? { username: config.opencode.username } : {}),
+      allowInsecureRemote: config.opencode.allowInsecureRemote,
+      passwordStatus: {
+        configured: secrets.opencodePasswordSource !== "none",
+        source: secrets.opencodePasswordSource,
+        hasSavedConfigSecret: Boolean(config.opencode.password?.trim()),
+        hasEnvSecret: Boolean(env.OPENCODE_SERVER_PASSWORD?.trim()),
       },
     },
     acp: {

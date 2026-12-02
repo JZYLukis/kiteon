@@ -4,8 +4,9 @@
 Builds a self-contained, zero-clone portable bundle (`.zip` and `.tar.gz`,
 requiring only Node.js 22+) containing `@kiteon/daemon`, `@kiteon/protocol`,
 `@kiteon/adapter-sdk`, `@kiteon/adapter-zcode`, `@kiteon/bridge-paseo`,
-production-only runtime `node_modules/`, self-hosted `@kiteon/relay` deploy
-files, and double-click / CLI launchers for Windows, macOS, and Linux.
+`@kiteon/bridge-opencode`, production-only runtime `node_modules/`, self-hosted
+`@kiteon/relay` deploy files, and double-click / CLI launchers for Windows,
+macOS, and Linux.
 
 Usage:
   python tools/build_daemon_bundle.py
@@ -45,6 +46,7 @@ BUNDLED_WORKSPACES: Tuple[Tuple[str, str], ...] = (
     ("@kiteon/adapter-zcode", "packages/adapters/zcode-acp"),
     ("@kiteon/daemon", "packages/daemon"),
     ("@kiteon/bridge-paseo", "packages/bridges/paseo"),
+    ("@kiteon/bridge-opencode", "packages/bridges/opencode"),
 )
 
 # Forbidden path fragments that must never ship inside a public portable bundle

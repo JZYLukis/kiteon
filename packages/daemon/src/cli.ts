@@ -15,11 +15,15 @@ Usage:
   kiteon-daemon [options]
 
 Backend Options:
-  --backend <acp|paseo>          Single active backend connector (default: acp or saved config.json)
-  --backends <list>              Comma-separated multi-connector hub (e.g. paseo,acp)
+  --backend <acp|paseo|opencode> Single active backend connector (default: acp or saved config.json)
+  --backends <list>              Comma-separated multi-connector hub (e.g. paseo,opencode,acp)
   --paseo-url <ws://...|wss://>  Paseo WebSocket URL (default: ws://127.0.0.1:6767/ws)
   --paseo-password <secret>      Paseo password (prefer PASEO_PASSWORD env var)
   --allow-insecure-remote-paseo  Allow non-loopback ws:// Paseo URL (not recommended)
+  --opencode-url <http(s)://...> OpenCode Server URL (default: http://127.0.0.1:4096)
+  --opencode-username <user>     OpenCode HTTP Basic Auth username (default: opencode)
+  --opencode-password <secret>   OpenCode HTTP Basic Auth password (prefer OPENCODE_SERVER_PASSWORD)
+  --allow-insecure-remote-opencode Allow non-loopback http:// OpenCode URL (not recommended)
   --agy-bin <path>               Antigravity CLI executable (default: agy)
   --zcode-acp-bin <path>         Path to standalone zcode-acp adapter
   --zcode-cli <path>             Path to zcode CLI executable
@@ -66,6 +70,15 @@ function mergeCliIntoHostConfig(saved: DaemonHostConfig, opts: DaemonCliOptions)
   }
   if (f.has("--allow-insecure-remote-paseo")) {
     merged.paseo.allowInsecureRemote = opts.allowInsecureRemotePaseo;
+  }
+  if (f.has("--opencode-url") || f.has("env:opencodeUrl")) {
+    merged.opencode.url = opts.opencodeUrl;
+  }
+  if (f.has("--opencode-username") || f.has("env:opencodeUsername")) {
+    merged.opencode.username = opts.opencodeUsername;
+  }
+  if (f.has("--allow-insecure-remote-opencode")) {
+    merged.opencode.allowInsecureRemote = opts.allowInsecureRemoteOpenCode;
   }
   if (f.has("--agy-bin")) {
     merged.acp.agyCommand = opts.engineCmd;
@@ -134,7 +147,9 @@ async function main(): Promise<void> {
         ? `${cfg.enabledBackends.length} Backends`
         : cfg.backend === "paseo"
           ? "Paseo"
-          : "ACP";
+          : cfg.backend === "opencode"
+            ? "OpenCode"
+            : "ACP";
     const relayLabel = cfg.relay.enabled ? `Relay: ${hub.currentRelayStatus}` : "LAN";
     return `Kiteon (${backendLabel} · ${relayLabel})`;
   };
@@ -175,12 +190,15 @@ async function main(): Promise<void> {
     const savedConfig = loadHostConfig(opts.dataDir, opts.daemonName);
     const effectiveConfig = mergeCliIntoHostConfig(savedConfig, opts);
 
-    const cliSecrets: { relayToken?: string; paseoPassword?: string } = {
+    const cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string } = {
       ...(opts.explicitFlags.has("--relay-token") && opts.relayToken
         ? { relayToken: opts.relayToken }
         : {}),
       ...(opts.explicitFlags.has("--paseo-password") && opts.paseoPassword
         ? { paseoPassword: opts.paseoPassword }
+        : {}),
+      ...(opts.explicitFlags.has("--opencode-password") && opts.opencodePassword
+        ? { opencodePassword: opts.opencodePassword }
         : {}),
     };
 
@@ -216,12 +234,15 @@ async function main(): Promise<void> {
     } catch (startErr) {
       if (
         effectiveConfig.enabledBackends.length === 1 &&
-        effectiveConfig.enabledBackends[0] === "paseo" &&
+        (effectiveConfig.enabledBackends[0] === "paseo" || effectiveConfig.enabledBackends[0] === "opencode") &&
         !explicitBackendRequested
       ) {
+        const savedKind = effectiveConfig.enabledBackends[0];
+        const savedLabel = savedKind === "paseo" ? "Paseo" : "OpenCode";
+        const savedUrl = savedKind === "paseo" ? effectiveConfig.paseo.url : effectiveConfig.opencode.url;
         const msg = startErr instanceof Error ? startErr.message : String(startErr);
         console.warn(
-          `[kiteon-daemon] Saved Paseo backend unavailable at startup (${msg}); falling back to Native ACP so the local console remains accessible.`,
+          `[kiteon-daemon] Saved ${savedLabel} backend unavailable at startup (${msg}); falling back to Native ACP so the local console remains accessible.`,
         );
         const fallbackConfig: DaemonHostConfig = {
           ...effectiveConfig,
@@ -239,7 +260,7 @@ async function main(): Promise<void> {
         addr = started.startedAddr;
         hub.logHub.warn(
           "backend",
-          `Saved Paseo backend (${effectiveConfig.paseo.url}) was unreachable on boot; started on Native ACP fallback (switch back anytime in Backend & Engines).`,
+          `Saved ${savedLabel} backend (${savedUrl}) was unreachable on boot; started on Native ACP fallback (switch back anytime in Backend & Engines).`,
         );
       } else {
         throw startErr;
@@ -321,7 +342,9 @@ async function main(): Promise<void> {
         ? `[kiteon-daemon] Backends (multi-connector): ${currentCfg.enabledBackends.join(" + ")} (primary=${currentCfg.backend})`
         : currentCfg.backend === "paseo"
           ? `[kiteon-daemon] Backend: paseo (${currentCfg.paseo.url})`
-          : `[kiteon-daemon] Backend: acp`,
+          : currentCfg.backend === "opencode"
+            ? `[kiteon-daemon] Backend: opencode (${currentCfg.opencode.url})`
+            : `[kiteon-daemon] Backend: acp`,
     );
     console.log(`[kiteon-daemon] Daemon ID: ${hub.identityHost.identityStore.daemonId}`);
     if (currentCfg.relay.enabled) {
@@ -353,7 +376,7 @@ async function main(): Promise<void> {
     } else {
       const { engines: catalog } = await hub.sessionBackend.listEngines();
       const summary = catalog.map((e) => `${e.id}:${e.models?.length ?? 0}`).join(", ");
-      console.log(`[kiteon-daemon] Paseo provider catalog ready (${summary || "none"})`);
+      console.log(`[kiteon-daemon] Bridge provider catalog ready (${summary || "none"})`);
     }
 
     if (process.stdin.isTTY) {
