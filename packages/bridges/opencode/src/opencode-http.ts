@@ -11,11 +11,13 @@ const MAX_SSE_EVENT_BYTES = 2 * 1024 * 1024;
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
 const SSE_INACTIVITY_TIMEOUT_MS = 90_000;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+const IPV4_MAPPED_LOOPBACK_HEX_RE = /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
 
 export function isLoopbackHostname(hostname: string): boolean {
   const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
   if (clean === "localhost" || clean === "::1") return true;
   if (net.isIPv4(clean)) return clean.startsWith("127.");
+  if (IPV4_MAPPED_LOOPBACK_HEX_RE.test(clean)) return true;
   if (clean.startsWith("::ffff:")) {
     const mapped = clean.slice(7);
     return net.isIPv4(mapped) && mapped.startsWith("127.");

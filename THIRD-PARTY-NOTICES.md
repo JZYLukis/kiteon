@@ -26,7 +26,7 @@ Every dependency is continuously audited by [`tools/license-audit.py`](tools/lic
 | `ws` | `8.23.0` | MIT | `@kiteon/daemon`, `@kiteon/relay`, `@kiteon/bridge-paseo` |
 | `zod` | `4.6.7` | MIT | Transitive via `@getpaseo/protocol` |
 
-*(Note: `@kiteon/protocol`, `@kiteon/adapter-sdk`, `@kiteon/adapter-zcode`, and `@kiteon/bridge-opencode` have zero third-party runtime dependencies.)*
+*(Note: `@kiteon/protocol`, `@kiteon/adapter-sdk`, `@kiteon/adapter-zcode`, `@kiteon/bridge-opencode`, and `@kiteon/bridge-qwen` have zero third-party runtime dependencies.)*
 
 ### Development & Build Dependencies
 

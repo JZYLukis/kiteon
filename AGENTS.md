@@ -7,8 +7,8 @@
 
 ## 1. Project Snapshot & Live Status
 
-- **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry, **end-to-end encrypted universal mobile cockpit for any desktop AI coding agent** ("Switch desktop tools freely; keep one consistent Kiteon on your phone"). A lightweight local **Kiteon Daemon** acts as the desktop multi-connector hub (mounting one or multiple connectors simultaneously: official desktop host bridges such as Paseo and OpenCode Server alongside standard ACP agents/adapters such as `agy acp`, `zcode-acp`, and official Apache-2.0 ACP presets), while **Kiteon Mobile** connects exclusively to Kiteon Daemon over `kiteon-e2ee-v1`.
-- **Current Stage**: **`v1.0.0` Release-Ready (Phase 5.6 Complete — Awaiting Explicit Human Sign-Off per Rule 7)** — Phases 0–5, 5.5 (Batch A/B), and 5.6 (Batches A–D) are all green and verified: protocol/E2EE + `BackendCapabilitiesSnapshot` TS/Dart parity, capability-adaptive Flutter mobile client, single-daemon multi-backend aggregation (`AggregateSessionBackend` + `ADR 0008`), `zcode-acp`, Paseo bridge (`Live-Verified`), OpenCode Server bridge (`Official-Spec & Contract-Tested`, zero external deps), blind relay, hardened `127.0.0.1` bilingual Desktop Daemon Console, zero-binary OS-native tray, per-`--data-dir` single-instance lock, refreshed portable Desktop Daemon bundles + signed split Android APKs + unified `SHA256SUMS`, 174-dep license audit, and 12-step `quality_gate.sh` → Next: Explicit human sign-off (Rule 7) to tag `v1.0.0`, flip Public, and publish Release, then enter Phase 6 (`v1.1`) per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
+- **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry, **end-to-end encrypted universal mobile cockpit for any desktop AI coding agent** ("Switch desktop tools freely; keep one consistent Kiteon on your phone"). A lightweight local **Kiteon Daemon** acts as the desktop multi-connector hub (mounting one or multiple connectors simultaneously: official desktop host bridges such as Paseo, OpenCode Server, and Qwen Code Server alongside standard ACP agents/adapters such as `agy acp`, `zcode-acp`, and 9 global/Chinese CLI ACP presets), while **Kiteon Mobile** connects exclusively to Kiteon Daemon over `kiteon-e2ee-v1`.
+- **Current Stage**: **`v1.0.0` Release-Ready (Phase 5.6 Complete — Awaiting Explicit Human Sign-Off per Rule 7)** — Phases 0–5, 5.5 (Batch A/B), and 5.6 (Batches A–E, `v2.3-blueprint`) are all green and verified: protocol/E2EE + `BackendCapabilitiesSnapshot` TS/Dart parity, capability-adaptive Flutter mobile client, single-daemon multi-backend aggregation (`AggregateSessionBackend` + `ADR 0008`), `zcode-acp`, Paseo bridge (`Live-Verified`), OpenCode Server bridge & Qwen Code Server bridge (`Official-Spec & Contract-Tested`, zero external deps), 9 verified global & Chinese ACP CLI presets, blind relay, hardened `127.0.0.1` bilingual Desktop Daemon Console, zero-binary OS-native tray, per-`--data-dir` single-instance lock, refreshed portable Desktop Daemon bundles + signed split Android APKs + unified `SHA256SUMS`, 174-dep license audit, and 12-step `quality_gate.sh` → Next: Explicit human sign-off (Rule 7) to tag `v1.0.0`, flip Public, and publish Release, then enter Phase 6 (`v1.1`) per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
 - **Key Reference Docs**:
   - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — **Authoritative living project blueprint & roadmap** (governed by explicit change-control)
   - [docs/backend-capability-matrix.md](docs/backend-capability-matrix.md) — Standard 3-part Backend Capability Assessment Template & Live Compatibility Matrix (with two-tier verification honesty)
@@ -16,7 +16,7 @@
   - [docs/adr/0008-single-daemon-multi-backend-aggregation.md](docs/adr/0008-single-daemon-multi-backend-aggregation.md) — Single-daemon multi-backend aggregation, ID namespacing, fault isolation & lossless config migration
   - [docs/INCEPTION.md](docs/INCEPTION.md) — Founding blueprint and design rationale
   - [docs/gate0-protocol-verification.md](docs/gate0-protocol-verification.md) — Verified protocol behavior for `agy acp` and `zcode app-server`
-  - [docs/gate0-ecosystem-connectors.md](docs/gate0-ecosystem-connectors.md) — Official protocol audit for OpenCode Server (`opencode serve`), Codex, Claude Code ACP & ZCode
+  - [docs/gate0-ecosystem-connectors.md](docs/gate0-ecosystem-connectors.md) — Official protocol audit for OpenCode Server (`opencode serve`), Qwen Code (`qwen serve`/`--acp`), Kimi, Qoder, CodeBuddy, iFlow, Trae, Codex, Claude Code ACP & ZCode
   - [docs/adr/0001-architecture-and-modular-boundaries.md](docs/adr/0001-architecture-and-modular-boundaries.md) — Gate 1 architecture & modular "building blocks" decision
   - [docs/adr/0002-protocol-and-e2ee-design.md](docs/adr/0002-protocol-and-e2ee-design.md) — Wire schema & `kiteon-e2ee-v1` authenticated encryption contract
   - [docs/adr/0003-zero-knowledge-blind-relay-and-transport-racing.md](docs/adr/0003-zero-knowledge-blind-relay-and-transport-racing.md) — Zero-knowledge blind relay & LAN/Relay racing contract
@@ -32,7 +32,7 @@
   - [docs/retro/phase-4-retro.md](docs/retro/phase-4-retro.md) — Phase 4 zero-knowledge blind relay delivery summary, adversarial review lessons, and Phase 5 handoff
   - [docs/retro/phase-5-retro.md](docs/retro/phase-5-retro.md) — Phase 5 public open-source release prep, unified quality gate, and v1.0.0 handoff
   - [docs/retro/phase-5.5-retro.md](docs/retro/phase-5.5-retro.md) — Phase 5.5 positioning lock, Desktop Daemon Hub console/tray/bundle delivery, and adversarial review summary
-  - [docs/retro/phase-5.6-retro.md](docs/retro/phase-5.6-retro.md) — Phase 5.6 pre-public depth expansion (Batches A–D), adversarial reviews, and v1.0.0 release sign-off handoff
+  - [docs/retro/phase-5.6-retro.md](docs/retro/phase-5.6-retro.md) — Phase 5.6 pre-public depth expansion (Batches A–E), adversarial reviews, and v1.0.0 release sign-off handoff
 
 ---
 
@@ -52,7 +52,8 @@ kiteon/
 │   │   └── zcode-acp/              # Standalone stdio ACP server bridging local `zcode app-server`
 │   ├── bridges/
 │   │   ├── paseo/                  # Optional standalone Paseo bridge backend (`--backend paseo`, Live-Verified)
-│   │   └── opencode/               # Optional standalone OpenCode Server bridge (`--backend opencode`, zero external deps)
+│   │   ├── opencode/               # Optional standalone OpenCode Server bridge (`--backend opencode`, zero external deps)
+│   │   └── qwen/                   # Optional standalone Qwen Code Server bridge (`--backend qwen`, zero external deps)
 │   ├── daemon/                     # Desktop multi-connector hub (AggregateSessionBackend, ACP, seq log, E2EE, console & tray)
 │   └── relay/                      # ~200-line stateless E2EE blind relay (Cloudflare Workers + Docker)
 ├── docs/
@@ -61,7 +62,7 @@ kiteon/
 │   ├── backend-capability-matrix.md # Standard 3-part backend assessment template & live compatibility matrix
 │   ├── bridge-authoring-guide.md   # Zero-core-coupling desktop host bridge authoring guide
 │   ├── gate0-protocol-verification.md
-│   ├── gate0-ecosystem-connectors.md # Gate 0 official protocol audit for OpenCode, Codex, Claude Code ACP & ZCode
+│   ├── gate0-ecosystem-connectors.md # Gate 0 official protocol audit for OpenCode, Qwen, Chinese ACP CLIs, Codex, Claude & ZCode
 │   ├── testing-principles.md
 │   ├── adr/                        # Numbered Architecture Decision Records (0001–0008)
 │   └── retro/                      # Phase-end retrospectives
@@ -124,7 +125,7 @@ kiteon/
 ## 4. Git & Localization Conventions
 
 - **Commit messages**: English-first **Conventional Commits** — `<type>(<scope>): <summary>` (e.g., `feat(daemon): add seq-ordered event journal`, `fix(adapter-zcode): normalize windows paths`, `docs(adr): record modular boundaries`).
-  - Allowed scopes: `repo`, `protocol`, `adapter-sdk`, `adapter-zcode`, `bridge-paseo`, `bridge-opencode`, `daemon`, `relay`, `mobile`, `desktop`, `docs`, `tools`.
+  - Allowed scopes: `repo`, `protocol`, `adapter-sdk`, `adapter-zcode`, `bridge-paseo`, `bridge-opencode`, `bridge-qwen`, `daemon`, `relay`, `mobile`, `desktop`, `docs`, `tools`.
 - **Project languages**: Bilingual (**English + Simplified Chinese**). User-facing docs (`README.md` / `README.zh-CN.md`) and app UI support both English and Chinese.
 - **Git identity**: Always use a privacy-preserving GitHub `noreply` email in local repo config (`pre-commit` blocks personal email domains).
 - **Branch hygiene**: Keep `main` always buildable and test-green. Run spikes/probes in gitignored `scratch/` or unmerged `spike/*` branches; commit only clean outcomes.

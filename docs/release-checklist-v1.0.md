@@ -52,12 +52,13 @@
 
 ---
 
-## 3.6 Pre-Public Depth Expansion (Phase 5.6 — `v2.2-blueprint`)
+## 3.6 Pre-Public Depth Expansion (Phase 5.6 — `v2.2` / `v2.3-blueprint`)
 
 - [x] **Batch 5.6-A**: Mobile consumption of `BackendCapabilitiesSnapshot` (silent daily hiding + dismissible onboarding summary + live Backend Capability Card in Connection Details) + independent `flash` adversarial review.
 - [x] **Batch 5.6-B**: Single-Daemon Multi-Backend Aggregation (`ADR 0008`, `AggregateSessionBackend`, lossless `config.json` migration, multi-connector `127.0.0.1` console UI, unified mobile feed) + independent `flash` adversarial review.
 - [x] **Batch 5.6-C**: Gate 0 ecosystem protocol audit (`docs/gate0-ecosystem-connectors.md`, `docs/backend-capability-matrix.md`), zero-core-coupling flagship bridge (`packages/bridges/opencode`), `docs/bridge-authoring-guide.md`, license audit green + independent `flash` adversarial review.
 - [x] **Batch 5.6-D**: Rebuild signed split Android APKs (`tools/build_release_apks.py`) and cross-platform portable Desktop Daemon bundles (`tools/build_daemon_bundle.py --update-combined-sha256sums`), refresh bilingual docs, confirm 100% pass on `bash tools/quality_gate.sh` and `privacy-guard.py --full --check-git-identity`, and write [docs/retro/phase-5.6-retro.md](retro/phase-5.6-retro.md).
+- [x] **Batch 5.6-E (`v2.3-blueprint`)**: Chinese AI coding ecosystem Gate 0 audit (Qwen Code, Kimi Code, Qoder CLI, CodeBuddy Code, iFlow CLI, Trae CLI), zero-dependency **`@kiteon/bridge-qwen`** (`--backend qwen` for Apache-2.0 `qwen serve` Live Desktop Continuity), 6 verified Chinese CLI presets in `ACP_ENGINE_PRESETS`, `zcode` brand logo mapping, independent `flash` adversarial review, refreshed release bundles & unified `SHA256SUMS`, and 12/12 `tools/quality_gate.sh` pass.
 
 ---
 

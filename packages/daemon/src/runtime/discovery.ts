@@ -34,10 +34,19 @@ export interface DiscoveredOpenCodeHost {
   detail?: string;
 }
 
+export interface DiscoveredQwenHost {
+  url: string;
+  reachable: boolean;
+  bridgeAvailable: boolean;
+  latencyMs?: number;
+  detail?: string;
+}
+
 export interface LocalDiscoveryReport {
   scannedAt: number;
   paseo: DiscoveredPaseoHost;
   opencode: DiscoveredOpenCodeHost;
+  qwen: DiscoveredQwenHost;
   engines: DiscoveredAcpEngine[];
 }
 
@@ -133,6 +142,15 @@ export function isOpenCodeBridgePackageAvailable(): boolean {
   return candidates.some((cand) => fs.existsSync(cand));
 }
 
+export function isQwenBridgePackageAvailable(): boolean {
+  const candidates = [
+    path.resolve(import.meta.dirname, "../../../../bridges/qwen/dist/src/index.js"),
+    path.resolve(import.meta.dirname, "../../../../bridge-qwen/dist/src/index.js"),
+    path.resolve(import.meta.dirname, "../../../../../node_modules/@kiteon/bridge-qwen/dist/src/index.js"),
+  ];
+  return candidates.some((cand) => fs.existsSync(cand));
+}
+
 function probeTcpReachable(host: string, port: number, timeoutMs = 800): Promise<{ ok: boolean; latencyMs?: number }> {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -151,9 +169,18 @@ function probeTcpReachable(host: string, port: number, timeoutMs = 800): Promise
   });
 }
 
+const IPV4_MAPPED_LOOPBACK_HEX_RE = /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
+
 function isLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return lower === "127.0.0.1" || lower === "localhost" || lower === "::1";
+  if (lower === "localhost" || lower === "::1") return true;
+  if (net.isIPv4(lower)) return lower.startsWith("127.");
+  if (IPV4_MAPPED_LOOPBACK_HEX_RE.test(lower)) return true;
+  if (lower.startsWith("::ffff:")) {
+    const mapped = lower.slice(7);
+    return net.isIPv4(mapped) && mapped.startsWith("127.");
+  }
+  return false;
 }
 
 /**
@@ -168,6 +195,7 @@ export async function discoverLocalHostsAndEngines(
   const env = options?.env ?? process.env;
   const bridgeAvailable = isPaseoBridgePackageAvailable();
   const opencodeBridgeAvailable = isOpenCodeBridgePackageAvailable();
+  const qwenBridgeAvailable = isQwenBridgePackageAvailable();
 
   let paseoReachable = false;
   let paseoLatencyMs: number | undefined;
@@ -217,6 +245,33 @@ export async function discoverLocalHostsAndEngines(
     }
   } catch {
     opencodeDetail = "Invalid OpenCode URL";
+  }
+
+  let qwenReachable = false;
+  let qwenLatencyMs: number | undefined;
+  let qwenDetail: string | undefined;
+  try {
+    const parsed = new URL(config.qwen.url);
+    const probeHost = parsed.hostname.replace(/^\[|\]$/g, "");
+    const port = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+    if (options?.skipNetworkProbe) {
+      qwenDetail = "Network probe skipped";
+    } else if (
+      !isLoopbackHost(parsed.hostname) &&
+      !config.qwen.allowInsecureRemote &&
+      parsed.protocol === "http:"
+    ) {
+      qwenDetail = "Non-loopback http:// skipped (requires https:// or explicit allowInsecureRemote)";
+    } else {
+      const probe = await probeTcpReachable(probeHost, port, 800);
+      qwenReachable = probe.ok;
+      qwenLatencyMs = probe.latencyMs;
+      if (!probe.ok) {
+        qwenDetail = `Not listening on ${parsed.hostname}:${port}`;
+      }
+    }
+  } catch {
+    qwenDetail = "Invalid Qwen server URL";
   }
 
   const engines: DiscoveredAcpEngine[] = [];
@@ -315,6 +370,13 @@ export async function discoverLocalHostsAndEngines(
       bridgeAvailable: opencodeBridgeAvailable,
       ...(opencodeLatencyMs !== undefined ? { latencyMs: opencodeLatencyMs } : {}),
       ...(opencodeDetail ? { detail: opencodeDetail } : {}),
+    },
+    qwen: {
+      url: config.qwen.url,
+      reachable: qwenReachable,
+      bridgeAvailable: qwenBridgeAvailable,
+      ...(qwenLatencyMs !== undefined ? { latencyMs: qwenLatencyMs } : {}),
+      ...(qwenDetail ? { detail: qwenDetail } : {}),
     },
     engines,
   };

@@ -6,6 +6,7 @@ import {
   DaemonBackendKind,
   DEFAULT_OPENCODE_URL,
   DEFAULT_PASEO_DAEMON_URL,
+  DEFAULT_QWEN_SERVER_URL,
   SUPPORTED_DAEMON_BACKENDS,
 } from "../cli-args.js";
 import { DEFAULT_AGY_ENGINE } from "../core/daemon-core.js";
@@ -64,6 +65,60 @@ export const ACP_ENGINE_PRESETS: readonly AcpEnginePresetDefinition[] = [
     summaryEn: "Built-in stdio ACP mode of OpenCode CLI (community / custom preset)",
     summaryZh: "OpenCode CLI 内置标准 stdio ACP 模式（社区 / 自定义预设）",
   },
+  {
+    presetId: "qwen-code",
+    id: "qwen-acp",
+    name: "Qwen Code ACP",
+    command: "qwen",
+    args: ["--acp"],
+    summaryEn: "Official Apache-2.0 Qwen Code CLI stdio ACP mode (qwen --acp)",
+    summaryZh: "阿里通义千问 Qwen Code CLI 官方标准 stdio ACP 模式（qwen --acp）",
+  },
+  {
+    presetId: "kimi-code",
+    id: "kimi-acp",
+    name: "Kimi Code ACP",
+    command: "kimi",
+    args: ["acp"],
+    summaryEn: "Official Moonshot AI Kimi Code CLI stdio ACP mode (kimi acp)",
+    summaryZh: "月之暗面 Kimi Code CLI 官方标准 stdio ACP 模式（kimi acp）",
+  },
+  {
+    presetId: "qoder-cli",
+    id: "qoder-acp",
+    name: "Qoder CLI ACP",
+    command: "qodercli",
+    args: ["--acp"],
+    summaryEn: "Official Qoder CLI stdio ACP mode (qodercli --acp)",
+    summaryZh: "阿里 Qoder CLI 官方标准 stdio ACP 模式（qodercli --acp）",
+  },
+  {
+    presetId: "codebuddy",
+    id: "codebuddy-acp",
+    name: "CodeBuddy ACP",
+    command: "codebuddy",
+    args: ["--acp"],
+    summaryEn: "Official Tencent CodeBuddy Code CLI stdio ACP mode (codebuddy --acp)",
+    summaryZh: "腾讯 CodeBuddy Code CLI 官方标准 stdio ACP 模式（codebuddy --acp）",
+  },
+  {
+    presetId: "iflow-cli",
+    id: "iflow-acp",
+    name: "iFlow CLI ACP",
+    command: "iflow",
+    args: ["--experimental-acp"],
+    summaryEn: "Official iFlow CLI stdio ACP mode (iflow --experimental-acp)",
+    summaryZh: "心流 iFlow CLI 官方 stdio ACP 模式（iflow --experimental-acp）",
+  },
+  {
+    presetId: "trae-cli",
+    id: "trae-acp",
+    name: "Trae CLI ACP",
+    command: "traecli",
+    args: ["acp", "serve"],
+    summaryEn: "Official ByteDance Trae CLI stdio ACP mode (traecli acp serve)",
+    summaryZh: "字节跳动 Trae CLI 官方标准 stdio ACP 模式（traecli acp serve）",
+  },
 ] as const;
 
 export interface DaemonHostConfig {
@@ -81,6 +136,11 @@ export interface DaemonHostConfig {
     username?: string;
     allowInsecureRemote: boolean;
     password?: string;
+  };
+  qwen: {
+    url: string;
+    allowInsecureRemote: boolean;
+    token?: string;
   };
   acp: {
     agyCommand: string;
@@ -129,6 +189,11 @@ export interface PublicDaemonHostConfig {
     allowInsecureRemote: boolean;
     passwordStatus: SecretStatusView;
   };
+  qwen: {
+    url: string;
+    allowInsecureRemote: boolean;
+    tokenStatus: SecretStatusView;
+  };
   acp: {
     agyCommand: string;
     enableAgy: boolean;
@@ -173,6 +238,11 @@ export interface DaemonHostConfigPatch {
     allowInsecureRemote?: boolean;
     passwordPatch?: SecretPatch;
   };
+  qwen?: {
+    url?: string;
+    allowInsecureRemote?: boolean;
+    tokenPatch?: SecretPatch;
+  };
   acp?: {
     agyCommand?: string;
     enableAgy?: boolean;
@@ -204,6 +274,8 @@ export interface EffectiveSecrets {
   paseoPasswordSource: SecretSource;
   opencodePassword?: string;
   opencodePasswordSource: SecretSource;
+  qwenToken?: string;
+  qwenTokenSource: SecretSource;
 }
 
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
@@ -224,6 +296,10 @@ export function createDefaultHostConfig(daemonName = "Kiteon Host"): DaemonHostC
     },
     opencode: {
       url: DEFAULT_OPENCODE_URL,
+      allowInsecureRemote: false,
+    },
+    qwen: {
+      url: DEFAULT_QWEN_SERVER_URL,
       allowInsecureRemote: false,
     },
     acp: {
@@ -392,6 +468,14 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
   const opencodeAllowInsecureRemote = rawOpenCode.allowInsecureRemote === true;
   const opencodePassword = normalizeOptionalString(rawOpenCode.password, "opencode.password", 512);
 
+  const rawQwen = (obj.qwen && typeof obj.qwen === "object" && !Array.isArray(obj.qwen)
+    ? obj.qwen
+    : {}) as Record<string, unknown>;
+  const qwenUrlRaw = normalizeOptionalString(rawQwen.url, "qwen.url", 512) ?? DEFAULT_QWEN_SERVER_URL;
+  const qwenUrl = assertStrictHttpUrl(qwenUrlRaw, "qwen.url").toString().replace(/\/+$/, "");
+  const qwenAllowInsecureRemote = rawQwen.allowInsecureRemote === true;
+  const qwenToken = normalizeOptionalString(rawQwen.token, "qwen.token", 512);
+
   const rawAcp = (obj.acp && typeof obj.acp === "object" && !Array.isArray(obj.acp)
     ? obj.acp
     : {}) as Record<string, unknown>;
@@ -458,6 +542,11 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
       ...(opencodeUsername ? { username: opencodeUsername } : {}),
       allowInsecureRemote: opencodeAllowInsecureRemote,
       ...(opencodePassword ? { password: opencodePassword } : {}),
+    },
+    qwen: {
+      url: qwenUrl,
+      allowInsecureRemote: qwenAllowInsecureRemote,
+      ...(qwenToken ? { token: qwenToken } : {}),
     },
     acp: {
       agyCommand,
@@ -579,6 +668,14 @@ export function applyHostConfigPatch(
         "opencode.password",
       ),
     },
+    qwen: {
+      url: patch.qwen?.url !== undefined ? patch.qwen.url : current.qwen.url,
+      allowInsecureRemote:
+        patch.qwen?.allowInsecureRemote !== undefined
+          ? patch.qwen.allowInsecureRemote
+          : current.qwen.allowInsecureRemote,
+      token: applySecretPatch(current.qwen.token, patch.qwen?.tokenPatch, "qwen.token"),
+    },
     acp: {
       agyCommand: patch.acp?.agyCommand !== undefined ? patch.acp.agyCommand : current.acp.agyCommand,
       enableAgy: patch.acp?.enableAgy !== undefined ? patch.acp.enableAgy : current.acp.enableAgy,
@@ -641,7 +738,7 @@ export function applyHostConfigPatch(
 
 export function resolveEffectiveSecrets(
   config: DaemonHostConfig,
-  cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string } = {},
+  cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string; qwenToken?: string } = {},
   env: NodeJS.ProcessEnv = process.env,
 ): EffectiveSecrets {
   const cliRelay = cliSecrets.relayToken?.trim() || undefined;
@@ -695,6 +792,23 @@ export function resolveEffectiveSecrets(
     opencodePasswordSource = "config";
   }
 
+  const cliQwen = cliSecrets.qwenToken?.trim() || undefined;
+  const envQwen = env.QWEN_SERVER_TOKEN?.trim() || undefined;
+  const cfgQwen = config.qwen.token?.trim() || undefined;
+
+  let qwenToken: string | undefined;
+  let qwenTokenSource: SecretSource = "none";
+  if (cliQwen) {
+    qwenToken = cliQwen;
+    qwenTokenSource = "cli";
+  } else if (envQwen) {
+    qwenToken = envQwen;
+    qwenTokenSource = "env";
+  } else if (cfgQwen) {
+    qwenToken = cfgQwen;
+    qwenTokenSource = "config";
+  }
+
   return {
     ...(relayToken ? { relayToken } : {}),
     relayTokenSource,
@@ -702,16 +816,18 @@ export function resolveEffectiveSecrets(
     paseoPasswordSource,
     ...(opencodePassword ? { opencodePassword } : {}),
     opencodePasswordSource,
+    ...(qwenToken ? { qwenToken } : {}),
+    qwenTokenSource,
   };
 }
 
 /**
  * Produces a public-safe configuration snapshot for the local management console.
- * Raw secrets (`relay.accessToken`, `paseo.password`, `opencode.password`) are NEVER included.
+ * Raw secrets (`relay.accessToken`, `paseo.password`, `opencode.password`, `qwen.token`) are NEVER included.
  */
 export function toPublicHostConfig(
   config: DaemonHostConfig,
-  cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string } = {},
+  cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string; qwenToken?: string } = {},
   env: NodeJS.ProcessEnv = process.env,
 ): PublicDaemonHostConfig {
   const secrets = resolveEffectiveSecrets(config, cliSecrets, env);
@@ -739,6 +855,16 @@ export function toPublicHostConfig(
         source: secrets.opencodePasswordSource,
         hasSavedConfigSecret: Boolean(config.opencode.password?.trim()),
         hasEnvSecret: Boolean(env.OPENCODE_SERVER_PASSWORD?.trim()),
+      },
+    },
+    qwen: {
+      url: config.qwen.url,
+      allowInsecureRemote: config.qwen.allowInsecureRemote,
+      tokenStatus: {
+        configured: secrets.qwenTokenSource !== "none",
+        source: secrets.qwenTokenSource,
+        hasSavedConfigSecret: Boolean(config.qwen.token?.trim()),
+        hasEnvSecret: Boolean(env.QWEN_SERVER_TOKEN?.trim()),
       },
     },
     acp: {

@@ -15,6 +15,7 @@ import {
 } from "@kiteon/protocol";
 import { KiteonRelayServer } from "@kiteon/relay";
 import {
+  ACP_ENGINE_PRESETS,
   acquireInstanceLock,
   buildMacOsTrayScript,
   buildWindowsTrayScript,
@@ -1171,6 +1172,181 @@ test("Parallel review regressions: shared EventJournal hot-swap, nextSecrets red
     );
   } finally {
     await hub.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Qwen connector & Chinese ACP presets: CLI flags, lossless v1 migration, token masking/redaction, discovery & contract_verified status", async () => {
+  // 1. Verify all 6 Chinese ecosystem standard ACP CLI presets are registered cleanly
+  const presetIds = new Set(ACP_ENGINE_PRESETS.map((p) => p.presetId));
+  for (const expectedId of ["qwen-code", "kimi-code", "qoder-cli", "codebuddy", "iflow-cli", "trae-cli"]) {
+    assert.ok(presetIds.has(expectedId), `Expected Chinese ACP preset "${expectedId}" in ACP_ENGINE_PRESETS`);
+  }
+
+  // 2. CLI parsing for Qwen single/multi-backend + env overrides + strict URL checks
+  const cli = parseDaemonCliArgs(
+    [
+      "--backends",
+      "qwen,paseo,acp",
+      "--qwen-url",
+      "http://127.0.0.1:4190/",
+      "--qwen-token",
+      "cli-qwen-secret-999",
+      "--allow-insecure-remote-qwen",
+    ],
+    {},
+  );
+  assert.deepEqual(cli.enabledBackends, ["qwen", "paseo", "acp"]);
+  assert.equal(cli.backend, "qwen");
+  assert.equal(cli.qwenUrl, "http://127.0.0.1:4190");
+  assert.equal(cli.qwenToken, "cli-qwen-secret-999");
+  assert.equal(cli.allowInsecureRemoteQwen, true);
+
+  const envCli = parseDaemonCliArgs(
+    ["--backend", "qwen"],
+    {
+      KITEON_QWEN_URL: "http://127.0.0.1:4175/",
+      QWEN_SERVER_TOKEN: "env-qwen-secret-777",
+    },
+  );
+  assert.deepEqual(envCli.enabledBackends, ["qwen"]);
+  assert.equal(envCli.qwenUrl, "http://127.0.0.1:4175");
+  assert.equal(envCli.qwenToken, "env-qwen-secret-777");
+
+  assert.throws(
+    () => parseDaemonCliArgs(["--qwen-url", "http://user:tok@127.0.0.1:4170"], {}),
+    /must not embed credentials/i,
+  );
+  assert.throws(
+    () => parseDaemonCliArgs(["--qwen-url", "ws://127.0.0.1:4170"], {}),
+    /must use http:\/\/ or https:\/\//i,
+  );
+
+  // 3. Lossless v1 config migration (legacy config.json without `qwen` block loads cleanly)
+  const dataDir = mkTmpDir("kiteon-qwen-cfg-");
+  try {
+    fs.writeFileSync(
+      configFilePath(dataDir),
+      JSON.stringify({
+        version: 1,
+        daemonName: "Legacy Host",
+        backend: "acp",
+        paseo: { url: "ws://127.0.0.1:6767/ws", allowInsecureRemote: false },
+      }),
+      "utf8",
+    );
+    const loaded = loadHostConfig(dataDir);
+    assert.equal(loaded.qwen.url, "http://127.0.0.1:4170");
+    assert.equal(loaded.qwen.allowInsecureRemote, false);
+    assert.equal(loaded.qwen.token, undefined);
+
+    // 4. Token masking & precedence (env overrides saved config; raw token NEVER leaks)
+    loaded.qwen.token = "saved-qwen-token-123";
+    saveHostConfig(dataDir, loaded);
+    const publicSaved = toPublicHostConfig(loaded, {}, {});
+    assert.equal(publicSaved.qwen.tokenStatus.configured, true);
+    assert.equal(publicSaved.qwen.tokenStatus.source, "config");
+    assert.equal(publicSaved.qwen.tokenStatus.hasSavedConfigSecret, true);
+    assert.ok(!JSON.stringify(publicSaved).includes("saved-qwen-token-123"));
+
+    const publicEnv = toPublicHostConfig(loaded, {}, { QWEN_SERVER_TOKEN: "env-qwen-token-456" });
+    assert.equal(publicEnv.qwen.tokenStatus.source, "env");
+    assert.equal(publicEnv.qwen.tokenStatus.hasEnvSecret, true);
+    assert.ok(!JSON.stringify(publicEnv).includes("env-qwen-token-456"));
+
+    // 5. Local discovery reports Qwen host and all Chinese ACP presets safely
+    const disc = await discoverLocalHostsAndEngines(loaded, { env: { PATH: "" }, skipNetworkProbe: true });
+    assert.equal(disc.qwen.url, "http://127.0.0.1:4170");
+    assert.equal(disc.qwen.reachable, false);
+    assert.equal(typeof disc.qwen.bridgeAvailable, "boolean");
+    const discPresetIds = new Set(disc.engines.map((e) => e.presetId).filter(Boolean));
+    for (const expectedId of ["qwen-code", "kimi-code", "qoder-cli", "codebuddy", "iflow-cli", "trae-cli"]) {
+      assert.ok(discPresetIds.has(expectedId), `Discovery missing preset "${expectedId}"`);
+    }
+
+    // 6. DaemonHub redacts Qwen token in logs & marks Qwen engines `contract_verified`
+    const fakeAgent = path.resolve(import.meta.dirname, "../../test/fake-acp-agent.mjs");
+    const hub = new DaemonHub({
+      dataDir,
+      wsHost: "127.0.0.1",
+      wsPort: 0,
+      initialConfig: {
+        ...loaded,
+        backend: "qwen",
+        enabledBackends: ["qwen"],
+      },
+      cliSecrets: { qwenToken: "cli-super-secret-qwen" },
+      env: {},
+      backendFactory: async ({ identityHost }) => {
+        const inner = new DaemonCore({
+          dataDir,
+          daemonName: loaded.daemonName,
+          identityHost,
+          engines: [{ id: "qwen", name: "Qwen Code", command: process.execPath, args: [fakeAgent] }],
+          defaultEngineId: "qwen",
+        });
+        return {
+          identityStore: inner.identityStore,
+          issuePairingToken: (ttl) => inner.issuePairingToken(ttl),
+          hasValidPairingTokenId: (id) => inner.hasValidPairingTokenId(id),
+          verifyAndConsumePairingProof: (id, hash, proof) =>
+            inner.verifyAndConsumePairingProof(id, hash, proof),
+          registerConnection: (s) => inner.registerConnection(s),
+          unregisterConnection: (s) => inner.unregisterConnection(s),
+          listEngines: async () => ({
+            engines: [
+              {
+                id: "qwen",
+                name: "Qwen Code",
+                connectorId: "qwen",
+                connectorName: "Qwen Code Server Bridge",
+                models: [{ value: "qwen3-coder-plus", name: "Qwen3 Coder Plus" }],
+              },
+            ],
+            defaultEngineId: "qwen",
+          }),
+          probeEngineModels: (o) => inner.probeEngineModels(o),
+          listThreads: () => inner.listThreads(),
+          createThread: (c, e, t, m) => inner.createThread(c, e, t, m),
+          renameThread: (id, t) => inner.renameThread(id, t),
+          deleteThread: (id) => inner.deleteThread(id),
+          switchEngine: (id, t, o) => inner.switchEngine(id, t, o),
+          subscribeThread: (id, s, sub, ep) => inner.subscribeThread(id, s, sub, ep),
+          getThreadHistory: (id, cur, ep) => inner.getThreadHistory(id, cur, ep),
+          unsubscribeThread: (id, sub) => inner.unsubscribeThread(id, sub),
+          sendPrompt: (id, txt, cm, att) => inner.sendPrompt(id, txt, cm, att),
+          cancelTurn: (id) => inner.cancelTurn(id),
+          replyPermission: (id, r, o, opt, by, ex) => inner.replyPermission(id, r, o, opt, by, ex),
+          setMode: (id, m) => inner.setMode(id, m),
+          setConfigOption: (id, k, v) => inner.setConfigOption(id, k, v),
+          getCapabilities: () => inner.getCapabilities(),
+          shutdown: () => inner.shutdown(),
+        };
+      },
+    });
+    await hub.start();
+    try {
+      const logEntry = hub.logHub.info("backend", "Leak check cli-super-secret-qwen saved-qwen-token-123");
+      assert.ok(!logEntry.message.includes("cli-super-secret-qwen"));
+      assert.ok(!logEntry.message.includes("saved-qwen-token-123"));
+
+      const staticRedacted = redactSensitiveText(
+        'Authorization: Bearer qwen-raw-tok QWEN_SERVER_TOKEN=abc {"qwenToken":"xyz"}',
+      );
+      assert.ok(!staticRedacted.includes("qwen-raw-tok"));
+      assert.ok(!staticRedacted.includes("=abc"));
+      assert.ok(!staticRedacted.includes('"xyz"'));
+
+      const snap = await hub.getStatusSnapshot();
+      assert.equal(snap.engines.length, 1);
+      assert.equal(snap.engines[0]?.verification, "contract_verified");
+      assert.equal(snap.engines[0]?.source, "bridge");
+      assert.ok(!JSON.stringify(snap).includes("cli-super-secret-qwen"));
+      assert.ok(!JSON.stringify(snap).includes("saved-qwen-token-123"));
+    } finally {
+      await hub.shutdown();
+    }
+  } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });

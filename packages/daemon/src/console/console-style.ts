@@ -709,6 +709,13 @@ export const CONSOLE_APP_HTML = `<!doctype html>
             </div>
             <div class="small" id="t-choice-opencode-desc">Bridges your local opencode serve HTTP REST + SSE server (MIT) for shared desktop &harr; mobile sessions.</div>
           </button>
+          <button class="choice-card" id="choice-qwen" type="button" aria-pressed="false">
+            <div class="row-between">
+              <strong id="t-choice-qwen-title">Qwen Code Server Bridge</strong>
+              <span class="pill pill-ok" id="t-choice-qwen-tag">Live Desktop Continuity</span>
+            </div>
+            <div class="small" id="t-choice-qwen-desc">Bridges your local qwen serve HTTP/SSE server (Apache-2.0) for shared Web Shell &harr; mobile sessions.</div>
+          </button>
         </div>
 
         <div id="paseo-settings" class="hidden">
@@ -750,6 +757,25 @@ export const CONSOLE_APP_HTML = `<!doctype html>
           <label class="checkbox-row">
             <input type="checkbox" id="opencode-insecure-check" />
             <span id="t-opencode-insecure">Allow non-loopback http:// OpenCode URL (not recommended)</span>
+          </label>
+        </div>
+
+        <div id="qwen-settings" class="hidden">
+          <div class="field">
+            <label for="qwen-url-input" id="t-qwen-url">Qwen Code Server URL</label>
+            <input class="input mono" id="qwen-url-input" type="text" placeholder="http://127.0.0.1:4170" />
+          </div>
+          <div class="field">
+            <label for="qwen-token-input" id="t-qwen-token">Qwen Server Bearer Token (Optional)</label>
+            <div class="row">
+              <input class="input mono" id="qwen-token-input" type="password" autocomplete="off" />
+              <button class="btn btn-sm" id="btn-clear-qwen-token" type="button">Clear Saved</button>
+            </div>
+            <div class="small" id="qwen-token-status"></div>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="qwen-insecure-check" />
+            <span id="t-qwen-insecure">Allow non-loopback http:// Qwen Server URL (not recommended)</span>
           </label>
         </div>
 

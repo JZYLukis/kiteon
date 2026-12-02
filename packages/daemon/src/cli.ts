@@ -15,8 +15,8 @@ Usage:
   kiteon-daemon [options]
 
 Backend Options:
-  --backend <acp|paseo|opencode> Single active backend connector (default: acp or saved config.json)
-  --backends <list>              Comma-separated multi-connector hub (e.g. paseo,opencode,acp)
+  --backend <acp|paseo|opencode|qwen> Single active backend connector (default: acp or saved config.json)
+  --backends <list>              Comma-separated multi-connector hub (e.g. paseo,opencode,qwen,acp)
   --paseo-url <ws://...|wss://>  Paseo WebSocket URL (default: ws://127.0.0.1:6767/ws)
   --paseo-password <secret>      Paseo password (prefer PASEO_PASSWORD env var)
   --allow-insecure-remote-paseo  Allow non-loopback ws:// Paseo URL (not recommended)
@@ -24,6 +24,9 @@ Backend Options:
   --opencode-username <user>     OpenCode HTTP Basic Auth username (default: opencode)
   --opencode-password <secret>   OpenCode HTTP Basic Auth password (prefer OPENCODE_SERVER_PASSWORD)
   --allow-insecure-remote-opencode Allow non-loopback http:// OpenCode URL (not recommended)
+  --qwen-url <http(s)://...>     Qwen Code Server URL (default: http://127.0.0.1:4170)
+  --qwen-token <secret>          Qwen Code Server Bearer token (prefer QWEN_SERVER_TOKEN)
+  --allow-insecure-remote-qwen   Allow non-loopback http:// Qwen Server URL (not recommended)
   --agy-bin <path>               Antigravity CLI executable (default: agy)
   --zcode-acp-bin <path>         Path to standalone zcode-acp adapter
   --zcode-cli <path>             Path to zcode CLI executable
@@ -79,6 +82,12 @@ function mergeCliIntoHostConfig(saved: DaemonHostConfig, opts: DaemonCliOptions)
   }
   if (f.has("--allow-insecure-remote-opencode")) {
     merged.opencode.allowInsecureRemote = opts.allowInsecureRemoteOpenCode;
+  }
+  if (f.has("--qwen-url") || f.has("env:qwenUrl")) {
+    merged.qwen.url = opts.qwenUrl;
+  }
+  if (f.has("--allow-insecure-remote-qwen")) {
+    merged.qwen.allowInsecureRemote = opts.allowInsecureRemoteQwen;
   }
   if (f.has("--agy-bin")) {
     merged.acp.agyCommand = opts.engineCmd;
@@ -149,7 +158,9 @@ async function main(): Promise<void> {
           ? "Paseo"
           : cfg.backend === "opencode"
             ? "OpenCode"
-            : "ACP";
+            : cfg.backend === "qwen"
+              ? "Qwen"
+              : "ACP";
     const relayLabel = cfg.relay.enabled ? `Relay: ${hub.currentRelayStatus}` : "LAN";
     return `Kiteon (${backendLabel} · ${relayLabel})`;
   };
@@ -193,7 +204,7 @@ async function main(): Promise<void> {
     const savedConfig = loadHostConfig(opts.dataDir, opts.daemonName);
     const effectiveConfig = mergeCliIntoHostConfig(savedConfig, opts);
 
-    const cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string } = {
+    const cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string; qwenToken?: string } = {
       ...(opts.explicitFlags.has("--relay-token") && opts.relayToken
         ? { relayToken: opts.relayToken }
         : {}),
@@ -202,6 +213,9 @@ async function main(): Promise<void> {
         : {}),
       ...(opts.explicitFlags.has("--opencode-password") && opts.opencodePassword
         ? { opencodePassword: opts.opencodePassword }
+        : {}),
+      ...(opts.explicitFlags.has("--qwen-token") && opts.qwenToken
+        ? { qwenToken: opts.qwenToken }
         : {}),
     };
 
@@ -238,7 +252,7 @@ async function main(): Promise<void> {
       if (
         !effectiveConfig.enabledBackends.includes("acp") &&
         effectiveConfig.enabledBackends.length > 0 &&
-        effectiveConfig.enabledBackends.every((k) => k === "paseo" || k === "opencode") &&
+        effectiveConfig.enabledBackends.every((k) => k === "paseo" || k === "opencode" || k === "qwen") &&
         !explicitBackendRequested
       ) {
         const savedLabel = effectiveConfig.enabledBackends.join(" + ");
@@ -346,7 +360,9 @@ async function main(): Promise<void> {
           ? `[kiteon-daemon] Backend: paseo (${currentCfg.paseo.url})`
           : currentCfg.backend === "opencode"
             ? `[kiteon-daemon] Backend: opencode (${currentCfg.opencode.url})`
-            : `[kiteon-daemon] Backend: acp`,
+            : currentCfg.backend === "qwen"
+              ? `[kiteon-daemon] Backend: qwen (${currentCfg.qwen.url})`
+              : `[kiteon-daemon] Backend: acp`,
     );
     console.log(`[kiteon-daemon] Daemon ID: ${hub.identityHost.identityStore.daemonId}`);
     if (currentCfg.relay.enabled) {

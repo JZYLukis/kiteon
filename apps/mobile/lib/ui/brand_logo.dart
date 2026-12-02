@@ -8,6 +8,7 @@ String? brandLogoAsset(String modelOrEngineId) {
   final id = modelOrEngineId.toLowerCase();
   if (id.contains('glm') ||
       id.contains('zhipu') ||
+      id.contains('zcode') ||
       id.contains('chatglm') ||
       id.contains('codegeex') ||
       id.contains('charglm') ||

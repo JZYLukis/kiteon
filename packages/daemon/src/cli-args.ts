@@ -3,7 +3,7 @@ import path from "node:path";
 import { assertStrictWebSocketUrl } from "@kiteon/protocol";
 import { DEFAULT_AGY_ENGINE } from "./core/daemon-core.js";
 
-export const SUPPORTED_DAEMON_BACKENDS = ["acp", "paseo", "opencode"] as const;
+export const SUPPORTED_DAEMON_BACKENDS = ["acp", "paseo", "opencode", "qwen"] as const;
 export type DaemonBackendKind = (typeof SUPPORTED_DAEMON_BACKENDS)[number];
 
 export interface DaemonCliOptions {
@@ -16,6 +16,9 @@ export interface DaemonCliOptions {
   opencodeUsername?: string;
   opencodePassword?: string;
   allowInsecureRemoteOpenCode: boolean;
+  qwenUrl: string;
+  qwenToken?: string;
+  allowInsecureRemoteQwen: boolean;
   host: string;
   port: number;
   dataDir: string;
@@ -43,6 +46,7 @@ export interface DaemonCliOptions {
 export const DEFAULT_PASEO_DAEMON_URL = "ws://127.0.0.1:6767/ws";
 export const DEFAULT_OPENCODE_URL = "http://127.0.0.1:4096";
 export const DEFAULT_OPENCODE_USERNAME = "opencode";
+export const DEFAULT_QWEN_SERVER_URL = "http://127.0.0.1:4170";
 
 export function assertStrictHttpUrl(rawUrl: string, label: string): URL {
   let parsed: URL;
@@ -124,6 +128,9 @@ export function parseDaemonCliArgs(
     opencodeUsername: env.OPENCODE_SERVER_USERNAME?.trim() || undefined,
     opencodePassword: env.OPENCODE_SERVER_PASSWORD?.trim() || undefined,
     allowInsecureRemoteOpenCode: false,
+    qwenUrl: env.KITEON_QWEN_URL?.trim() || DEFAULT_QWEN_SERVER_URL,
+    qwenToken: env.QWEN_SERVER_TOKEN?.trim() || undefined,
+    allowInsecureRemoteQwen: false,
     host: "0.0.0.0",
     port: 8765,
     dataDir: path.join(os.homedir(), ".kiteon", "daemon"),
@@ -153,6 +160,7 @@ export function parseDaemonCliArgs(
   if (env.KITEON_PASEO_URL?.trim()) args.explicitFlags.add("env:paseoUrl");
   if (env.KITEON_OPENCODE_URL?.trim()) args.explicitFlags.add("env:opencodeUrl");
   if (env.OPENCODE_SERVER_USERNAME?.trim()) args.explicitFlags.add("env:opencodeUsername");
+  if (env.KITEON_QWEN_URL?.trim()) args.explicitFlags.add("env:qwenUrl");
   if (env.KITEON_RELAY_URL?.trim()) args.explicitFlags.add("env:relayUrl");
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -205,6 +213,18 @@ export function parseDaemonCliArgs(
     } else if (flag === "--allow-insecure-remote-opencode") {
       args.allowInsecureRemoteOpenCode = true;
       args.explicitFlags.add("--allow-insecure-remote-opencode");
+    } else if (flag === "--qwen-url") {
+      const rawUrl = requireFlagValue(argv, i, flag).trim();
+      args.qwenUrl = assertStrictHttpUrl(rawUrl, "--qwen-url").toString().replace(/\/+$/, "");
+      args.explicitFlags.add("--qwen-url");
+      i += 1;
+    } else if (flag === "--qwen-token") {
+      args.qwenToken = requireFlagValue(argv, i, flag).trim();
+      args.explicitFlags.add("--qwen-token");
+      i += 1;
+    } else if (flag === "--allow-insecure-remote-qwen") {
+      args.allowInsecureRemoteQwen = true;
+      args.explicitFlags.add("--allow-insecure-remote-qwen");
     } else if (flag === "--host") {
       args.host = requireFlagValue(argv, i, flag);
       args.explicitFlags.add("--host");
@@ -315,6 +335,11 @@ export function parseDaemonCliArgs(
   }
   if (args.enabledBackends.includes("opencode")) {
     args.opencodeUrl = assertStrictHttpUrl(args.opencodeUrl, "KITEON_OPENCODE_URL")
+      .toString()
+      .replace(/\/+$/, "");
+  }
+  if (args.enabledBackends.includes("qwen")) {
+    args.qwenUrl = assertStrictHttpUrl(args.qwenUrl, "KITEON_QWEN_URL")
       .toString()
       .replace(/\/+$/, "");
   }

@@ -60,7 +60,7 @@ export const CONSOLE_APP_JS = `(function () {
       revoke: "Revoke",
       revokeConfirm: "Revoke this device and disconnect its active sessions immediately?",
       discTitle: "Local Host & Engine Auto-Discovery",
-      discDesc: "Checks official local CLI executables on PATH and configured loopback Paseo / OpenCode ports (zero reverse engineering).",
+      discDesc: "Checks official local CLI executables on PATH and configured loopback Paseo / OpenCode / Qwen ports (zero reverse engineering).",
       rescan: "Rescan Local Hosts",
       installed: "Installed",
       notFound: "Not Found",
@@ -68,6 +68,7 @@ export const CONSOLE_APP_JS = `(function () {
       notListening: "Not Listening",
       usePaseo: "Use Paseo Bridge",
       useOpenCode: "Use OpenCode Bridge",
+      useQwen: "Use Qwen Bridge",
       enableEngine: "Enable",
       addPreset: "Add Preset",
       configured: "Configured",
@@ -87,6 +88,8 @@ export const CONSOLE_APP_JS = `(function () {
       choicePaseoDesc: "Bridges your running local Paseo daemon over official @getpaseo/client for shared desk <-> mobile sessions.",
       choiceOpenCodeTitle: "OpenCode Server Bridge",
       choiceOpenCodeDesc: "Bridges your running local opencode serve HTTP REST + SSE server (MIT) for shared desk <-> mobile sessions.",
+      choiceQwenTitle: "Qwen Code Server Bridge",
+      choiceQwenDesc: "Bridges your running local qwen serve HTTP/SSE server (Apache-2.0) for shared Web Shell <-> mobile sessions.",
       paseoUrl: "Paseo WebSocket URL",
       paseoPass: "Paseo Password (Optional)",
       clearSaved: "Clear Saved",
@@ -95,6 +98,9 @@ export const CONSOLE_APP_JS = `(function () {
       opencodeUser: "OpenCode Username (Optional, default: opencode)",
       opencodePass: "OpenCode Server Password (Optional)",
       opencodeInsecure: "Allow non-loopback http:// OpenCode URL (not recommended)",
+      qwenUrl: "Qwen Code Server URL",
+      qwenToken: "Qwen Server Bearer Token (Optional)",
+      qwenInsecure: "Allow non-loopback http:// Qwen Server URL (not recommended)",
       builtinEngines: "Gate-0 Verified Built-in Engines",
       agyCmd: "agy executable / path",
       defaultEngine: "Default Engine",
@@ -194,7 +200,7 @@ export const CONSOLE_APP_JS = `(function () {
       revoke: "撤销",
       revokeConfirm: "确定撤销该设备并立即断开其活跃连接吗？",
       discTitle: "本机宿主与引擎自动发现",
-      discDesc: "仅检测 PATH 中的官方本地 CLI 可执行文件与已配置的本机回环 Paseo / OpenCode 端口（零逆向）。",
+      discDesc: "仅检测 PATH 中的官方本地 CLI 可执行文件与已配置的本机回环 Paseo / OpenCode / Qwen 端口（零逆向）。",
       rescan: "重新扫描本机",
       installed: "已安装",
       notFound: "未检测到",
@@ -202,6 +208,7 @@ export const CONSOLE_APP_JS = `(function () {
       notListening: "未运行",
       usePaseo: "启用 Paseo 桥接",
       useOpenCode: "启用 OpenCode 桥接",
+      useQwen: "启用 Qwen 桥接",
       enableEngine: "启用",
       addPreset: "添加预设",
       configured: "已启用",
@@ -221,6 +228,8 @@ export const CONSOLE_APP_JS = `(function () {
       choicePaseoDesc: "通过官方 @getpaseo/client 连接本机 Paseo 守护进程，实现桌面与手机实时续接同一会话。",
       choiceOpenCodeTitle: "OpenCode 服务桥接",
       choiceOpenCodeDesc: "通过官方 MIT HTTP REST + SSE 接口连接本机 opencode serve，实现桌面与手机实时续接。",
+      choiceQwenTitle: "Qwen Code 服务桥接",
+      choiceQwenDesc: "通过阿里官方 Apache-2.0 qwen serve HTTP/SSE 接口连接，实现桌面 Web Shell 与手机实时续接。",
       paseoUrl: "Paseo WebSocket 地址",
       paseoPass: "Paseo 密码（可选）",
       clearSaved: "清除已保存",
@@ -229,6 +238,9 @@ export const CONSOLE_APP_JS = `(function () {
       opencodeUser: "OpenCode 用户名（可选，默认 opencode）",
       opencodePass: "OpenCode 服务密码（可选）",
       opencodeInsecure: "允许非回环 http:// 地址（不推荐）",
+      qwenUrl: "Qwen Code 服务地址",
+      qwenToken: "Qwen 服务 Bearer 令牌（可选）",
+      qwenInsecure: "允许非回环 http:// Qwen 地址（不推荐）",
       builtinEngines: "Gate-0 已验证内置引擎",
       agyCmd: "agy 可执行命令或路径",
       defaultEngine: "默认引擎",
@@ -327,6 +339,7 @@ export const CONSOLE_APP_JS = `(function () {
     customEnginesDraft: [],
     clearPaseoPass: false,
     clearOpenCodePass: false,
+    clearQwenToken: false,
     clearRelayToken: false,
     toastTimer: null,
     countdownTimer: null,
@@ -473,6 +486,9 @@ export const CONSOLE_APP_JS = `(function () {
     setText("t-choice-opencode-title", "choiceOpenCodeTitle");
     setText("t-choice-opencode-tag", "liveDesktop");
     setText("t-choice-opencode-desc", "choiceOpenCodeDesc");
+    setText("t-choice-qwen-title", "choiceQwenTitle");
+    setText("t-choice-qwen-tag", "liveDesktop");
+    setText("t-choice-qwen-desc", "choiceQwenDesc");
     setText("t-paseo-url", "paseoUrl");
     setText("t-paseo-pass", "paseoPass");
     setText("btn-clear-paseo-pass", "clearSaved");
@@ -482,6 +498,10 @@ export const CONSOLE_APP_JS = `(function () {
     setText("t-opencode-pass", "opencodePass");
     setText("btn-clear-opencode-pass", "clearSaved");
     setText("t-opencode-insecure", "opencodeInsecure");
+    setText("t-qwen-url", "qwenUrl");
+    setText("t-qwen-token", "qwenToken");
+    setText("btn-clear-qwen-token", "clearSaved");
+    setText("t-qwen-insecure", "qwenInsecure");
     setText("t-builtin-engines", "builtinEngines");
     setText("t-agy-cmd", "agyCmd");
     setText("t-default-engine", "defaultEngine");
@@ -687,6 +707,7 @@ export const CONSOLE_APP_JS = `(function () {
     });
     state.clearPaseoPass = false;
     state.clearOpenCodePass = false;
+    state.clearQwenToken = false;
     state.clearRelayToken = false;
 
     document.getElementById("paseo-url-input").value = cfg.paseo.url || "";
@@ -709,6 +730,16 @@ export const CONSOLE_APP_JS = `(function () {
     document.getElementById("btn-clear-opencode-pass").disabled = !ocCfg.passwordStatus.hasSavedConfigSecret;
     document.getElementById("opencode-insecure-check").checked = Boolean(ocCfg.allowInsecureRemote);
 
+    var qwenCfg = cfg.qwen || { url: "http://127.0.0.1:4170", allowInsecureRemote: false, tokenStatus: { configured: false, source: "none", hasSavedConfigSecret: false, hasEnvSecret: false } };
+    document.getElementById("qwen-url-input").value = qwenCfg.url || "";
+    document.getElementById("qwen-token-input").value = "";
+    document.getElementById("qwen-token-input").placeholder = qwenCfg.tokenStatus.configured
+      ? tr("placeholderMasked")
+      : tr("placeholderSecret");
+    document.getElementById("qwen-token-status").textContent = secretStatusText(qwenCfg.tokenStatus);
+    document.getElementById("btn-clear-qwen-token").disabled = !qwenCfg.tokenStatus.hasSavedConfigSecret;
+    document.getElementById("qwen-insecure-check").checked = Boolean(qwenCfg.allowInsecureRemote);
+
     document.getElementById("acp-enable-agy").checked = Boolean(cfg.acp.enableAgy);
     document.getElementById("acp-agy-cmd").value = cfg.acp.agyCommand || "agy";
     document.getElementById("acp-enable-zcode").checked = Boolean(cfg.acp.enableZcode);
@@ -730,22 +761,28 @@ export const CONSOLE_APP_JS = `(function () {
     var acpBtn = document.getElementById("choice-acp");
     var paseoBtn = document.getElementById("choice-paseo");
     var opencodeBtn = document.getElementById("choice-opencode");
+    var qwenBtn = document.getElementById("choice-qwen");
     var acpPanel = document.getElementById("acp-settings");
     var paseoPanel = document.getElementById("paseo-settings");
     var opencodePanel = document.getElementById("opencode-settings");
+    var qwenPanel = document.getElementById("qwen-settings");
     var multiPill = document.getElementById("multi-backend-pill");
     var hasAcp = state.enabledBackends.indexOf("acp") !== -1;
     var hasPaseo = state.enabledBackends.indexOf("paseo") !== -1;
     var hasOpenCode = state.enabledBackends.indexOf("opencode") !== -1;
+    var hasQwen = state.enabledBackends.indexOf("qwen") !== -1;
     acpBtn.classList.toggle("selected", hasAcp);
     acpBtn.setAttribute("aria-pressed", hasAcp ? "true" : "false");
     paseoBtn.classList.toggle("selected", hasPaseo);
     paseoBtn.setAttribute("aria-pressed", hasPaseo ? "true" : "false");
     opencodeBtn.classList.toggle("selected", hasOpenCode);
     opencodeBtn.setAttribute("aria-pressed", hasOpenCode ? "true" : "false");
+    qwenBtn.classList.toggle("selected", hasQwen);
+    qwenBtn.setAttribute("aria-pressed", hasQwen ? "true" : "false");
     acpPanel.classList.toggle("hidden", !hasAcp);
     paseoPanel.classList.toggle("hidden", !hasPaseo);
     opencodePanel.classList.toggle("hidden", !hasOpenCode);
+    qwenPanel.classList.toggle("hidden", !hasQwen);
     if (multiPill) {
       multiPill.classList.toggle("hidden", state.enabledBackends.length < 2);
     }
@@ -919,6 +956,38 @@ export const CONSOLE_APP_JS = `(function () {
         }),
       ]);
       box.appendChild(opencodeRow);
+    }
+
+    if (d.qwen) {
+      var qwenRow = el("div", { className: "list-item row-between" }, [
+        el("div", null, [
+          el("div", { className: "row" }, [
+            el("strong", { textContent: "Qwen Code Server (qwen serve)" }),
+            el("span", { className: "pill pill-info", textContent: tr("contractVerified") }),
+            el("span", {
+              className: d.qwen.reachable ? "pill pill-ok" : "pill pill-neutral",
+              textContent: d.qwen.reachable
+                ? tr("reachable") + (d.qwen.latencyMs !== undefined ? " (" + d.qwen.latencyMs + "ms)" : "")
+                : tr("notListening"),
+            }),
+          ]),
+          el("div", { className: "small mono", textContent: d.qwen.url + (d.qwen.detail ? " · " + d.qwen.detail : "") }),
+        ]),
+        el("button", {
+          className: "btn btn-sm btn-primary",
+          type: "button",
+          textContent: tr("useQwen"),
+          onClick: function () {
+            if (state.enabledBackends.indexOf("qwen") === -1) {
+              state.enabledBackends.push("qwen");
+            }
+            state.selectedBackend = "qwen";
+            renderBackendChoiceUi();
+            saveBackendSettings();
+          },
+        }),
+      ]);
+      box.appendChild(qwenRow);
     }
 
     (d.engines || []).forEach(function (eng) {
@@ -1220,6 +1289,16 @@ export const CONSOLE_APP_JS = `(function () {
           ? { mode: "clear" }
           : { mode: "keep" },
     };
+    var qwenTokenRaw = document.getElementById("qwen-token-input").value.trim();
+    var qwenPatch = {
+      url: document.getElementById("qwen-url-input").value.trim(),
+      allowInsecureRemote: document.getElementById("qwen-insecure-check").checked,
+      tokenPatch: qwenTokenRaw
+        ? { mode: "set", value: qwenTokenRaw }
+        : state.clearQwenToken
+          ? { mode: "clear" }
+          : { mode: "keep" },
+    };
     var acpPatch = {
       enableAgy: document.getElementById("acp-enable-agy").checked,
       agyCommand: document.getElementById("acp-agy-cmd").value.trim() || "agy",
@@ -1232,6 +1311,7 @@ export const CONSOLE_APP_JS = `(function () {
       enabledBackends: state.enabledBackends,
       paseo: paseoPatch,
       opencode: opencodePatch,
+      qwen: qwenPatch,
       acp: acpPatch,
     })
       .then(function (data) {
@@ -1316,6 +1396,9 @@ export const CONSOLE_APP_JS = `(function () {
     document.getElementById("choice-opencode").addEventListener("click", function () {
       toggleConnectorSelection("opencode");
     });
+    document.getElementById("choice-qwen").addEventListener("click", function () {
+      toggleConnectorSelection("qwen");
+    });
     document.getElementById("acp-enable-agy").addEventListener("change", renderDefaultEngineSelect);
     document.getElementById("acp-enable-zcode").addEventListener("change", renderDefaultEngineSelect);
     document.getElementById("paseo-pass-input").addEventListener("input", function () {
@@ -1323,6 +1406,9 @@ export const CONSOLE_APP_JS = `(function () {
     });
     document.getElementById("opencode-pass-input").addEventListener("input", function () {
       state.clearOpenCodePass = false;
+    });
+    document.getElementById("qwen-token-input").addEventListener("input", function () {
+      state.clearQwenToken = false;
     });
     document.getElementById("relay-token-input").addEventListener("input", function () {
       state.clearRelayToken = false;
@@ -1336,6 +1422,11 @@ export const CONSOLE_APP_JS = `(function () {
       state.clearOpenCodePass = true;
       document.getElementById("opencode-pass-input").value = "";
       showToast("Marked saved OpenCode password for removal — click Save & Apply Backend", false);
+    });
+    document.getElementById("btn-clear-qwen-token").addEventListener("click", function () {
+      state.clearQwenToken = true;
+      document.getElementById("qwen-token-input").value = "";
+      showToast("Marked saved Qwen token for removal — click Save & Apply Backend", false);
     });
     document.getElementById("btn-add-custom-engine").addEventListener("click", function () {
       var id = document.getElementById("new-eng-id").value.trim().toLowerCase();

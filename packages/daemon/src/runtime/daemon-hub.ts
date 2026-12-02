@@ -100,7 +100,7 @@ export interface DaemonHubOptions {
   wsHost: string;
   wsPort: number;
   initialConfig: DaemonHostConfig;
-  cliSecrets?: { relayToken?: string; paseoPassword?: string; opencodePassword?: string };
+  cliSecrets?: { relayToken?: string; paseoPassword?: string; opencodePassword?: string; qwenToken?: string };
   env?: NodeJS.ProcessEnv;
   daemonVersion?: string;
   backendFactory?: (params: CreateBackendParams) => Promise<KiteonSessionBackend>;
@@ -112,6 +112,7 @@ function backendConfigSignature(config: DaemonHostConfig, secrets: EffectiveSecr
   const enabled = config.enabledBackends;
   const hasPaseo = enabled.includes("paseo");
   const hasOpenCode = enabled.includes("opencode");
+  const hasQwen = enabled.includes("qwen");
   const hasAcp = enabled.includes("acp");
   return JSON.stringify({
     backend: config.backend,
@@ -129,6 +130,13 @@ function backendConfigSignature(config: DaemonHostConfig, secrets: EffectiveSecr
           username: config.opencode.username ?? "",
           allowInsecureRemote: config.opencode.allowInsecureRemote,
           password: secrets.opencodePassword ?? "",
+        }
+      : null,
+    qwen: hasQwen
+      ? {
+          url: config.qwen.url,
+          allowInsecureRemote: config.qwen.allowInsecureRemote,
+          token: secrets.qwenToken ?? "",
         }
       : null,
     acp: hasAcp
@@ -169,7 +177,7 @@ export class DaemonHub {
 
   private readonly wsHost: string;
   private readonly wsPort: number;
-  private readonly cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string };
+  private readonly cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string; qwenToken?: string };
   private readonly env: NodeJS.ProcessEnv;
   private readonly backendFactory: (params: CreateBackendParams) => Promise<KiteonSessionBackend>;
   private readonly onStateChange?: () => void;
@@ -254,15 +262,19 @@ export class DaemonHub {
       secrets.relayToken,
       secrets.paseoPassword,
       secrets.opencodePassword,
+      secrets.qwenToken,
       this.config.relay.accessToken,
       this.config.paseo.password,
       this.config.opencode.password,
+      this.config.qwen.token,
       this.cliSecrets.relayToken,
       this.cliSecrets.paseoPassword,
       this.cliSecrets.opencodePassword,
+      this.cliSecrets.qwenToken,
       this.env.KITEON_RELAY_TOKEN,
       this.env.PASEO_PASSWORD,
       this.env.OPENCODE_SERVER_PASSWORD,
+      this.env.QWEN_SERVER_TOKEN,
     ]);
   }
 
@@ -534,6 +546,7 @@ export class DaemonHub {
     if (nextSecrets.relayToken) this.logHub.addRedactedSecret(nextSecrets.relayToken);
     if (nextSecrets.paseoPassword) this.logHub.addRedactedSecret(nextSecrets.paseoPassword);
     if (nextSecrets.opencodePassword) this.logHub.addRedactedSecret(nextSecrets.opencodePassword);
+    if (nextSecrets.qwenToken) this.logHub.addRedactedSecret(nextSecrets.qwenToken);
 
     // Pre-validate ACP engine list before mutating anything
     if (nextConfig.enabledBackends.includes("acp")) {
@@ -701,7 +714,7 @@ export class DaemonHub {
           modelsCount: eng.models?.length ?? 0,
         };
       }
-      if (origin === "opencode") {
+      if (origin === "opencode" || origin === "qwen") {
         return {
           id: eng.id,
           name: eng.connectorName ? `${eng.name} (${eng.connectorName})` : eng.name,

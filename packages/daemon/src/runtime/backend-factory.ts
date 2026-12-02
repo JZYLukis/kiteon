@@ -88,6 +88,44 @@ export async function loadOpenCodeBridgeModule(): Promise<OpenCodeBridgeModuleLi
   );
 }
 
+export interface QwenBridgeModuleLike {
+  createQwenBridgeBackend(options: {
+    dataDir: string;
+    daemonName?: string;
+    identityHost?: KiteonDaemonIdentityHost;
+    qwenUrl?: string;
+    qwenToken?: string;
+    allowInsecureRemote?: boolean;
+    defaultEngineId?: string;
+  }): Promise<KiteonSessionBackend>;
+}
+
+export async function loadQwenBridgeModule(): Promise<QwenBridgeModuleLike> {
+  const pkgName = "@kiteon/bridge-qwen";
+  try {
+    return (await import(pkgName)) as unknown as QwenBridgeModuleLike;
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") {
+      throw err;
+    }
+  }
+
+  const siblingCandidates = [
+    path.resolve(import.meta.dirname, "../../../../bridges/qwen/dist/src/index.js"),
+    path.resolve(import.meta.dirname, "../../../../bridge-qwen/dist/src/index.js"),
+  ];
+  for (const siblingEntry of siblingCandidates) {
+    if (fs.existsSync(siblingEntry)) {
+      return (await import(pathToFileURL(siblingEntry).href)) as unknown as QwenBridgeModuleLike;
+    }
+  }
+
+  throw new Error(
+    `Qwen bridge package "${pkgName}" is not installed or built. Build the workspace ("npm run build") or install "${pkgName}" before using --backend qwen.`,
+  );
+}
+
 export interface BuiltAcpEngineMetadata {
   config: AcpEngineConfig;
   verification: "gate0_verified" | "unverified_custom";
@@ -198,6 +236,19 @@ export async function createSingleBackendForKind(
     });
   }
 
+  if (kind === "qwen") {
+    const bridgeMod = await loadQwenBridgeModule();
+    return bridgeMod.createQwenBridgeBackend({
+      dataDir,
+      daemonName: config.daemonName,
+      identityHost,
+      qwenUrl: config.qwen.url,
+      ...(secrets.qwenToken ? { qwenToken: secrets.qwenToken } : {}),
+      allowInsecureRemote: config.qwen.allowInsecureRemote,
+      ...(config.acp.defaultEngineId ? { defaultEngineId: config.acp.defaultEngineId } : {}),
+    });
+  }
+
   const built = buildAcpEngineConfigs(config);
   const engines = built.map((b) => b.config);
   const requestedDefault = config.acp.defaultEngineId;
@@ -235,6 +286,16 @@ function buildConnectorSpec(kind: DaemonBackendKind, params: CreateBackendParams
       protocolSummary: "Official OpenCode HTTP REST + SSE Server API (MIT, opencode serve)",
       deleteSemantics: "delete",
       create: () => createSingleBackendForKind("opencode", params),
+    };
+  }
+  if (kind === "qwen") {
+    return {
+      connectorId: "qwen",
+      displayName: "Qwen Code Server Bridge",
+      continuityMode: "live_desktop",
+      protocolSummary: "Official Apache-2.0 Qwen Code HTTP/SSE Daemon (qwen serve)",
+      deleteSemantics: "delete",
+      create: () => createSingleBackendForKind("qwen", params),
     };
   }
   return {

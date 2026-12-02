@@ -4,7 +4,7 @@
 Builds a self-contained, zero-clone portable bundle (`.zip` and `.tar.gz`,
 requiring only Node.js 22+) containing `@kiteon/daemon`, `@kiteon/protocol`,
 `@kiteon/adapter-sdk`, `@kiteon/adapter-zcode`, `@kiteon/bridge-paseo`,
-`@kiteon/bridge-opencode`, production-only runtime `node_modules/`, self-hosted
+`@kiteon/bridge-opencode`, `@kiteon/bridge-qwen`, production-only runtime `node_modules/`, self-hosted
 `@kiteon/relay` deploy files, and double-click / CLI launchers for Windows,
 macOS, and Linux.
 
@@ -47,6 +47,7 @@ BUNDLED_WORKSPACES: Tuple[Tuple[str, str], ...] = (
     ("@kiteon/daemon", "packages/daemon"),
     ("@kiteon/bridge-paseo", "packages/bridges/paseo"),
     ("@kiteon/bridge-opencode", "packages/bridges/opencode"),
+    ("@kiteon/bridge-qwen", "packages/bridges/qwen"),
 )
 
 # Forbidden path fragments that must never ship inside a public portable bundle
@@ -261,8 +262,9 @@ What happens on launch:
 2. On Windows and macOS, shows a lightweight zero-binary system tray indicator
    (pass `--no-tray` to disable; Linux/SSH/CI fall back cleanly to headless mode).
 3. Use the browser console to scan the pairing QR code, auto-discover local hosts
-   (Paseo Desktop Bridge, OpenCode Server Bridge, agy, zcode-acp, or custom standard
-   ACP CLIs), mount one or multiple connectors simultaneously (`--backends ...`),
+   (Paseo Desktop Bridge, OpenCode Server Bridge, Qwen Code Server Bridge, agy,
+   zcode-acp, or standard ACP CLIs such as Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae),
+   mount one or multiple connectors simultaneously (`--backends ...`),
    configure your personal Blind Relay (`relay/` is bundled here for Cloudflare Workers
    or Docker), and inspect the live Backend Capability Card.
 
@@ -590,8 +592,10 @@ def smoke_test_extracted_bundle(zip_path: Path, semver: str) -> None:
                 (
                     "import * as p from '@kiteon/bridge-paseo';"
                     "import * as o from '@kiteon/bridge-opencode';"
+                    "import * as q from '@kiteon/bridge-qwen';"
                     "if (typeof p.createPaseoBridgeBackend !== 'function' || "
-                    "typeof o.createOpenCodeBridgeBackend !== 'function') process.exit(2);"
+                    "typeof o.createOpenCodeBridgeBackend !== 'function' || "
+                    "typeof q.createQwenBridgeBackend !== 'function') process.exit(2);"
                 ),
             ],
             cwd=str(root),

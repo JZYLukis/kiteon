@@ -1,8 +1,8 @@
-# Phase 5.6 Retrospective — Pre-Public Depth Expansion (`v2.2-blueprint`)
+# Phase 5.6 Retrospective — Pre-Public Depth Expansion (`v2.2` / `v2.3-blueprint`)
 
 - **Phase Window**: `2026-12-02`
-- **Status**: Complete (Batches 5.6-A, 5.6-B, 5.6-C, 5.6-D delivered & verified; paused awaiting explicit human sign-off for `v1.0.0` tag, public flip, and GitHub Release per Rule 7)
-- **Authoritative Blueprint**: [docs/PROJECT_PLAN.md](../PROJECT_PLAN.md) (`v2.2-blueprint`), [ADR 0007](../adr/0007-universal-mobile-cockpit-and-capability-contract.md), [ADR 0008](../adr/0008-single-daemon-multi-backend-aggregation.md), [docs/backend-capability-matrix.md](../backend-capability-matrix.md)
+- **Status**: Complete (Batches 5.6-A through 5.6-E delivered & verified; paused awaiting explicit human sign-off for `v1.0.0` tag, public flip, and GitHub Release per Rule 7)
+- **Authoritative Blueprint**: [docs/PROJECT_PLAN.md](../PROJECT_PLAN.md) (`v2.3-blueprint`), [ADR 0007](../adr/0007-universal-mobile-cockpit-and-capability-contract.md), [ADR 0008](../adr/0008-single-daemon-multi-backend-aggregation.md), [docs/backend-capability-matrix.md](../backend-capability-matrix.md)
 
 ---
 
@@ -27,14 +27,19 @@
 
 ### Batch 5.6-D — Final Artifact Refresh & Unified Quality Gate
 - Refreshed bilingual user & contributor documentation (`README.md`, `README.zh-CN.md`, `CHANGELOG.md`, `THIRD-PARTY-NOTICES.md`, `AGENTS.md`).
-- Rebuilt signed split Android APKs (`kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk`) and deterministic portable Desktop Daemon bundles (`kiteon-daemon-1.0.0-portable.{zip,tar.gz}`, now including `@kiteon/bridge-opencode`) with merged unified `SHA256SUMS` under gitignored `scratch/release-v1.0.0/`.
+- Rebuilt signed split Android APKs (`kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk`) and deterministic portable Desktop Daemon bundles (`kiteon-daemon-1.0.0-portable.{zip,tar.gz}`) with merged unified `SHA256SUMS` under gitignored `scratch/release-v1.0.0/`.
 - Verified 100% pass across all 12 steps of `tools/quality_gate.sh` and `python tools/privacy-guard.py --full --check-git-identity`.
+
+### Batch 5.6-E — Chinese AI Coding Ecosystem Adaptation & Qwen Code Server Live Continuity Bridge (`v2.3-blueprint`)
+- Completed an evidence-first Gate 0 official protocol audit of Chinese AI coding tools (**Qwen Code `qwen serve` & `qwen --acp`**, **Kimi Code CLI `kimi acp` & experimental `kimi web`**, **Qoder CLI `qodercli --acp`**, **CodeBuddy Code `codebuddy --acp`**, **iFlow CLI `iflow --experimental-acp`**, and **Trae CLI `traecli acp serve`**) in [docs/gate0-ecosystem-connectors.md](../gate0-ecosystem-connectors.md), deferring experimental `kimi web` to `v1.1` and strictly preserving Rule 1 zero-reverse-engineering on closed-source IDEs.
+- Built zero-core-coupling, zero-external-dependency **`@kiteon/bridge-qwen`** (`packages/bridges/qwen`, `--backend qwen`, `Official-Spec & Contract-Tested`) bridging Apache-2.0 `qwen serve` (`http://127.0.0.1:4170`) HTTP REST + per-session SSE EventBus (`Last-Event-ID` lossless replay + deduplication) + `MultiClientPermissionMediator` onto `KiteonSessionBackend` and `AggregateSessionBackend`, with loopback/TLS enforcement, redirect refusal, UTF-8 byte-bounded SSE parsing, Bearer token masking/redaction (`QWEN_SERVER_TOKEN`), and full `127.0.0.1` console & portable bundle integration.
+- Added all 6 verified Chinese native ACP CLI presets (`qwen-code`, `kimi-code`, `qoder-cli`, `codebuddy`, `iflow-cli`, `trae-cli`) to `ACP_ENGINE_PRESETS` for 1-click auto-discovery under `--backend acp`, and mapped `zcode` to `assets/brand_logos/zhipu.svg` in Kiteon Mobile.
 
 ---
 
 ## 2. Independent `flash` Adversarial Reviews & Verified Fixes (Rule 6)
 
-Every implementation batch underwent a dedicated independent `flash` adversarial review before committing, followed by a final **4-way parallel `flash` pre-release audit** across all recent changes (`3495c76..4c89262`: Mobile/Protocol, Daemon/Console Security, Bridges, and Release/CI/Docs). All **57 confirmed findings** (`0 P0`, `29 P1`, `28 P2`) were independently verified, fixed, and locked down with behavioral regression tests:
+Every implementation batch underwent a dedicated independent `flash` adversarial review before committing, followed by a final **4-way parallel `flash` pre-release audit** across all recent changes (`3495c76..4c89262`: Mobile/Protocol, Daemon/Console Security, Bridges, and Release/CI/Docs) and a dedicated **Batch 5.6-E `flash` adversarial review**. All **65 confirmed findings** (`0 P0`, `33 P1`, `32 P2`) were independently verified, fixed, and locked down with behavioral regression tests:
 
 | Audit Pass | Confirmed Findings | Highlights of Caught & Fixed Real Defects |
 | :--- | :---: | :--- |
@@ -42,6 +47,7 @@ Every implementation batch underwent a dedicated independent `flash` adversarial
 | **5.6-B** | `5 P1 + 3 P2` | Rewriting `permission_request.threadId` and `segment_started` engine IDs in `AggregateSessionBackend`; collapsing N per-client proxies into 1 shared broadcast proxy per online slot + post-`await` unsubscribe cleanup; checking `supportsImageAttachmentsFor(targetThread)` in offline queue drain; running ACP warmup whenever `enabledBackends.includes("acp")`; commutative `--backend`/`--backends`; strict unprefixed engine resolution in `createThread`. |
 | **5.6-C** | `6 P1 + 6 P2` | Hardening `isLoopbackHostname` with `net.isIPv4()` (blocking `127.evil.com` plaintext HTTP bypass); fixing `resetRequired` → `fullReset` wire field; coalescing concurrent `ensureHydrated`, rebuilding cleanly if SSE precedes initial subscribe, and filtering user `message.part.delta`; adding SSE reconnect gap re-hydration; aligning `L2.1` in capability matrix and `thread_updated` in bridge guide; adding `Authorization: Basic` & `OPENCODE_SERVER_PASSWORD` static redaction, monotonic segment history, model-switch `thread_updated` broadcast, subagent `session.deleted` guard, `toHostOsPath` cwd, abort=`false` guard, and console secret-clear/error-revert UX fixes. |
 | **4-Way Parallel Final Audit** | `13 P1 + 16 P2` | **OpenCode bridge**: guarded SSE `activeReq`/timer dedup + inactivity timeout, `seenCompletedAssistantIds` + `activeTurnCompleted` preventing duplicate `turn_completed` across `session.error`/`session.idle`/reconnect, SSE buffering during `ensureHydrated`, `hasLocalModelOverride` surviving reconnect resync, pre-await `sendPrompt` status transition, 800-event ring + 2 MiB `sync_batch` cap, strict `optionId` & Basic-Auth/URL validation. **Daemon/Console**: shared single `EventJournal` across hot-swaps (eliminating split-brain) + `saveHostConfig` before swap, pre-`backendFactory` secret redaction, IPv6 `[::1]` discovery probe fix, server-side console session TTL + LRU eviction, multi-external boot fallback + early signal handlers, atomic slot priming & commutative CLI flags. **Mobile**: coalesced `getCapabilities()` refresh on connector recovery, `_capabilitiesEpoch` + post-reconnect image-queue guard, `enginesForThread` filtering when capabilities are `null`, `<cid>::` cleanup in header/dropdown/handoff/brand logos, standalone `cwd` tag retention, flap-resistant banner signature & localized `CONNECTOR_OFFLINE`/`UNSUPPORTED_IN_BRIDGE`. **Release/CI/Docs**: `ConnectorCapabilitySummary.status` alignment, `[1.0.0]` `CHANGELOG.md` consolidation, `build_release_apks.py` preserving non-APK `SHA256SUMS`, `release-verify.yml` non-empty asset whitelist enforcement, and portable bundle `zcode-acp` + dual-bridge ESM import smoke verification. |
+| **5.6-E** | `4 P1 + 4 P2` | Fixed `commands_update` payload key (`availableCommands` → `commands`) and added normalized `locations` + bounded `rawOutput` (with `content` text fallback) to `tool_call`/`tool_call_update` for full mobile `ThreadTimelineState` parity; added `hydratingSseBuffer` during `ensureLoaded()` + `await ensureLoaded()` in `sendPrompt()` to eliminate history/SSE ordering races; enforced explicit `UNSUPPORTED_IN_BRIDGE` error on `404`/`405` `setMode`/`setConfigOption` instead of silently mutating local state; sanitized `config_option_update` payloads while preserving fallback `model`/`mode` selectors; stripped control chars from upstream event IDs before setting `Last-Event-ID`; wired SSE 404 (`onSessionMissing`) and 404 `deleteThread` local cleanup; and horizontally fixed Node-normalized hex IPv4-mapped IPv6 loopback (`[::ffff:7f00:1]`) across `@kiteon/bridge-qwen`, `@kiteon/bridge-opencode`, and `discovery.ts`. |
 
 ---
 
@@ -49,6 +55,6 @@ Every implementation batch underwent a dedicated independent `flash` adversarial
 
 - **Ready Release Artifacts** (in gitignored `scratch/release-v1.0.0/`):
   - `kiteon-1.0.0-arm64-v8a.apk`, `kiteon-1.0.0-armeabi-v7a.apk`, `kiteon-1.0.0-x86_64.apk` (signed with persistent release cert SHA-256 `97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0`, zero HMS/telemetry verified)
-  - `kiteon-daemon-1.0.0-portable.zip`, `kiteon-daemon-1.0.0-portable.tar.gz` (self-contained Node 22+ bundles including `@kiteon/bridge-paseo` + `@kiteon/bridge-opencode` + `relay/`, live extract smoke-verified)
+  - `kiteon-daemon-1.0.0-portable.zip`, `kiteon-daemon-1.0.0-portable.tar.gz` (self-contained Node 22+ bundles including `@kiteon/bridge-paseo` + `@kiteon/bridge-opencode` + `@kiteon/bridge-qwen` + `relay/`, live extract smoke-verified)
   - Unified `SHA256SUMS` covering all 5 release assets
 - **Next Human Gate (Rule 7)**: Review [docs/release-checklist-v1.0.md](../release-checklist-v1.0.md) Section 4, confirm Private Vulnerability Reporting, flip repository visibility from Private to Public, create/push annotated tag `v1.0.0`, and publish GitHub Release `v1.0.0`.

@@ -67,7 +67,11 @@ void main() {
     expect(brandLogoAsset('gemini-2.5-pro'), equals('assets/brand_logos/googlegemini.svg'));
     expect(brandLogoAsset('deepseek-r1'), equals('assets/brand_logos/deepseek.svg'));
     expect(brandLogoAsset('moonshot-kimi/kimi-k3'), equals('assets/brand_logos/kimi.svg'));
+    expect(brandLogoAsset('kimi-acp'), equals('assets/brand_logos/kimi.svg'));
+    expect(brandLogoAsset('qwen-acp'), equals('assets/brand_logos/qwen.svg'));
+    expect(brandLogoAsset('qwen::qwen'), equals('assets/brand_logos/qwen.svg'));
     expect(brandLogoAsset('bigmodel/glm-5.4'), equals('assets/brand_logos/zhipu.svg'));
+    expect(brandLogoAsset('zcode'), equals('assets/brand_logos/zhipu.svg'));
     expect(brandLogoAsset('openai/gpt-5.4'), equals('assets/brand_logos/openai.svg'));
     expect(brandLogoAsset('unknown-custom-model'), isNull);
 

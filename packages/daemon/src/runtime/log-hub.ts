@@ -20,7 +20,7 @@ const SECRET_PATTERNS: Array<{ re: RegExp; replacement: string }> = [
   },
   // JSON / key-value secret fields
   {
-    re: /("(?:accessToken|relayToken|paseoPassword|opencodePassword|password|pairingToken|pairingProof|ipcSecret|launchToken|identityPrivateKey|secret)"\s*:\s*")[^"]*(")/gi,
+    re: /("(?:accessToken|relayToken|paseoPassword|opencodePassword|qwenToken|password|pairingToken|pairingProof|ipcSecret|launchToken|identityPrivateKey|secret)"\s*:\s*")[^"]*(")/gi,
     replacement: "$1[REDACTED]$2",
   },
   // HTTP headers & cookies
@@ -30,7 +30,7 @@ const SECRET_PATTERNS: Array<{ re: RegExp; replacement: string }> = [
   },
   // Environment variable assignments
   {
-    re: /\b((?:KITEON_RELAY_TOKEN|PASEO_PASSWORD|OPENCODE_SERVER_PASSWORD|RELAY_ACCESS_TOKEN|KITEON_IPC_SECRET)=)[^\s"'`]+/g,
+    re: /\b((?:KITEON_RELAY_TOKEN|PASEO_PASSWORD|OPENCODE_SERVER_PASSWORD|QWEN_SERVER_TOKEN|RELAY_ACCESS_TOKEN|KITEON_IPC_SECRET)=)[^\s"'`]+/g,
     replacement: "$1[REDACTED]",
   },
 ];
