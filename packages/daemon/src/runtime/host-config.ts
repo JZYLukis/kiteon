@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { assertStrictWebSocketUrl } from "@kiteon/protocol";
-import { DaemonBackendKind, DEFAULT_PASEO_DAEMON_URL } from "../cli-args.js";
+import { DaemonBackendKind, DEFAULT_PASEO_DAEMON_URL, SUPPORTED_DAEMON_BACKENDS } from "../cli-args.js";
 import { DEFAULT_AGY_ENGINE } from "../core/daemon-core.js";
 import { writeJsonAtomic } from "../store/event-journal.js";
 
@@ -64,6 +64,7 @@ export interface DaemonHostConfig {
   version: 1;
   daemonName: string;
   backend: DaemonBackendKind;
+  enabledBackends: DaemonBackendKind[];
   paseo: {
     url: string;
     allowInsecureRemote: boolean;
@@ -104,6 +105,7 @@ export interface PublicDaemonHostConfig {
   version: 1;
   daemonName: string;
   backend: DaemonBackendKind;
+  enabledBackends: DaemonBackendKind[];
   paseo: {
     url: string;
     allowInsecureRemote: boolean;
@@ -141,6 +143,7 @@ export interface SecretPatch {
 export interface DaemonHostConfigPatch {
   daemonName?: string;
   backend?: DaemonBackendKind;
+  enabledBackends?: DaemonBackendKind[];
   paseo?: {
     url?: string;
     allowInsecureRemote?: boolean;
@@ -188,6 +191,7 @@ export function createDefaultHostConfig(daemonName = "Kiteon Host"): DaemonHostC
     version: 1,
     daemonName,
     backend: "acp",
+    enabledBackends: ["acp"],
     paseo: {
       url: DEFAULT_PASEO_DAEMON_URL,
       allowInsecureRemote: false,
@@ -297,6 +301,35 @@ export function normalizeRelayBaseUrl(raw: unknown): string | undefined {
   return parsed.toString().replace(/\/+$/, "");
 }
 
+function parseBackendKindOrThrow(raw: unknown, field: string): DaemonBackendKind {
+  if (typeof raw === "string" && (SUPPORTED_DAEMON_BACKENDS as readonly string[]).includes(raw)) {
+    return raw as DaemonBackendKind;
+  }
+  throw new Error(`Invalid ${field}: ${String(raw)}`);
+}
+
+function normalizeEnabledBackends(raw: unknown, fallbackBackend: DaemonBackendKind): DaemonBackendKind[] {
+  if (raw === undefined || raw === null) {
+    return [fallbackBackend];
+  }
+  if (!Array.isArray(raw)) {
+    throw new Error("enabledBackends must be an array");
+  }
+  const seen = new Set<DaemonBackendKind>();
+  const out: DaemonBackendKind[] = [];
+  for (const item of raw) {
+    const kind = parseBackendKindOrThrow(item, "enabledBackends entry");
+    if (!seen.has(kind)) {
+      seen.add(kind);
+      out.push(kind);
+    }
+  }
+  if (out.length === 0) {
+    throw new Error("At least one backend connector must be enabled");
+  }
+  return out;
+}
+
 export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
   const base = createDefaultHostConfig();
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -305,10 +338,12 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
   const obj = raw as Record<string, unknown>;
   const daemonName =
     obj.daemonName !== undefined ? assertSafeString(obj.daemonName, "daemonName", 128) : base.daemonName;
-  const backend: DaemonBackendKind =
-    obj.backend === "paseo" ? "paseo" : obj.backend === "acp" || obj.backend === undefined ? "acp" : (() => {
-      throw new Error(`Invalid backend: ${String(obj.backend)}`);
-    })();
+  const parsedPrimary: DaemonBackendKind =
+    obj.backend === undefined ? "acp" : parseBackendKindOrThrow(obj.backend, "backend");
+  const enabledBackends = normalizeEnabledBackends(obj.enabledBackends, parsedPrimary);
+  const backend: DaemonBackendKind = enabledBackends.includes(parsedPrimary)
+    ? parsedPrimary
+    : enabledBackends[0]!;
 
   const rawPaseo = (obj.paseo && typeof obj.paseo === "object" && !Array.isArray(obj.paseo)
     ? obj.paseo
@@ -373,6 +408,7 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
     version: 1,
     daemonName,
     backend,
+    enabledBackends,
     paseo: {
       url: paseoUrl,
       allowInsecureRemote,
@@ -448,10 +484,30 @@ export function applyHostConfigPatch(
     throw new Error("Enabling Blind Relay requires a valid wss:// or ws:// relay base URL");
   }
 
+  let nextEnabledBackends: DaemonBackendKind[];
+  let nextBackend: DaemonBackendKind;
+  if (patch.enabledBackends !== undefined) {
+    nextEnabledBackends = normalizeEnabledBackends(patch.enabledBackends, current.backend);
+    if (patch.backend !== undefined && nextEnabledBackends.includes(patch.backend)) {
+      nextBackend = patch.backend;
+    } else if (nextEnabledBackends.includes(current.backend)) {
+      nextBackend = current.backend;
+    } else {
+      nextBackend = nextEnabledBackends[0]!;
+    }
+  } else if (patch.backend !== undefined) {
+    nextBackend = patch.backend;
+    nextEnabledBackends = [patch.backend];
+  } else {
+    nextBackend = current.backend;
+    nextEnabledBackends = [...current.enabledBackends];
+  }
+
   const candidate: DaemonHostConfig = {
     version: 1,
     daemonName: patch.daemonName !== undefined ? patch.daemonName : current.daemonName,
-    backend: patch.backend !== undefined ? patch.backend : current.backend,
+    backend: nextBackend,
+    enabledBackends: nextEnabledBackends,
     paseo: {
       url: patch.paseo?.url !== undefined ? patch.paseo.url : current.paseo.url,
       allowInsecureRemote:
@@ -581,6 +637,7 @@ export function toPublicHostConfig(
     version: 1,
     daemonName: config.daemonName,
     backend: config.backend,
+    enabledBackends: [...config.enabledBackends],
     paseo: {
       url: config.paseo.url,
       allowInsecureRemote: config.paseo.allowInsecureRemote,

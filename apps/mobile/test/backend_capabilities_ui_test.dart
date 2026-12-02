@@ -793,4 +793,301 @@ void main() {
 
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'Batch 5.6-B multi-connector UI shows mounted connectors card, thread connector tags, and per-thread delete vs archive & handoff scoping',
+      (tester) async {
+    tester.view.physicalSize = const Size(960, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final paseoCaps = _makeSnapshot(
+      backendId: 'paseo',
+      displayName: 'Paseo Desktop Bridge',
+      continuityMode: BackendContinuityMode.liveDesktop,
+      deleteSemantics: ThreadDeleteSemantics.archive,
+      crossEngineHandoff: CapabilitySupportLevel.partial,
+      workspaceHierarchy: CapabilitySupportLevel.native,
+    );
+    final acpCaps = _makeSnapshot(
+      backendId: 'acp',
+      displayName: 'Native ACP Host',
+      continuityMode: BackendContinuityMode.headlessLocal,
+      deleteSemantics: ThreadDeleteSemantics.delete,
+      crossEngineHandoff: CapabilitySupportLevel.native,
+      workspaceHierarchy: CapabilitySupportLevel.unsupported,
+    );
+    final aggSnap = BackendCapabilitiesSnapshot(
+      schemaVersion: 1,
+      backendId: 'aggregate',
+      displayName: 'Multi-Backend Hub (2/2 online)',
+      continuityMode: BackendContinuityMode.liveDesktop,
+      protocolSummary: 'Paseo Desktop Bridge + Native ACP Host',
+      deleteSemantics: ThreadDeleteSemantics.delete,
+      capabilities: paseoCaps.capabilities,
+      connectors: [
+        ConnectorCapabilitySummary(
+          connectorId: 'paseo',
+          displayName: 'Paseo Desktop Bridge',
+          status: ConnectorHealthStatus.online,
+          continuityMode: BackendContinuityMode.liveDesktop,
+          protocolSummary: 'Official @getpaseo/client',
+          deleteSemantics: ThreadDeleteSemantics.archive,
+          capabilities: paseoCaps.capabilities,
+        ),
+        ConnectorCapabilitySummary(
+          connectorId: 'acp',
+          displayName: 'Native ACP Host',
+          status: ConnectorHealthStatus.online,
+          continuityMode: BackendContinuityMode.headlessLocal,
+          protocolSummary: 'Standard ACP over stdio',
+          deleteSemantics: ThreadDeleteSemantics.delete,
+          capabilities: acpCaps.capabilities,
+        ),
+      ],
+    );
+
+    final store = HostStore(InMemoryKeyValueStore());
+    final host = HostProfile(
+      daemonId: 'd_agg_1',
+      daemonName: 'Unified Workstation',
+      url: 'ws://192.168.1.20:8787/ws',
+      daemonIdentityPub: 'pub_agg_host_1',
+      addedAt: 1763000000000,
+    );
+    await store.saveHost(host);
+
+    final ctrl = SessionController(
+      hostStore: store,
+      clientFactory: (opts) => _MultiConnectorFakeClient(opts, aggSnap),
+    );
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize(autoConnect: false);
+    await ctrl.connectSavedHost(host);
+
+    await tester.pumpWidget(
+      KiteonApp(
+        controller: ctrl,
+        initialLocale: const Locale('en'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(ctrl.isMultiConnector, isTrue);
+
+    // Inspect Backend Capability Card -> displays Mounted Connectors section
+    await tester.tap(find.byKey(const Key('open_capabilities_from_banner_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mounted_connectors_section')), findsOneWidget);
+    expect(find.byKey(const Key('mounted_connector_paseo')), findsOneWidget);
+    expect(find.byKey(const Key('mounted_connector_acp')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('close_capabilities_sheet_btn')));
+    await tester.pumpAndSettle();
+
+    // Selecting Paseo thread: uses Archive semantics & hides cross-engine handoff
+    await ctrl.selectThread('kconn::paseo::p1');
+    await tester.pumpAndSettle();
+    expect(ctrl.usesArchiveDeleteSemantics, isTrue);
+    expect(find.byKey(const Key('engine_picker_btn')), findsNothing);
+
+    // Selecting ACP thread on the SAME daemon: uses Delete semantics & shows handoff
+    await ctrl.selectThread('kconn::acp::a1');
+    await tester.pumpAndSettle();
+    expect(ctrl.usesArchiveDeleteSemantics, isFalse);
+    expect(ctrl.enginesForThread(ctrl.activeThread).length, 2);
+    expect(find.byKey(const Key('engine_picker_btn')), findsOneWidget);
+    // Wide sidebar compact rows show subtle connector tags in multi-connector mode
+    expect(find.byKey(const Key('compact_thread_connector_tag_kconn::paseo::p1')),
+        findsOneWidget);
+    expect(find.byKey(const Key('compact_thread_connector_tag_kconn::acp::a1')),
+        findsOneWidget);
+    // Header subtitle strips redundant "acp::" prefix cleanly
+    expect(find.textContaining('Unified Workstation · agy'), findsOneWidget);
+    expect(find.textContaining('acp::agy'), findsNothing);
+
+    expect(tester.takeException(), isNull);
+  });
+
+  test(
+      'Batch 5.6-B review regression: _maybeDrainQueue checks target thread connector image capability rather than activeThread',
+      () async {
+    final multimodalCaps = _makeSnapshot(
+      backendId: 'paseo',
+      displayName: 'Paseo Desktop Bridge',
+      imageAttachments: CapabilitySupportLevel.native,
+    );
+    final textOnlyCaps = _makeSnapshot(
+      backendId: 'acp',
+      displayName: 'Text ACP Host',
+      imageAttachments: CapabilitySupportLevel.unsupported,
+    );
+    final aggSnap = BackendCapabilitiesSnapshot(
+      schemaVersion: 1,
+      backendId: 'aggregate',
+      displayName: 'Multi-Backend Hub (2/2 online)',
+      continuityMode: BackendContinuityMode.liveDesktop,
+      protocolSummary: 'Paseo + Text ACP',
+      deleteSemantics: ThreadDeleteSemantics.delete,
+      capabilities: _makeSnapshot(
+        imageAttachments: CapabilitySupportLevel.partial,
+      ).capabilities,
+      connectors: [
+        ConnectorCapabilitySummary(
+          connectorId: 'paseo',
+          displayName: 'Paseo Desktop Bridge',
+          status: ConnectorHealthStatus.online,
+          continuityMode: BackendContinuityMode.liveDesktop,
+          protocolSummary: 'Paseo',
+          deleteSemantics: ThreadDeleteSemantics.archive,
+          capabilities: multimodalCaps.capabilities,
+        ),
+        ConnectorCapabilitySummary(
+          connectorId: 'acp',
+          displayName: 'Text ACP Host',
+          status: ConnectorHealthStatus.online,
+          continuityMode: BackendContinuityMode.headlessLocal,
+          protocolSummary: 'Text ACP',
+          deleteSemantics: ThreadDeleteSemantics.delete,
+          capabilities: textOnlyCaps.capabilities,
+        ),
+      ],
+    );
+
+    final store = HostStore(InMemoryKeyValueStore());
+    final queueStore = SendQueueStore(InMemoryBlobStore());
+    await queueStore.load();
+    final host = HostProfile(
+      daemonId: 'd_agg_q',
+      daemonName: 'Unified Workstation',
+      url: 'ws://192.168.1.20:8787/ws',
+      daemonIdentityPub: 'pub_agg_q',
+      addedAt: 1763000000000,
+    );
+    await store.saveHost(host);
+    late _MultiConnectorFakeClient fake;
+    final ctrl = SessionController(
+      hostStore: store,
+      sendQueueStore: queueStore,
+      clientFactory: (opts) {
+        fake = _MultiConnectorFakeClient(opts, aggSnap);
+        return fake;
+      },
+    );
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize(autoConnect: false);
+    await ctrl.connectSavedHost(host);
+
+    // 1. On multimodal Paseo thread, queued image prompt drains cleanly
+    await ctrl.selectThread('kconn::paseo::p1');
+    await queueStore.enqueue(
+      hostKey: 'pub_agg_q',
+      threadId: 'kconn::paseo::p1',
+      text: 'Inspect image on Paseo',
+      attachments: const [
+        PromptImageAttachment(mimeType: 'image/png', data: 'iVBORw0KGgo='),
+      ],
+    );
+    await ctrl.triggerQueueDrain('kconn::paseo::p1');
+    expect(fake.sentPrompts.length, 1);
+    expect(fake.sentPrompts.single.text, 'Inspect image on Paseo');
+
+    // 2. On text-only ACP thread inside the SAME aggregated daemon (even though
+    //    aggregate top-level imageAttachments is partial/supported), queued image
+    //    prompt is blocked and preserved losslessly in SendQueueStore!
+    await ctrl.selectThread('kconn::acp::a1');
+    await queueStore.enqueue(
+      hostKey: 'pub_agg_q',
+      threadId: 'kconn::acp::a1',
+      text: 'Blocked image on text-only ACP',
+      attachments: const [
+        PromptImageAttachment(mimeType: 'image/png', data: 'iVBORw0KGgo='),
+      ],
+    );
+    await ctrl.triggerQueueDrain('kconn::acp::a1');
+    expect(fake.sentPrompts.length, 1);
+    expect(queueStore.itemsFor('pub_agg_q', 'kconn::acp::a1').length, 1);
+    expect(ctrl.supportsImageAttachmentsFor(ctrl.threads.first), isTrue);
+    expect(ctrl.supportsImageAttachmentsFor(ctrl.threads.last), isFalse);
+  });
+}
+
+class _MultiConnectorFakeClient extends _CapFakeClient {
+  _MultiConnectorFakeClient(super.options, BackendCapabilitiesSnapshot snap)
+      : super(snapshotProvider: () => snap);
+
+  final List<ThreadSummary> _multiThreads = const [
+    ThreadSummary(
+      threadId: 'kconn::paseo::p1',
+      title: 'Paseo Desktop Session',
+      cwd: '/workspace/app',
+      activeSegmentId: 's1',
+      activeEngineId: 'paseo::claude',
+      status: 'idle',
+      latestSeq: 2,
+      createdAt: 1763000000000,
+      updatedAt: 1763000300000,
+      connectorId: 'paseo',
+      connectorName: 'Paseo Desktop Bridge',
+    ),
+    ThreadSummary(
+      threadId: 'kconn::acp::a1',
+      title: 'Local ACP Task',
+      cwd: '/workspace/cli',
+      activeSegmentId: 's1',
+      activeEngineId: 'acp::agy',
+      status: 'idle',
+      latestSeq: 2,
+      createdAt: 1763000000000,
+      updatedAt: 1763000200000,
+      connectorId: 'acp',
+      connectorName: 'Native ACP Host',
+    ),
+  ];
+
+  @override
+  Future<List<ThreadSummary>> listThreads() async => List.of(_multiThreads);
+
+  @override
+  Future<EngineCatalog> listEngines() async => const EngineCatalog(
+        defaultEngineId: 'paseo::claude',
+        engines: [
+          EngineDescriptor(
+            id: 'paseo::claude',
+            name: 'Claude',
+            isDefault: true,
+            connectorId: 'paseo',
+            connectorName: 'Paseo Desktop Bridge',
+          ),
+          EngineDescriptor(
+            id: 'acp::agy',
+            name: 'Antigravity',
+            connectorId: 'acp',
+            connectorName: 'Native ACP Host',
+          ),
+          EngineDescriptor(
+            id: 'acp::zcode',
+            name: 'ZCode',
+            connectorId: 'acp',
+            connectorName: 'Native ACP Host',
+          ),
+        ],
+      );
+
+  @override
+  Future<SyncBatch> subscribeThread(
+    String threadId, {
+    int afterSeq = 0,
+    String? syncEpoch,
+  }) async {
+    final t = _multiThreads.firstWhere((x) => x.threadId == threadId);
+    return SyncBatch(
+      threadId: threadId,
+      thread: t,
+      segments: const [],
+      latestSeq: 2,
+      pendingPermissions: const [],
+      config: const SessionConfigSnapshot(),
+      events: const [],
+    );
+  }
 }

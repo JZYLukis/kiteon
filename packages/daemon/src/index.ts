@@ -3,6 +3,7 @@ export * from "./cli-args.js";
 export * from "./store/event-journal.js";
 export * from "./core/identity-host.js";
 export * from "./core/backend.js";
+export * from "./core/aggregate-backend.js";
 export * from "./core/switchable-backend.js";
 export * from "./core/handoff.js";
 export * from "./core/daemon-core.js";

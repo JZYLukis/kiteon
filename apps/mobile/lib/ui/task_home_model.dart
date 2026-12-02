@@ -76,6 +76,17 @@ bool taskTextMatchesAllTerms(String haystack, List<String> terms) {
   return true;
 }
 
+/// Strips redundant `<connectorId>::` namespace prefix from an aggregated
+/// engine identifier for crisp user-facing display.
+String formatDisplayEngineId(String rawEngineId, {String? connectorId}) {
+  if (connectorId != null &&
+      connectorId.isNotEmpty &&
+      rawEngineId.startsWith('$connectorId::')) {
+    return rawEngineId.substring(connectorId.length + 2);
+  }
+  return rawEngineId;
+}
+
 @immutable
 class TaskHomeItem {
   const TaskHomeItem._({

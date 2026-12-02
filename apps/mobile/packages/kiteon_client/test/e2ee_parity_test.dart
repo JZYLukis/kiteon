@@ -308,6 +308,39 @@ void main() {
     expect(parsed.capabilities.crossEngineHandoff.isSupported, isTrue);
     expect(BackendCapabilitiesSnapshot.fromJson(parsed.toJson()).backendId, equals('paseo'));
 
+    final aggJson = <String, Object?>{
+      ...json,
+      'backendId': 'aggregate',
+      'displayName': 'Multi-Backend Hub (2 connectors)',
+      'connectors': [
+        {
+          'connectorId': 'paseo',
+          'displayName': 'Paseo Desktop Bridge',
+          'status': 'online',
+          'continuityMode': 'live_desktop',
+          'protocolSummary': 'Official @getpaseo/client',
+          'deleteSemantics': 'archive',
+          'capabilities': json['capabilities'],
+        },
+        {
+          'connectorId': 'acp',
+          'displayName': 'Native ACP Host',
+          'status': 'offline',
+          'error': 'Offline',
+          'continuityMode': 'headless_local',
+          'protocolSummary': 'Standard ACP over stdio',
+          'deleteSemantics': 'delete',
+          'capabilities': json['capabilities'],
+        },
+      ],
+    };
+    final agg = BackendCapabilitiesSnapshot.fromJson(aggJson);
+    expect(agg.isAggregated, isTrue);
+    expect(agg.connectors!.length, equals(2));
+    expect(agg.connectorById('paseo')!.isOnline, isTrue);
+    expect(agg.connectorById('acp')!.isOnline, isFalse);
+    expect(BackendCapabilitiesSnapshot.fromJson(agg.toJson()), equals(agg));
+
     // Reject missing capability key
     final brokenCaps = Map<String, Object?>.from(json['capabilities']! as Map<String, Object?>)
       ..remove('providerUsage');

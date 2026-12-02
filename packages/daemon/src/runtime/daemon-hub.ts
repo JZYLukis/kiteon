@@ -109,29 +109,31 @@ export interface DaemonHubOptions {
 }
 
 function backendConfigSignature(config: DaemonHostConfig, secrets: EffectiveSecrets): string {
+  const enabled = config.enabledBackends;
+  const hasPaseo = enabled.includes("paseo");
+  const hasAcp = enabled.includes("acp");
   return JSON.stringify({
     backend: config.backend,
-    paseo:
-      config.backend === "paseo"
-        ? {
-            url: config.paseo.url,
-            allowInsecureRemote: config.paseo.allowInsecureRemote,
-            password: secrets.paseoPassword ?? "",
-          }
-        : null,
-    acp:
-      config.backend === "acp"
-        ? {
-            agyCommand: config.acp.agyCommand,
-            enableAgy: config.acp.enableAgy,
-            enableZcode: config.acp.enableZcode,
-            zcodeAcpBin: config.acp.zcodeAcpBin ?? "",
-            zcodeCli: config.acp.zcodeCli ?? "",
-            zcodeBuiltinConfig: config.acp.zcodeBuiltinConfig ?? "",
-            customEngines: config.acp.customEngines,
-            defaultEngineId: config.acp.defaultEngineId ?? "",
-          }
-        : null,
+    enabledBackends: enabled,
+    paseo: hasPaseo
+      ? {
+          url: config.paseo.url,
+          allowInsecureRemote: config.paseo.allowInsecureRemote,
+          password: secrets.paseoPassword ?? "",
+        }
+      : null,
+    acp: hasAcp
+      ? {
+          agyCommand: config.acp.agyCommand,
+          enableAgy: config.acp.enableAgy,
+          enableZcode: config.acp.enableZcode,
+          zcodeAcpBin: config.acp.zcodeAcpBin ?? "",
+          zcodeCli: config.acp.zcodeCli ?? "",
+          zcodeBuiltinConfig: config.acp.zcodeBuiltinConfig ?? "",
+          customEngines: config.acp.customEngines,
+          defaultEngineId: config.acp.defaultEngineId ?? "",
+        }
+      : null,
   });
 }
 
@@ -259,6 +261,7 @@ export class DaemonHub {
       config: this.config,
       secrets,
       identityHost: this.identityHost,
+      onLog: (level, msg) => this.logHub.log(level, "backend", msg),
     });
     this.switchable = new SwitchableSessionBackend(this.identityHost, initialBackend);
     this.wsServer = new KiteonWsServer(this.switchable, { host: this.wsHost, port: this.wsPort });
@@ -274,7 +277,7 @@ export class DaemonHub {
     this.started = true;
     this.logHub.info(
       "daemon",
-      `Listening on ${this.wsAddr.host}:${this.wsAddr.port}${this.wsAddr.wsPath} (backend=${this.config.backend}, daemonId=${this.identityHost.identityStore.daemonId})`,
+      `Listening on ${this.wsAddr.host}:${this.wsAddr.port}${this.wsAddr.wsPath} (backends=${this.config.enabledBackends.join("+")}, daemonId=${this.identityHost.identityStore.daemonId})`,
     );
     await this.reconcileRelayUplink();
     this.notifyStateChange();
@@ -353,10 +356,9 @@ export class DaemonHub {
   }
 
   async probeActiveBackend(): Promise<{ engines: EngineDescriptor[]; defaultEngineId: string }> {
-    const res =
-      this.config.backend === "acp"
-        ? await this.sessionBackend.probeEngineModels({ force: true })
-        : await this.sessionBackend.listEngines();
+    const res = this.config.enabledBackends.includes("acp")
+      ? await this.sessionBackend.probeEngineModels({ force: true })
+      : await this.sessionBackend.listEngines();
     const summary = res.engines.map((e) => `${e.id}:${e.models?.length ?? 0}`).join(", ");
     this.logHub.info("backend", `Backend probe complete (${summary || "no engines"})`);
     return res;
@@ -512,7 +514,7 @@ export class DaemonHub {
     const nextSecrets = this.getEffectiveSecrets(nextConfig);
 
     // Pre-validate ACP engine list before mutating anything
-    if (nextConfig.backend === "acp") {
+    if (nextConfig.enabledBackends.includes("acp")) {
       buildAcpEngineConfigs(nextConfig);
     }
 
@@ -527,13 +529,14 @@ export class DaemonHub {
     if (needBackendSwap && this.switchable) {
       this.logHub.info(
         "backend",
-        `Switching active backend (${prevConfig.backend} -> ${nextConfig.backend}) while preserving host identity`,
+        `Switching active connectors (${prevConfig.enabledBackends.join("+")} -> ${nextConfig.enabledBackends.join("+")}) while preserving host identity`,
       );
       const nextBackend = await this.backendFactory({
         dataDir: this.dataDir,
         config: nextConfig,
         secrets: nextSecrets,
         identityHost: this.identityHost,
+        onLog: (level, msg) => this.logHub.log(level, "backend", msg),
       });
       if (this.shuttingDown || !this.switchable) {
         await nextBackend.shutdown().catch(() => undefined);
@@ -552,7 +555,7 @@ export class DaemonHub {
       });
       this.logHub.info(
         "backend",
-        `Active backend switched to ${nextConfig.backend} (paired devices preserved; zero re-pairing required)`,
+        `Active connectors updated to ${nextConfig.enabledBackends.join("+")} (paired devices preserved; zero re-pairing required)`,
       );
     }
 
@@ -635,7 +638,7 @@ export class DaemonHub {
     }
 
     const builtMetaById = new Map<string, { verification: "gate0_verified" | "unverified_custom"; source: "builtin" | "preset" | "custom" }>();
-    if (this.config.backend === "acp") {
+    if (this.config.enabledBackends.includes("acp")) {
       try {
         for (const item of buildAcpEngineConfigs(this.config)) {
           builtMetaById.set(item.config.id, {
@@ -649,20 +652,24 @@ export class DaemonHub {
     }
 
     const engines: EngineVerificationEntry[] = listedEngines.map((eng) => {
-      if (this.config.backend === "paseo") {
+      const origin = eng.connectorId ?? this.config.backend;
+      if (origin === "paseo") {
         return {
           id: eng.id,
-          name: eng.name,
+          name: eng.connectorName ? `${eng.name} (${eng.connectorName})` : eng.name,
           verification: "gate0_verified",
           source: "bridge",
           modelsCount: eng.models?.length ?? 0,
         };
       }
-      const meta = builtMetaById.get(eng.id);
+      const rawId = eng.connectorId && eng.id.startsWith(`${eng.connectorId}::`)
+        ? eng.id.slice(eng.connectorId.length + 2)
+        : eng.id;
+      const meta = builtMetaById.get(rawId);
       return {
         id: eng.id,
-        name: eng.name,
-        verification: meta?.verification ?? (eng.id === "agy" || eng.id === "zcode" ? "gate0_verified" : "unverified_custom"),
+        name: eng.connectorName ? `${eng.name} (${eng.connectorName})` : eng.name,
+        verification: meta?.verification ?? (rawId === "agy" || rawId === "zcode" ? "gate0_verified" : "unverified_custom"),
         source: meta?.source ?? "custom",
         modelsCount: eng.models?.length ?? 0,
       };

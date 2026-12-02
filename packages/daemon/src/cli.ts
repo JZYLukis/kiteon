@@ -15,7 +15,8 @@ Usage:
   kiteon-daemon [options]
 
 Backend Options:
-  --backend <acp|paseo>          Active backend connector (default: acp or saved config.json)
+  --backend <acp|paseo>          Single active backend connector (default: acp or saved config.json)
+  --backends <list>              Comma-separated multi-connector hub (e.g. paseo,acp)
   --paseo-url <ws://...|wss://>  Paseo WebSocket URL (default: ws://127.0.0.1:6767/ws)
   --paseo-password <secret>      Paseo password (prefer PASEO_PASSWORD env var)
   --allow-insecure-remote-paseo  Allow non-loopback ws:// Paseo URL (not recommended)
@@ -53,8 +54,12 @@ function mergeCliIntoHostConfig(saved: DaemonHostConfig, opts: DaemonCliOptions)
   if (f.has("--name")) {
     merged.daemonName = opts.daemonName;
   }
-  if (f.has("--backend") || f.has("env:backend")) {
+  if (f.has("--backends") || f.has("env:backends")) {
+    merged.enabledBackends = [...opts.enabledBackends];
     merged.backend = opts.backend;
+  } else if (f.has("--backend") || f.has("env:backend")) {
+    merged.backend = opts.backend;
+    merged.enabledBackends = [opts.backend];
   }
   if (f.has("--paseo-url") || f.has("env:paseoUrl")) {
     merged.paseo.url = opts.paseoUrl;
@@ -124,7 +129,12 @@ async function main(): Promise<void> {
   const formatTraySummary = (): string => {
     if (!hub) return "Kiteon Daemon";
     const cfg = hub.currentConfig;
-    const backendLabel = cfg.backend === "paseo" ? "Paseo" : "ACP";
+    const backendLabel =
+      cfg.enabledBackends.length > 1
+        ? `${cfg.enabledBackends.length} Backends`
+        : cfg.backend === "paseo"
+          ? "Paseo"
+          : "ACP";
     const relayLabel = cfg.relay.enabled ? `Relay: ${hub.currentRelayStatus}` : "LAN";
     return `Kiteon (${backendLabel} · ${relayLabel})`;
   };
@@ -175,7 +185,10 @@ async function main(): Promise<void> {
     };
 
     const explicitBackendRequested =
-      opts.explicitFlags.has("--backend") || opts.explicitFlags.has("env:backend");
+      opts.explicitFlags.has("--backend") ||
+      opts.explicitFlags.has("env:backend") ||
+      opts.explicitFlags.has("--backends") ||
+      opts.explicitFlags.has("env:backends");
 
     const createAndStartHub = async (cfg: DaemonHostConfig) => {
       const instance = new DaemonHub({
@@ -201,7 +214,11 @@ async function main(): Promise<void> {
       hub = started.instance;
       addr = started.startedAddr;
     } catch (startErr) {
-      if (effectiveConfig.backend === "paseo" && !explicitBackendRequested) {
+      if (
+        effectiveConfig.enabledBackends.length === 1 &&
+        effectiveConfig.enabledBackends[0] === "paseo" &&
+        !explicitBackendRequested
+      ) {
         const msg = startErr instanceof Error ? startErr.message : String(startErr);
         console.warn(
           `[kiteon-daemon] Saved Paseo backend unavailable at startup (${msg}); falling back to Native ACP so the local console remains accessible.`,
@@ -209,6 +226,7 @@ async function main(): Promise<void> {
         const fallbackConfig: DaemonHostConfig = {
           ...effectiveConfig,
           backend: "acp",
+          enabledBackends: ["acp"],
           acp: {
             ...effectiveConfig.acp,
             enableAgy:
@@ -299,9 +317,11 @@ async function main(): Promise<void> {
     const currentCfg = hub.currentConfig;
     console.log(`[kiteon-daemon] Listening on ${addr.host}:${addr.port}${addr.wsPath}`);
     console.log(
-      currentCfg.backend === "paseo"
-        ? `[kiteon-daemon] Backend: paseo (${currentCfg.paseo.url})`
-        : `[kiteon-daemon] Backend: acp`,
+      currentCfg.enabledBackends.length > 1
+        ? `[kiteon-daemon] Backends (multi-connector): ${currentCfg.enabledBackends.join(" + ")} (primary=${currentCfg.backend})`
+        : currentCfg.backend === "paseo"
+          ? `[kiteon-daemon] Backend: paseo (${currentCfg.paseo.url})`
+          : `[kiteon-daemon] Backend: acp`,
     );
     console.log(`[kiteon-daemon] Daemon ID: ${hub.identityHost.identityStore.daemonId}`);
     if (currentCfg.relay.enabled) {
@@ -322,7 +342,7 @@ async function main(): Promise<void> {
 
     // Non-blocking startup discovery & model catalog warmup
     void hub.discoverLocal().catch(() => undefined);
-    if (currentCfg.backend === "acp") {
+    if (currentCfg.enabledBackends.includes("acp")) {
       void hub.sessionBackend
         .probeEngineModels({ force: false })
         .then(({ engines: catalog }) => {

@@ -900,4 +900,8 @@ class KiteonStrings {
       isZh ? '同会话跨引擎接力' : 'Same-thread cross-engine handoff';
   String get capL26ProviderUsage =>
       isZh ? '供应商额度与用量速览' : 'Provider usage & quota view';
+  String get mountedConnectorsTitle =>
+      isZh ? '已挂载连接器' : 'Mounted Connectors';
+  String get connectorOnline => isZh ? '在线' : 'Online';
+  String get connectorOffline => isZh ? '离线' : 'Offline';
 }

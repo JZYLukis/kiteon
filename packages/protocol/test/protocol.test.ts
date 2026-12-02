@@ -995,4 +995,52 @@ test("parseClientMessage validates get_capabilities and parseBackendCapabilities
       capabilities: { ...valid.capabilities, providerUsage: { level: "partial", reason: "bad\x00note" } },
     }),
   );
+
+  // Aggregated multi-connector capabilities (ADR 0008)
+  const aggregated = parseBackendCapabilitiesSnapshot({
+    ...valid,
+    backendId: "aggregate",
+    displayName: "Multi-Backend Hub (2 connectors)",
+    connectors: [
+      {
+        connectorId: "paseo",
+        displayName: "Paseo Desktop Bridge",
+        status: "online",
+        continuityMode: "live_desktop",
+        protocolSummary: "Official @getpaseo/client",
+        deleteSemantics: "archive",
+        capabilities: valid.capabilities,
+      },
+      {
+        connectorId: "acp",
+        displayName: "Native ACP Host",
+        status: "offline",
+        error: "Host process unavailable",
+        continuityMode: "headless_local",
+        protocolSummary: "Standard ACP over stdio",
+        deleteSemantics: "delete",
+        capabilities: valid.capabilities,
+      },
+    ],
+  });
+  assert.equal(aggregated.connectors?.length, 2);
+  assert.equal(aggregated.connectors?.[0]?.status, "online");
+  assert.equal(aggregated.connectors?.[1]?.status, "offline");
+  assert.equal(aggregated.connectors?.[1]?.error, "Host process unavailable");
+  assert.throws(() =>
+    parseBackendCapabilitiesSnapshot({
+      ...valid,
+      connectors: [
+        {
+          connectorId: "bad",
+          displayName: "Bad",
+          status: "degraded",
+          continuityMode: "headless_local",
+          protocolSummary: "x",
+          deleteSemantics: "delete",
+          capabilities: valid.capabilities,
+        },
+      ],
+    }),
+  );
 });

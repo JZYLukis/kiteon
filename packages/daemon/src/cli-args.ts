@@ -3,10 +3,12 @@ import path from "node:path";
 import { assertStrictWebSocketUrl } from "@kiteon/protocol";
 import { DEFAULT_AGY_ENGINE } from "./core/daemon-core.js";
 
-export type DaemonBackendKind = "acp" | "paseo";
+export const SUPPORTED_DAEMON_BACKENDS = ["acp", "paseo"] as const;
+export type DaemonBackendKind = (typeof SUPPORTED_DAEMON_BACKENDS)[number];
 
 export interface DaemonCliOptions {
   backend: DaemonBackendKind;
+  enabledBackends: DaemonBackendKind[];
   paseoUrl: string;
   paseoPassword?: string;
   allowInsecureRemotePaseo: boolean;
@@ -46,19 +48,50 @@ function requireFlagValue(argv: string[], index: number, flag: string): string {
 
 function parseBackendKind(raw: string, source: string): DaemonBackendKind {
   const normalized = raw.trim().toLowerCase();
-  if (normalized === "acp" || normalized === "paseo") {
-    return normalized;
+  if ((SUPPORTED_DAEMON_BACKENDS as readonly string[]).includes(normalized)) {
+    return normalized as DaemonBackendKind;
   }
-  throw new Error(`Invalid ${source} value: "${raw}" (expected "acp" or "paseo")`);
+  throw new Error(
+    `Invalid ${source} value: "${raw}" (expected one of: ${SUPPORTED_DAEMON_BACKENDS.join(", ")})`,
+  );
+}
+
+function parseBackendList(raw: string, source: string): DaemonBackendKind[] {
+  const parts = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) {
+    throw new Error(`${source} must specify at least one backend`);
+  }
+  const seen = new Set<DaemonBackendKind>();
+  const out: DaemonBackendKind[] = [];
+  for (const part of parts) {
+    const kind = parseBackendKind(part, source);
+    if (!seen.has(kind)) {
+      seen.add(kind);
+      out.push(kind);
+    }
+  }
+  return out;
 }
 
 export function parseDaemonCliArgs(
   argv: string[],
   env: NodeJS.ProcessEnv = process.env,
 ): DaemonCliOptions {
+  const envBackends = env.KITEON_BACKENDS?.trim();
   const envBackend = env.KITEON_BACKEND?.trim();
+  const initialEnabled = envBackends
+    ? parseBackendList(envBackends, "KITEON_BACKENDS")
+    : [envBackend ? parseBackendKind(envBackend, "KITEON_BACKEND") : ("acp" as DaemonBackendKind)];
+  const initialBackend =
+    envBackend && initialEnabled.includes(parseBackendKind(envBackend, "KITEON_BACKEND"))
+      ? parseBackendKind(envBackend, "KITEON_BACKEND")
+      : initialEnabled[0]!;
   const args: DaemonCliOptions = {
-    backend: envBackend ? parseBackendKind(envBackend, "KITEON_BACKEND") : "acp",
+    backend: initialBackend,
+    enabledBackends: initialEnabled,
     paseoUrl: env.KITEON_PASEO_URL?.trim() || DEFAULT_PASEO_DAEMON_URL,
     paseoPassword: env.PASEO_PASSWORD?.trim() || undefined,
     allowInsecureRemotePaseo: false,
@@ -87,6 +120,7 @@ export function parseDaemonCliArgs(
   };
 
   if (envBackend) args.explicitFlags.add("env:backend");
+  if (envBackends) args.explicitFlags.add("env:backends");
   if (env.KITEON_PASEO_URL?.trim()) args.explicitFlags.add("env:paseoUrl");
   if (env.KITEON_RELAY_URL?.trim()) args.explicitFlags.add("env:relayUrl");
 
@@ -96,7 +130,22 @@ export function parseDaemonCliArgs(
       args.help = true;
     } else if (flag === "--backend") {
       args.backend = parseBackendKind(requireFlagValue(argv, i, flag), "--backend");
+      if (!args.explicitFlags.has("--backends")) {
+        args.enabledBackends = [args.backend];
+      } else if (!args.enabledBackends.includes(args.backend)) {
+        args.enabledBackends = [args.backend, ...args.enabledBackends];
+      }
       args.explicitFlags.add("--backend");
+      i += 1;
+    } else if (flag === "--backends") {
+      args.enabledBackends = parseBackendList(requireFlagValue(argv, i, flag), "--backends");
+      if (
+        !args.explicitFlags.has("--backend") ||
+        !args.enabledBackends.includes(args.backend)
+      ) {
+        args.backend = args.enabledBackends[0]!;
+      }
+      args.explicitFlags.add("--backends");
       i += 1;
     } else if (flag === "--paseo-url") {
       const rawUrl = requireFlagValue(argv, i, flag).trim();
@@ -215,7 +264,7 @@ export function parseDaemonCliArgs(
     }
     args.relayUrl = parsedRelay.toString();
   }
-  if (args.backend === "paseo") {
+  if (args.enabledBackends.includes("paseo")) {
     args.paseoUrl = assertStrictWebSocketUrl(args.paseoUrl, "KITEON_PASEO_URL").toString();
   }
 

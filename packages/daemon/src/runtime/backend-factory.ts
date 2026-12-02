@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { AcpEngineConfig } from "../acp/acp-client.js";
+import { DaemonBackendKind } from "../cli-args.js";
+import { AggregateConnectorSpec, AggregateSessionBackend } from "../core/aggregate-backend.js";
 import { KiteonSessionBackend } from "../core/backend.js";
 import { DaemonCore } from "../core/daemon-core.js";
 import { KiteonDaemonIdentityHost } from "../core/identity-host.js";
@@ -120,13 +122,15 @@ export interface CreateBackendParams {
   config: DaemonHostConfig;
   secrets: EffectiveSecrets;
   identityHost: KiteonDaemonIdentityHost;
+  onLog?: (level: "info" | "warn" | "error", message: string) => void;
 }
 
-export async function createBackendFromHostConfig(
+export async function createSingleBackendForKind(
+  kind: DaemonBackendKind,
   params: CreateBackendParams,
 ): Promise<KiteonSessionBackend> {
   const { dataDir, config, secrets, identityHost } = params;
-  if (config.backend === "paseo") {
+  if (kind === "paseo") {
     const bridgeMod = await loadPaseoBridgeModule();
     return bridgeMod.createPaseoBridgeBackend({
       dataDir,
@@ -153,5 +157,44 @@ export async function createBackendFromHostConfig(
     identityHost,
     engines,
     defaultEngineId: effectiveDefault,
+  });
+}
+
+function buildConnectorSpec(kind: DaemonBackendKind, params: CreateBackendParams): AggregateConnectorSpec {
+  if (kind === "paseo") {
+    return {
+      connectorId: "paseo",
+      displayName: "Paseo Desktop Bridge",
+      continuityMode: "live_desktop",
+      protocolSummary: "Official Apache-2.0 @getpaseo/client over loopback WebSocket",
+      deleteSemantics: "archive",
+      create: () => createSingleBackendForKind("paseo", params),
+    };
+  }
+  return {
+    connectorId: "acp",
+    displayName: "Native ACP Host",
+    continuityMode: "headless_local",
+    protocolSummary: "Standard ACP over stdio",
+    deleteSemantics: "delete",
+    create: () => createSingleBackendForKind("acp", params),
+  };
+}
+
+export async function createBackendFromHostConfig(
+  params: CreateBackendParams,
+): Promise<KiteonSessionBackend> {
+  const enabled = params.config.enabledBackends.length > 0
+    ? params.config.enabledBackends
+    : [params.config.backend];
+  if (enabled.length === 1) {
+    return createSingleBackendForKind(enabled[0]!, params);
+  }
+  const connectors = enabled.map((kind) => buildConnectorSpec(kind, params));
+  return AggregateSessionBackend.create({
+    identityHost: params.identityHost,
+    connectors,
+    defaultConnectorId: params.config.backend,
+    onLog: params.onLog,
   });
 }

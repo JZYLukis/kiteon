@@ -8,8 +8,12 @@ import '../state/session_controller.dart';
 /// Deterministic signature used to show the one-time onboarding/switch banner
 /// once per `(host, backend mode)` and automatically resurface it when a host
 /// hot-switches backends (e.g. Native ACP <-> Paseo Desktop Bridge).
-String capabilityBannerSignature(BackendCapabilitiesSnapshot snap) =>
-    '${snap.backendId}|${snap.continuityMode.wireValue}|${snap.deleteSemantics.wireValue}';
+String capabilityBannerSignature(BackendCapabilitiesSnapshot snap) {
+  final connSig = snap.connectors == null
+      ? ''
+      : '|${snap.connectors!.map((c) => '${c.connectorId}:${c.status.wireValue}').join(',')}';
+  return '${snap.backendId}|${snap.continuityMode.wireValue}|${snap.deleteSemantics.wireValue}$connSig';
+}
 
 /// Counts how many of the 15 standardized capabilities are supported
 /// (`native`, `emulated`, or `partial`).
@@ -452,6 +456,14 @@ class BackendCapabilityCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 14),
+          if (snapshot.connectors != null &&
+              snapshot.connectors!.length >= 2) ...[
+            _MountedConnectorsSection(
+              connectors: snapshot.connectors!,
+              strings: strings,
+            ),
+            const SizedBox(height: 14),
+          ],
           _TierSection(
               title: strings.capabilityTierL0, rows: l0Rows, strings: strings),
           const SizedBox(height: 12),
@@ -462,6 +474,101 @@ class BackendCapabilityCard extends StatelessWidget {
               title: strings.capabilityTierL2, rows: l2Rows, strings: strings),
         ],
       ),
+    );
+  }
+}
+
+class _MountedConnectorsSection extends StatelessWidget {
+  const _MountedConnectorsSection({
+    required this.connectors,
+    required this.strings,
+  });
+
+  final List<ConnectorCapabilitySummary> connectors;
+  final KiteonStrings strings;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Column(
+      key: const Key('mounted_connectors_section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          strings.mountedConnectorsTitle,
+          style: TextStyle(
+            fontSize: AppType.uiXs,
+            fontWeight: FontWeight.w700,
+            color: c.foregroundSubtle,
+          ),
+        ),
+        const SizedBox(height: 6),
+        for (var i = 0; i < connectors.length; i++) ...[
+          if (i > 0) const SizedBox(height: 6),
+          Container(
+            key: Key('mounted_connector_${connectors[i].connectorId}'),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(AppRadius.sm),
+              border: Border.all(color: c.borderFaint),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      connectors[i].displayName,
+                      style: const TextStyle(
+                        fontSize: AppType.uiSm,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    _MetaPill(
+                      icon: connectors[i].isOnline
+                          ? Icons.check_circle_outline
+                          : Icons.cloud_off_outlined,
+                      label: connectors[i].isOnline
+                          ? strings.connectorOnline
+                          : strings.connectorOffline,
+                      color: connectors[i].isOnline ? c.success : c.destructive,
+                      bg: (connectors[i].isOnline ? c.success : c.destructive)
+                          .withValues(alpha: AppAlpha.light),
+                    ),
+                    _MetaPill(
+                      label: connectors[i].isLiveDesktop
+                          ? strings.continuityLiveDesktop
+                          : strings.continuityHeadlessLocal,
+                      color: connectors[i].isLiveDesktop
+                          ? c.brandAccentBright
+                          : c.foregroundSubtle,
+                      bg: connectors[i].isLiveDesktop
+                          ? c.brandAccent.withValues(alpha: AppAlpha.light)
+                          : c.card,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  connectors[i].error != null && connectors[i].error!.isNotEmpty
+                      ? '${connectors[i].protocolSummary} — ${connectors[i].error}'
+                      : connectors[i].protocolSummary,
+                  style: TextStyle(
+                    fontSize: AppType.uiXs,
+                    color: connectors[i].isOnline
+                        ? c.foregroundSubtle
+                        : c.destructive,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

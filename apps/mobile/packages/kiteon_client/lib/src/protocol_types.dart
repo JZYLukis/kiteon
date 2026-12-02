@@ -203,6 +203,8 @@ class EngineDescriptor {
     this.defaultModelId,
     this.lastModelId,
     this.modelsUpdatedAt,
+    this.connectorId,
+    this.connectorName,
   });
 
   final String id;
@@ -212,6 +214,8 @@ class EngineDescriptor {
   final String? defaultModelId;
   final String? lastModelId;
   final int? modelsUpdatedAt;
+  final String? connectorId;
+  final String? connectorName;
 
   /// Best initial model to pre-select for this engine:
   /// 1. User's last selected model on this engine (if still available)
@@ -238,6 +242,10 @@ class EngineDescriptor {
         if (defaultModelId != null) 'defaultModelId': defaultModelId,
         if (lastModelId != null) 'lastModelId': lastModelId,
         if (modelsUpdatedAt != null) 'modelsUpdatedAt': modelsUpdatedAt,
+        if (connectorId != null && connectorId!.isNotEmpty)
+          'connectorId': connectorId,
+        if (connectorName != null && connectorName!.isNotEmpty)
+          'connectorName': connectorName,
       };
 
   factory EngineDescriptor.fromJson(Map<String, Object?> json) {
@@ -258,6 +266,8 @@ class EngineDescriptor {
       defaultModelId: _optString(json, 'defaultModelId'),
       lastModelId: _optString(json, 'lastModelId'),
       modelsUpdatedAt: _optInt(json, 'modelsUpdatedAt'),
+      connectorId: _optTrimmedString(json, 'connectorId'),
+      connectorName: _optTrimmedString(json, 'connectorName'),
     );
   }
 }
@@ -364,12 +374,16 @@ class ProjectDescriptor {
     required this.name,
     required this.rootPath,
     this.kind,
+    this.connectorId,
+    this.connectorName,
   });
 
   final String projectId;
   final String name;
   final String rootPath;
   final String? kind; // directory | git | non_git
+  final String? connectorId;
+  final String? connectorName;
 
   bool get isGit => kind == 'git';
 
@@ -378,6 +392,10 @@ class ProjectDescriptor {
         'name': name,
         'rootPath': rootPath,
         if (kind != null && kind!.isNotEmpty) 'kind': kind,
+        if (connectorId != null && connectorId!.isNotEmpty)
+          'connectorId': connectorId,
+        if (connectorName != null && connectorName!.isNotEmpty)
+          'connectorName': connectorName,
       };
 
   factory ProjectDescriptor.fromJson(Map<String, Object?> json) {
@@ -390,6 +408,8 @@ class ProjectDescriptor {
       name: (name != null && name.isNotEmpty) ? name : id,
       rootPath: rootPath,
       kind: _optString(json, 'kind'),
+      connectorId: _optTrimmedString(json, 'connectorId'),
+      connectorName: _optTrimmedString(json, 'connectorName'),
     );
   }
 }
@@ -407,6 +427,8 @@ class WorkspaceDescriptor {
     this.pinned = false,
     this.createdAt,
     this.updatedAt,
+    this.connectorId,
+    this.connectorName,
   });
 
   final String workspaceId;
@@ -419,6 +441,8 @@ class WorkspaceDescriptor {
   final bool pinned;
   final int? createdAt;
   final int? updatedAt;
+  final String? connectorId;
+  final String? connectorName;
 
   bool get isWorktree => kind == 'worktree';
 
@@ -428,6 +452,8 @@ class WorkspaceDescriptor {
     String? branch,
     bool? pinned,
     int? updatedAt,
+    String? connectorId,
+    String? connectorName,
   }) =>
       WorkspaceDescriptor(
         workspaceId: workspaceId,
@@ -440,6 +466,8 @@ class WorkspaceDescriptor {
         pinned: pinned ?? this.pinned,
         createdAt: createdAt,
         updatedAt: updatedAt ?? this.updatedAt,
+        connectorId: connectorId ?? this.connectorId,
+        connectorName: connectorName ?? this.connectorName,
       );
 
   Map<String, Object?> toJson() => {
@@ -454,6 +482,10 @@ class WorkspaceDescriptor {
         if (pinned) 'pinned': true,
         if (createdAt != null) 'createdAt': createdAt,
         if (updatedAt != null) 'updatedAt': updatedAt,
+        if (connectorId != null && connectorId!.isNotEmpty)
+          'connectorId': connectorId,
+        if (connectorName != null && connectorName!.isNotEmpty)
+          'connectorName': connectorName,
       };
 
   factory WorkspaceDescriptor.fromJson(Map<String, Object?> json) {
@@ -474,6 +506,8 @@ class WorkspaceDescriptor {
       pinned: json['pinned'] == true,
       createdAt: _optInt(json, 'createdAt'),
       updatedAt: _optInt(json, 'updatedAt'),
+      connectorId: _optTrimmedString(json, 'connectorId'),
+      connectorName: _optTrimmedString(json, 'connectorName'),
     );
   }
 }
@@ -547,6 +581,8 @@ class ThreadSummary {
     this.workspaceTitle,
     this.workspaceKind,
     this.branch,
+    this.connectorId,
+    this.connectorName,
   });
 
   final String threadId;
@@ -564,6 +600,8 @@ class ThreadSummary {
   final String? workspaceTitle;
   final String? workspaceKind; // directory | worktree
   final String? branch;
+  final String? connectorId;
+  final String? connectorName;
 
   ThreadSummary copyWith({
     String? title,
@@ -576,6 +614,8 @@ class ThreadSummary {
     String? workspaceTitle,
     String? workspaceKind,
     String? branch,
+    String? connectorId,
+    String? connectorName,
   }) =>
       ThreadSummary(
         threadId: threadId,
@@ -593,6 +633,8 @@ class ThreadSummary {
         workspaceTitle: workspaceTitle ?? this.workspaceTitle,
         workspaceKind: workspaceKind ?? this.workspaceKind,
         branch: branch ?? this.branch,
+        connectorId: connectorId ?? this.connectorId,
+        connectorName: connectorName ?? this.connectorName,
       );
 
   Map<String, Object?> toJson() => {
@@ -615,6 +657,10 @@ class ThreadSummary {
         if (workspaceKind != null && workspaceKind!.isNotEmpty)
           'workspaceKind': workspaceKind,
         if (branch != null && branch!.isNotEmpty) 'branch': branch,
+        if (connectorId != null && connectorId!.isNotEmpty)
+          'connectorId': connectorId,
+        if (connectorName != null && connectorName!.isNotEmpty)
+          'connectorName': connectorName,
       };
 
   factory ThreadSummary.fromJson(Map<String, Object?> json) {
@@ -638,6 +684,8 @@ class ThreadSummary {
       workspaceTitle: _optTrimmedString(json, 'workspaceTitle'),
       workspaceKind: wsKind,
       branch: _optTrimmedString(json, 'branch'),
+      connectorId: _optTrimmedString(json, 'connectorId'),
+      connectorName: _optTrimmedString(json, 'connectorName'),
     );
   }
 }
@@ -1412,6 +1460,117 @@ class BackendCapabilitiesMap {
       ]);
 }
 
+enum ConnectorHealthStatus {
+  online('online'),
+  offline('offline');
+
+  const ConnectorHealthStatus(this.wireValue);
+  final String wireValue;
+
+  static ConnectorHealthStatus parse(String? raw) {
+    switch (raw) {
+      case 'online':
+        return ConnectorHealthStatus.online;
+      case 'offline':
+        return ConnectorHealthStatus.offline;
+      default:
+        throw FormatException('Invalid connector status: $raw');
+    }
+  }
+}
+
+@immutable
+class ConnectorCapabilitySummary {
+  const ConnectorCapabilitySummary({
+    required this.connectorId,
+    required this.displayName,
+    required this.status,
+    required this.continuityMode,
+    required this.protocolSummary,
+    required this.deleteSemantics,
+    required this.capabilities,
+    this.error,
+  });
+
+  final String connectorId;
+  final String displayName;
+  final ConnectorHealthStatus status;
+  final String? error;
+  final BackendContinuityMode continuityMode;
+  final String protocolSummary;
+  final ThreadDeleteSemantics deleteSemantics;
+  final BackendCapabilitiesMap capabilities;
+
+  bool get isOnline => status == ConnectorHealthStatus.online;
+  bool get isLiveDesktop => continuityMode == BackendContinuityMode.liveDesktop;
+
+  Map<String, Object?> toJson() => {
+        'connectorId': connectorId,
+        'displayName': displayName,
+        'status': status.wireValue,
+        if (error != null && error!.isNotEmpty) 'error': error,
+        'continuityMode': continuityMode.wireValue,
+        'protocolSummary': protocolSummary,
+        'deleteSemantics': deleteSemantics.wireValue,
+        'capabilities': capabilities.toJson(),
+      };
+
+  factory ConnectorCapabilitySummary.fromJson(Map<String, Object?> json) {
+    final connectorId = _reqString(json, 'connectorId').trim();
+    final displayName = _reqString(json, 'displayName').trim();
+    final protocolSummary = _reqString(json, 'protocolSummary').trim();
+    if (connectorId.isEmpty ||
+        displayName.isEmpty ||
+        protocolSummary.isEmpty) {
+      throw const FormatException(
+          'ConnectorCapabilitySummary requires non-empty metadata fields');
+    }
+    final rawCaps = _castMapOrNull(json['capabilities']);
+    if (rawCaps == null) {
+      throw const FormatException(
+          'ConnectorCapabilitySummary missing capabilities map');
+    }
+    final err = _optTrimmedString(json, 'error');
+    return ConnectorCapabilitySummary(
+      connectorId: connectorId,
+      displayName: displayName,
+      status: ConnectorHealthStatus.parse(_optString(json, 'status')),
+      error: err != null && err.length > 512 ? err.substring(0, 512) : err,
+      continuityMode:
+          BackendContinuityMode.parse(_optString(json, 'continuityMode')),
+      protocolSummary: protocolSummary,
+      deleteSemantics:
+          ThreadDeleteSemantics.parse(_optString(json, 'deleteSemantics')),
+      capabilities: BackendCapabilitiesMap.fromJson(rawCaps),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ConnectorCapabilitySummary &&
+          connectorId == other.connectorId &&
+          displayName == other.displayName &&
+          status == other.status &&
+          error == other.error &&
+          continuityMode == other.continuityMode &&
+          protocolSummary == other.protocolSummary &&
+          deleteSemantics == other.deleteSemantics &&
+          capabilities == other.capabilities;
+
+  @override
+  int get hashCode => Object.hash(
+        connectorId,
+        displayName,
+        status,
+        error,
+        continuityMode,
+        protocolSummary,
+        deleteSemantics,
+        capabilities,
+      );
+}
+
 @immutable
 class BackendCapabilitiesSnapshot {
   const BackendCapabilitiesSnapshot({
@@ -1422,6 +1581,7 @@ class BackendCapabilitiesSnapshot {
     required this.protocolSummary,
     required this.deleteSemantics,
     required this.capabilities,
+    this.connectors,
   });
 
   final int schemaVersion;
@@ -1431,8 +1591,19 @@ class BackendCapabilitiesSnapshot {
   final String protocolSummary;
   final ThreadDeleteSemantics deleteSemantics;
   final BackendCapabilitiesMap capabilities;
+  final List<ConnectorCapabilitySummary>? connectors;
 
   bool get isLiveDesktop => continuityMode == BackendContinuityMode.liveDesktop;
+  bool get isAggregated => connectors != null && connectors!.length >= 2;
+
+  ConnectorCapabilitySummary? connectorById(String? connectorId) {
+    final list = connectors;
+    if (list == null || connectorId == null || connectorId.isEmpty) return null;
+    for (final item in list) {
+      if (item.connectorId == connectorId) return item;
+    }
+    return null;
+  }
 
   Map<String, Object?> toJson() => {
         'schemaVersion': schemaVersion,
@@ -1442,6 +1613,9 @@ class BackendCapabilitiesSnapshot {
         'protocolSummary': protocolSummary,
         'deleteSemantics': deleteSemantics.wireValue,
         'capabilities': capabilities.toJson(),
+        if (connectors != null)
+          'connectors':
+              connectors!.map((c) => c.toJson()).toList(growable: false),
       };
 
   factory BackendCapabilitiesSnapshot.fromJson(Map<String, Object?> json) {
@@ -1461,6 +1635,18 @@ class BackendCapabilitiesSnapshot {
       throw const FormatException(
           'BackendCapabilitiesSnapshot missing capabilities map');
     }
+    List<ConnectorCapabilitySummary>? connectors;
+    final rawConns = json['connectors'];
+    if (rawConns is List) {
+      final parsed = <ConnectorCapabilitySummary>[];
+      for (final item in rawConns.take(32)) {
+        final m = _castMapOrNull(item);
+        if (m != null) {
+          parsed.add(ConnectorCapabilitySummary.fromJson(m));
+        }
+      }
+      connectors = List.unmodifiable(parsed);
+    }
     return BackendCapabilitiesSnapshot(
       schemaVersion: version,
       backendId: backendId,
@@ -1471,7 +1657,20 @@ class BackendCapabilitiesSnapshot {
       deleteSemantics:
           ThreadDeleteSemantics.parse(_optString(json, 'deleteSemantics')),
       capabilities: BackendCapabilitiesMap.fromJson(rawCaps),
+      connectors: connectors,
     );
+  }
+
+  static bool _connectorsEqual(
+    List<ConnectorCapabilitySummary>? a,
+    List<ConnectorCapabilitySummary>? b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null || a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   @override
@@ -1484,7 +1683,8 @@ class BackendCapabilitiesSnapshot {
           continuityMode == other.continuityMode &&
           protocolSummary == other.protocolSummary &&
           deleteSemantics == other.deleteSemantics &&
-          capabilities == other.capabilities;
+          capabilities == other.capabilities &&
+          _connectorsEqual(connectors, other.connectors);
 
   @override
   int get hashCode => Object.hash(
@@ -1495,6 +1695,7 @@ class BackendCapabilitiesSnapshot {
         protocolSummary,
         deleteSemantics,
         capabilities,
+        connectors == null ? null : Object.hashAll(connectors!),
       );
 }
 

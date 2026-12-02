@@ -5,6 +5,7 @@ import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
 import 'brand_logo.dart';
+import 'task_home_model.dart';
 
 const Set<String> _modelTierParenTokens = {
   'low',
@@ -528,8 +529,8 @@ Future<void> showSessionControlsSheet({
                         ),
                       ],
                       if (onOpenEngineHandoff != null &&
-                          controller.supportsCrossEngineHandoff &&
-                          controller.availableEngines.length >= 2) ...[
+                          controller.supportsCrossEngineHandoffFor(liveThread) &&
+                          controller.enginesForThread(liveThread).length >= 2) ...[
                         const SizedBox(height: 14),
                         const Divider(height: 1),
                         const SizedBox(height: 8),
@@ -539,7 +540,7 @@ Future<void> showSessionControlsSheet({
                           dense: true,
                           leading: Icon(Icons.swap_horiz, size: 18, color: c.brandAccentBright),
                           title: Text(
-                            '${strings.switchEngineTitle} (${liveThread.activeEngineId})',
+                            '${strings.switchEngineTitle} (${formatDisplayEngineId(liveThread.activeEngineId, connectorId: liveThread.connectorId)})',
                             style: const TextStyle(fontSize: AppType.uiCaption, fontWeight: FontWeight.w600),
                           ),
                           subtitle: Text(

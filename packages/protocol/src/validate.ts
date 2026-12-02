@@ -13,6 +13,9 @@ import {
   ClientAuthFrame,
   ClientHelloFrame,
   ClientMessage,
+  CONNECTOR_HEALTH_STATUSES,
+  ConnectorCapabilitySummary,
+  ConnectorHealthStatus,
   EncryptedEnvelopeFrame,
   HandshakeErrorFrame,
   MAX_ATTACHMENT_BASE64_CHARS,
@@ -856,6 +859,96 @@ function isThreadDeleteSemantics(v: unknown): v is ThreadDeleteSemantics {
   return typeof v === "string" && (THREAD_DELETE_SEMANTICS as readonly string[]).includes(v);
 }
 
+function isConnectorHealthStatus(v: unknown): v is ConnectorHealthStatus {
+  return typeof v === "string" && (CONNECTOR_HEALTH_STATUSES as readonly string[]).includes(v);
+}
+
+function parseCapabilitiesMap(rawMap: unknown): BackendCapabilitiesMap {
+  if (!isRecord(rawMap)) {
+    throw new Error("BackendCapabilitiesSnapshot requires a capabilities object");
+  }
+  const capabilities = {} as BackendCapabilitiesMap;
+  for (const key of BACKEND_CAPABILITY_KEYS) {
+    const item = rawMap[key];
+    if (!isRecord(item) || !isCapabilitySupportLevel(item.level)) {
+      throw new Error(`Invalid capability status for "${key}"`);
+    }
+    let reason: string | undefined;
+    if (item.reason !== undefined) {
+      if (typeof item.reason !== "string" || item.reason.length > 512 || CONTROL_CHARS_RE.test(item.reason)) {
+        throw new Error(`Invalid capability reason for "${key}"`);
+      }
+      const trimmed = item.reason.trim();
+      if (trimmed.length > 0) {
+        reason = trimmed;
+      }
+    }
+    const parsedItem: CapabilityItemStatus = {
+      level: item.level,
+      ...(reason !== undefined ? { reason } : {}),
+    };
+    capabilities[key] = parsedItem;
+  }
+  return capabilities;
+}
+
+function parseConnectorSummary(raw: unknown): ConnectorCapabilitySummary {
+  if (!isRecord(raw)) {
+    throw new Error("ConnectorCapabilitySummary must be an object");
+  }
+  if (
+    !isNonEmptyString(raw.connectorId, 64) ||
+    raw.connectorId.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(raw.connectorId)
+  ) {
+    throw new Error("ConnectorCapabilitySummary requires a valid connectorId");
+  }
+  if (
+    !isNonEmptyString(raw.displayName, 128) ||
+    raw.displayName.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(raw.displayName)
+  ) {
+    throw new Error("ConnectorCapabilitySummary requires a valid displayName");
+  }
+  if (!isConnectorHealthStatus(raw.status)) {
+    throw new Error(`Invalid connector status: ${String(raw.status)}`);
+  }
+  let error: string | undefined;
+  if (raw.error !== undefined) {
+    if (typeof raw.error !== "string" || raw.error.length > 512 || CONTROL_CHARS_RE.test(raw.error)) {
+      throw new Error("Invalid connector error field");
+    }
+    const trimmed = raw.error.trim();
+    if (trimmed.length > 0) {
+      error = trimmed;
+    }
+  }
+  if (!isBackendContinuityMode(raw.continuityMode)) {
+    throw new Error(`Invalid connector continuityMode: ${String(raw.continuityMode)}`);
+  }
+  if (
+    !isNonEmptyString(raw.protocolSummary, 256) ||
+    raw.protocolSummary.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(raw.protocolSummary)
+  ) {
+    throw new Error("ConnectorCapabilitySummary requires a valid protocolSummary");
+  }
+  if (!isThreadDeleteSemantics(raw.deleteSemantics)) {
+    throw new Error(`Invalid connector deleteSemantics: ${String(raw.deleteSemantics)}`);
+  }
+  const capabilities = parseCapabilitiesMap(raw.capabilities);
+  return {
+    connectorId: raw.connectorId.trim(),
+    displayName: raw.displayName.trim(),
+    status: raw.status,
+    ...(error !== undefined ? { error } : {}),
+    continuityMode: raw.continuityMode,
+    protocolSummary: raw.protocolSummary.trim(),
+    deleteSemantics: raw.deleteSemantics,
+    capabilities,
+  };
+}
+
 export function parseBackendCapabilitiesSnapshot(raw: unknown): BackendCapabilitiesSnapshot {
   if (!isRecord(raw)) {
     throw new Error("BackendCapabilitiesSnapshot must be an object");
@@ -890,31 +983,14 @@ export function parseBackendCapabilitiesSnapshot(raw: unknown): BackendCapabilit
   if (!isThreadDeleteSemantics(raw.deleteSemantics)) {
     throw new Error(`Invalid deleteSemantics: ${String(raw.deleteSemantics)}`);
   }
-  if (!isRecord(raw.capabilities)) {
-    throw new Error("BackendCapabilitiesSnapshot requires a capabilities object");
-  }
 
-  const capabilities = {} as BackendCapabilitiesMap;
-  for (const key of BACKEND_CAPABILITY_KEYS) {
-    const item = raw.capabilities[key];
-    if (!isRecord(item) || !isCapabilitySupportLevel(item.level)) {
-      throw new Error(`Invalid capability status for "${key}"`);
+  const capabilities = parseCapabilitiesMap(raw.capabilities);
+  let connectors: ConnectorCapabilitySummary[] | undefined;
+  if (raw.connectors !== undefined) {
+    if (!Array.isArray(raw.connectors) || raw.connectors.length > 32) {
+      throw new Error("BackendCapabilitiesSnapshot connectors must be an array of <= 32 items");
     }
-    let reason: string | undefined;
-    if (item.reason !== undefined) {
-      if (typeof item.reason !== "string" || item.reason.length > 512 || CONTROL_CHARS_RE.test(item.reason)) {
-        throw new Error(`Invalid capability reason for "${key}"`);
-      }
-      const trimmed = item.reason.trim();
-      if (trimmed.length > 0) {
-        reason = trimmed;
-      }
-    }
-    const parsedItem: CapabilityItemStatus = {
-      level: item.level,
-      ...(reason !== undefined ? { reason } : {}),
-    };
-    capabilities[key] = parsedItem;
+    connectors = raw.connectors.map(parseConnectorSummary);
   }
 
   return {
@@ -925,5 +1001,6 @@ export function parseBackendCapabilitiesSnapshot(raw: unknown): BackendCapabilit
     protocolSummary: raw.protocolSummary.trim(),
     deleteSemantics: raw.deleteSemantics,
     capabilities,
+    ...(connectors !== undefined ? { connectors } : {}),
   };
 }

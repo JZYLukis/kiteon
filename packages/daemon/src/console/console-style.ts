@@ -682,17 +682,20 @@ export const CONSOLE_APP_HTML = `<!doctype html>
       </div>
 
       <div class="card">
-        <h2 id="t-backend-title">Active Backend &amp; Hot Switching</h2>
-        <div class="notice" id="t-identity-note">Switching backends reuses the exact same Ed25519 host identity — paired phones reconnect automatically with zero re-pairing.</div>
+        <div class="row-between">
+          <h2 id="t-backend-title">Active Connectors &amp; Hot Switching</h2>
+          <span class="pill pill-info hidden" id="multi-backend-pill">Multi-Backend Hub</span>
+        </div>
+        <div class="notice" id="t-identity-note">Enable one or multiple connectors simultaneously. All changes reuse the exact same Ed25519 host identity — paired phones reconnect automatically with zero re-pairing.</div>
         <div class="backend-choice">
-          <button class="choice-card" id="choice-acp" type="button">
+          <button class="choice-card" id="choice-acp" type="button" aria-pressed="true">
             <div class="row-between">
               <strong id="t-choice-acp-title">Native ACP Host</strong>
               <span class="pill pill-neutral" id="t-choice-acp-tag">Headless Local Host</span>
             </div>
             <div class="small" id="t-choice-acp-desc">Runs standard stdio ACP CLIs (agy acp, zcode-acp, or custom ACP commands) directly on your repo.</div>
           </button>
-          <button class="choice-card" id="choice-paseo" type="button">
+          <button class="choice-card" id="choice-paseo" type="button" aria-pressed="false">
             <div class="row-between">
               <strong id="t-choice-paseo-title">Paseo Desktop Bridge</strong>
               <span class="pill pill-ok" id="t-choice-paseo-tag">Live Desktop Continuity</span>

@@ -570,22 +570,22 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                         dense: true,
                         enabled: canModify,
                         leading: Icon(
-                            ctrl.usesArchiveDeleteSemantics
+                            ctrl.usesArchiveDeleteSemanticsFor(thread)
                                 ? Icons.archive_outlined
                                 : Icons.delete_outline,
                             size: 19,
                             color: canModify
-                                ? (ctrl.usesArchiveDeleteSemantics
+                                ? (ctrl.usesArchiveDeleteSemanticsFor(thread)
                                     ? c.foregroundSubtle
                                     : c.destructive)
                                 : null),
                         title: Text(
-                          ctrl.usesArchiveDeleteSemantics
+                          ctrl.usesArchiveDeleteSemanticsFor(thread)
                               ? s.archiveThreadAction
                               : s.deleteThreadAction,
                           style: TextStyle(
                               color: canModify
-                                  ? (ctrl.usesArchiveDeleteSemantics
+                                  ? (ctrl.usesArchiveDeleteSemanticsFor(thread)
                                       ? c.foreground
                                       : c.destructive)
                                   : null),
@@ -633,7 +633,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     } else if (action == 'delete') {
       final isActive =
           thread.status == 'running' || thread.status == 'waiting_permission';
-      final isArchive = ctrl.usesArchiveDeleteSemantics;
+      final isArchive = ctrl.usesArchiveDeleteSemanticsFor(thread);
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (dlgCtx) {
@@ -695,7 +695,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     final displayTitle = threadDisplayTitle(thread, fallback: s.otherWorkspace);
     final isActive =
         thread.status == 'running' || thread.status == 'waiting_permission';
-    final isArchive = ctrl.usesArchiveDeleteSemantics;
+    final isArchive = ctrl.usesArchiveDeleteSemanticsFor(thread);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dlgCtx) {
@@ -1552,6 +1552,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                                         strings: s,
                                         now: widget.homeNow,
                                         searchQuery: _query,
+                                        showConnectorTag: ctrl.isMultiConnector,
                                         hasDraft: ctrl.activeHostKey != null &&
                                             (ctrl.draftStore?.hasDraft(
                                                     ctrl.activeHostKey!,
@@ -1580,6 +1581,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                                         searchQuery: _query,
                                         showWorkspaceTag:
                                             _mode == TaskHomeMode.recent,
+                                        showConnectorTag: ctrl.isMultiConnector,
                                         hasDraft: ctrl.activeHostKey != null &&
                                             (ctrl.draftStore?.hasDraft(
                                                     ctrl.activeHostKey!,
@@ -2924,6 +2926,7 @@ class _CompactThreadRow extends StatelessWidget {
     required this.selected,
     required this.strings,
     required this.onTap,
+    this.showConnectorTag = false,
     this.displayStatus,
     this.isUnread = false,
     this.now,
@@ -2936,6 +2939,7 @@ class _CompactThreadRow extends StatelessWidget {
   final String? displayStatus;
   final bool isUnread;
   final bool selected;
+  final bool showConnectorTag;
   final KiteonStrings strings;
   final DateTime? now;
   final String searchQuery;
@@ -3044,6 +3048,35 @@ class _CompactThreadRow extends StatelessWidget {
                             style: baseStyle,
                           ),
                   ),
+                  if (showConnectorTag &&
+                      (thread.connectorId?.isNotEmpty == true ||
+                          thread.connectorName?.isNotEmpty == true)) ...[
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 68),
+                      child: Container(
+                        key: Key(
+                            'compact_thread_connector_tag_${thread.threadId}'),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: c.surface,
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                          border: Border.all(color: c.borderFaint),
+                        ),
+                        child: Text(
+                          thread.connectorId ?? thread.connectorName!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontFamily: 'monospace',
+                            color: c.foregroundSubtle,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                   if (relTime.isNotEmpty) ...[
                     const SizedBox(width: 8),
                     Text(
@@ -3065,6 +3098,10 @@ class _CompactThreadRow extends StatelessWidget {
   }
 }
 
+String _displayEngineLabel(ThreadSummary thread) =>
+    formatDisplayEngineId(thread.activeEngineId,
+        connectorId: thread.connectorId);
+
 class _ThreadRowCard extends StatelessWidget {
   const _ThreadRowCard({
     required this.thread,
@@ -3072,6 +3109,7 @@ class _ThreadRowCard extends StatelessWidget {
     required this.strings,
     required this.showWorkspaceTag,
     required this.onTap,
+    this.showConnectorTag = false,
     this.displayStatus,
     this.isUnread = false,
     this.now,
@@ -3087,6 +3125,7 @@ class _ThreadRowCard extends StatelessWidget {
   final bool selected;
   final KiteonStrings strings;
   final bool showWorkspaceTag;
+  final bool showConnectorTag;
   final DateTime? now;
   final String searchQuery;
   final bool hasDraft;
@@ -3204,9 +3243,35 @@ class _ThreadRowCard extends StatelessWidget {
                                     fontSize: AppType.uiXs,
                                     color: c.foregroundSubtlest)),
                           ],
+                          if (showConnectorTag &&
+                              (thread.connectorName?.isNotEmpty == true ||
+                                  thread.connectorId?.isNotEmpty == true)) ...[
+                            Container(
+                              key: Key('thread_connector_tag_${thread.threadId}'),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: c.surface,
+                                borderRadius:
+                                    BorderRadius.circular(AppRadius.pill),
+                                border: Border.all(color: c.borderFaint),
+                              ),
+                              child: Text(
+                                thread.connectorName ?? thread.connectorId!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: AppType.uiXs,
+                                  color: c.foregroundSubtle,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
                           Flexible(
                             child: Text(
-                              thread.activeEngineId,
+                              _displayEngineLabel(thread),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -3552,11 +3617,20 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
     if (widget.lockedWorkspace != null) {
       _cwdController.text = widget.lockedWorkspace!.cwd;
     }
-    final engines = widget.controller.availableEngines;
+    final allEngines = widget.controller.availableEngines;
+    final lockedConnectorId = widget.lockedWorkspace?.connectorId;
+    final engines = (lockedConnectorId != null && lockedConnectorId.isNotEmpty)
+        ? allEngines
+            .where((e) => e.connectorId == lockedConnectorId)
+            .toList(growable: false)
+        : allEngines;
     if (engines.isNotEmpty) {
-      _selectedEngineId = widget.controller.defaultEngineId ??
-          engines.where((e) => e.isDefault).firstOrNull?.id ??
-          engines.first.id;
+      final preferredDefault = widget.controller.defaultEngineId;
+      _selectedEngineId = (preferredDefault != null &&
+              engines.any((e) => e.id == preferredDefault))
+          ? preferredDefault
+          : (engines.where((e) => e.isDefault).firstOrNull?.id ??
+              engines.first.id);
       for (final eng in engines) {
         _selectedModelByEngine[eng.id] = eng.preferredModelId;
       }
@@ -3618,8 +3692,15 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
   }
 
   void _submit() {
-    final activeEng = _resolveActiveEngine(widget.controller.availableEngines);
     final locked = widget.lockedWorkspace;
+    final allEngines = widget.controller.availableEngines;
+    final lockedConnectorId = locked?.connectorId;
+    final engines = (lockedConnectorId != null && lockedConnectorId.isNotEmpty)
+        ? allEngines
+            .where((e) => e.connectorId == lockedConnectorId)
+            .toList(growable: false)
+        : allEngines;
+    final activeEng = _resolveActiveEngine(engines);
     Navigator.pop<
         ({String cwd, String? engineId, String? modelId, String? workspaceId})>(
       context,
@@ -3640,7 +3721,15 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
-        final engines = widget.controller.availableEngines;
+        final allEngines = widget.controller.availableEngines;
+        final lockedConnectorId = locked?.connectorId;
+        final engines = (lockedConnectorId != null &&
+                lockedConnectorId.isNotEmpty)
+            ? allEngines
+                .where((e) => e.connectorId == lockedConnectorId)
+                .toList(growable: false)
+            : allEngines;
+        final isMultiConnector = widget.controller.isMultiConnector;
         final activeEng = _resolveActiveEngine(engines);
         final effectiveModelId = _effectiveModelFor(activeEng);
         final dialogWidth = math.min(
@@ -3809,9 +3898,13 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
                           label: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 210),
                             child: Text(
-                              eng.isDefault
-                                  ? '${eng.id} (${s.defaultEngineTag})'
-                                  : eng.id,
+                              isMultiConnector &&
+                                      (eng.connectorName?.isNotEmpty == true ||
+                                          eng.connectorId?.isNotEmpty == true)
+                                  ? '${eng.name} · ${eng.connectorName ?? eng.connectorId}'
+                                  : (eng.isDefault
+                                      ? '${eng.id} (${s.defaultEngineTag})'
+                                      : eng.id),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(

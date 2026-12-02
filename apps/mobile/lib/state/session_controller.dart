@@ -214,27 +214,74 @@ class SessionController extends ChangeNotifier {
   String? get lastError => _lastError;
   List<ThreadSummary> get threads => _threads;
   BackendCapabilitiesSnapshot? get backendCapabilities => _backendCapabilities;
+  bool get isMultiConnector => _backendCapabilities?.isAggregated ?? false;
+  List<ConnectorCapabilitySummary> get mountedConnectors =>
+      _backendCapabilities?.connectors ?? const [];
+
+  ConnectorCapabilitySummary? connectorForThread(ThreadSummary? thread) {
+    final cid = thread?.connectorId;
+    if (cid == null || cid.isEmpty) return null;
+    return _backendCapabilities?.connectorById(cid);
+  }
+
+  BackendCapabilitiesMap? _capabilitiesMapForThread(ThreadSummary? thread) =>
+      connectorForThread(thread)?.capabilities ??
+      _backendCapabilities?.capabilities;
+
+  List<EngineDescriptor> enginesForThread(ThreadSummary? thread) {
+    final cid = thread?.connectorId;
+    if (!isMultiConnector || cid == null || cid.isEmpty) {
+      return _availableEngines;
+    }
+    return _availableEngines
+        .where((e) => e.connectorId == cid)
+        .toList(growable: false);
+  }
+
   bool get workspaceHierarchySupported =>
       _workspaceHierarchySupported &&
       (_backendCapabilities?.capabilities.workspaceHierarchy.isSupported ??
           true);
-  bool get supportsImageAttachments =>
-      _backendCapabilities?.capabilities.imageAttachments.isSupported ?? true;
-  bool get supportsCrossEngineHandoff {
-    final level = _backendCapabilities?.capabilities.crossEngineHandoff.level;
+
+  bool supportsImageAttachmentsFor(ThreadSummary? thread) =>
+      _capabilitiesMapForThread(thread)?.imageAttachments.isSupported ?? true;
+
+  bool supportsCrossEngineHandoffFor(ThreadSummary? thread) {
+    final level = _capabilitiesMapForThread(thread)?.crossEngineHandoff.level;
     return level == null ||
         level == CapabilitySupportLevel.native ||
         level == CapabilitySupportLevel.emulated;
   }
 
-  bool get supportsRuntimeControls =>
-      _backendCapabilities?.capabilities.runtimeControls.isSupported ?? true;
+  bool supportsRuntimeControlsFor(ThreadSummary? thread) =>
+      _capabilitiesMapForThread(thread)?.runtimeControls.isSupported ?? true;
+
+  bool supportsCommandsAndContextFor(ThreadSummary? thread) =>
+      _capabilitiesMapForThread(thread)?.commandsAndContext.isSupported ?? true;
+
+  bool supportsHistoryPaginationFor(ThreadSummary? thread) =>
+      _capabilitiesMapForThread(thread)?.historyPagination.isSupported ?? true;
+
+  bool usesArchiveDeleteSemanticsFor(ThreadSummary? thread) {
+    final conn = connectorForThread(thread);
+    if (conn != null) {
+      return conn.deleteSemantics == ThreadDeleteSemantics.archive;
+    }
+    return _backendCapabilities?.deleteSemantics ==
+        ThreadDeleteSemantics.archive;
+  }
+
+  bool get supportsImageAttachments =>
+      supportsImageAttachmentsFor(activeThread);
+  bool get supportsCrossEngineHandoff =>
+      supportsCrossEngineHandoffFor(activeThread);
+  bool get supportsRuntimeControls => supportsRuntimeControlsFor(activeThread);
   bool get supportsCommandsAndContext =>
-      _backendCapabilities?.capabilities.commandsAndContext.isSupported ?? true;
+      supportsCommandsAndContextFor(activeThread);
   bool get supportsHistoryPagination =>
-      _backendCapabilities?.capabilities.historyPagination.isSupported ?? true;
+      supportsHistoryPaginationFor(activeThread);
   bool get usesArchiveDeleteSemantics =>
-      _backendCapabilities?.deleteSemantics == ThreadDeleteSemantics.archive;
+      usesArchiveDeleteSemanticsFor(activeThread);
   List<ProjectDescriptor> get projects => _projects;
   List<WorkspaceDescriptor> get workspaces => _workspaces;
   String? get selectedWorkspaceId => _selectedWorkspaceId;
@@ -3192,10 +3239,13 @@ class SessionController extends ChangeNotifier {
         }
         return;
       }
-      if (!_threads.any((t) => t.threadId == threadId)) {
+      final targetThread =
+          _threads.where((t) => t.threadId == threadId).firstOrNull;
+      if (targetThread == null) {
         return;
       }
-      if (!supportsImageAttachments && next.attachments.isNotEmpty) {
+      if (!supportsImageAttachmentsFor(targetThread) &&
+          next.attachments.isNotEmpty) {
         if (shouldRequeueForHost()) {
           await queue.requeueFront(next);
         }

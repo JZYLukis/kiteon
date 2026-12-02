@@ -1240,8 +1240,8 @@ class _ConversationPaneState extends State<ConversationPane> {
     FocusManager.instance.primaryFocus?.unfocus();
     final ctrl = widget.controller;
     if (!ctrl.isConnected ||
-        !ctrl.supportsCrossEngineHandoff ||
-        ctrl.availableEngines.length < 2) {
+        !ctrl.supportsCrossEngineHandoffFor(thread) ||
+        ctrl.enginesForThread(thread).length < 2) {
       return;
     }
     final origHostKey = ctrl.activeHostKey;
@@ -1258,6 +1258,7 @@ class _ConversationPaneState extends State<ConversationPane> {
       showDragHandle: true,
       builder: (_) => _EngineHandoffSheet(
         controller: ctrl,
+        thread: thread,
         currentEngineId: thread.activeEngineId,
         strings: widget.strings,
       ),
@@ -2530,11 +2531,15 @@ class _ConversationPaneState extends State<ConversationPane> {
         final nonTimelineBudget = availableBottom;
 
         final cleanHostLabel = widget.hostLabel?.trim() ?? '';
+        final displayEngine = thread == null
+            ? ''
+            : formatDisplayEngineId(thread.activeEngineId,
+                connectorId: thread.connectorId);
         final headerSubtitle = thread == null
             ? ''
             : (cleanHostLabel.isNotEmpty
-                ? '$cleanHostLabel · ${thread.activeEngineId}'
-                : thread.activeEngineId);
+                ? '$cleanHostLabel · $displayEngine'
+                : displayEngine);
 
         return Column(
           children: [
@@ -2714,8 +2719,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                             onPressed: () => _openFullDiff(allDiffs),
                           ),
                         if (thread != null &&
-                            ctrl.supportsCrossEngineHandoff &&
-                            ctrl.availableEngines.length >= 2)
+                            ctrl.supportsCrossEngineHandoffFor(thread) &&
+                            ctrl.enginesForThread(thread).length >= 2)
                           IconButton(
                             key: const Key('engine_picker_btn'),
                             visualDensity: VisualDensity.compact,
@@ -3465,7 +3470,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                                           ComposerContextDetailsCard(
                                             strings: s,
                                             config: timeline.config,
-                                            engineId: thread.activeEngineId,
+                                            engineId: formatDisplayEngineId(
+                                              thread.activeEngineId,
+                                              connectorId: thread.connectorId,
+                                            ),
                                             workspaceCwd: thread.cwd,
                                             showContextUsage:
                                                 ctrl.supportsCommandsAndContext,
@@ -4070,11 +4078,13 @@ class _EmptyThreadStarter extends StatelessWidget {
 class _EngineHandoffSheet extends StatefulWidget {
   const _EngineHandoffSheet({
     required this.controller,
+    required this.thread,
     required this.currentEngineId,
     required this.strings,
   });
 
   final SessionController controller;
+  final ThreadSummary thread;
   final String currentEngineId;
   final KiteonStrings strings;
 
@@ -4094,7 +4104,7 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
   @override
   void initState() {
     super.initState();
-    for (final eng in widget.controller.availableEngines) {
+    for (final eng in widget.controller.enginesForThread(widget.thread)) {
       _selectedModelByEngine[eng.id] = eng.preferredModelId;
       if (_selectedEngineId == null && eng.id != widget.currentEngineId) {
         _selectedEngineId = eng.id;
@@ -4152,7 +4162,7 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
-        final engines = widget.controller.availableEngines;
+        final engines = widget.controller.enginesForThread(widget.thread);
         final targetEng = _selectedEngineId != null
             ? engines.where((e) => e.id == _selectedEngineId).firstOrNull
             : null;

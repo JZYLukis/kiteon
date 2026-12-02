@@ -72,8 +72,13 @@ export const CONSOLE_APP_JS = `(function () {
       configured: "Configured",
       gate0Verified: "Gate-0 Verified",
       customUnverified: "Custom / Unverified ACP",
-      backendTitle: "Active Backend & Hot Switching",
-      identityNote: "Switching backends reuses the exact same Ed25519 host identity — paired phones reconnect automatically with zero re-pairing.",
+      backendTitle: "Active Connectors & Hot Switching",
+      identityNote: "Enable one or multiple connectors simultaneously. All changes reuse the exact same Ed25519 host identity — paired phones reconnect automatically with zero re-pairing.",
+      multiBackendPill: "Multi-Backend Hub",
+      mountedConnectors: "Mounted Connectors",
+      connectorOnline: "Online",
+      connectorOffline: "Offline",
+      atLeastOneConnector: "Keep at least one connector enabled",
       choiceAcpTitle: "Native ACP Host",
       choiceAcpDesc: "Runs standard stdio ACP CLIs (agy acp, zcode-acp, or custom ACP commands) directly on your repo.",
       choicePaseoTitle: "Paseo Desktop Bridge",
@@ -193,8 +198,13 @@ export const CONSOLE_APP_JS = `(function () {
       configured: "已启用",
       gate0Verified: "Gate-0 已验证",
       customUnverified: "自定义 / 未验证 ACP",
-      backendTitle: "活动后端与热切换",
-      identityNote: "切换后端复用完全相同的 Ed25519 宿主机身份——已配对手机自动重连，无需重新扫码。",
+      backendTitle: "运行连接器与热切换",
+      identityNote: "支持同时启用一个或多个连接器（单 Daemon 多后端聚合）。所有切换均复用完全相同的 Ed25519 宿主机身份——已配对手机自动重连，无需重新扫码。",
+      multiBackendPill: "多后端聚合已启用",
+      mountedConnectors: "已挂载连接器",
+      connectorOnline: "在线",
+      connectorOffline: "离线",
+      atLeastOneConnector: "请至少保留一个已启用的连接器",
       choiceAcpTitle: "原生 ACP 宿主",
       choiceAcpDesc: "直接托管标准 stdio ACP CLI（agy acp、zcode-acp 或自定义 ACP 命令）。",
       choicePaseoTitle: "Paseo 桌面桥接",
@@ -297,6 +307,7 @@ export const CONSOLE_APP_JS = `(function () {
     discovery: null,
     offer: null,
     selectedBackend: "acp",
+    enabledBackends: ["acp"],
     customEnginesDraft: [],
     clearPaseoPass: false,
     clearRelayToken: false,
@@ -434,6 +445,7 @@ export const CONSOLE_APP_JS = `(function () {
     setText("t-disc-desc", "discDesc");
     setText("btn-rescan-local", "rescan");
     setText("t-backend-title", "backendTitle");
+    setText("multi-backend-pill", "multiBackendPill");
     setText("t-identity-note", "identityNote");
     setText("t-choice-acp-title", "choiceAcpTitle");
     setText("t-choice-acp-tag", "headlessLocal");
@@ -642,6 +654,9 @@ export const CONSOLE_APP_JS = `(function () {
     if (!s) return;
     var cfg = s.config;
     state.selectedBackend = cfg.backend;
+    state.enabledBackends = Array.isArray(cfg.enabledBackends) && cfg.enabledBackends.length
+      ? cfg.enabledBackends.slice()
+      : [cfg.backend];
     state.customEnginesDraft = (cfg.acp.customEngines || []).map(function (e) {
       return { id: e.id, name: e.name, command: e.command, args: (e.args || []).slice(), presetId: e.presetId };
     });
@@ -679,17 +694,35 @@ export const CONSOLE_APP_JS = `(function () {
     var paseoBtn = document.getElementById("choice-paseo");
     var acpPanel = document.getElementById("acp-settings");
     var paseoPanel = document.getElementById("paseo-settings");
-    if (state.selectedBackend === "paseo") {
-      paseoBtn.classList.add("selected");
-      acpBtn.classList.remove("selected");
-      paseoPanel.classList.remove("hidden");
-      acpPanel.classList.add("hidden");
-    } else {
-      acpBtn.classList.add("selected");
-      paseoBtn.classList.remove("selected");
-      acpPanel.classList.remove("hidden");
-      paseoPanel.classList.add("hidden");
+    var multiPill = document.getElementById("multi-backend-pill");
+    var hasAcp = state.enabledBackends.indexOf("acp") !== -1;
+    var hasPaseo = state.enabledBackends.indexOf("paseo") !== -1;
+    acpBtn.classList.toggle("selected", hasAcp);
+    acpBtn.setAttribute("aria-pressed", hasAcp ? "true" : "false");
+    paseoBtn.classList.toggle("selected", hasPaseo);
+    paseoBtn.setAttribute("aria-pressed", hasPaseo ? "true" : "false");
+    acpPanel.classList.toggle("hidden", !hasAcp);
+    paseoPanel.classList.toggle("hidden", !hasPaseo);
+    if (multiPill) {
+      multiPill.classList.toggle("hidden", state.enabledBackends.length < 2);
     }
+  }
+
+  function toggleConnectorSelection(kind) {
+    var idx = state.enabledBackends.indexOf(kind);
+    if (idx !== -1) {
+      if (state.enabledBackends.length <= 1) {
+        showToast(tr("atLeastOneConnector"), true);
+        return;
+      }
+      state.enabledBackends.splice(idx, 1);
+      if (state.selectedBackend === kind) {
+        state.selectedBackend = state.enabledBackends[0];
+      }
+    } else {
+      state.enabledBackends.push(kind);
+    }
+    renderBackendChoiceUi();
   }
 
   function renderDefaultEngineSelect() {
@@ -802,6 +835,9 @@ export const CONSOLE_APP_JS = `(function () {
         type: "button",
         textContent: tr("usePaseo"),
         onClick: function () {
+          if (state.enabledBackends.indexOf("paseo") === -1) {
+            state.enabledBackends.push("paseo");
+          }
           state.selectedBackend = "paseo";
           renderBackendChoiceUi();
           saveBackendSettings();
@@ -832,7 +868,9 @@ export const CONSOLE_APP_JS = `(function () {
                 args: (eng.args || []).slice(),
                 presetId: eng.presetId,
               });
-              state.selectedBackend = "acp";
+              if (state.enabledBackends.indexOf("acp") === -1) {
+                state.enabledBackends.push("acp");
+              }
               renderBackendChoiceUi();
               renderCustomEnginesDraft();
               showToast("Added " + eng.name + " — click Save & Apply Backend", false);
@@ -881,6 +919,36 @@ export const CONSOLE_APP_JS = `(function () {
       ]),
     ]);
     body.appendChild(metaRows);
+
+    if (Array.isArray(cap.connectors) && cap.connectors.length >= 2) {
+      body.appendChild(el("h3", { textContent: tr("mountedConnectors") }));
+      cap.connectors.forEach(function (conn) {
+        var online = conn.status === "online";
+        var connLive = conn.continuityMode === "live_desktop";
+        body.appendChild(
+          el("div", { className: "list-item row-between" }, [
+            el("div", null, [
+              el("div", { className: "row" }, [
+                el("strong", { textContent: conn.displayName }),
+                el("span", {
+                  className: online ? "pill pill-ok" : "pill pill-danger",
+                  textContent: online ? tr("connectorOnline") : tr("connectorOffline"),
+                }),
+                el("span", {
+                  className: connLive ? "pill pill-ok" : "pill pill-neutral",
+                  textContent: connLive ? tr("liveDesktop") : tr("headlessLocal"),
+                }),
+              ]),
+              el("div", {
+                className: "small",
+                textContent: conn.error ? conn.protocolSummary + " — " + conn.error : conn.protocolSummary,
+              }),
+            ]),
+            el("span", { className: "small mono", textContent: conn.connectorId }),
+          ])
+        );
+      });
+    }
 
     if (s.engines && s.engines.length > 0) {
       var engRow = el("div", { className: "row" });
@@ -1062,6 +1130,7 @@ export const CONSOLE_APP_JS = `(function () {
     };
     return apiPost("/api/config", {
       backend: state.selectedBackend,
+      enabledBackends: state.enabledBackends,
       paseo: paseoPatch,
       acp: acpPatch,
     })
@@ -1138,12 +1207,10 @@ export const CONSOLE_APP_JS = `(function () {
     });
 
     document.getElementById("choice-acp").addEventListener("click", function () {
-      state.selectedBackend = "acp";
-      renderBackendChoiceUi();
+      toggleConnectorSelection("acp");
     });
     document.getElementById("choice-paseo").addEventListener("click", function () {
-      state.selectedBackend = "paseo";
-      renderBackendChoiceUi();
+      toggleConnectorSelection("paseo");
     });
     document.getElementById("acp-enable-agy").addEventListener("change", renderDefaultEngineSelect);
     document.getElementById("acp-enable-zcode").addEventListener("change", renderDefaultEngineSelect);

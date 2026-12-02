@@ -100,6 +100,9 @@ export interface EngineDescriptor {
   defaultModelId?: string;
   lastModelId?: string;
   modelsUpdatedAt?: number;
+  // Optional multi-connector origin metadata (ADR 0008). Omitted in single-backend mode.
+  connectorId?: string;
+  connectorName?: string;
 }
 
 export interface EngineSegment {
@@ -122,6 +125,8 @@ export interface ProjectDescriptor {
   name: string;
   rootPath: string;
   kind?: ProjectKind;
+  connectorId?: string;
+  connectorName?: string;
 }
 
 export interface WorkspaceDescriptor {
@@ -135,6 +140,8 @@ export interface WorkspaceDescriptor {
   pinned?: boolean;
   createdAt?: number;
   updatedAt?: number;
+  connectorId?: string;
+  connectorName?: string;
 }
 
 export interface WorkspaceDirectorySnapshot {
@@ -161,6 +168,9 @@ export interface ThreadSummary {
   workspaceTitle?: string;
   workspaceKind?: WorkspaceKind;
   branch?: string;
+  // Optional multi-connector origin metadata (ADR 0008). Omitted in single-backend mode.
+  connectorId?: string;
+  connectorName?: string;
 }
 
 export interface DiffContent {
@@ -259,7 +269,7 @@ export interface UsageLocalSummary {
 
 export interface UsageReportSnapshot {
   fetchedAt: number;
-  source: "paseo" | "acp" | "demo";
+  source: "paseo" | "acp" | "demo" | "aggregate" | (string & {});
   providers: UsageProviderReport[];
   localSummary: UsageLocalSummary;
 }
@@ -304,6 +314,20 @@ export interface CapabilityItemStatus {
 
 export type BackendCapabilitiesMap = Record<BackendCapabilityKey, CapabilityItemStatus>;
 
+export const CONNECTOR_HEALTH_STATUSES = ["online", "offline"] as const;
+export type ConnectorHealthStatus = (typeof CONNECTOR_HEALTH_STATUSES)[number];
+
+export interface ConnectorCapabilitySummary {
+  connectorId: string;
+  displayName: string;
+  status: ConnectorHealthStatus;
+  error?: string;
+  continuityMode: BackendContinuityMode;
+  protocolSummary: string;
+  deleteSemantics: ThreadDeleteSemantics;
+  capabilities: BackendCapabilitiesMap;
+}
+
 export interface BackendCapabilitiesSnapshot {
   schemaVersion: 1;
   backendId: string;
@@ -312,6 +336,8 @@ export interface BackendCapabilitiesSnapshot {
   protocolSummary: string;
   deleteSemantics: ThreadDeleteSemantics;
   capabilities: BackendCapabilitiesMap;
+  // Populated in Single-Daemon Multi-Backend Aggregation mode (ADR 0008); omitted in single-backend mode.
+  connectors?: ConnectorCapabilitySummary[];
 }
 
 export interface SessionConfigSnapshot {

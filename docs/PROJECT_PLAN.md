@@ -107,11 +107,11 @@
 - [x] Deliver the **1% transparent inspection surfaces**: a one-time dismissible onboarding/switch capability summary banner plus an inspectable live **Backend Capability Card** inside the Connection / Host Details surface (`✅`/`🟡`/`⚠️`/`❌`, continuity verdict badge, and concise neutral reasons; bilingual EN/ZH, WCAG AA, `< 600dp` and `>= 600dp`).
 - [x] Unit/widget regression tests + independent `flash` adversarial review (Rule 6).
 
-### Batch 5.6-B — Single-Daemon Multi-Backend Aggregation
-- [ ] Author [ADR 0008](adr/0008-single-daemon-multi-backend-aggregation.md) defining multi-connector routing, deterministic thread/workspace ID namespacing, connector fault isolation (one offline backend never breaks healthy connectors), additive per-connector capability reporting (`connectors[]` on `BackendCapabilitiesSnapshot` while maintaining backward compatibility), and unified mobile Recent feed / task creation semantics.
-- [ ] Implement `AggregateSessionBackend` in `@kiteon/daemon` with lossless `config.json` migration (single `backend` → multi-connector config while keeping `--backend acp|paseo` CLI flags intact) and hot connector reload reusing `DaemonIdentityHost` (zero mobile re-pairing).
-- [ ] Upgrade the `127.0.0.1` Desktop Daemon Console to mount, toggle, and inspect multiple connectors concurrently (e.g., Paseo Desktop Bridge + Native ACP + future bridges) over one QR code and one E2EE tunnel, and surface connector origin cleanly on mobile without clutter.
-- [ ] Automated multi-connector routing/isolation/migration/console tests + independent `flash` adversarial review (Rule 6).
+### Batch 5.6-B — Single-Daemon Multi-Backend Aggregation (Done)
+- [x] Author [ADR 0008](adr/0008-single-daemon-multi-backend-aggregation.md) defining multi-connector routing, deterministic thread/workspace ID namespacing, connector fault isolation (one offline backend never breaks healthy connectors), additive per-connector capability reporting (`connectors[]` on `BackendCapabilitiesSnapshot` while maintaining backward compatibility), and unified mobile Recent feed / task creation semantics.
+- [x] Implement `AggregateSessionBackend` in `@kiteon/daemon` with lossless `config.json` migration (single `backend` → multi-connector config while keeping `--backend acp|paseo` CLI flags intact) and hot connector reload reusing `DaemonIdentityHost` (zero mobile re-pairing).
+- [x] Upgrade the `127.0.0.1` Desktop Daemon Console to mount, toggle, and inspect multiple connectors concurrently (e.g., Paseo Desktop Bridge + Native ACP + future bridges) over one QR code and one E2EE tunnel, and surface connector origin cleanly on mobile without clutter.
+- [x] Automated multi-connector routing/isolation/migration/console tests + independent `flash` adversarial review (Rule 6).
 
 ### Batch 5.6-C — Gate 0 Ecosystem Audit, Flagship Connectors & Bridge Authoring Guide
 - [ ] Conduct an evidence-first Gate 0 official protocol audit of mainstream desktop/CLI coding agent ecosystems — specifically **OpenCode Server (`opencode serve`)**, **Codex (`codex app-server` / `codex-acp`)**, **Claude Code ACP (`claude-agent-acp`)**, and official ZCode desktop protocol status — archived in `docs/gate0-ecosystem-connectors.md` and reflected in [docs/backend-capability-matrix.md](backend-capability-matrix.md).
