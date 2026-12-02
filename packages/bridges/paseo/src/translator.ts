@@ -452,6 +452,7 @@ export function mapPaseoProvidersToEngines(
       id: entry.provider,
       name: entry.label?.trim() || entry.provider,
       isDefault: entry.provider === defaultEngineId,
+      verificationTier: "gate0_verified",
       ...(models.length > 0 ? { models } : {}),
       ...(defaultModel ? { defaultModelId: defaultModel } : {}),
       ...(updatedAt > 0 ? { modelsUpdatedAt: updatedAt } : {}),

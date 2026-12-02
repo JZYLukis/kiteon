@@ -910,4 +910,12 @@ class KiteonStrings {
       isZh ? '已挂载连接器' : 'Mounted Connectors';
   String get connectorOnline => isZh ? '在线' : 'Online';
   String get connectorOffline => isZh ? '离线' : 'Offline';
+  String verificationTierLabel(VerificationTier tier) => switch (tier) {
+        VerificationTier.gate0Verified => isZh ? '实机验通' : 'Live-Verified',
+        VerificationTier.contractVerified =>
+          isZh ? '协议契约验通' : 'Contract-Tested',
+        VerificationTier.unverifiedCustom =>
+          isZh ? '自定义 / 未实测预设' : 'Custom / Unverified',
+      };
+  String get engineTextOnlyTag => isZh ? '仅文本' : 'Text-only';
 }

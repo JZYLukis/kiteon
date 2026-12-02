@@ -1,6 +1,8 @@
 import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { PromptImageAttachment, PROTOCOL_VERSION } from "@kiteon/protocol";
+import { EngineRuntimeCapabilities, PromptImageAttachment, PROTOCOL_VERSION } from "@kiteon/protocol";
+import { resolveSpawnTarget } from "../runtime/win-spawn.js";
+import { SandboxFsError } from "./fs-sandbox.js";
 
 export interface AcpEngineConfig {
   id: string;
@@ -42,6 +44,82 @@ export type PermissionRequestHandler = (
   params: Record<string, unknown>,
 ) => Promise<AcpPermissionOutcome>;
 
+export type FsReadTextFileHandler = (
+  params: Record<string, unknown>,
+) => Promise<{ content: string }>;
+
+export type FsWriteTextFileHandler = (
+  params: Record<string, unknown>,
+) => Promise<null>;
+
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+
+/**
+ * Extracts dynamically advertised engine runtime capabilities (`promptCapabilities.image`,
+ * `loadSession`, `authMethods`) from an ACP `initialize` response.
+ */
+export function extractInitializeCapabilities(
+  initRes: Record<string, unknown>,
+): EngineRuntimeCapabilities {
+  const rawAgentCaps =
+    (initRes.agentCapabilities && typeof initRes.agentCapabilities === "object"
+      ? initRes.agentCapabilities
+      : initRes.agent_capabilities && typeof initRes.agent_capabilities === "object"
+        ? initRes.agent_capabilities
+        : undefined) as Record<string, unknown> | undefined;
+
+  const rawPromptCaps =
+    rawAgentCaps &&
+    ((rawAgentCaps.promptCapabilities && typeof rawAgentCaps.promptCapabilities === "object"
+      ? rawAgentCaps.promptCapabilities
+      : rawAgentCaps.prompt_capabilities && typeof rawAgentCaps.prompt_capabilities === "object"
+        ? rawAgentCaps.prompt_capabilities
+        : undefined) as Record<string, unknown> | undefined);
+
+  const supportsImages =
+    typeof rawPromptCaps?.image === "boolean" ? rawPromptCaps.image : undefined;
+  const rawLoad = rawAgentCaps?.loadSession ?? rawAgentCaps?.load_session;
+  const supportsLoadSession = typeof rawLoad === "boolean" ? rawLoad : undefined;
+
+  const rawAuth = Array.isArray(initRes.authMethods)
+    ? initRes.authMethods
+    : Array.isArray(initRes.auth_methods)
+      ? initRes.auth_methods
+      : undefined;
+  let authMethods: string[] | undefined;
+  if (rawAuth) {
+    const seen = new Set<string>();
+    const parsed: string[] = [];
+    for (const item of rawAuth) {
+      let label = "";
+      if (typeof item === "string") {
+        label = item.trim();
+      } else if (item && typeof item === "object") {
+        const rec = item as Record<string, unknown>;
+        const name = typeof rec.name === "string" ? rec.name.trim() : "";
+        const id = typeof rec.id === "string" ? rec.id.trim() : "";
+        label = name || id;
+      }
+      if (!label || label.length > 128 || CONTROL_CHARS_RE.test(label) || seen.has(label)) {
+        continue;
+      }
+      seen.add(label);
+      parsed.push(label);
+      if (parsed.length >= 16) break;
+    }
+    if (parsed.length > 0) {
+      authMethods = parsed;
+    }
+  }
+
+  return {
+    ...(supportsImages !== undefined ? { supportsImages } : {}),
+    ...(supportsLoadSession !== undefined ? { supportsLoadSession } : {}),
+    ...(authMethods ? { authMethods } : {}),
+    probedAt: Date.now(),
+  };
+}
+
 interface PendingCall {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
@@ -64,6 +142,9 @@ export class AcpClient extends EventEmitter {
   private exitEmitted = false;
   private readonly pending = new Map<number, PendingCall>();
   private permissionHandler: PermissionRequestHandler | null = null;
+  private fsReadHandler: FsReadTextFileHandler | null = null;
+  private fsWriteHandler: FsWriteTextFileHandler | null = null;
+  private lastInitCapabilities: EngineRuntimeCapabilities | null = null;
 
   constructor(config: AcpEngineConfig, cwd: string) {
     super();
@@ -75,6 +156,22 @@ export class AcpClient extends EventEmitter {
     this.permissionHandler = handler;
   }
 
+  setFsHandlers(handlers: {
+    readTextFile?: FsReadTextFileHandler | null;
+    writeTextFile?: FsWriteTextFileHandler | null;
+  }): void {
+    if ("readTextFile" in handlers) {
+      this.fsReadHandler = handlers.readTextFile ?? null;
+    }
+    if ("writeTextFile" in handlers) {
+      this.fsWriteHandler = handlers.writeTextFile ?? null;
+    }
+  }
+
+  get initCapabilities(): EngineRuntimeCapabilities | null {
+    return this.lastInitCapabilities;
+  }
+
   get isAlive(): boolean {
     return !this.closed && this.proc !== null && this.proc.exitCode === null;
   }
@@ -82,12 +179,14 @@ export class AcpClient extends EventEmitter {
   start(): void {
     if (this.proc || this.closed) return;
     const env = { ...process.env, ...(this.config.env ?? {}) };
-    const proc = spawn(this.config.command, this.config.args, {
+    const target = resolveSpawnTarget(this.config.command, this.config.args, { env });
+    const proc = spawn(target.command, target.args, {
       cwd: this.cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
       windowsHide: true,
+      ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       detached: process.platform !== "win32",
     });
     this.proc = proc;
@@ -248,6 +347,72 @@ export class AcpClient extends EventEmitter {
       return;
     }
 
+    if (req.method === "fs/read_text_file") {
+      if (!this.fsReadHandler) {
+        this.trySendRaw({
+          jsonrpc: "2.0",
+          id: req.id,
+          error: {
+            code: -32601,
+            message: "Client fs/read_text_file capability is not enabled for this session",
+          },
+        });
+        return;
+      }
+      try {
+        const result = await this.fsReadHandler(req.params ?? {});
+        if (this.closed || !this.proc) return;
+        this.trySendRaw({
+          jsonrpc: "2.0",
+          id: req.id,
+          result,
+        });
+      } catch (err) {
+        if (this.closed || !this.proc) return;
+        const code = err instanceof SandboxFsError ? err.code : -32000;
+        const message = err instanceof Error ? err.message : "Failed to read text file";
+        this.trySendRaw({
+          jsonrpc: "2.0",
+          id: req.id,
+          error: { code, message },
+        });
+      }
+      return;
+    }
+
+    if (req.method === "fs/write_text_file") {
+      if (!this.fsWriteHandler) {
+        this.trySendRaw({
+          jsonrpc: "2.0",
+          id: req.id,
+          error: {
+            code: -32601,
+            message: "Client fs/write_text_file capability is not enabled for this session",
+          },
+        });
+        return;
+      }
+      try {
+        const result = await this.fsWriteHandler(req.params ?? {});
+        if (this.closed || !this.proc) return;
+        this.trySendRaw({
+          jsonrpc: "2.0",
+          id: req.id,
+          result,
+        });
+      } catch (err) {
+        if (this.closed || !this.proc) return;
+        const code = err instanceof SandboxFsError ? err.code : -32000;
+        const message = err instanceof Error ? err.message : "Failed to write text file";
+        this.trySendRaw({
+          jsonrpc: "2.0",
+          id: req.id,
+          error: { code, message },
+        });
+      }
+      return;
+    }
+
     this.trySendRaw({
       jsonrpc: "2.0",
       id: req.id,
@@ -324,14 +489,19 @@ export class AcpClient extends EventEmitter {
 
   async initialize(): Promise<Record<string, unknown>> {
     this.start();
-    return this.call("initialize", {
+    const res = await this.call<Record<string, unknown>>("initialize", {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
+        fs: {
+          readTextFile: Boolean(this.fsReadHandler),
+          writeTextFile: Boolean(this.fsWriteHandler),
+        },
         terminal: false,
       },
       clientInfo: { name: "kiteon-daemon", version: "1.0.0" },
     });
+    this.lastInitCapabilities = extractInitializeCapabilities(res ?? {});
+    return res;
   }
 
   async newSession(cwd: string): Promise<Record<string, unknown>> {

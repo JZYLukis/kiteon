@@ -9,6 +9,7 @@ import {
   DaemonMessage,
   DiffContent,
   EngineDescriptor,
+  EngineRuntimeCapabilities,
   EngineSegment,
   EventRecord,
   InteractionQuestion,
@@ -26,8 +27,10 @@ import {
   ThreadSummary,
   toHostOsPath,
   UsageReportSnapshot,
+  VerificationTier,
 } from "@kiteon/protocol";
 import { AcpClient, AcpEngineConfig, AcpPermissionOutcome, JsonRpcNotification } from "../acp/acp-client.js";
+import { MAX_SANDBOX_FILE_BYTES, SandboxFsError, WorkspaceFsSandbox } from "../acp/fs-sandbox.js";
 import { EventJournal, IdentityAndTrustStore } from "../store/event-journal.js";
 import {
   ClientSubscriber,
@@ -72,6 +75,134 @@ export const DEFAULT_AGY_ENGINE: AcpEngineConfig = {
   command: "agy",
   args: ["acp", "--stdio", "--disable-telemetry"],
 };
+
+export interface AcpHandshakeProbeResult {
+  engineId: string;
+  ok: boolean;
+  latencyMs: number;
+  capabilities?: EngineRuntimeCapabilities;
+  authRequired: boolean;
+  authMethods?: string[];
+  modelsCount?: number;
+  error?: string;
+}
+
+const AUTH_ERROR_RE = /\b(auth(?:enticat\w*|oriz\w*)?|login|log\s+in|sign\s+in|api[_\s-]?key|token\s+(?:expired|invalid|missing)|credentials?|unauthenticated|unauthorized|401)\b/i;
+
+export function isLikelyAuthError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return AUTH_ERROR_RE.test(msg);
+}
+
+export function engineVerificationTier(engineId: string): VerificationTier {
+  return engineId === "agy" || engineId === "zcode" ? "gate0_verified" : "unverified_custom";
+}
+
+/**
+ * Performs a bounded, non-destructive ACP handshake probe (`initialize` + `session/new`)
+ * against an engine configuration, returning detected capabilities, auth requirements,
+ * and actionable diagnostics without modifying persistent thread history.
+ */
+export async function probeAcpEngineConfig(
+  engineConfig: AcpEngineConfig,
+  probeCwd: string,
+  options: { timeoutMs?: number } = {},
+): Promise<AcpHandshakeProbeResult> {
+  const started = Date.now();
+  const timeoutMs = Math.max(2_000, Math.min(options.timeoutMs ?? 12_000, 30_000));
+  fs.mkdirSync(probeCwd, { recursive: true, mode: 0o700 });
+
+  const acp = new AcpClient(engineConfig, probeCwd);
+  const earlyNotifications: JsonRpcNotification[] = [];
+  const onNotif = (notif: JsonRpcNotification) => {
+    earlyNotifications.push(notif);
+  };
+  const stderrChunks: string[] = [];
+  const onStderr = (chunk: string) => {
+    if (stderrChunks.join("").length < 2048) {
+      stderrChunks.push(chunk);
+    }
+  };
+  acp.on("notification", onNotif);
+  acp.on("stderr", onStderr);
+
+  let timer: NodeJS.Timeout | undefined;
+  const withTimeout = <T>(p: Promise<T>, step: string): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`ACP ${step} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      p.then(
+        (v) => {
+          if (timer) clearTimeout(timer);
+          resolve(v);
+        },
+        (e) => {
+          if (timer) clearTimeout(timer);
+          reject(e);
+        },
+      );
+    });
+
+  try {
+    await withTimeout(acp.initialize(), "initialize");
+    const initCaps = acp.initCapabilities ?? { probedAt: Date.now() };
+    try {
+      const newRes = await withTimeout(acp.newSession(probeCwd), "session/new");
+      const config = extractInitialConfig(newRes);
+      mergeEarlyConfigNotifications(config, earlyNotifications);
+      const extracted = extractEngineModelCatalog(config, newRes);
+      const finalCaps: EngineRuntimeCapabilities = {
+        ...initCaps,
+        requiresAuth: false,
+        probedAt: Date.now(),
+      };
+      return {
+        engineId: engineConfig.id,
+        ok: true,
+        latencyMs: Date.now() - started,
+        capabilities: finalCaps,
+        authRequired: false,
+        ...(finalCaps.authMethods ? { authMethods: finalCaps.authMethods } : {}),
+        modelsCount: extracted.models.length,
+      };
+    } catch (sessionErr) {
+      const authRequired =
+        isLikelyAuthError(sessionErr) || Boolean(initCaps.authMethods && initCaps.authMethods.length > 0);
+      const errText = sessionErr instanceof Error ? sessionErr.message : String(sessionErr);
+      const finalCaps: EngineRuntimeCapabilities = {
+        ...initCaps,
+        requiresAuth: authRequired,
+        probedAt: Date.now(),
+      };
+      return {
+        engineId: engineConfig.id,
+        ok: false,
+        latencyMs: Date.now() - started,
+        capabilities: finalCaps,
+        authRequired,
+        ...(finalCaps.authMethods ? { authMethods: finalCaps.authMethods } : {}),
+        error: errText,
+      };
+    }
+  } catch (err) {
+    const rawErr = err instanceof Error ? err.message : String(err);
+    const stderrHint = stderrChunks.join("").trim().slice(0, 240);
+    const combined = stderrHint && !rawErr.includes(stderrHint) ? `${rawErr} (${stderrHint})` : rawErr;
+    return {
+      engineId: engineConfig.id,
+      ok: false,
+      latencyMs: Date.now() - started,
+      authRequired: isLikelyAuthError(combined),
+      error: combined,
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+    acp.off("notification", onNotif);
+    acp.off("stderr", onStderr);
+    await acp.close();
+  }
+}
 
 export class DaemonCore implements KiteonSessionBackend {
   readonly identityHost: KiteonDaemonIdentityHost;
@@ -172,6 +303,7 @@ export class DaemonCore implements KiteonSessionBackend {
       continuityMode: "headless_local",
       protocolSummary,
       deleteSemantics: "delete",
+      verificationTier: hasVerifiedEngines && !hasCustomEngines ? "gate0_verified" : "unverified_custom",
       capabilities: {
         compliantAccess: { level: "native" },
         sessionCrud: { level: "native" },
@@ -229,13 +361,139 @@ export class DaemonCore implements KiteonSessionBackend {
         id: eng.id,
         name: eng.name ?? eng.id,
         isDefault: eng.id === this.defaultEngineId,
+        verificationTier: engineVerificationTier(eng.id),
         ...(cat && cat.models.length > 0 ? { models: cat.models } : {}),
         ...(cat?.defaultModelId ? { defaultModelId: cat.defaultModelId } : {}),
         ...(cat?.lastModelId ? { lastModelId: cat.lastModelId } : {}),
         ...(cat && cat.updatedAt > 0 ? { modelsUpdatedAt: cat.updatedAt } : {}),
+        ...(cat?.capabilities ? { capabilities: cat.capabilities } : {}),
       };
     });
     return { engines, defaultEngineId: this.defaultEngineId };
+  }
+
+  private recordEngineCapabilities(
+    engineId: string,
+    acp: AcpClient,
+    overrides?: Partial<EngineRuntimeCapabilities>,
+  ): void {
+    const base = acp.initCapabilities;
+    if (!base && !overrides) return;
+    const merged: EngineRuntimeCapabilities = {
+      ...(base ?? {}),
+      ...(overrides ?? {}),
+      probedAt: Date.now(),
+    };
+    if (this.journal.upsertEngineCapabilities(engineId, merged)) {
+      this.broadcastEnginesUpdated();
+    }
+  }
+
+  private installWorkspaceFsHandlers(
+    acp: AcpClient,
+    hostCwd: string,
+    getRuntime: () => ThreadRuntime | null,
+  ): void {
+    const sandbox = new WorkspaceFsSandbox({
+      workspaceRootHost: hostCwd,
+      deniedRootsHost: [this.dataDir],
+    });
+    acp.setFsHandlers({
+      readTextFile: async (params) => {
+        const runtime = getRuntime();
+        if (this.shuttingDown || runtime?.detached) {
+          throw new SandboxFsError(-32000, "Session is no longer active");
+        }
+        const res = sandbox.readTextFile(params.path, params.line, params.limit);
+        return { content: res.content };
+      },
+      writeTextFile: async (params) => {
+        const runtime = getRuntime();
+        if (!runtime || runtime.detached || this.shuttingDown) {
+          throw new SandboxFsError(-32000, "File writes require an active thread session");
+        }
+        if (typeof params.content !== "string") {
+          throw new SandboxFsError(-32602, "fs/write_text_file content must be a string");
+        }
+        if (Buffer.byteLength(params.content, "utf8") > MAX_SANDBOX_FILE_BYTES) {
+          throw new SandboxFsError(
+            -32000,
+            `Write payload exceeds safety size limit (${MAX_SANDBOX_FILE_BYTES} bytes)`,
+          );
+        }
+
+        const existing = sandbox.readExistingForDiff(params.path);
+        const compacted = compactDiffTexts(existing.oldText, params.content);
+        const normalizedPath = normalizeAgentPath(existing.hostPath);
+        const diffEntry: DiffContent = {
+          path: normalizedPath,
+          ...(compacted.oldText !== undefined ? { oldText: compacted.oldText } : {}),
+          newText: compacted.newText,
+        };
+        const title = existing.existed
+          ? `Write file: ${existing.relativePath}`
+          : `Create file: ${existing.relativePath}`;
+
+        const outcome = await this.requestLocalPermission(runtime, {
+          title,
+          kind: "edit",
+          locations: [normalizedPath],
+          diffs: [diffEntry],
+          options: [
+            { optionId: "allow_once", name: "Allow", kind: "allow_once" },
+            { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+          ],
+        });
+
+        if (
+          runtime.detached ||
+          this.shuttingDown ||
+          outcome.outcome !== "selected" ||
+          outcome.optionId !== "allow_once"
+        ) {
+          throw new SandboxFsError(-32000, "File write rejected by user");
+        }
+
+        sandbox.commitWriteTextFile(params.path, params.content);
+        return null;
+      },
+    });
+  }
+
+  private requestLocalPermission(
+    runtime: ThreadRuntime,
+    spec: {
+      title: string;
+      kind: string;
+      locations: string[];
+      diffs: DiffContent[];
+      options: PermissionOption[];
+    },
+  ): Promise<AcpPermissionOutcome> {
+    if (runtime.detached || this.shuttingDown) {
+      return Promise.resolve({ outcome: "cancelled" });
+    }
+    return new Promise<AcpPermissionOutcome>((resolve) => {
+      const requestId = `perm_${crypto.randomBytes(6).toString("hex")}`;
+      const info: PendingPermission = {
+        requestId,
+        threadId: runtime.threadId,
+        segmentId: runtime.segmentId,
+        title: spec.title,
+        kind: spec.kind,
+        interactionType: "permission",
+        ...(spec.locations.length > 0 ? { locations: spec.locations } : {}),
+        ...(spec.diffs.length > 0 ? { diffs: spec.diffs } : {}),
+        options: spec.options,
+        createdAt: Date.now(),
+      };
+      runtime.pendingPermissions.set(requestId, { info, resolve });
+      const waitingThread = this.journal.updateThread(runtime.threadId, { status: "waiting_permission" });
+      this.broadcastThreadUpdated(waitingThread);
+      this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "permission_request", {
+        ...info,
+      });
+    });
   }
 
   /**
@@ -264,7 +522,7 @@ export class DaemonCore implements KiteonSessionBackend {
 
     const tasks = targetIds.map(async (id) => {
       const cached = this.journal.getEngineCatalog(id);
-      if (!options.force && cached && cached.models.length > 0) {
+      if (!options.force && cached && cached.models.length > 0 && cached.capabilities !== undefined) {
         return;
       }
       const inflight = this.probingEngines.get(id);
@@ -304,11 +562,20 @@ export class DaemonCore implements KiteonSessionBackend {
     try {
       await acp.initialize();
       if (this.shuttingDown) return;
-      const newRes = await acp.newSession(probeCwd);
-      if (this.shuttingDown) return;
-      const config = extractInitialConfig(newRes);
-      mergeEarlyConfigNotifications(config, earlyNotifications);
-      this.recordEngineCatalog(engineConfig.id, config, newRes, { updateDefault: true });
+      this.recordEngineCapabilities(engineConfig.id, acp);
+      try {
+        const newRes = await acp.newSession(probeCwd);
+        if (this.shuttingDown) return;
+        this.recordEngineCapabilities(engineConfig.id, acp, { requiresAuth: false });
+        const config = extractInitialConfig(newRes);
+        mergeEarlyConfigNotifications(config, earlyNotifications);
+        this.recordEngineCatalog(engineConfig.id, config, newRes, { updateDefault: true });
+      } catch (sessionErr) {
+        if (isLikelyAuthError(sessionErr)) {
+          this.recordEngineCapabilities(engineConfig.id, acp, { requiresAuth: true });
+        }
+        throw sessionErr;
+      }
     } finally {
       acp.off("notification", onEarlyNotif);
       this.startingClients.delete(acp);
@@ -416,6 +683,8 @@ export class DaemonCore implements KiteonSessionBackend {
     const segmentId = `seg_${crypto.randomBytes(6).toString("hex")}`;
 
     const acp = new AcpClient(engineConfig, hostCwd);
+    let activeRuntime: ThreadRuntime | null = null;
+    this.installWorkspaceFsHandlers(acp, hostCwd, () => activeRuntime);
     this.startingClients.add(acp);
     const earlyNotifications: JsonRpcNotification[] = [];
     const onEarlyNotif = (notif: JsonRpcNotification) => {
@@ -429,10 +698,19 @@ export class DaemonCore implements KiteonSessionBackend {
       if (this.shuttingDown) {
         throw new Error("Daemon is shutting down");
       }
-      newRes = await acp.newSession(hostCwd);
+      this.recordEngineCapabilities(chosenEngineId, acp);
+      try {
+        newRes = await acp.newSession(hostCwd);
+      } catch (sessionErr) {
+        if (isLikelyAuthError(sessionErr)) {
+          this.recordEngineCapabilities(chosenEngineId, acp, { requiresAuth: true });
+        }
+        throw sessionErr;
+      }
       if (this.shuttingDown) {
         throw new Error("Daemon is shutting down");
       }
+      this.recordEngineCapabilities(chosenEngineId, acp, { requiresAuth: false });
     } catch (err) {
       acp.off("notification", onEarlyNotif);
       this.startingClients.delete(acp);
@@ -493,6 +771,7 @@ export class DaemonCore implements KiteonSessionBackend {
       pendingPermissions: new Map(),
       config: initialConfig,
     };
+    activeRuntime = runtime;
     this.startingClients.delete(acp);
     this.runtimes.set(threadId, runtime);
     acp.off("notification", onEarlyNotif);
@@ -638,6 +917,8 @@ export class DaemonCore implements KiteonSessionBackend {
     const savedConfig = this.journal.getConfig(threadId);
 
     const acp = new AcpClient(engineConfig, hostCwd);
+    let recoveredRuntime: ThreadRuntime | null = null;
+    this.installWorkspaceFsHandlers(acp, hostCwd, () => recoveredRuntime);
     this.startingClients.add(acp);
     const earlyNotifications: JsonRpcNotification[] = [];
     const onEarlyNotif = (notif: JsonRpcNotification) => {
@@ -654,6 +935,7 @@ export class DaemonCore implements KiteonSessionBackend {
     try {
       const initRes = await acp.initialize();
       if (this.shuttingDown) throw new Error("Daemon is shutting down");
+      this.recordEngineCapabilities(thread.activeEngineId, acp);
       const caps = (initRes.agentCapabilities ?? {}) as Record<string, unknown>;
       const supportsLoad = caps.loadSession === true || caps.load_session === true;
 
@@ -744,6 +1026,7 @@ export class DaemonCore implements KiteonSessionBackend {
       pendingPermissions: new Map(),
       config: runtimeConfig,
     };
+    recoveredRuntime = runtime;
     this.startingClients.delete(acp);
     this.runtimes.set(threadId, runtime);
     acp.off("notification", onEarlyNotif);
@@ -945,6 +1228,17 @@ export class DaemonCore implements KiteonSessionBackend {
         err.code = "TURN_IN_PROGRESS";
         throw err;
       }
+      if (
+        attachments &&
+        attachments.length > 0 &&
+        this.journal.getEngineCatalog(runtime.engineId)?.capabilities?.supportsImages === false
+      ) {
+        const err = new Error(
+          `Image attachments are not supported by engine "${runtime.engineId}"`,
+        ) as Error & { code?: string };
+        err.code = "UNSUPPORTED_CAPABILITY";
+        throw err;
+      }
       runtime.inFlightTurn = true;
     } finally {
       if (this.pendingPromptTokens.get(threadId) === preToken) {
@@ -1032,16 +1326,18 @@ export class DaemonCore implements KiteonSessionBackend {
       return { cancelled: true };
     }
     const runtime = this.runtimes.get(threadId);
-    if (!runtime || !runtime.inFlightTurn) {
+    if (!runtime || (!runtime.inFlightTurn && runtime.pendingPermissions.size === 0)) {
       return { cancelled: false };
     }
     const hadPending = runtime.pendingPermissions.size > 0;
     this.cancelAllPendingPermissions(runtime);
     if (hadPending) {
-      const updated = this.journal.updateThread(threadId, { status: "running" });
+      const updated = this.journal.updateThread(threadId, {
+        status: runtime.inFlightTurn ? "running" : "idle",
+      });
       this.broadcastThreadUpdated(updated);
     }
-    const sent = runtime.client.cancel(runtime.engineSessionId);
+    const sent = runtime.inFlightTurn ? runtime.client.cancel(runtime.engineSessionId) : false;
     return { cancelled: sent || hadPending };
   }
 
@@ -1116,8 +1412,10 @@ export class DaemonCore implements KiteonSessionBackend {
       resolvedByClientId,
     });
 
-    if (runtime.pendingPermissions.size === 0 && runtime.inFlightTurn) {
-      const updated = this.journal.updateThread(threadId, { status: "running" });
+    if (runtime.pendingPermissions.size === 0 && !runtime.detached && !this.shuttingDown) {
+      const updated = this.journal.updateThread(threadId, {
+        status: runtime.inFlightTurn ? "running" : "idle",
+      });
       this.broadcastThreadUpdated(updated);
     }
 
@@ -1203,6 +1501,8 @@ export class DaemonCore implements KiteonSessionBackend {
 
       // Spawn & initialize target engine FIRST so spawn failures leave the current engine intact!
       const newAcp = new AcpClient(targetEngine, hostCwd);
+      let switchedRuntime: ThreadRuntime | null = null;
+      this.installWorkspaceFsHandlers(newAcp, hostCwd, () => switchedRuntime);
       this.startingClients.add(newAcp);
       const earlyNotifications: JsonRpcNotification[] = [];
       const onEarlyNotif = (notif: JsonRpcNotification) => {
@@ -1216,10 +1516,19 @@ export class DaemonCore implements KiteonSessionBackend {
         if (this.shuttingDown) {
           throw new Error("Daemon is shutting down");
         }
-        newRes = await newAcp.newSession(hostCwd);
+        this.recordEngineCapabilities(targetEngineId, newAcp);
+        try {
+          newRes = await newAcp.newSession(hostCwd);
+        } catch (sessionErr) {
+          if (isLikelyAuthError(sessionErr)) {
+            this.recordEngineCapabilities(targetEngineId, newAcp, { requiresAuth: true });
+          }
+          throw sessionErr;
+        }
         if (this.shuttingDown) {
           throw new Error("Daemon is shutting down");
         }
+        this.recordEngineCapabilities(targetEngineId, newAcp, { requiresAuth: false });
       } catch (err) {
         newAcp.off("notification", onEarlyNotif);
         this.startingClients.delete(newAcp);
@@ -1301,6 +1610,7 @@ export class DaemonCore implements KiteonSessionBackend {
         pendingPermissions: new Map(),
         config: newConfig,
       };
+      switchedRuntime = newRuntime;
       this.startingClients.delete(newAcp);
       this.runtimes.set(threadId, newRuntime);
       newAcp.off("notification", onEarlyNotif);
@@ -1416,6 +1726,7 @@ export class DaemonCore implements KiteonSessionBackend {
     this.cancelAllPendingPermissions(runtime, silent);
     runtime.client.removeAllListeners("notification");
     runtime.client.setPermissionHandler(async () => ({ outcome: "cancelled" }));
+    runtime.client.setFsHandlers({ readTextFile: null, writeTextFile: null });
   }
 
   private attachAcpHandlers(runtime: ThreadRuntime): void {

@@ -20,6 +20,7 @@ import {
   ThreadSummary,
   UsageProviderReport,
   UsageReportSnapshot,
+  VerificationTier,
   WorkspaceDescriptor,
   WorkspaceDirectorySnapshot,
 } from "@kiteon/protocol";
@@ -98,6 +99,7 @@ export interface AggregateConnectorSpec {
   continuityMode: BackendContinuityMode;
   protocolSummary: string;
   deleteSemantics: ThreadDeleteSemantics;
+  verificationTier?: VerificationTier;
   create: () => Promise<KiteonSessionBackend>;
 }
 
@@ -159,6 +161,7 @@ function defaultFallbackCapabilities(
     continuityMode: spec.continuityMode,
     protocolSummary: spec.protocolSummary,
     deleteSemantics: spec.deleteSemantics,
+    ...(spec.verificationTier ? { verificationTier: spec.verificationTier } : {}),
     capabilities: {
       compliantAccess: { level: "native" },
       sessionCrud: { level: "native" },
@@ -296,7 +299,9 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       // Prime sibling directory caches BEFORE marking slot online and registering the shared
       // broadcast proxy so concurrent callers never see a half-primed online slot.
       const prevDisplayName = slot.displayName;
+      const prevCapabilities = slot.lastCapabilities;
       slot.displayName = nextDisplayName;
+      slot.lastCapabilities = nextCapabilities;
       let primedEngines: EngineListResult | undefined;
       try {
         const engRes = await backend.listEngines();
@@ -323,6 +328,7 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
 
       if (this.shuttingDown) {
         slot.displayName = prevDisplayName;
+        slot.lastCapabilities = prevCapabilities;
         await backend.shutdown().catch(() => undefined);
         return false;
       }
@@ -468,11 +474,13 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
   }
 
   private rewriteEngine(slot: ConnectorSlot, engine: EngineDescriptor): EngineDescriptor {
+    const inheritedTier = engine.verificationTier ?? slot.lastCapabilities?.verificationTier ?? slot.spec.verificationTier;
     return {
       ...engine,
       id: encodeEngineId(slot.connectorId, engine.id),
       connectorId: slot.connectorId,
       connectorName: slot.displayName,
+      ...(inheritedTier ? { verificationTier: inheritedTier } : {}),
     };
   }
 
@@ -1200,6 +1208,7 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
           cap = defaultFallbackCapabilities(slot.spec, slot.backend);
         }
         onlineCaps.push(cap);
+        const onlineTier = cap.verificationTier ?? slot.spec.verificationTier;
         connectorSummaries.push({
           connectorId: slot.connectorId,
           displayName: cap.displayName,
@@ -1207,9 +1216,11 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
           continuityMode: cap.continuityMode,
           protocolSummary: cap.protocolSummary,
           deleteSemantics: cap.deleteSemantics,
+          ...(onlineTier ? { verificationTier: onlineTier } : {}),
           capabilities: cap.capabilities,
         });
       } else {
+        const offlineTier = slot.lastCapabilities?.verificationTier ?? slot.spec.verificationTier;
         connectorSummaries.push({
           connectorId: slot.connectorId,
           displayName: slot.displayName,
@@ -1218,6 +1229,7 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
           continuityMode: slot.spec.continuityMode,
           protocolSummary: slot.spec.protocolSummary,
           deleteSemantics: slot.spec.deleteSemantics,
+          ...(offlineTier ? { verificationTier: offlineTier } : {}),
           capabilities: slot.lastCapabilities?.capabilities ?? defaultOfflineCapabilities(slot.spec),
         });
       }
@@ -1232,6 +1244,15 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
     const allOnlineArchive =
       onlineCaps.length > 0 && onlineCaps.every((c) => c.deleteSemantics === "archive");
     const names = connectorSummaries.map((c) => c.displayName).join(" + ");
+    const distinctTiers = new Set<VerificationTier>(
+      connectorSummaries
+        .map((c) => c.verificationTier)
+        .filter((t): t is VerificationTier => t !== undefined),
+    );
+    const uniformTier =
+      distinctTiers.size === 1 && connectorSummaries.every((c) => c.verificationTier !== undefined)
+        ? Array.from(distinctTiers)[0]
+        : undefined;
 
     return {
       schemaVersion: 1,
@@ -1240,6 +1261,7 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       continuityMode: anyOnlineLive ? "live_desktop" : "headless_local",
       protocolSummary: names.length > 240 ? `${names.slice(0, 237)}...` : names,
       deleteSemantics: allOnlineArchive ? "archive" : "delete",
+      ...(uniformTier ? { verificationTier: uniformTier } : {}),
       capabilities: mergedMap,
       connectors: connectorSummaries,
     };

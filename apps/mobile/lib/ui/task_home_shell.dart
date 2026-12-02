@@ -3935,6 +3935,26 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
                     ),
                   ],
                   if (activeEng != null &&
+                      (activeEng.verificationTier != null ||
+                          activeEng.capabilities?.supportsImages == false)) ...[
+                    SizedBox(height: engines.length >= 2 ? 6 : 10),
+                    Text(
+                      [
+                        if (activeEng.verificationTier != null)
+                          s.verificationTierLabel(activeEng.verificationTier!),
+                        if (activeEng.capabilities?.supportsImages == false)
+                          s.engineTextOnlyTag,
+                      ].join(' · '),
+                      key: const Key('new_thread_engine_meta_hint'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        color: c.foregroundSubtlest,
+                      ),
+                    ),
+                  ],
+                  if (activeEng != null &&
                       (activeModels.isNotEmpty || engines.length >= 2)) ...[
                     const SizedBox(height: 14),
                     Row(

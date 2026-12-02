@@ -1,12 +1,16 @@
 import http from "node:http";
 import https from "node:https";
+import path from "node:path";
 import {
   BackendCapabilitiesSnapshot,
   computeRelayChannelId,
   EngineDescriptor,
+  EngineRuntimeCapabilities,
   PROTOCOL_VERSION,
+  VerificationTier,
 } from "@kiteon/protocol";
 import { KiteonSessionBackend } from "../core/backend.js";
+import { probeAcpEngineConfig } from "../core/daemon-core.js";
 import { DaemonIdentityHost } from "../core/identity-host.js";
 import { SwitchableSessionBackend } from "../core/switchable-backend.js";
 import { renderPairingQrSvg } from "../server/lan-network.js";
@@ -34,6 +38,14 @@ import {
   toPublicHostConfig,
 } from "./host-config.js";
 import { DaemonLogEntry, DaemonLogHub, DaemonLogLevel } from "./log-hub.js";
+import {
+  isLoopbackHostname,
+  ManagedServerKind,
+  ManagedServerState,
+  ManagedServerStatus,
+  ManagedServerSupervisor,
+  ManagedServerSupervisorOptions,
+} from "./managed-servers.js";
 
 export interface RelayHealthProbeResult {
   ok: boolean;
@@ -61,6 +73,22 @@ export interface EngineVerificationEntry {
   verification: "gate0_verified" | "contract_verified" | "unverified_custom";
   source: "builtin" | "preset" | "custom" | "bridge";
   modelsCount: number;
+  capabilities?: EngineRuntimeCapabilities;
+}
+
+export interface LiveHandshakeProbeItem {
+  id: string;
+  name: string;
+  kind: "paseo" | "opencode" | "qwen" | "acp";
+  ok: boolean;
+  latencyMs: number;
+  verificationTier: VerificationTier;
+  authRequired: boolean;
+  authMethods?: string[];
+  capabilities?: EngineRuntimeCapabilities;
+  modelsCount?: number;
+  managedState?: ManagedServerState;
+  error?: string;
 }
 
 export interface DaemonStatusSnapshot {
@@ -92,6 +120,7 @@ export interface DaemonStatusSnapshot {
   connectedClients: ConnectedClientInfo[];
   pairedClients: PairedClientRecord[];
   config: PublicDaemonHostConfig;
+  managedServers: Record<ManagedServerKind, ManagedServerStatus>;
   discovery?: LocalDiscoveryReport;
 }
 
@@ -104,6 +133,7 @@ export interface DaemonHubOptions {
   env?: NodeJS.ProcessEnv;
   daemonVersion?: string;
   backendFactory?: (params: CreateBackendParams) => Promise<KiteonSessionBackend>;
+  managedServerOptions?: Omit<ManagedServerSupervisorOptions, "env" | "logHub">;
   onStateChange?: () => void;
   onRequestQuit?: () => void;
 }
@@ -129,6 +159,7 @@ function backendConfigSignature(config: DaemonHostConfig, secrets: EffectiveSecr
           url: config.opencode.url,
           username: config.opencode.username ?? "",
           allowInsecureRemote: config.opencode.allowInsecureRemote,
+          managed: Boolean(config.opencode.managed),
           password: secrets.opencodePassword ?? "",
         }
       : null,
@@ -136,6 +167,7 @@ function backendConfigSignature(config: DaemonHostConfig, secrets: EffectiveSecr
       ? {
           url: config.qwen.url,
           allowInsecureRemote: config.qwen.allowInsecureRemote,
+          managed: Boolean(config.qwen.managed),
           token: secrets.qwenToken ?? "",
         }
       : null,
@@ -173,6 +205,7 @@ export class DaemonHub {
   readonly identityHost: DaemonIdentityHost;
   readonly sharedJournal: EventJournal;
   readonly logHub: DaemonLogHub;
+  readonly managedServers: ManagedServerSupervisor;
   readonly daemonVersion: string;
 
   private readonly wsHost: string;
@@ -212,6 +245,11 @@ export class DaemonHub {
     }
     this.sharedJournal = new EventJournal(this.dataDir);
     this.logHub = new DaemonLogHub();
+    this.managedServers = new ManagedServerSupervisor({
+      env: this.env,
+      logHub: this.logHub,
+      ...(options.managedServerOptions ?? {}),
+    });
     this.syncRedactedSecrets();
   }
 
@@ -279,27 +317,58 @@ export class DaemonHub {
   }
 
   async start(): Promise<{ host: string; port: number; wsPath: string }> {
+    if (this.shuttingDown) {
+      throw new Error("DaemonHub is shutting down");
+    }
     if (this.started && this.wsAddr) {
       return this.addressInfo;
     }
     const secrets = this.getEffectiveSecrets();
-    const initialBackend = await this.backendFactory({
-      dataDir: this.dataDir,
-      config: this.config,
-      secrets,
-      identityHost: this.identityHost,
-      journal: this.sharedJournal,
-      onLog: (level, msg) => this.logHub.log(level, "backend", msg),
-    });
+    await this.managedServers.reconcile(this.config, secrets);
+    if (this.shuttingDown) {
+      await this.managedServers.stopAll().catch(() => undefined);
+      throw new Error("DaemonHub is shutting down");
+    }
+    let initialBackend: KiteonSessionBackend;
+    try {
+      initialBackend = await this.backendFactory({
+        dataDir: this.dataDir,
+        config: this.config,
+        secrets,
+        identityHost: this.identityHost,
+        journal: this.sharedJournal,
+        onLog: (level, msg) => this.logHub.log(level, "backend", msg),
+      });
+    } catch (err) {
+      await this.managedServers.stopAll().catch(() => undefined);
+      throw err;
+    }
+    if (this.shuttingDown) {
+      await initialBackend.shutdown().catch(() => undefined);
+      await this.managedServers.stopAll().catch(() => undefined);
+      throw new Error("DaemonHub is shutting down");
+    }
     this.switchable = new SwitchableSessionBackend(this.identityHost, initialBackend);
     this.wsServer = new KiteonWsServer(this.switchable, { host: this.wsHost, port: this.wsPort });
     try {
       this.wsAddr = await this.wsServer.start();
     } catch (err) {
       await initialBackend.shutdown().catch(() => undefined);
+      await this.managedServers.stopAll().catch(() => undefined);
       this.switchable = null;
       this.wsServer = null;
       throw err;
+    }
+    if (this.shuttingDown) {
+      const srv = this.wsServer;
+      const sw = this.switchable;
+      this.wsServer = null;
+      this.switchable = null;
+      this.wsAddr = null;
+      await srv.close().catch(() => undefined);
+      await sw.shutdown().catch(() => undefined);
+      await this.managedServers.stopAll().catch(() => undefined);
+      throw new Error("DaemonHub is shutting down");
     }
 
     this.started = true;
@@ -390,6 +459,221 @@ export class DaemonHub {
     const summary = res.engines.map((e) => `${e.id}:${e.models?.length ?? 0}`).join(", ");
     this.logHub.info("backend", `Backend probe complete (${summary || "no engines"})`);
     return res;
+  }
+
+  /**
+   * Live handshake self-check across every configured connector & ACP engine
+   * (powers Step 2 of the Guided Pairing Wizard).
+   */
+  async probeAllConfigured(): Promise<LiveHandshakeProbeItem[]> {
+    const results: LiveHandshakeProbeItem[] = [];
+    const secrets = this.getEffectiveSecrets();
+    const caps = await this.sessionBackend.getCapabilities();
+    const connectorMap = new Map((caps.connectors ?? []).map((c) => [c.connectorId, c]));
+    const discovery = await this.discoverLocal();
+
+    const probeHttpBridge = (
+      kind: "opencode" | "qwen",
+      displayName: string,
+      baseUrl: string,
+      healthPath: string,
+      headers: Record<string, string>,
+      allowInsecureRemote: boolean,
+    ): Promise<LiveHandshakeProbeItem> => {
+      const started = Date.now();
+      const managedStatus = this.managedServers.getStatus(kind, baseUrl);
+      const targetUrl = `${baseUrl.replace(/\/+$/, "")}${healthPath}`;
+      return new Promise<LiveHandshakeProbeItem>((resolve) => {
+        let settled = false;
+        let timer: NodeJS.Timeout | undefined;
+        const finish = (item: LiveHandshakeProbeItem) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          resolve(item);
+        };
+        let parsed: URL;
+        try {
+          parsed = new URL(targetUrl);
+        } catch {
+          finish({
+            id: kind,
+            name: displayName,
+            kind,
+            ok: false,
+            latencyMs: Date.now() - started,
+            verificationTier: "contract_verified",
+            authRequired: false,
+            managedState: managedStatus.state,
+            error: "Invalid server URL",
+          });
+          return;
+        }
+        // Never send Authorization credentials over plaintext http:// to non-loopback hosts unless explicitly allowed.
+        if (parsed.protocol === "http:" && !isLoopbackHostname(parsed.hostname) && !allowInsecureRemote) {
+          finish({
+            id: kind,
+            name: displayName,
+            kind,
+            ok: false,
+            latencyMs: Date.now() - started,
+            verificationTier: "contract_verified",
+            authRequired: false,
+            managedState: managedStatus.state,
+            error: "Refused plaintext http:// probe to non-loopback host (use https:// or enable allowInsecureRemote)",
+          });
+          return;
+        }
+        const transport = parsed.protocol === "https:" ? https : http;
+        const req = transport.request(
+          parsed,
+          { method: "GET", timeout: 4_000, headers: { Accept: "application/json", ...headers } },
+          (res) => {
+            res.resume();
+            const code = res.statusCode ?? 0;
+            const authRequired = code === 401 || code === 403;
+            const ok = code >= 200 && code < 300;
+            finish({
+              id: kind,
+              name: displayName,
+              kind,
+              ok,
+              latencyMs: Date.now() - started,
+              verificationTier: "contract_verified",
+              authRequired,
+              managedState: managedStatus.state,
+              ...(ok
+                ? {}
+                : {
+                    error: authRequired
+                      ? `Server requires credentials (HTTP ${code})`
+                      : `Unexpected HTTP status ${code}`,
+                  }),
+            });
+          },
+        );
+        timer = setTimeout(() => {
+          req.destroy(new Error("Health check timed out"));
+        }, 4_500);
+        timer.unref();
+        req.on("timeout", () => req.destroy(new Error("Health check timed out")));
+        req.on("error", (err) => {
+          finish({
+            id: kind,
+            name: displayName,
+            kind,
+            ok: false,
+            latencyMs: Date.now() - started,
+            verificationTier: "contract_verified",
+            authRequired: false,
+            managedState: managedStatus.state,
+            error: this.logHub.redactText(managedStatus.error || err.message),
+          });
+        });
+        req.end();
+      });
+    };
+
+    if (this.config.enabledBackends.includes("paseo")) {
+      const conn = connectorMap.get("paseo");
+      const ok = conn ? conn.status === "online" : discovery.paseo.reachable;
+      results.push({
+        id: "paseo",
+        name: "Paseo Desktop Bridge",
+        kind: "paseo",
+        ok,
+        latencyMs: discovery.paseo.latencyMs ?? 0,
+        verificationTier: "gate0_verified",
+        authRequired: false,
+        ...(!ok
+          ? {
+              error: this.logHub.redactText(
+                conn?.error || discovery.paseo.detail || "Paseo daemon not reachable",
+              ),
+            }
+          : {}),
+      });
+    }
+
+    if (this.config.enabledBackends.includes("opencode")) {
+      const headers: Record<string, string> = {};
+      if (secrets.opencodePassword) {
+        const user = this.config.opencode.username?.trim() || "opencode";
+        headers.Authorization = `Basic ${Buffer.from(`${user}:${secrets.opencodePassword}`, "utf8").toString("base64")}`;
+      }
+      results.push(
+        await probeHttpBridge(
+          "opencode",
+          "OpenCode Server Bridge",
+          this.config.opencode.url,
+          "/global/health",
+          headers,
+          this.config.opencode.allowInsecureRemote,
+        ),
+      );
+    }
+
+    if (this.config.enabledBackends.includes("qwen")) {
+      const headers: Record<string, string> = {};
+      if (secrets.qwenToken) {
+        headers.Authorization = `Bearer ${secrets.qwenToken}`;
+      }
+      results.push(
+        await probeHttpBridge(
+          "qwen",
+          "Qwen Code Server Bridge",
+          this.config.qwen.url,
+          "/health",
+          headers,
+          this.config.qwen.allowInsecureRemote,
+        ),
+      );
+    }
+
+    if (this.config.enabledBackends.includes("acp")) {
+      let built: ReturnType<typeof buildAcpEngineConfigs> = [];
+      try {
+        built = buildAcpEngineConfigs(this.config);
+      } catch (err) {
+        results.push({
+          id: "acp",
+          name: "Native ACP Host",
+          kind: "acp",
+          ok: false,
+          latencyMs: 0,
+          verificationTier: "unverified_custom",
+          authRequired: false,
+          error: this.logHub.redactText(err instanceof Error ? err.message : String(err)),
+        });
+      }
+      const probeCwd = path.join(this.dataDir, "probe-workspace");
+      const acpProbes = await Promise.all(
+        built.map(async (entry): Promise<LiveHandshakeProbeItem> => {
+          const probe = await probeAcpEngineConfig(entry.config, probeCwd, { timeoutMs: 10_000 });
+          if (probe.capabilities) {
+            this.sharedJournal.upsertEngineCapabilities(entry.config.id, probe.capabilities);
+          }
+          return {
+            id: entry.config.id,
+            name: entry.config.name ?? entry.config.id,
+            kind: "acp",
+            ok: probe.ok,
+            latencyMs: probe.latencyMs,
+            verificationTier: entry.verification,
+            authRequired: probe.authRequired,
+            ...(probe.authMethods ? { authMethods: probe.authMethods } : {}),
+            ...(probe.capabilities ? { capabilities: probe.capabilities } : {}),
+            ...(probe.modelsCount !== undefined ? { modelsCount: probe.modelsCount } : {}),
+            ...(probe.error ? { error: this.logHub.redactText(probe.error) } : {}),
+          };
+        }),
+      );
+      results.push(...acpProbes);
+    }
+
+    const okCount = results.filter((r) => r.ok).length;
+    this.logHub.info("backend", `Live handshake probe finished (${okCount}/${results.length} passed)`);
+    return results;
   }
 
   async probeRelayHealth(rawRelayBaseUrl?: string): Promise<RelayHealthProbeResult> {
@@ -562,18 +846,25 @@ export class DaemonHub {
 
     let nextBackend: KiteonSessionBackend | null = null;
     if (needBackendSwap && this.switchable) {
+      await this.managedServers.reconcile(nextConfig, nextSecrets);
       this.logHub.info(
         "backend",
         `Switching active connectors (${prevConfig.enabledBackends.join("+")} -> ${nextConfig.enabledBackends.join("+")}) while preserving host identity`,
       );
-      nextBackend = await this.backendFactory({
-        dataDir: this.dataDir,
-        config: nextConfig,
-        secrets: nextSecrets,
-        identityHost: this.identityHost,
-        journal: this.sharedJournal,
-        onLog: (level, msg) => this.logHub.log(level, "backend", msg),
-      });
+      try {
+        nextBackend = await this.backendFactory({
+          dataDir: this.dataDir,
+          config: nextConfig,
+          secrets: nextSecrets,
+          identityHost: this.identityHost,
+          journal: this.sharedJournal,
+          onLog: (level, msg) => this.logHub.log(level, "backend", msg),
+        });
+      } catch (err) {
+        // Restore managed server state for previous config if hot-swap fails
+        await this.managedServers.reconcile(prevConfig, prevSecrets).catch(() => undefined);
+        throw err;
+      }
       if (this.shuttingDown || !this.switchable) {
         await nextBackend.shutdown().catch(() => undefined);
         throw new Error("Daemon is shutting down");
@@ -588,6 +879,9 @@ export class DaemonHub {
     } catch (saveErr) {
       if (nextBackend) {
         await nextBackend.shutdown().catch(() => undefined);
+      }
+      if (needBackendSwap) {
+        await this.managedServers.reconcile(prevConfig, prevSecrets).catch(() => undefined);
       }
       throw saveErr;
     }
@@ -733,6 +1027,7 @@ export class DaemonHub {
         verification: meta?.verification ?? (rawId === "agy" || rawId === "zcode" ? "gate0_verified" : "unverified_custom"),
         source: meta?.source ?? "custom",
         modelsCount: eng.models?.length ?? 0,
+        ...(eng.capabilities ? { capabilities: eng.capabilities } : {}),
       };
     });
 
@@ -761,6 +1056,7 @@ export class DaemonHub {
       connectedClients: this.wsServer ? this.wsServer.sessionRouter.listConnectedClients() : [],
       pairedClients: this.identityHost.identityStore.listPairedClients(),
       config: toPublicHostConfig(this.config, this.cliSecrets, this.env),
+      managedServers: this.managedServers.getAllStatuses(this.config),
       ...(this.latestDiscovery ? { discovery: this.latestDiscovery } : {}),
     };
   }
@@ -801,5 +1097,6 @@ export class DaemonHub {
       this.switchable = null;
       await sw.shutdown().catch(() => undefined);
     }
+    await this.managedServers.stopAll().catch(() => undefined);
   }
 }

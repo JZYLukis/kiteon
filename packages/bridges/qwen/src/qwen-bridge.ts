@@ -309,6 +309,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
         id: QWEN_ENGINE_ID,
         name: "Qwen Code",
         isDefault: true,
+        verificationTier: "contract_verified",
         ...(models.length > 0 ? { models } : {}),
         ...(defaultModelId ? { defaultModelId } : {}),
       },
@@ -1393,6 +1394,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       continuityMode: "live_desktop",
       protocolSummary: `Official Apache-2.0 Qwen Code HTTP/SSE Daemon (qwen serve${versionSuffix})`,
       deleteSemantics: "delete",
+      verificationTier: "contract_verified",
       capabilities: {
         compliantAccess: { level: "native" },
         sessionCrud: { level: "native" },

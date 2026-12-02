@@ -453,6 +453,13 @@ class BackendCapabilityCard extends StatelessWidget {
                 color: c.foregroundSubtle,
                 bg: c.surface,
               ),
+              if (snapshot.verificationTier != null)
+                _verificationTierPill(
+                  key: const Key('capability_verification_tier'),
+                  tier: snapshot.verificationTier!,
+                  strings: strings,
+                  c: c,
+                ),
             ],
           ),
           const SizedBox(height: 14),
@@ -550,6 +557,14 @@ class _MountedConnectorsSection extends StatelessWidget {
                           ? c.brandAccent.withValues(alpha: AppAlpha.light)
                           : c.card,
                     ),
+                    if (connectors[i].verificationTier != null)
+                      _verificationTierPill(
+                        key: Key(
+                            'mounted_connector_tier_${connectors[i].connectorId}'),
+                        tier: connectors[i].verificationTier!,
+                        strings: strings,
+                        c: c,
+                      ),
                   ],
                 ),
                 const SizedBox(height: 3),
@@ -728,6 +743,38 @@ class _CapabilityRow extends StatelessWidget {
       },
     );
   }
+}
+
+Widget _verificationTierPill({
+  Key? key,
+  required VerificationTier tier,
+  required KiteonStrings strings,
+  required AppColors c,
+}) {
+  final (icon, color, bg) = switch (tier) {
+    VerificationTier.gate0Verified => (
+        Icons.verified_outlined,
+        c.success,
+        c.success.withValues(alpha: AppAlpha.light),
+      ),
+    VerificationTier.contractVerified => (
+        Icons.fact_check_outlined,
+        c.brandAccentBright,
+        c.brandAccent.withValues(alpha: AppAlpha.light),
+      ),
+    VerificationTier.unverifiedCustom => (
+        Icons.tune_outlined,
+        c.warning,
+        c.warning.withValues(alpha: AppAlpha.light),
+      ),
+  };
+  return _MetaPill(
+    key: key,
+    icon: icon,
+    label: strings.verificationTierLabel(tier),
+    color: color,
+    bg: bg,
+  );
 }
 
 class _MetaPill extends StatelessWidget {

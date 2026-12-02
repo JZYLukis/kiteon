@@ -583,6 +583,160 @@ body {
   margin: 8px 0;
   font-size: 13px;
 }
+
+.wizard-shell {
+  display: block;
+}
+
+.wiz-stepper {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.wiz-step-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.wiz-step-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.wiz-step-pill.done {
+  border-color: var(--accent-border);
+  color: var(--ok-text);
+}
+
+.wiz-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.wiz-step-pill.active .wiz-step-num,
+.wiz-step-pill.done .wiz-step-num {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.wiz-step-panel {
+  display: none;
+}
+
+.wiz-step-panel.active {
+  display: block;
+}
+
+.wiz-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+
+.wiz-tool-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--text);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.wiz-tool-card:hover {
+  border-color: var(--border-strong);
+}
+
+.wiz-tool-card.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.wiz-details {
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.wiz-details > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.wiz-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 18px;
+  flex-wrap: wrap;
+}
+
+.wiz-qr-hero {
+  display: grid;
+  grid-template-columns: 270px 1fr;
+  gap: 24px;
+  align-items: center;
+  margin-top: 14px;
+}
+
+.wiz-qr-box {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wiz-qr-box img {
+  width: 236px;
+  height: 236px;
+  display: block;
+}
+
+@media (max-width: 760px) {
+  .wiz-stepper,
+  .wiz-tool-grid,
+  .wiz-qr-hero {
+    grid-template-columns: 1fr;
+  }
+}
 `;
 
 export const CONSOLE_APP_HTML = `<!doctype html>
@@ -607,10 +761,114 @@ export const CONSOLE_APP_HTML = `<!doctype html>
       <div class="topbar-right">
         <span class="pill pill-neutral" id="hdr-continuity">...</span>
         <span class="pill pill-neutral" id="hdr-relay-pill">...</span>
+        <button class="btn btn-sm" id="btn-view-mode" type="button">Advanced Settings</button>
         <button class="btn btn-sm" id="btn-lang" type="button">中文</button>
       </div>
     </header>
 
+    <section id="wizard-shell" class="wizard-shell hidden" aria-label="Guided Setup">
+      <div class="wiz-stepper">
+        <button class="wiz-step-pill active" id="wiz-pill-1" type="button">
+          <span class="wiz-step-num">1</span>
+          <span id="t-wiz-step1-nav">Choose Local AI Tools</span>
+        </button>
+        <button class="wiz-step-pill" id="wiz-pill-2" type="button">
+          <span class="wiz-step-num">2</span>
+          <span id="t-wiz-step2-nav">Live Self-Check</span>
+        </button>
+        <button class="wiz-step-pill" id="wiz-pill-3" type="button">
+          <span class="wiz-step-num">3</span>
+          <span id="t-wiz-step3-nav">Scan QR to Pair</span>
+        </button>
+      </div>
+
+      <div class="wiz-step-panel active" id="wiz-step-1">
+        <div class="card">
+          <div class="row-between">
+            <div>
+              <h2 id="t-wiz-s1-title">Step 1: Choose Installed AI Tools on This Computer</h2>
+              <div class="muted" id="t-wiz-s1-desc">We automatically scanned your computer for supported desktop hosts and ACP CLIs. Pick one or more tools to connect to your phone.</div>
+            </div>
+            <button class="btn btn-sm" id="btn-wiz-rescan" type="button">Rescan</button>
+          </div>
+          <div id="wiz-detected-tools" class="wiz-tool-grid"></div>
+          <div id="wiz-empty-hint" class="warn-box hidden"></div>
+          <details class="wiz-details" id="wiz-more-tools">
+            <summary id="t-wiz-more-tools">Other supported tools (not detected on PATH)</summary>
+            <div id="wiz-uninstalled-tools" class="wiz-tool-grid"></div>
+          </details>
+          <div class="wiz-actions">
+            <span class="small" id="wiz-selection-summary"></span>
+            <button class="btn btn-primary" id="btn-wiz-next-1" type="button">Next: Save &amp; Run Self-Check &rarr;</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="wiz-step-panel" id="wiz-step-2">
+        <div class="card">
+          <div class="row-between">
+            <div>
+              <h2 id="t-wiz-s2-title">Step 2: Live Handshake Self-Check</h2>
+              <div class="muted" id="t-wiz-s2-desc">Verifying each selected tool can start and respond cleanly before generating your pairing QR code.</div>
+            </div>
+            <button class="btn btn-sm" id="btn-wiz-reprobe" type="button">Re-check</button>
+          </div>
+          <div id="wiz-probe-list"></div>
+          <div class="wiz-actions">
+            <button class="btn" id="btn-wiz-back-2" type="button">&larr; Back</button>
+            <div class="row">
+              <button class="btn btn-sm hidden" id="btn-wiz-skip-2" type="button">Continue Anyway</button>
+              <button class="btn btn-primary" id="btn-wiz-next-2" type="button">Next: Show Pairing QR &rarr;</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="wiz-step-panel" id="wiz-step-3">
+        <div class="card">
+          <div class="row-between">
+            <div>
+              <h2 id="t-wiz-s3-title">Step 3: Scan with Kiteon Mobile</h2>
+              <div class="muted" id="t-wiz-s3-desc">Open Kiteon Mobile on your phone (same Wi-Fi/LAN) and scan this one-time E2EE QR code.</div>
+            </div>
+            <div class="row">
+              <select class="select hidden" id="wiz-qr-iface"></select>
+              <button class="btn btn-sm" id="btn-wiz-refresh-qr" type="button">Refresh QR</button>
+            </div>
+          </div>
+          <div id="wiz-paired-banner" class="notice hidden"></div>
+          <div class="wiz-qr-hero">
+            <div class="wiz-qr-box">
+              <img id="wiz-qr-img" alt="Kiteon Pairing QR" />
+            </div>
+            <div>
+              <div class="row" id="wiz-qr-pills"></div>
+              <div class="field">
+                <label for="wiz-qr-uri" id="t-wiz-uri-label">Pairing URI</label>
+                <div class="code-box" id="wiz-qr-uri">...</div>
+              </div>
+              <div class="row">
+                <button class="btn btn-sm" id="btn-wiz-copy-uri" type="button">Copy Pairing URI</button>
+                <button class="btn btn-sm btn-primary" id="btn-wiz-finish" type="button">Open Full Console</button>
+              </div>
+            </div>
+          </div>
+          <details class="wiz-details">
+            <summary id="t-wiz-relay-summary">Need 4G/5G cellular access away from home? (Optional 3-step free personal Blind Relay)</summary>
+            <div class="small" id="t-wiz-relay-hint">Deploy your own zero-knowledge Blind Relay on Cloudflare Workers Free tier or Docker in 3 steps so your phone stays connected over cellular without VPNs.</div>
+            <div class="row">
+              <button class="btn btn-sm" id="btn-wiz-open-relay" type="button">Open 3-Step Blind Relay Setup</button>
+            </div>
+          </details>
+          <div class="wiz-actions">
+            <button class="btn" id="btn-wiz-back-3" type="button">&larr; Back to Self-Check</button>
+            <span class="small" id="t-wiz-e2ee-foot">All traffic is end-to-end encrypted (kiteon-e2ee-v1).</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div id="advanced-shell">
     <nav class="tabs" aria-label="Console Sections">
       <button class="tab-btn active" data-tab="pairing" id="tab-btn-pairing" type="button">Overview &amp; Pairing</button>
       <button class="tab-btn" data-tab="backend" id="tab-btn-backend" type="button">Backend &amp; Engines</button>
@@ -755,6 +1013,10 @@ export const CONSOLE_APP_HTML = `<!doctype html>
             <div class="small" id="opencode-pass-status"></div>
           </div>
           <label class="checkbox-row">
+            <input type="checkbox" id="opencode-managed-check" />
+            <span id="t-opencode-managed">Auto-start &amp; manage local opencode serve on 127.0.0.1 (reuses existing server if already running)</span>
+          </label>
+          <label class="checkbox-row">
             <input type="checkbox" id="opencode-insecure-check" />
             <span id="t-opencode-insecure">Allow non-loopback http:// OpenCode URL (not recommended)</span>
           </label>
@@ -773,6 +1035,10 @@ export const CONSOLE_APP_HTML = `<!doctype html>
             </div>
             <div class="small" id="qwen-token-status"></div>
           </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="qwen-managed-check" />
+            <span id="t-qwen-managed">Auto-start &amp; manage local qwen serve on 127.0.0.1 (reuses existing server if already running)</span>
+          </label>
           <label class="checkbox-row">
             <input type="checkbox" id="qwen-insecure-check" />
             <span id="t-qwen-insecure">Allow non-loopback http:// Qwen Server URL (not recommended)</span>
@@ -938,6 +1204,7 @@ RELAY_ACCESS_TOKEN="replace-with-strong-secret" docker compose up -d --build</di
         <div class="log-list" id="logs-viewer"></div>
       </div>
     </section>
+    </div>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

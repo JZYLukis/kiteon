@@ -4290,12 +4290,22 @@ class _EngineHandoffSheetState extends State<_EngineHandoffSheet> {
                                                       ),
                                                     ),
                                                     Text(
-                                                      formatDisplayEngineId(
-                                                        eng.id,
-                                                        connectorId:
-                                                            eng.connectorId,
-                                                      ),
-                                                      maxLines: 1,
+                                                      [
+                                                        formatDisplayEngineId(
+                                                          eng.id,
+                                                          connectorId:
+                                                              eng.connectorId,
+                                                        ),
+                                                        if (eng.verificationTier !=
+                                                            null)
+                                                          s.verificationTierLabel(
+                                                              eng.verificationTier!),
+                                                        if (eng.capabilities
+                                                                ?.supportsImages ==
+                                                            false)
+                                                          s.engineTextOnlyTag,
+                                                      ].join(' · '),
+                                                      maxLines: 2,
                                                       overflow:
                                                           TextOverflow.ellipsis,
                                                       style: TextStyle(

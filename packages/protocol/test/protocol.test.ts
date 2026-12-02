@@ -949,6 +949,7 @@ test("parseClientMessage validates get_capabilities and parseBackendCapabilities
     continuityMode: "live_desktop",
     protocolSummary: "Official Apache-2.0 @getpaseo/client",
     deleteSemantics: "archive",
+    verificationTier: "gate0_verified",
     capabilities: {
       compliantAccess: { level: "native" },
       sessionCrud: { level: "emulated", reason: "Maps delete to reversible archive." },
@@ -971,8 +972,17 @@ test("parseClientMessage validates get_capabilities and parseBackendCapabilities
   assert.equal(parsed.backendId, "paseo");
   assert.equal(parsed.continuityMode, "live_desktop");
   assert.equal(parsed.deleteSemantics, "archive");
+  assert.equal(parsed.verificationTier, "gate0_verified");
   assert.equal(parsed.capabilities.sessionCrud.level, "emulated");
   assert.equal(parsed.capabilities.crossEngineHandoff.level, "partial");
+
+  // Omitted verificationTier remains backwards-compatible
+  const { verificationTier: _vt, ...withoutTier } = valid;
+  assert.equal(parseBackendCapabilitiesSnapshot(withoutTier).verificationTier, undefined);
+
+  // Reject invalid verificationTier on snapshot and connector
+  assert.throws(() => parseBackendCapabilitiesSnapshot({ ...valid, verificationTier: "magic" }));
+  assert.throws(() => parseBackendCapabilitiesSnapshot({ ...valid, verificationTier: 123 }));
 
   // Reject wrong schemaVersion
   assert.throws(() => parseBackendCapabilitiesSnapshot({ ...valid, schemaVersion: 2 }));
@@ -1009,6 +1019,7 @@ test("parseClientMessage validates get_capabilities and parseBackendCapabilities
         continuityMode: "live_desktop",
         protocolSummary: "Official @getpaseo/client",
         deleteSemantics: "archive",
+        verificationTier: "gate0_verified",
         capabilities: valid.capabilities,
       },
       {
@@ -1019,14 +1030,34 @@ test("parseClientMessage validates get_capabilities and parseBackendCapabilities
         continuityMode: "headless_local",
         protocolSummary: "Standard ACP over stdio",
         deleteSemantics: "delete",
+        verificationTier: "unverified_custom",
         capabilities: valid.capabilities,
       },
     ],
   });
   assert.equal(aggregated.connectors?.length, 2);
   assert.equal(aggregated.connectors?.[0]?.status, "online");
+  assert.equal(aggregated.connectors?.[0]?.verificationTier, "gate0_verified");
   assert.equal(aggregated.connectors?.[1]?.status, "offline");
+  assert.equal(aggregated.connectors?.[1]?.verificationTier, "unverified_custom");
   assert.equal(aggregated.connectors?.[1]?.error, "Host process unavailable");
+  assert.throws(() =>
+    parseBackendCapabilitiesSnapshot({
+      ...valid,
+      connectors: [
+        {
+          connectorId: "bad-tier",
+          displayName: "Bad Tier",
+          status: "online",
+          continuityMode: "headless_local",
+          protocolSummary: "x",
+          deleteSemantics: "delete",
+          verificationTier: "bogus",
+          capabilities: valid.capabilities,
+        },
+      ],
+    }),
+  );
   assert.throws(() =>
     parseBackendCapabilitiesSnapshot({
       ...valid,

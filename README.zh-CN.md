@@ -8,13 +8,13 @@
 
 [English](README.md) | 简体中文
 
-> **当前状态**：**`v1.0.0` 发布就绪（待人工明确签字公开与打标）** — Apache-2.0 开源、本地优先、零遥测的通用 AI 编码代理端到端加密移动端遥控舱，已落地强制 `kiteon-e2ee-v1` 加密、**单 Daemon 多后端聚合中枢**（`--backends paseo,opencode,qwen,acp`）、官方桌面桥接（`--backend paseo` 实机已验证，`--backend opencode` 与 `--backend qwen` 官方协议契约已测）与原生 ACP（`agy acp`、`zcode-acp` 及 9 个国际/国产标准 ACP 预设：`claude-agent-acp`、`codex-acp`、`qwen --acp`、`kimi acp`、`qodercli --acp`、`codebuddy --acp`、`iflow --experimental-acp`、`traecli acp serve`）、硬化 `127.0.0.1` 中英双语控制台、零二进制系统托盘、跨平台免源码桌面便携包、自部署零知识盲中继、按能力自适应的 Flutter 原生双形态移动端、全栈许可证审计（`174` 个依赖零 GPL/AGPL）以及 CI 与发布包复验。
+> **当前状态**：**`v1.0.0` 发布就绪（待人工明确签字公开与打标）** — Apache-2.0 开源、本地优先、零遥测的通用 AI 编码代理端到端加密移动端遥控舱，已落地强制 `kiteon-e2ee-v1` 加密、**单 Daemon 多后端聚合中枢**（`--backends paseo,opencode,qwen,acp`）、官方桌面桥接（`--backend paseo` 实机已验证，`--backend opencode` 与 `--backend qwen` 官方协议契约已测并支持可选 `127.0.0.1` 托管启停）与原生 ACP（`agy acp`、`zcode-acp` 及 10 个国际/国产标准 ACP 预设：`claude-agent-acp`、`codex-acp`、`qwen --acp`、`kimi acp`、`qodercli --acp`、`codebuddy --acp`、`iflow --experimental-acp`、`traecli acp serve`、`dsh --profile acp`，支持 Windows `.cmd` 无 Shell 安全解包与工作区沙箱 ACP `fs`）、硬化 `127.0.0.1` 中英双语控制台（内置 3 步防呆配对引导向导）、零二进制系统托盘、跨平台免源码桌面便携包、自部署零知识盲中继、按能力自适应的 Flutter 原生双形态移动端、全栈许可证审计（`174` 个依赖零 GPL/AGPL）以及 CI 与发布包复验。
 
 **桌面随便换，手机只留一个 Kiteon。**
 
 **Kiteon** 是一个开源（Apache-2.0）、本地优先（Local-First）、零遥测、**强制端到端加密的通用 AI 编码代理移动端遥控舱**——就像攥在手里的加密风筝线，AI 编码代理继续在你电脑上运行，你离开工位后随时在手机上稳稳掌控。
 
-本机运行的轻量 **Kiteon Daemon** 充当电脑端「万能连接中枢（积木插线板）」：支持**同时挂载一个或多个连接器**，共享同一套 Ed25519 主机身份与同一个配对二维码——按官方开放协议接入桌面宿主（如 `--backend paseo`、`--backend opencode` 与 `--backend qwen` 实现桌面 ↔ 手机实时共生接力），或托管标准 **ACP（Agent Client Protocol）** 编码代理与适配器（`agy acp`、`zcode-acp`、9 个开箱即用的国际与国产 CLI 预设及自定义 `@kiteon/adapter-sdk`）；**Kiteon Mobile**（Flutter 原生，支持 `< 600dp` 窄屏单栏与 `>= 600dp` 宽屏双栏）**永远只连你的 Kiteon Daemon**，经强制应用层**端到端加密（`kiteon-e2ee-v1`）**直连局域网或经个人自部署的零知识盲中继通信，并依据实时 `BackendCapabilitiesSnapshot` 自动适配界面控件，确保无论桌面端怎么换，手机端始终保持完全一致的原生交互体验、零厂商绑定与零开发者服务器。
+本机运行的轻量 **Kiteon Daemon** 充当电脑端「万能连接中枢（积木插线板）」：支持**同时挂载一个或多个连接器**，共享同一套 Ed25519 主机身份与同一个配对二维码——按官方开放协议接入桌面宿主（如 `--backend paseo`、`--backend opencode` 与 `--backend qwen` 实现桌面 ↔ 手机实时共生接力），或托管标准 **ACP（Agent Client Protocol）** 编码代理与适配器（`agy acp`、`zcode-acp`、10 个开箱即用的国际与国产 CLI 预设含 `dsh --profile acp` 及自定义 `@kiteon/adapter-sdk`）；**Kiteon Mobile**（Flutter 原生，支持 `< 600dp` 窄屏单栏与 `>= 600dp` 宽屏双栏）**永远只连你的 Kiteon Daemon**，经强制应用层**端到端加密（`kiteon-e2ee-v1`）**直连局域网或经个人自部署的零知识盲中继通信，并依据实时 `BackendCapabilitiesSnapshot` 自动适配界面控件，确保无论桌面端怎么换，手机端始终保持完全一致的原生交互体验、零厂商绑定与零开发者服务器。
 
 > 各后端接入后具体支持哪些能力、不支持哪些能力，请参阅 [标准后端接入能力模板与兼容矩阵（docs/backend-capability-matrix.md）](docs/backend-capability-matrix.md)（一目了然标明 `双端无缝接力` vs `独立无头托管`、`L0`/`L1`/`L2` 分层及移动端克制边界）。
 
@@ -76,7 +76,7 @@ flowchart LR
 
 ## 核心特性
 
-- **100% 正门合规接入**：仅对接官方公开 CLI / ACP 标准入口（`agy acp`、`zcode-acp`、覆盖 Claude / Codex / OpenCode / Qwen / Kimi / Qoder / CodeBuddy / iFlow / Trae 的 9 个官方标准 ACP 预设，以及与核心零耦合的桌面桥接 `@kiteon/bridge-paseo`、`@kiteon/bridge-opencode` 与 `@kiteon/bridge-qwen`）；绝不逆向私有协议，不打包闭源二进制，零遥测埋点。
+- **100% 正门合规接入**：仅对接官方公开 CLI / ACP 标准入口（`agy acp`、`zcode-acp`、覆盖 Claude / Codex / OpenCode / Qwen / Kimi / Qoder / CodeBuddy / iFlow / Trae / DeepSeek Harness `dsh` 的 10 个官方标准 ACP 预设，以及与核心零耦合的桌面桥接 `@kiteon/bridge-paseo`、`@kiteon/bridge-opencode` 与 `@kiteon/bridge-qwen`）；绝不逆向私有协议，不打包闭源二进制，零遥测埋点。
 - **单 Daemon 多后端聚合（[ADR 0008](docs/adr/0008-single-daemon-multi-backend-aggregation.md)）**：同一套 Ed25519 主机身份与同一个配对二维码即可同时挂载多个连接器（如 `--backends paseo,opencode,qwen,acp` 或在 `127.0.0.1` 控制台多选启用），支持单连接器故障隔离与后台自动恢复。
 - **按能力自适应的透明移动端体验**：移动端经 E2EE 实时读取 `BackendCapabilitiesSnapshot`——日常界面默认静默隐藏当前后端不支持的控件（如图片附件、跨引擎交接或工作区标签页），同时在连接详情中提供一键可查的**实时后端能力卡片**与一次性透明摘要横幅。
 - **强制应用层端到端加密（`kiteon-e2ee-v1`）**：固定 Ed25519 主机身份公钥 + 临时 X25519 密钥协商 + HKDF-SHA256 + AES-256-GCM 递增 nonce 认证加密。配对令牌仅通过握手摘要 HMAC 证明，绝不明文上行。
@@ -108,7 +108,7 @@ flowchart LR
 | 层级 | 要求 / 当前状态 |
 | :--- | :--- |
 | **主机守护进程（`@kiteon/daemon`）** | **Node.js 22+**（Windows / macOS / Linux） |
-| **原生 ACP 引擎（`--backend acp`）** | 任意标准 stdio ACP CLI（`agy acp` 与内置 `zcode-acp` 实机已验证；内置 9 个官方标准 ACP 预设：`claude-agent-acp`、`codex-acp`、`opencode acp`、`qwen --acp`、`kimi acp`、`qodercli --acp`、`codebuddy --acp`、`iflow --experimental-acp`、`traecli acp serve`） |
+| **原生 ACP 引擎（`--backend acp`）** | 任意标准 stdio ACP CLI（`agy acp` 与内置 `zcode-acp` 实机已验证；内置 10 个官方标准 ACP 预设：`claude-agent-acp`、`codex-acp`、`opencode acp`、`qwen --acp`、`kimi acp`、`qodercli --acp`、`codebuddy --acp`、`iflow --experimental-acp`、`traecli acp serve`、`dsh --profile acp`；含 Windows `.cmd` 安全解包与沙箱化 ACP `fs`） |
 | **Paseo 桌面桥接（`--backend paseo`）** | **实机已验证** — 通过官方 Apache-2.0 `@getpaseo/client` 连接本机回环 `ws://127.0.0.1:6767/ws` |
 | **OpenCode 服务桥接（`--backend opencode`）** | **官方协议契约已测** — 通过官方 MIT HTTP REST + SSE 接口连接本机 `opencode serve`（`http://127.0.0.1:4096` 或 `https://`，零第三方运行时依赖） |
 | **Qwen Code 服务桥接（`--backend qwen`）** | **官方协议契约已测** — 通过阿里官方 Apache-2.0 HTTP REST + 按会话 SSE EventBus（`Last-Event-ID`）连接本机 `qwen serve`（`http://127.0.0.1:4170` 或 `https://`，零第三方运行时依赖） |

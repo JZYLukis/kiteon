@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 import 'package:kiteon_mobile/core/error_format.dart';
 import 'package:kiteon_mobile/core/l10n.dart';
+import 'package:kiteon_mobile/core/theme.dart';
 import 'package:kiteon_mobile/state/file_kv_store.dart';
 import 'package:kiteon_mobile/state/host_store.dart';
 import 'package:kiteon_mobile/state/send_queue_store.dart';
@@ -1146,6 +1147,165 @@ void main() {
     expect(formatUserFriendlyError('UNSUPPORTED_IN_BRIDGE', zh),
         zh.errUnsupportedInBridge);
   });
+
+  testWidgets(
+      'Batch 5.6-F: dynamic engine supportsImages hides image picker and verificationTier renders only in 1% inspection/setup surfaces',
+      (tester) async {
+    final acpCaps = _makeSnapshot(
+      backendId: 'acp',
+      displayName: 'Native ACP Host',
+      continuityMode: BackendContinuityMode.headlessLocal,
+      deleteSemantics: ThreadDeleteSemantics.delete,
+    );
+    final capsWithTier = BackendCapabilitiesSnapshot(
+      schemaVersion: 1,
+      backendId: 'acp',
+      displayName: 'Native ACP Host',
+      continuityMode: BackendContinuityMode.headlessLocal,
+      protocolSummary: 'Standard ACP over stdio',
+      deleteSemantics: ThreadDeleteSemantics.delete,
+      verificationTier: VerificationTier.unverifiedCustom,
+      capabilities: acpCaps.capabilities,
+      connectors: [
+        ConnectorCapabilitySummary(
+          connectorId: 'paseo',
+          displayName: 'Paseo Desktop Bridge',
+          status: ConnectorHealthStatus.online,
+          continuityMode: BackendContinuityMode.liveDesktop,
+          protocolSummary: 'Official @getpaseo/client',
+          deleteSemantics: ThreadDeleteSemantics.archive,
+          verificationTier: VerificationTier.gate0Verified,
+          capabilities: acpCaps.capabilities,
+        ),
+        ConnectorCapabilitySummary(
+          connectorId: 'opencode',
+          displayName: 'OpenCode Server Bridge',
+          status: ConnectorHealthStatus.online,
+          continuityMode: BackendContinuityMode.liveDesktop,
+          protocolSummary: 'Official OpenCode HTTP/SSE',
+          deleteSemantics: ThreadDeleteSemantics.delete,
+          verificationTier: VerificationTier.contractVerified,
+          capabilities: acpCaps.capabilities,
+        ),
+      ],
+    );
+
+    // 1. Dynamic per-engine supportsImages overrides connector-level native image support
+    final store = HostStore(InMemoryKeyValueStore());
+    const host = HostProfile(
+      daemonId: 'd_dyn_cap',
+      daemonName: 'Dynamic Cap Host',
+      url: 'ws://127.0.0.1:8765/ws',
+      daemonIdentityPub: 'pub_dyn_cap',
+      addedAt: 1763000000000,
+    );
+    await store.saveHost(host);
+
+    final ctrl = SessionController(
+      hostStore: store,
+      clientFactory: (opts) => _DynamicEngineCapFakeClient(opts, capsWithTier),
+    );
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize(autoConnect: false);
+    await ctrl.connectSavedHost(host);
+
+    final textOnlyThread =
+        ctrl.threads.firstWhere((t) => t.activeEngineId == 'kimi-acp');
+    final imageCapableThread =
+        ctrl.threads.firstWhere((t) => t.activeEngineId == 'agy');
+
+    expect(ctrl.supportsImageAttachmentsFor(textOnlyThread), isFalse);
+    expect(ctrl.supportsImageAttachmentsFor(imageCapableThread), isTrue);
+
+    // 2. BackendCapabilityCard renders single-level & per-connector verificationTier pills
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: KiteonTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: BackendCapabilityCard(
+              snapshot: capsWithTier,
+              strings: const KiteonStrings(false),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('capability_verification_tier')), findsOneWidget);
+    expect(find.text('Custom / Unverified'), findsOneWidget);
+    expect(find.byKey(const Key('mounted_connector_tier_paseo')), findsOneWidget);
+    expect(find.text('Live-Verified'), findsOneWidget);
+    expect(find.byKey(const Key('mounted_connector_tier_opencode')), findsOneWidget);
+    expect(find.text('Contract-Tested'), findsOneWidget);
+
+    // 3. Task Home stays 100% uncluttered (zero verificationTier badges on Task Home rows)
+    final uiPrefs = UiPrefsController(InMemoryBlobStore());
+    await uiPrefs.load();
+    await tester.pumpWidget(
+      KiteonApp(
+        controller: ctrl,
+        uiPrefs: uiPrefs,
+        initialLocale: const Locale('en'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('capability_verification_tier')), findsNothing);
+    expect(find.text('Live-Verified'), findsNothing);
+    expect(find.text('Custom / Unverified'), findsNothing);
+  });
+}
+
+class _DynamicEngineCapFakeClient extends _CapFakeClient {
+  _DynamicEngineCapFakeClient(super.options, BackendCapabilitiesSnapshot snap)
+      : super(snapshotProvider: () => snap);
+
+  final List<ThreadSummary> _dynThreads = const [
+    ThreadSummary(
+      threadId: 't_kimi',
+      title: 'Kimi Text Thread',
+      cwd: '/workspace/app',
+      activeSegmentId: 's1',
+      activeEngineId: 'kimi-acp',
+      status: 'idle',
+      latestSeq: 2,
+      createdAt: 1763000000000,
+      updatedAt: 1763000300000,
+    ),
+    ThreadSummary(
+      threadId: 't_agy',
+      title: 'Agy Multimodal Thread',
+      cwd: '/workspace/app',
+      activeSegmentId: 's1',
+      activeEngineId: 'agy',
+      status: 'idle',
+      latestSeq: 2,
+      createdAt: 1763000000000,
+      updatedAt: 1763000200000,
+    ),
+  ];
+
+  @override
+  Future<List<ThreadSummary>> listThreads() async => List.of(_dynThreads);
+
+  @override
+  Future<EngineCatalog> listEngines() async => const EngineCatalog(
+        defaultEngineId: 'agy',
+        engines: [
+          EngineDescriptor(
+            id: 'agy',
+            name: 'Antigravity (agy)',
+            isDefault: true,
+            verificationTier: VerificationTier.gate0Verified,
+            capabilities: EngineRuntimeCapabilities(supportsImages: true),
+          ),
+          EngineDescriptor(
+            id: 'kimi-acp',
+            name: 'Kimi Code ACP',
+            verificationTier: VerificationTier.unverifiedCustom,
+            capabilities: EngineRuntimeCapabilities(supportsImages: false),
+          ),
+        ],
+      );
 }
 
 class _MultiConnectorFakeClient extends _CapFakeClient {

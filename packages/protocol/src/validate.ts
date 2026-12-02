@@ -27,6 +27,8 @@ import {
   ServerReadyFrame,
   THREAD_DELETE_SEMANTICS,
   ThreadDeleteSemantics,
+  VERIFICATION_TIERS,
+  VerificationTier,
 } from "./types.js";
 
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
@@ -863,6 +865,10 @@ function isConnectorHealthStatus(v: unknown): v is ConnectorHealthStatus {
   return typeof v === "string" && (CONNECTOR_HEALTH_STATUSES as readonly string[]).includes(v);
 }
 
+function isVerificationTier(v: unknown): v is VerificationTier {
+  return typeof v === "string" && (VERIFICATION_TIERS as readonly string[]).includes(v);
+}
+
 function parseCapabilitiesMap(rawMap: unknown): BackendCapabilitiesMap {
   if (!isRecord(rawMap)) {
     throw new Error("BackendCapabilitiesSnapshot requires a capabilities object");
@@ -936,6 +942,13 @@ function parseConnectorSummary(raw: unknown): ConnectorCapabilitySummary {
   if (!isThreadDeleteSemantics(raw.deleteSemantics)) {
     throw new Error(`Invalid connector deleteSemantics: ${String(raw.deleteSemantics)}`);
   }
+  let verificationTier: VerificationTier | undefined;
+  if (raw.verificationTier !== undefined) {
+    if (!isVerificationTier(raw.verificationTier)) {
+      throw new Error(`Invalid connector verificationTier: ${String(raw.verificationTier)}`);
+    }
+    verificationTier = raw.verificationTier;
+  }
   const capabilities = parseCapabilitiesMap(raw.capabilities);
   return {
     connectorId: raw.connectorId.trim(),
@@ -945,6 +958,7 @@ function parseConnectorSummary(raw: unknown): ConnectorCapabilitySummary {
     continuityMode: raw.continuityMode,
     protocolSummary: raw.protocolSummary.trim(),
     deleteSemantics: raw.deleteSemantics,
+    ...(verificationTier !== undefined ? { verificationTier } : {}),
     capabilities,
   };
 }
@@ -983,6 +997,13 @@ export function parseBackendCapabilitiesSnapshot(raw: unknown): BackendCapabilit
   if (!isThreadDeleteSemantics(raw.deleteSemantics)) {
     throw new Error(`Invalid deleteSemantics: ${String(raw.deleteSemantics)}`);
   }
+  let verificationTier: VerificationTier | undefined;
+  if (raw.verificationTier !== undefined) {
+    if (!isVerificationTier(raw.verificationTier)) {
+      throw new Error(`Invalid verificationTier: ${String(raw.verificationTier)}`);
+    }
+    verificationTier = raw.verificationTier;
+  }
 
   const capabilities = parseCapabilitiesMap(raw.capabilities);
   let connectors: ConnectorCapabilitySummary[] | undefined;
@@ -1000,6 +1021,7 @@ export function parseBackendCapabilitiesSnapshot(raw: unknown): BackendCapabilit
     continuityMode: raw.continuityMode,
     protocolSummary: raw.protocolSummary.trim(),
     deleteSemantics: raw.deleteSemantics,
+    ...(verificationTier !== undefined ? { verificationTier } : {}),
     capabilities,
     ...(connectors !== undefined ? { connectors } : {}),
   };

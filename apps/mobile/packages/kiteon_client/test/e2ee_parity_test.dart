@@ -283,6 +283,7 @@ void main() {
       'continuityMode': 'live_desktop',
       'protocolSummary': 'Official @getpaseo/client',
       'deleteSemantics': 'archive',
+      'verificationTier': 'gate0_verified',
       'capabilities': {
         'compliantAccess': {'level': 'native'},
         'sessionCrud': {'level': 'emulated', 'reason': 'Archive semantics'},
@@ -304,9 +305,21 @@ void main() {
     final parsed = BackendCapabilitiesSnapshot.fromJson(json);
     expect(parsed.isLiveDesktop, isTrue);
     expect(parsed.deleteSemantics, equals(ThreadDeleteSemantics.archive));
+    expect(parsed.verificationTier, equals(VerificationTier.gate0Verified));
     expect(parsed.capabilities.sessionCrud.level, equals(CapabilitySupportLevel.emulated));
     expect(parsed.capabilities.crossEngineHandoff.isSupported, isTrue);
-    expect(BackendCapabilitiesSnapshot.fromJson(parsed.toJson()).backendId, equals('paseo'));
+    expect(BackendCapabilitiesSnapshot.fromJson(parsed.toJson()), equals(parsed));
+
+    final noTier = Map<String, Object?>.from(json)..remove('verificationTier');
+    expect(BackendCapabilitiesSnapshot.fromJson(noTier).verificationTier, isNull);
+    expect(
+      () => BackendCapabilitiesSnapshot.fromJson({...json, 'verificationTier': 'bogus'}),
+      throwsFormatException,
+    );
+    expect(
+      () => BackendCapabilitiesSnapshot.fromJson({...json, 'verificationTier': 42}),
+      throwsFormatException,
+    );
 
     final aggJson = <String, Object?>{
       ...json,
@@ -320,6 +333,7 @@ void main() {
           'continuityMode': 'live_desktop',
           'protocolSummary': 'Official @getpaseo/client',
           'deleteSemantics': 'archive',
+          'verificationTier': 'gate0_verified',
           'capabilities': json['capabilities'],
         },
         {
@@ -330,6 +344,7 @@ void main() {
           'continuityMode': 'headless_local',
           'protocolSummary': 'Standard ACP over stdio',
           'deleteSemantics': 'delete',
+          'verificationTier': 'unverified_custom',
           'capabilities': json['capabilities'],
         },
       ],
@@ -338,8 +353,36 @@ void main() {
     expect(agg.isAggregated, isTrue);
     expect(agg.connectors!.length, equals(2));
     expect(agg.connectorById('paseo')!.isOnline, isTrue);
+    expect(agg.connectorById('paseo')!.verificationTier, equals(VerificationTier.gate0Verified));
     expect(agg.connectorById('acp')!.isOnline, isFalse);
+    expect(agg.connectorById('acp')!.verificationTier, equals(VerificationTier.unverifiedCustom));
     expect(BackendCapabilitiesSnapshot.fromJson(agg.toJson()), equals(agg));
+
+    final eng = EngineDescriptor.fromJson({
+      'id': 'kimi-acp',
+      'name': 'Kimi CLI (ACP)',
+      'verificationTier': 'unverified_custom',
+      'capabilities': {
+        'supportsImages': false,
+        'supportsLoadSession': true,
+        'requiresAuth': true,
+        'authMethods': ['kimi_login'],
+        'probedAt': 1700000000000,
+      },
+    });
+    expect(eng.verificationTier, equals(VerificationTier.unverifiedCustom));
+    expect(eng.capabilities?.supportsImages, isFalse);
+    expect(eng.capabilities?.supportsLoadSession, isTrue);
+    expect(eng.capabilities?.requiresAuth, isTrue);
+    expect(eng.capabilities?.authMethods, equals(['kimi_login']));
+    final engRoundTrip = EngineDescriptor.fromJson(eng.toJson());
+    expect(engRoundTrip, equals(eng));
+    expect(engRoundTrip.hashCode, equals(eng.hashCode));
+    // Empty authMethods normalizes to null (TS parity)
+    final emptyAuthCaps =
+        EngineRuntimeCapabilities.fromJson(const {'authMethods': <String>[]});
+    expect(emptyAuthCaps.authMethods, isNull);
+    expect(emptyAuthCaps.toJson().containsKey('authMethods'), isFalse);
 
     // Reject missing capability key
     final brokenCaps = Map<String, Object?>.from(json['capabilities']! as Map<String, Object?>)

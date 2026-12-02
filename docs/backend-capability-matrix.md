@@ -90,12 +90,12 @@ When an upstream desktop host's official protocol lacks an L1/L2 capability:
 > **Two-Tier Verification Honesty (Rule 2)**: Kiteon never claims live-machine verification for a target that has not been probed on a live installation. Every admitted connector explicitly reports one of two honest verification tiers:
 > - **`Live-Verified` (`gate0_verified`)**: Verified against a real running local host/CLI installation plus automated integration tests (`agy acp`, `zcode-acp`, and `Paseo Desktop Bridge`).
 > - **`Official-Spec & Contract-Tested` (`contract_verified`)**: Audited against official permissively-licensed upstream documentation and source code ([docs/gate0-ecosystem-connectors.md](gate0-ecosystem-connectors.md)) and verified with deterministic HTTP/SSE + E2EE protocol contract tests, without requiring maintainer vendor accounts (`OpenCode Server Bridge` and `Qwen Code Server Bridge`).
-> - **`Custom / Unverified ACP` (`unverified_custom`)**: Standard stdio ACP adapters (including built-in presets `claude-agent-acp`, `codex-acp`, `opencode acp`, `qwen --acp`, `kimi acp`, `qodercli --acp`, `codebuddy --acp`, `iflow --experimental-acp`, and `traecli acp serve` via `--backend acp`) that work out of the box when installed on `PATH`, honestly marked unverified until live-tested by the user or a future Gate 0 capture.
+> - **`Custom / Unverified ACP` (`unverified_custom`)**: Standard stdio ACP adapters (including 10 built-in presets: `claude-agent-acp`, `codex-acp`, `opencode acp`, `qwen --acp`, `kimi acp`, `qodercli --acp`, `codebuddy --acp`, `iflow --experimental-acp`, `traecli acp serve`, and `dsh --profile acp` via `--backend acp`) that work out of the box when installed on `PATH`, honestly marked unverified until live-tested by the user or a future Gate 0 capture.
 
-| Part / Tier | Capability | Native ACP (`--backend acp`: `agy`, `zcode-acp` + 9 ACP presets) | Paseo Desktop Bridge (`--backend paseo`) | OpenCode Server Bridge (`--backend opencode`) | Qwen Code Server Bridge (`--backend qwen`) | Future Candidates (`kimi web`, ZCode Live) |
+| Part / Tier | Capability | Native ACP (`--backend acp`: `agy`, `zcode-acp` + 10 ACP presets) | Paseo Desktop Bridge (`--backend paseo`) | OpenCode Server Bridge (`--backend opencode`) | Qwen Code Server Bridge (`--backend qwen`) | Planned `v1.1` Harnesses (`DSH web`, `T3 Code`, `kimi web`; `Orca` held) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Header** | **Continuity Verdict** | **`🧭 Headless Local Host`** | **`🔗 Live Desktop Continuity`** | **`🔗 Live Desktop Continuity`** | **`🔗 Live Desktop Continuity`** | `🔍 Unverified` |
-| **Header** | **Official Protocol Source** | Standard stdio ACP (`agy acp`, `zcode-acp`, plus presets: Claude, Codex, OpenCode, Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae) | Official Apache-2.0 `@getpaseo/client` over loopback `ws://127.0.0.1:6767/ws` | Official MIT OpenCode HTTP REST + SSE API (`opencode serve`, default `http://127.0.0.1:4096`) | Official Apache-2.0 Qwen Code HTTP/SSE Daemon (`qwen serve`, default `http://127.0.0.1:4170`) | `🔍 Requires stable official spec` |
+| **Header** | **Continuity Verdict** | **`🧭 Headless Local Host`** | **`🔗 Live Desktop Continuity`** | **`🔗 Live Desktop Continuity`** | **`🔗 Live Desktop Continuity`** | `🔍 Audited (`v1.1` / Held)` |
+| **Header** | **Official Protocol Source** | Standard stdio ACP (`agy acp`, `zcode-acp`, plus presets: Claude, Codex, OpenCode, Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae, DSH) | Official Apache-2.0 `@getpaseo/client` over loopback `ws://127.0.0.1:6767/ws` | Official MIT OpenCode HTTP REST + SSE API (`opencode serve`, default `http://127.0.0.1:4096`) | Official Apache-2.0 Qwen Code HTTP/SSE Daemon (`qwen serve`, default `http://127.0.0.1:4170`) | `DSH` (`127.0.0.1:3080` HTTP/SSE), `T3 Code` (`127.0.0.1:3773` WS), `kimi web` (experimental); `Orca` held on PTY boundary |
 | **Header** | **Verification Tier** | **`Live-Verified`** (`agy`, `zcode`); presets `unverified_custom` | **`Live-Verified`** (`v1.0.0`) | **`Official-Spec & Contract-Tested`** (`v1.0.0`) | **`Official-Spec & Contract-Tested`** (`v1.0.0`) | `🔍 Planned (v1.1+)` |
 | `L0.1` | Compliant Access & Lifecycle | `✅ Native` | `✅ Native` | `✅ Native` (loopback/TLS-enforced HTTP REST + SSE + optional HTTP Basic Auth) | `✅ Native` (loopback/TLS-enforced HTTP REST + SSE + optional Bearer token `QWEN_SERVER_TOKEN`) | `🔍 Unverified` |
 | `L0.2` | Session Discovery & CRUD | `✅ Native` (persisted local threads; hard delete) | `🟡 Emulated` (delete mapped to reversible `archiveAgent` to protect desktop sessions) | `✅ Native` (`GET/POST/PATCH/DELETE /session`) | `✅ Native` (`GET /sessions`, `POST /session`, `PATCH /session/:id/metadata`, `DELETE /session/:id`) | `🔍 Unverified` |
@@ -106,7 +106,7 @@ When an upstream desktop host's official protocol lacks an L1/L2 capability:
 | `L1.3` | Structured Code Diff | `✅ Native` (normalized Windows/POSIX diffs) | `✅ Native` | `✅ Native` (tool `filediff` / `patch` parts mapped to normalized `DiffContent`) | `✅ Native` (ACP `diff` tool content blocks normalized to `DiffContent`) | `🔍 Unverified` |
 | `L1.4` | Permission Approval & Prompts | `✅ Native` (ACP `session/request_permission` + dual-client daemon arbitration; structured `question` / `plan` / `mode` cards supported by `DaemonCore` & `zcode-acp`) | `✅ Native` (tool approvals + structured `question` / `plan` / `mode` cards synced with desktop) | `✅ Native` (tool approvals via `permission.asked`/`permission.updated` + `POST /permission/:id/reply` with v1 fallback; multi-client arbitration) | `✅ Native` (`permission_request`/`permission_resolved` + `POST /session/:id/permission/:reqId`, first-responder wins + `PERMISSION_STALE`) | `🔍 Unverified` |
 | `L1.5` | Runtime Controls (Models / Modes / Thought) | `✅ Native` | `✅ Native` | `✅ Native` (provider/model catalog from `/config/providers`, per-prompt `model` & `agent` mode selection) | `✅ Native` (`POST /session/:id/model` & `POST /session/:id/mode`, `config_option_update`) | `🔍 Unverified` |
-| `L2.1` | Image Attachments | `✅ Native` (`agy` / `zcode-acp` image blocks; subject to active model support) | `✅ Native` | `🟡 Emulated` (`data:` URI `file` parts in `POST /session/:id/prompt_async`; subject to active OpenCode model vision support) | `✅ Native` (standard ACP `image` blocks in `POST /session/:id/prompt`; subject to active Qwen model) | `🔍 Unverified` |
+| `L2.1` | Image Attachments | `✅ Native` (`agy` / `zcode-acp` image blocks; dynamically probes ACP `promptCapabilities.image` per engine and hides picker + rejects attachments when `supportsImages === false`) | `✅ Native` | `🟡 Emulated` (`data:` URI `file` parts in `POST /session/:id/prompt_async`; subject to active OpenCode model vision support) | `✅ Native` (standard ACP `image` blocks in `POST /session/:id/prompt`; subject to active Qwen model) | `🔍 Unverified` |
 | `L2.2` | Upward History Pagination | `✅ Native` (`get_thread_history` cursor over local journal) | `✅ Native` | `❌ Unsupported` (full snapshot loaded via `GET /session/:id/message` on subscribe) | `❌ Unsupported` (bounded EventBus ring buffer replayed on `POST /session/:id/load` / subscribe) | `🔍 Unverified` |
 | `L2.3` | Slash Commands & Context Meter | `✅ Native` (`available_commands_update` & `usage_update`) | `✅ Native` (per underlying provider support) | `⚠️ Partial` (token/context meter derived from message `tokens` metadata; no slash command directory RPC) | `✅ Native` (ACP `available_commands_update` & `usage_update` over SSE) | `🔍 Unverified` |
 | `L2.4` | Project / Workspace / Tab Hierarchy | `❌ Unsupported` (cleanly degrades to `cwd` grouping) | `✅ Native` (projects, local/worktree CRUD, collapsible Tab switcher) | `❌ Unsupported` (sessions grouped cleanly by `directory` / `cwd` in Task Home) | `❌ Unsupported` (sessions grouped cleanly by workspace path / `cwd` in Task Home) | `🔍 Unverified` |
@@ -126,6 +126,7 @@ export type CapabilitySupportLevel = "native" | "emulated" | "partial" | "unsupp
 export type BackendContinuityMode = "live_desktop" | "headless_local";
 export type ThreadDeleteSemantics = "delete" | "archive";
 export type ConnectorHealthStatus = "online" | "offline";
+export type VerificationTier = "gate0_verified" | "contract_verified" | "unverified_custom";
 
 export interface CapabilityItemStatus {
   level: CapabilitySupportLevel;
@@ -138,6 +139,7 @@ export interface ConnectorCapabilitySummary {
   continuityMode: BackendContinuityMode;
   protocolSummary: string;
   deleteSemantics: ThreadDeleteSemantics;
+  verificationTier?: VerificationTier;
   status: ConnectorHealthStatus;
   error?: string;
   capabilities: BackendCapabilitiesMap;
@@ -150,6 +152,7 @@ export interface BackendCapabilitiesSnapshot {
   continuityMode: BackendContinuityMode;
   protocolSummary: string;         // e.g. "Standard ACP over stdio"
   deleteSemantics: ThreadDeleteSemantics;
+  verificationTier?: VerificationTier;
   connectors?: ConnectorCapabilitySummary[]; // Present when multiple connectors are mounted on one Daemon
   // Strictly 1-to-1 with the 15 template items (L0.1–L0.4, L1.1–L1.5, L2.1–L2.6)
   capabilities: BackendCapabilitiesMap;

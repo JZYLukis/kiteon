@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   ConfigOptionValue,
+  EngineRuntimeCapabilities,
   EngineSegment,
   EventRecord,
   fromBase64Url,
@@ -80,6 +81,7 @@ export interface StoredEngineCatalog {
   models: ConfigOptionValue[];
   defaultModelId?: string;
   lastModelId?: string;
+  capabilities?: EngineRuntimeCapabilities;
   updatedAt: number;
 }
 
@@ -164,6 +166,25 @@ export class EventJournal {
           }
           if (models.length >= 256) break;
         }
+        let capabilities: EngineRuntimeCapabilities | undefined;
+        if (rawCat.capabilities && typeof rawCat.capabilities === "object" && !Array.isArray(rawCat.capabilities)) {
+          const rc = rawCat.capabilities as Record<string, unknown>;
+          const authMethods = Array.isArray(rc.authMethods)
+            ? rc.authMethods
+                .filter((a): a is string => typeof a === "string" && a.trim().length > 0)
+                .map((a) => a.trim())
+                .slice(0, 16)
+            : undefined;
+          capabilities = {
+            ...(typeof rc.supportsImages === "boolean" ? { supportsImages: rc.supportsImages } : {}),
+            ...(typeof rc.supportsLoadSession === "boolean"
+              ? { supportsLoadSession: rc.supportsLoadSession }
+              : {}),
+            ...(typeof rc.requiresAuth === "boolean" ? { requiresAuth: rc.requiresAuth } : {}),
+            ...(authMethods && authMethods.length > 0 ? { authMethods } : {}),
+            ...(typeof rc.probedAt === "number" && Number.isFinite(rc.probedAt) ? { probedAt: rc.probedAt } : {}),
+          };
+        }
         this.engineCatalogs.set(engineId, {
           models,
           ...(typeof rawCat.defaultModelId === "string" && rawCat.defaultModelId.length > 0
@@ -172,6 +193,7 @@ export class EventJournal {
           ...(typeof rawCat.lastModelId === "string" && rawCat.lastModelId.length > 0
             ? { lastModelId: rawCat.lastModelId }
             : {}),
+          ...(capabilities ? { capabilities } : {}),
           updatedAt: typeof rawCat.updatedAt === "number" && Number.isFinite(rawCat.updatedAt) ? rawCat.updatedAt : 0,
         });
       }
@@ -368,10 +390,61 @@ export class EventJournal {
       models: nextModels,
       ...(nextDefault ? { defaultModelId: nextDefault } : {}),
       ...(existing?.lastModelId ? { lastModelId: existing.lastModelId } : {}),
+      ...(existing?.capabilities ? { capabilities: structuredClone(existing.capabilities) } : {}),
       updatedAt: Date.now(),
     });
     this.flush();
     return true;
+  }
+
+  upsertEngineCapabilities(engineId: string, incoming: EngineRuntimeCapabilities): boolean {
+    if (!engineId) return false;
+    const existing = this.engineCatalogs.get(engineId);
+    const prev = existing?.capabilities;
+    const cleanAuthMethods = incoming.authMethods
+      ?.map((s) => s.trim())
+      .filter((s) => s.length > 0)
+      .slice(0, 16);
+    const next: EngineRuntimeCapabilities = {
+      ...(incoming.supportsImages !== undefined
+        ? { supportsImages: incoming.supportsImages }
+        : prev?.supportsImages !== undefined
+          ? { supportsImages: prev.supportsImages }
+          : {}),
+      ...(incoming.supportsLoadSession !== undefined
+        ? { supportsLoadSession: incoming.supportsLoadSession }
+        : prev?.supportsLoadSession !== undefined
+          ? { supportsLoadSession: prev.supportsLoadSession }
+          : {}),
+      ...(incoming.requiresAuth !== undefined
+        ? { requiresAuth: incoming.requiresAuth }
+        : prev?.requiresAuth !== undefined
+          ? { requiresAuth: prev.requiresAuth }
+          : {}),
+      ...(cleanAuthMethods && cleanAuthMethods.length > 0
+        ? { authMethods: cleanAuthMethods }
+        : prev?.authMethods && prev.authMethods.length > 0
+          ? { authMethods: [...prev.authMethods] }
+          : {}),
+      probedAt: incoming.probedAt ?? Date.now(),
+    };
+    const sameAuth =
+      (prev?.authMethods?.length ?? 0) === (next.authMethods?.length ?? 0) &&
+      (prev?.authMethods ?? []).every((v, i) => v === next.authMethods?.[i]);
+    const meaningfulChanged =
+      prev?.supportsImages !== next.supportsImages ||
+      prev?.supportsLoadSession !== next.supportsLoadSession ||
+      prev?.requiresAuth !== next.requiresAuth ||
+      !sameAuth;
+    this.engineCatalogs.set(engineId, {
+      models: existing?.models ? structuredClone(existing.models) : [],
+      ...(existing?.defaultModelId ? { defaultModelId: existing.defaultModelId } : {}),
+      ...(existing?.lastModelId ? { lastModelId: existing.lastModelId } : {}),
+      capabilities: next,
+      updatedAt: existing?.updatedAt && existing.updatedAt > 0 ? existing.updatedAt : Date.now(),
+    });
+    this.flush();
+    return meaningfulChanged;
   }
 
   setEngineLastModel(engineId: string, modelId: string): boolean {
@@ -382,6 +455,7 @@ export class EventJournal {
     this.engineCatalogs.set(engineId, {
       models: existing?.models ? structuredClone(existing.models) : [],
       ...(existing?.defaultModelId ? { defaultModelId: existing.defaultModelId } : {}),
+      ...(existing?.capabilities ? { capabilities: structuredClone(existing.capabilities) } : {}),
       lastModelId: cleanModel,
       updatedAt: existing?.updatedAt && existing.updatedAt > 0 ? existing.updatedAt : Date.now(),
     });

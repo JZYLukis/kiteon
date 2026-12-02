@@ -30,6 +30,8 @@ export interface DiscoveredOpenCodeHost {
   url: string;
   reachable: boolean;
   bridgeAvailable: boolean;
+  cliInstalled: boolean;
+  cliPath?: string;
   latencyMs?: number;
   detail?: string;
 }
@@ -38,6 +40,8 @@ export interface DiscoveredQwenHost {
   url: string;
   reachable: boolean;
   bridgeAvailable: boolean;
+  cliInstalled: boolean;
+  cliPath?: string;
   latencyMs?: number;
   detail?: string;
 }
@@ -69,26 +73,44 @@ function isExecutableFile(candidate: string): boolean {
 export function resolveCommandOnPath(
   command: string,
   env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): string | undefined {
   const trimmed = command.trim();
   if (!trimmed) return undefined;
 
   const hasPathSep = trimmed.includes("/") || trimmed.includes("\\");
-  const isWin = process.platform === "win32";
+  const isWin = platform === "win32";
   const pathExts = isWin
     ? (env.PATHEXT || ".EXE;.CMD;.BAT;.COM")
         .split(";")
         .map((e) => e.trim())
         .filter(Boolean)
     : [""];
+  const lowerPathExts = isWin ? pathExts.map((e) => e.toLowerCase()) : [];
 
   const tryBase = (base: string): string | undefined => {
-    if (isExecutableFile(base)) return path.resolve(base);
-    if (isWin && !path.extname(base)) {
-      for (const ext of pathExts) {
-        const withExt = `${base}${ext}`;
-        if (isExecutableFile(withExt)) return path.resolve(withExt);
+    if (!isWin) {
+      return isExecutableFile(base) ? path.resolve(base) : undefined;
+    }
+    const baseLower = base.toLowerCase();
+    const alreadyHasPathExt = lowerPathExts.some((ext) => ext.length > 0 && baseLower.endsWith(ext));
+    if (alreadyHasPathExt) {
+      return isExecutableFile(base) ? path.resolve(base) : undefined;
+    }
+    // On Windows, probe PATHEXT (.EXE/.CMD/.BAT/.COM) BEFORE checking extensionless files
+    // so npm/pnpm/yarn POSIX `#!/bin/sh` shims never shadow their sibling `.cmd` launcher,
+    // and dotted basenames (e.g. `node.v20`) still resolve to `node.v20.cmd`.
+    for (const ext of pathExts) {
+      const lowerExt = ext.toLowerCase();
+      const lowerHit = `${base}${lowerExt}`;
+      if (isExecutableFile(lowerHit)) return path.resolve(lowerHit);
+      if (lowerExt !== ext) {
+        const origHit = `${base}${ext}`;
+        if (isExecutableFile(origHit)) return path.resolve(origHit);
       }
+    }
+    if (path.extname(base) && isExecutableFile(base)) {
+      return path.resolve(base);
     }
     return undefined;
   };
@@ -196,6 +218,8 @@ export async function discoverLocalHostsAndEngines(
   const bridgeAvailable = isPaseoBridgePackageAvailable();
   const opencodeBridgeAvailable = isOpenCodeBridgePackageAvailable();
   const qwenBridgeAvailable = isQwenBridgePackageAvailable();
+  const opencodeCliPath = resolveCommandOnPath("opencode", env);
+  const qwenCliPath = resolveCommandOnPath("qwen", env);
 
   let paseoReachable = false;
   let paseoLatencyMs: number | undefined;
@@ -368,6 +392,8 @@ export async function discoverLocalHostsAndEngines(
       url: config.opencode.url,
       reachable: opencodeReachable,
       bridgeAvailable: opencodeBridgeAvailable,
+      cliInstalled: Boolean(opencodeCliPath),
+      ...(opencodeCliPath ? { cliPath: opencodeCliPath } : {}),
       ...(opencodeLatencyMs !== undefined ? { latencyMs: opencodeLatencyMs } : {}),
       ...(opencodeDetail ? { detail: opencodeDetail } : {}),
     },
@@ -375,6 +401,8 @@ export async function discoverLocalHostsAndEngines(
       url: config.qwen.url,
       reachable: qwenReachable,
       bridgeAvailable: qwenBridgeAvailable,
+      cliInstalled: Boolean(qwenCliPath),
+      ...(qwenCliPath ? { cliPath: qwenCliPath } : {}),
       ...(qwenLatencyMs !== undefined ? { latencyMs: qwenLatencyMs } : {}),
       ...(qwenDetail ? { detail: qwenDetail } : {}),
     },

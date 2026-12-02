@@ -193,6 +193,122 @@ class DaemonResponse {
   }
 }
 
+enum VerificationTier {
+  gate0Verified('gate0_verified'),
+  contractVerified('contract_verified'),
+  unverifiedCustom('unverified_custom');
+
+  const VerificationTier(this.wireValue);
+  final String wireValue;
+
+  static VerificationTier? tryParse(Object? raw) {
+    if (raw is! String) return null;
+    switch (raw) {
+      case 'gate0_verified':
+        return VerificationTier.gate0Verified;
+      case 'contract_verified':
+        return VerificationTier.contractVerified;
+      case 'unverified_custom':
+        return VerificationTier.unverifiedCustom;
+      default:
+        return null;
+    }
+  }
+
+  static VerificationTier? parseOptionalStrict(Map<String, Object?> json) {
+    if (!json.containsKey('verificationTier') || json['verificationTier'] == null) {
+      return null;
+    }
+    final raw = json['verificationTier'];
+    final parsed = tryParse(raw);
+    if (parsed == null) {
+      throw FormatException('Invalid verificationTier: $raw');
+    }
+    return parsed;
+  }
+}
+
+@immutable
+class EngineRuntimeCapabilities {
+  const EngineRuntimeCapabilities({
+    this.supportsImages,
+    this.supportsLoadSession,
+    this.requiresAuth,
+    this.authMethods,
+    this.probedAt,
+  });
+
+  final bool? supportsImages;
+  final bool? supportsLoadSession;
+  final bool? requiresAuth;
+  final List<String>? authMethods;
+  final int? probedAt;
+
+  Map<String, Object?> toJson() => {
+        if (supportsImages != null) 'supportsImages': supportsImages,
+        if (supportsLoadSession != null)
+          'supportsLoadSession': supportsLoadSession,
+        if (requiresAuth != null) 'requiresAuth': requiresAuth,
+        if (authMethods != null) 'authMethods': authMethods,
+        if (probedAt != null) 'probedAt': probedAt,
+      };
+
+  factory EngineRuntimeCapabilities.fromJson(Map<String, Object?> json) {
+    List<String>? authMethods;
+    final rawAuth = json['authMethods'];
+    if (rawAuth is List) {
+      final parsedAuth = rawAuth
+          .whereType<String>()
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .take(16)
+          .toList(growable: false);
+      if (parsedAuth.isNotEmpty) {
+        authMethods = List.unmodifiable(parsedAuth);
+      }
+    }
+    return EngineRuntimeCapabilities(
+      supportsImages:
+          json['supportsImages'] is bool ? json['supportsImages'] as bool : null,
+      supportsLoadSession: json['supportsLoadSession'] is bool
+          ? json['supportsLoadSession'] as bool
+          : null,
+      requiresAuth:
+          json['requiresAuth'] is bool ? json['requiresAuth'] as bool : null,
+      authMethods: authMethods,
+      probedAt: _optInt(json, 'probedAt'),
+    );
+  }
+
+  static bool _stringListEquals(List<String>? a, List<String>? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null || a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EngineRuntimeCapabilities &&
+          supportsImages == other.supportsImages &&
+          supportsLoadSession == other.supportsLoadSession &&
+          requiresAuth == other.requiresAuth &&
+          _stringListEquals(authMethods, other.authMethods) &&
+          probedAt == other.probedAt;
+
+  @override
+  int get hashCode => Object.hash(
+        supportsImages,
+        supportsLoadSession,
+        requiresAuth,
+        authMethods == null ? null : Object.hashAll(authMethods!),
+        probedAt,
+      );
+}
+
 @immutable
 class EngineDescriptor {
   const EngineDescriptor({
@@ -205,6 +321,8 @@ class EngineDescriptor {
     this.modelsUpdatedAt,
     this.connectorId,
     this.connectorName,
+    this.verificationTier,
+    this.capabilities,
   });
 
   final String id;
@@ -216,6 +334,8 @@ class EngineDescriptor {
   final int? modelsUpdatedAt;
   final String? connectorId;
   final String? connectorName;
+  final VerificationTier? verificationTier;
+  final EngineRuntimeCapabilities? capabilities;
 
   /// Best initial model to pre-select for this engine:
   /// 1. User's last selected model on this engine (if still available)
@@ -246,6 +366,9 @@ class EngineDescriptor {
           'connectorId': connectorId,
         if (connectorName != null && connectorName!.isNotEmpty)
           'connectorName': connectorName,
+        if (verificationTier != null)
+          'verificationTier': verificationTier!.wireValue,
+        if (capabilities != null) 'capabilities': capabilities!.toJson(),
       };
 
   factory EngineDescriptor.fromJson(Map<String, Object?> json) {
@@ -258,6 +381,7 @@ class EngineDescriptor {
             .where((m) => m.value.isNotEmpty)
             .toList(growable: false)
         : const <ConfigOptionValue>[];
+    final rawCaps = _castMapOrNull(json['capabilities']);
     return EngineDescriptor(
       id: id,
       name: _optString(json, 'name') ?? id,
@@ -268,8 +392,58 @@ class EngineDescriptor {
       modelsUpdatedAt: _optInt(json, 'modelsUpdatedAt'),
       connectorId: _optTrimmedString(json, 'connectorId'),
       connectorName: _optTrimmedString(json, 'connectorName'),
+      verificationTier: VerificationTier.tryParse(json['verificationTier']),
+      capabilities:
+          rawCaps != null ? EngineRuntimeCapabilities.fromJson(rawCaps) : null,
     );
   }
+
+  static bool _modelsEqual(
+      List<ConfigOptionValue> a, List<ConfigOptionValue> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].value != b[i].value ||
+          a[i].name != b[i].name ||
+          a[i].description != b[i].description) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EngineDescriptor &&
+          id == other.id &&
+          name == other.name &&
+          isDefault == other.isDefault &&
+          _modelsEqual(models, other.models) &&
+          defaultModelId == other.defaultModelId &&
+          lastModelId == other.lastModelId &&
+          modelsUpdatedAt == other.modelsUpdatedAt &&
+          connectorId == other.connectorId &&
+          connectorName == other.connectorName &&
+          verificationTier == other.verificationTier &&
+          capabilities == other.capabilities;
+
+  @override
+  int get hashCode => Object.hash(
+        id,
+        name,
+        isDefault,
+        Object.hashAll(
+          models.map((m) => Object.hash(m.value, m.name, m.description)),
+        ),
+        defaultModelId,
+        lastModelId,
+        modelsUpdatedAt,
+        connectorId,
+        connectorName,
+        verificationTier,
+        capabilities,
+      );
 }
 
 @immutable
@@ -1489,6 +1663,7 @@ class ConnectorCapabilitySummary {
     required this.protocolSummary,
     required this.deleteSemantics,
     required this.capabilities,
+    this.verificationTier,
     this.error,
   });
 
@@ -1499,6 +1674,7 @@ class ConnectorCapabilitySummary {
   final BackendContinuityMode continuityMode;
   final String protocolSummary;
   final ThreadDeleteSemantics deleteSemantics;
+  final VerificationTier? verificationTier;
   final BackendCapabilitiesMap capabilities;
 
   bool get isOnline => status == ConnectorHealthStatus.online;
@@ -1512,6 +1688,8 @@ class ConnectorCapabilitySummary {
         'continuityMode': continuityMode.wireValue,
         'protocolSummary': protocolSummary,
         'deleteSemantics': deleteSemantics.wireValue,
+        if (verificationTier != null)
+          'verificationTier': verificationTier!.wireValue,
         'capabilities': capabilities.toJson(),
       };
 
@@ -1541,6 +1719,7 @@ class ConnectorCapabilitySummary {
       protocolSummary: protocolSummary,
       deleteSemantics:
           ThreadDeleteSemantics.parse(_optString(json, 'deleteSemantics')),
+      verificationTier: VerificationTier.parseOptionalStrict(json),
       capabilities: BackendCapabilitiesMap.fromJson(rawCaps),
     );
   }
@@ -1556,6 +1735,7 @@ class ConnectorCapabilitySummary {
           continuityMode == other.continuityMode &&
           protocolSummary == other.protocolSummary &&
           deleteSemantics == other.deleteSemantics &&
+          verificationTier == other.verificationTier &&
           capabilities == other.capabilities;
 
   @override
@@ -1567,6 +1747,7 @@ class ConnectorCapabilitySummary {
         continuityMode,
         protocolSummary,
         deleteSemantics,
+        verificationTier,
         capabilities,
       );
 }
@@ -1581,6 +1762,7 @@ class BackendCapabilitiesSnapshot {
     required this.protocolSummary,
     required this.deleteSemantics,
     required this.capabilities,
+    this.verificationTier,
     this.connectors,
   });
 
@@ -1590,6 +1772,7 @@ class BackendCapabilitiesSnapshot {
   final BackendContinuityMode continuityMode;
   final String protocolSummary;
   final ThreadDeleteSemantics deleteSemantics;
+  final VerificationTier? verificationTier;
   final BackendCapabilitiesMap capabilities;
   final List<ConnectorCapabilitySummary>? connectors;
 
@@ -1612,6 +1795,8 @@ class BackendCapabilitiesSnapshot {
         'continuityMode': continuityMode.wireValue,
         'protocolSummary': protocolSummary,
         'deleteSemantics': deleteSemantics.wireValue,
+        if (verificationTier != null)
+          'verificationTier': verificationTier!.wireValue,
         'capabilities': capabilities.toJson(),
         if (connectors != null)
           'connectors':
@@ -1656,6 +1841,7 @@ class BackendCapabilitiesSnapshot {
       protocolSummary: protocolSummary,
       deleteSemantics:
           ThreadDeleteSemantics.parse(_optString(json, 'deleteSemantics')),
+      verificationTier: VerificationTier.parseOptionalStrict(json),
       capabilities: BackendCapabilitiesMap.fromJson(rawCaps),
       connectors: connectors,
     );
@@ -1683,6 +1869,7 @@ class BackendCapabilitiesSnapshot {
           continuityMode == other.continuityMode &&
           protocolSummary == other.protocolSummary &&
           deleteSemantics == other.deleteSemantics &&
+          verificationTier == other.verificationTier &&
           capabilities == other.capabilities &&
           _connectorsEqual(connectors, other.connectors);
 
@@ -1694,6 +1881,7 @@ class BackendCapabilitiesSnapshot {
         continuityMode,
         protocolSummary,
         deleteSemantics,
+        verificationTier,
         capabilities,
         connectors == null ? null : Object.hashAll(connectors!),
       );

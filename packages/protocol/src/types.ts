@@ -92,6 +92,21 @@ export type HandshakeFrame =
 // Domain Model: Thread (1) : EngineSegments (N) & Monotonic Event Log
 // ---------------------------------------------------------------------------
 
+export const VERIFICATION_TIERS = [
+  "gate0_verified",
+  "contract_verified",
+  "unverified_custom",
+] as const;
+export type VerificationTier = (typeof VERIFICATION_TIERS)[number];
+
+export interface EngineRuntimeCapabilities {
+  supportsImages?: boolean;
+  supportsLoadSession?: boolean;
+  requiresAuth?: boolean;
+  authMethods?: string[];
+  probedAt?: number;
+}
+
 export interface EngineDescriptor {
   id: string;
   name: string;
@@ -103,6 +118,9 @@ export interface EngineDescriptor {
   // Optional multi-connector origin metadata (ADR 0008). Omitted in single-backend mode.
   connectorId?: string;
   connectorName?: string;
+  // Optional verification honesty badge & dynamically probed engine capabilities (Batch 5.6-F).
+  verificationTier?: VerificationTier;
+  capabilities?: EngineRuntimeCapabilities;
 }
 
 export interface EngineSegment {
@@ -325,6 +343,7 @@ export interface ConnectorCapabilitySummary {
   continuityMode: BackendContinuityMode;
   protocolSummary: string;
   deleteSemantics: ThreadDeleteSemantics;
+  verificationTier?: VerificationTier;
   capabilities: BackendCapabilitiesMap;
 }
 
@@ -335,6 +354,7 @@ export interface BackendCapabilitiesSnapshot {
   continuityMode: BackendContinuityMode;
   protocolSummary: string;
   deleteSemantics: ThreadDeleteSemantics;
+  verificationTier?: VerificationTier;
   capabilities: BackendCapabilitiesMap;
   // Populated in Single-Daemon Multi-Backend Aggregation mode (ADR 0008); omitted in single-backend mode.
   connectors?: ConnectorCapabilitySummary[];

@@ -119,6 +119,15 @@ export const ACP_ENGINE_PRESETS: readonly AcpEnginePresetDefinition[] = [
     summaryEn: "Official ByteDance Trae CLI stdio ACP mode (traecli acp serve)",
     summaryZh: "字节跳动 Trae CLI 官方标准 stdio ACP 模式（traecli acp serve）",
   },
+  {
+    presetId: "dsh-acp",
+    id: "dsh-acp",
+    name: "DeepSeek Harness (DSH ACP)",
+    command: "dsh",
+    args: ["--profile", "acp"],
+    summaryEn: "Official MIT DeepSeek Harness stdio ACP mode (dsh --profile acp)",
+    summaryZh: "DeepSeek Harness 官方 MIT 标准 stdio ACP 模式（dsh --profile acp）",
+  },
 ] as const;
 
 export interface DaemonHostConfig {
@@ -136,11 +145,13 @@ export interface DaemonHostConfig {
     username?: string;
     allowInsecureRemote: boolean;
     password?: string;
+    managed?: boolean;
   };
   qwen: {
     url: string;
     allowInsecureRemote: boolean;
     token?: string;
+    managed?: boolean;
   };
   acp: {
     agyCommand: string;
@@ -187,11 +198,13 @@ export interface PublicDaemonHostConfig {
     url: string;
     username?: string;
     allowInsecureRemote: boolean;
+    managed: boolean;
     passwordStatus: SecretStatusView;
   };
   qwen: {
     url: string;
     allowInsecureRemote: boolean;
+    managed: boolean;
     tokenStatus: SecretStatusView;
   };
   acp: {
@@ -236,11 +249,13 @@ export interface DaemonHostConfigPatch {
     url?: string;
     username?: string | null;
     allowInsecureRemote?: boolean;
+    managed?: boolean;
     passwordPatch?: SecretPatch;
   };
   qwen?: {
     url?: string;
     allowInsecureRemote?: boolean;
+    managed?: boolean;
     tokenPatch?: SecretPatch;
   };
   acp?: {
@@ -297,10 +312,12 @@ export function createDefaultHostConfig(daemonName = "Kiteon Host"): DaemonHostC
     opencode: {
       url: DEFAULT_OPENCODE_URL,
       allowInsecureRemote: false,
+      managed: false,
     },
     qwen: {
       url: DEFAULT_QWEN_SERVER_URL,
       allowInsecureRemote: false,
+      managed: false,
     },
     acp: {
       agyCommand: DEFAULT_AGY_ENGINE.command,
@@ -466,6 +483,7 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
   const opencodeUrl = assertStrictHttpUrl(opencodeUrlRaw, "opencode.url").toString().replace(/\/+$/, "");
   const opencodeUsername = normalizeOptionalString(rawOpenCode.username, "opencode.username", 128);
   const opencodeAllowInsecureRemote = rawOpenCode.allowInsecureRemote === true;
+  const opencodeManaged = rawOpenCode.managed === true;
   const opencodePassword = normalizeOptionalString(rawOpenCode.password, "opencode.password", 512);
 
   const rawQwen = (obj.qwen && typeof obj.qwen === "object" && !Array.isArray(obj.qwen)
@@ -474,6 +492,7 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
   const qwenUrlRaw = normalizeOptionalString(rawQwen.url, "qwen.url", 512) ?? DEFAULT_QWEN_SERVER_URL;
   const qwenUrl = assertStrictHttpUrl(qwenUrlRaw, "qwen.url").toString().replace(/\/+$/, "");
   const qwenAllowInsecureRemote = rawQwen.allowInsecureRemote === true;
+  const qwenManaged = rawQwen.managed === true;
   const qwenToken = normalizeOptionalString(rawQwen.token, "qwen.token", 512);
 
   const rawAcp = (obj.acp && typeof obj.acp === "object" && !Array.isArray(obj.acp)
@@ -541,11 +560,13 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
       url: opencodeUrl,
       ...(opencodeUsername ? { username: opencodeUsername } : {}),
       allowInsecureRemote: opencodeAllowInsecureRemote,
+      managed: opencodeManaged,
       ...(opencodePassword ? { password: opencodePassword } : {}),
     },
     qwen: {
       url: qwenUrl,
       allowInsecureRemote: qwenAllowInsecureRemote,
+      managed: qwenManaged,
       ...(qwenToken ? { token: qwenToken } : {}),
     },
     acp: {
@@ -662,6 +683,10 @@ export function applyHostConfigPatch(
         patch.opencode?.allowInsecureRemote !== undefined
           ? patch.opencode.allowInsecureRemote
           : current.opencode.allowInsecureRemote,
+      managed:
+        patch.opencode?.managed !== undefined
+          ? patch.opencode.managed
+          : Boolean(current.opencode.managed),
       password: applySecretPatch(
         current.opencode.password,
         patch.opencode?.passwordPatch,
@@ -674,6 +699,8 @@ export function applyHostConfigPatch(
         patch.qwen?.allowInsecureRemote !== undefined
           ? patch.qwen.allowInsecureRemote
           : current.qwen.allowInsecureRemote,
+      managed:
+        patch.qwen?.managed !== undefined ? patch.qwen.managed : Boolean(current.qwen.managed),
       token: applySecretPatch(current.qwen.token, patch.qwen?.tokenPatch, "qwen.token"),
     },
     acp: {
@@ -850,6 +877,7 @@ export function toPublicHostConfig(
       url: config.opencode.url,
       ...(config.opencode.username ? { username: config.opencode.username } : {}),
       allowInsecureRemote: config.opencode.allowInsecureRemote,
+      managed: Boolean(config.opencode.managed),
       passwordStatus: {
         configured: secrets.opencodePasswordSource !== "none",
         source: secrets.opencodePasswordSource,
@@ -860,6 +888,7 @@ export function toPublicHostConfig(
     qwen: {
       url: config.qwen.url,
       allowInsecureRemote: config.qwen.allowInsecureRemote,
+      managed: Boolean(config.qwen.managed),
       tokenStatus: {
         configured: secrets.qwenTokenSource !== "none",
         source: secrets.qwenTokenSource,

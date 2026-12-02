@@ -4124,6 +4124,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       continuityMode: "live_desktop",
       protocolSummary: "Official Apache-2.0 @getpaseo/client over loopback WebSocket",
       deleteSemantics: "archive",
+      verificationTier: "gate0_verified",
       capabilities: {
         compliantAccess: { level: "native" },
         sessionCrud: {

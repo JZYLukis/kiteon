@@ -116,8 +116,12 @@ export class DaemonLogHub {
     yield* this.ephemeralSecrets;
   }
 
+  redactText(input: string): string {
+    return redactSensitiveText(input, this.allSecrets());
+  }
+
   log(level: DaemonLogLevel, category: DaemonLogCategory, message: string): DaemonLogEntry {
-    const clean = redactSensitiveText(message, this.allSecrets()).replace(/\r\n?/g, "\n");
+    const clean = this.redactText(message).replace(/\r\n?/g, "\n");
     const bounded =
       clean.length > MAX_LOG_MESSAGE_CHARS ? `${clean.slice(0, MAX_LOG_MESSAGE_CHARS)}…` : clean;
     const entry: DaemonLogEntry = {

@@ -250,8 +250,24 @@ class SessionController extends ChangeNotifier {
       (_backendCapabilities?.capabilities.workspaceHierarchy.isSupported ??
           true);
 
-  bool supportsImageAttachmentsFor(ThreadSummary? thread) =>
-      _capabilitiesMapForThread(thread)?.imageAttachments.isSupported ?? true;
+  EngineDescriptor? engineById(String? engineId) {
+    if (engineId == null || engineId.isEmpty) return null;
+    for (final eng in _availableEngines) {
+      if (eng.id == engineId) return eng;
+    }
+    return null;
+  }
+
+  bool supportsImageAttachmentsFor(ThreadSummary? thread) {
+    final connectorAllows =
+        _capabilitiesMapForThread(thread)?.imageAttachments.isSupported ?? true;
+    if (!connectorAllows) return false;
+    final engine = engineById(thread?.activeEngineId);
+    if (engine?.capabilities?.supportsImages == false) {
+      return false;
+    }
+    return true;
+  }
 
   bool supportsCrossEngineHandoffFor(ThreadSummary? thread) {
     final level = _capabilitiesMapForThread(thread)?.crossEngineHandoff.level;

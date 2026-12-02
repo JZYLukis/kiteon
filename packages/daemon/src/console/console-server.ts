@@ -664,6 +664,13 @@ export class KiteonConsoleServer {
           return;
         }
 
+        if (pathname === "/api/probe/all") {
+          const results = await this.hub.probeAllConfigured();
+          const status = await this.hub.getStatusSnapshot();
+          this.sendJson(res, 200, { ok: true, results, status });
+          return;
+        }
+
         if (pathname === "/api/logs/clear") {
           this.hub.logHub.clear();
           this.sendJson(res, 200, { ok: true });

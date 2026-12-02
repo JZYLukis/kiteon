@@ -275,6 +275,7 @@ function buildConnectorSpec(kind: DaemonBackendKind, params: CreateBackendParams
       continuityMode: "live_desktop",
       protocolSummary: "Official Apache-2.0 @getpaseo/client over loopback WebSocket",
       deleteSemantics: "archive",
+      verificationTier: "gate0_verified",
       create: () => createSingleBackendForKind("paseo", params),
     };
   }
@@ -285,6 +286,7 @@ function buildConnectorSpec(kind: DaemonBackendKind, params: CreateBackendParams
       continuityMode: "live_desktop",
       protocolSummary: "Official OpenCode HTTP REST + SSE Server API (MIT, opencode serve)",
       deleteSemantics: "delete",
+      verificationTier: "contract_verified",
       create: () => createSingleBackendForKind("opencode", params),
     };
   }
@@ -295,15 +297,20 @@ function buildConnectorSpec(kind: DaemonBackendKind, params: CreateBackendParams
       continuityMode: "live_desktop",
       protocolSummary: "Official Apache-2.0 Qwen Code HTTP/SSE Daemon (qwen serve)",
       deleteSemantics: "delete",
+      verificationTier: "contract_verified",
       create: () => createSingleBackendForKind("qwen", params),
     };
   }
+  const hasOnlyVerifiedAcp =
+    params.config.acp.customEngines.length === 0 &&
+    (params.config.acp.enableAgy || params.config.acp.enableZcode);
   return {
     connectorId: "acp",
     displayName: "Native ACP Host",
     continuityMode: "headless_local",
     protocolSummary: "Standard ACP over stdio",
     deleteSemantics: "delete",
+    verificationTier: hasOnlyVerifiedAcp ? "gate0_verified" : "unverified_custom",
     create: () => createSingleBackendForKind("acp", params),
   };
 }

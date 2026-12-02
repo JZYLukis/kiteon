@@ -347,6 +347,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
         models: modelsList,
         ...(defaultModelId ? { defaultModelId } : {}),
         modelsUpdatedAt: Date.now(),
+        verificationTier: "contract_verified",
       });
     }
 
@@ -356,6 +357,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
         name: "OpenCode",
         isDefault: true,
         models: [],
+        verificationTier: "contract_verified",
       });
     }
 
@@ -376,7 +378,15 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
       this.defaultEngineId = catalog.defaultEngineId;
     } catch {
       if (this.engines.length === 0) {
-        this.engines = [{ id: "opencode", name: "OpenCode", isDefault: true, models: [] }];
+        this.engines = [
+          {
+            id: "opencode",
+            name: "OpenCode",
+            isDefault: true,
+            models: [],
+            verificationTier: "contract_verified",
+          },
+        ];
         this.defaultEngineId = "opencode";
       }
     }
@@ -1576,6 +1586,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
       continuityMode: "live_desktop",
       protocolSummary: `Official OpenCode HTTP REST + SSE API${versionSuffix} (Official-Spec & Contract-Tested)`,
       deleteSemantics: "delete",
+      verificationTier: "contract_verified",
       capabilities: {
         compliantAccess: { level: "native" },
         sessionCrud: { level: "native" },
