@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy-and-licenses:
+    name: Privacy Guard & License Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Privacy guard unit tests
+        run: python3 -m unittest tools/test_privacy_guard.py
+      - name: Full repository privacy audit (HEAD & worktree)
+        run: |
+          python3 tools/privacy-guard.py --full
+          python3 tools/privacy-guard.py --worktree
+      - name: License audit unit tests
+        run: python3 -m unittest tools/test_license_audit.py
+
+  node-workspaces:
+    name: Node Workspaces (Build, Typecheck, Test & License Audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: npm ci
+      - name: Node & Android Gradle license audit
+        run: python3 tools/license-audit.py --skip-dart
+      - name: Build & typecheck all workspaces
+        run: npm run typecheck
+      - name: Run unit & integration tests
+        run: npm run test
+
+  dart-and-flutter:
+    name: Dart & Flutter (Analyze, Tests & Full License Audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Resolve Dart & Flutter dependencies
+        run: |
+          (cd apps/mobile/packages/kiteon_client && dart pub get)
+          (cd apps/mobile && flutter pub get)
+      - name: Dart, Flutter & Android Gradle dependency license audit
+        run: python3 tools/license-audit.py --skip-node
+      - name: Analyze & test kiteon_client
+        working-directory: apps/mobile/packages/kiteon_client
+        run: |
+          dart analyze --fatal-infos
+          dart test
+      - name: Analyze & test Flutter mobile app
+        working-directory: apps/mobile
+        run: |
+          flutter analyze
+          flutter test
+
+  # Compilation verification only: proves the public tree compiles cleanly
+  # (including R8 shrinking/minification in release mode) without injecting any
+  # signing secrets or uploading artifacts. Official signed release artifacts
+  # are built locally per docs/release-checklist-v1.0.md.
+  android-compile:
+    name: Android Compile Check (Debug & Release R8)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Resolve Flutter dependencies
+        run: flutter pub get
+      - name: Compile check (debug APK)
+        run: flutter build apk --debug --target-platform android-arm64
+      - name: Compile check (unsigned release APK with R8, artifact discarded)
+        run: flutter build apk --release --target-platform android-arm64

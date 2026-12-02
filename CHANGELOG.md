@@ -1,0 +1,40 @@
+# Changelog
+
+All notable user-visible changes and upgrade notes for **Kiteon** are documented in this file.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using SemVer (`MAJOR.MINOR.PATCH`) and strictly monotonic date-based mobile build numbers (`YYYYMMDDNN`). Release tags (`v*`) are published only after human sign-off via [docs/release-checklist-v1.0.md](docs/release-checklist-v1.0.md).
+
+---
+
+## [Unreleased]
+
+Preparing for initial public release (`v1.0.0`).
+
+### Added
+
+- **Core Protocol & Application-Layer E2EE (`@kiteon/protocol` & Dart `kiteon_client`)**:
+  - Cross-language TypeScript & Dart wire contract verified by shared golden test vectors (`packages/protocol/test-vectors/e2ee-v1.json`).
+  - Mandatory `kiteon-e2ee-v1` authenticated encryption: pinned Ed25519 daemon identity, ephemeral X25519 ECDH (low-order key rejection), HKDF-SHA256 domain-separated session keys, AES-256-GCM with monotonic nonces, and transcript-bound HMAC pairing proofs (zero raw pairing tokens on the wire).
+  - Strictly monotonic `seq` event log and lossless reconnect delta replay.
+- **Local Host Daemon & Modular ACP Adapters (`@kiteon/daemon`, `@kiteon/adapter-sdk`, `@kiteon/adapter-zcode`)**:
+  - Lightweight local host daemon with QR pairing, multi-client broadcast, dual-end permission arbitration, engine model catalog probing, and **same-thread multi-engine handoff (`1 Thread : N ACP Sessions`)**.
+  - Reusable `@kiteon/adapter-sdk` (`StdioAcpServer`, `LineJsonRpcSubprocess`, symlink-safe workspace path containment, and black-box `runAcpConformanceSuite`).
+  - Standalone `zcode-acp` stdio ACP server wrapping local `zcode app-server`, usable inside Kiteon or any external ACP editor/client.
+- **Zero-Knowledge Blind Relay & Transport Racing (`@kiteon/relay` & Mobile)**:
+  - Stateless zero-knowledge E2EE blind WebSocket relay supporting both **Cloudflare Workers Durable Objects** (Free & Paid tiers via `new_sqlite_classes`) and **self-hosted Docker**, with Ed25519 challenge-response slot auth and optional post-upgrade constant-time `RELAY_ACCESS_TOKEN`.
+  - Mobile Happy-Eyeballs LAN-head-start (`150 ms`) + Blind Relay racing, native Android `ConnectivityManager.NetworkCallback` debounced recovery, and bilingual `LAN` / `Relay` transport badges.
+- **Optional Pluggable Backend & Paseo Bridge (`@kiteon/bridge-paseo`)**:
+  - Decoupled `KiteonSessionBackend` & `DaemonIdentityHost` allowing `--backend paseo` to bridge a local Paseo desktop daemon (`ws://127.0.0.1:6767/ws`) while keeping the same daemon identity and paired mobile keys.
+  - Optional capability-negotiated `Project → Workspace → Tab` hierarchy, mobile workspace CRUD (`Local Directory` / `Git Worktree`), default-collapsed in-conversation Tab switcher, and provider quota quick view.
+- **Native Flutter Mobile Client (`apps/mobile`)**:
+  - Light-first design baseline with finalized WCAG AA Teal brand accent (`#0F766E` / `#14B8A6`), adaptive launcher icons, system dark mode, full English & Simplified Chinese UI, and responsive `< 600dp` single-pane / `>= 600dp` wide dual-pane layouts.
+  - Turn-grouped document-flow conversation view, collapsible thought & tool cards, syntax-highlighted Markdown, inline/full-screen Diff viewer, in-session search, draft persistence, offline send queue, image attachments, usage quick view, and local SWR instant-paint cache.
+  - Pure Apache-2.0 on-device QR scanning (AndroidX CameraX + ZXing Core), local approval/completion notifications, app lock (`FLAG_SECURE` / iOS privacy veil), and OS cloud backup exclusion (`allowBackup="false"`).
+- **Governance, Security & Quality Gates**:
+  - Automated multi-ecosystem license audit (`tools/license-audit.py`, 174 packages audited, zero GPL/AGPL), repository & working-tree privacy guard (`tools/privacy-guard.py`), unified `tools/quality_gate.sh`, GitHub Actions CI, bilingual documentation, `SECURITY.md`, `CONTRIBUTING.md` / `CONTRIBUTING.zh-CN.md`, and `THIRD-PARTY-NOTICES.md`.
+
+### Known Limitations
+
+- **Desktop Workbench (`apps/desktop`)** is intentionally deferred; desktop orchestration is currently headless CLI (`kiteon-daemon`) or bridged via `--backend paseo`.
+- **iOS client** sources live under `apps/mobile/ios/`, but official prebuilt packages and physical App Store signing are not yet provided.
+- **Background grace window**: Kiteon Mobile disconnects cleanly ~180 seconds after backgrounding by design to preserve battery, and automatically reconnects + catches up via `seq` delta sync on foreground resume.
+- **Cross-engine handoff in `--backend paseo`**: In-place model switching within the same provider is supported; switching across different providers returns `UNSUPPORTED_IN_BRIDGE` (Paseo binds one agent to one provider).

@@ -1,0 +1,46 @@
+name: Feature or adapter request
+description: Propose a new capability, workflow improvement, or ACP adapter
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Chinese or English are both welcome. For architectural boundaries and deferred items, check `docs/PROJECT_PLAN.md` and `docs/adr/` first.
+        中英文均可。提出建议前可先查看 `docs/PROJECT_PLAN.md` 与 `docs/adr/` 中的架构边界说明。
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target area / 涉及模块
+      options:
+        - Mobile client (apps/mobile)
+        - Daemon / multi-engine orchestration (packages/daemon)
+        - New ACP adapter / adapter-sdk
+        - Blind Relay / connectivity (packages/relay)
+        - Paseo Bridge (packages/bridges/paseo)
+        - Desktop Workbench (deferred)
+        - Documentation / tooling
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary / 需求概述
+      description: What do you want to be able to do?（希望实现什么能力）
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation / 使用场景与动机
+      description: What problem does this solve for you?（解决什么实际痛点）
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Additional context (optional) / 补充说明（可选）
+      description: Protocol references, official CLI documentation links, or mockups.

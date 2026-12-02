@@ -793,9 +793,10 @@ def audit_android_gradle(gradle_path: Path) -> List[AuditItem]:
 # ---------------------------------------------------------------------------
 
 
-def run_audit(repo_root: Path, *, skip_dart: bool = False) -> List[AuditItem]:
+def run_audit(repo_root: Path, *, skip_dart: bool = False, skip_node: bool = False) -> List[AuditItem]:
     items: List[AuditItem] = []
-    items.extend(audit_node_lockfile(repo_root))
+    if not skip_node:
+        items.extend(audit_node_lockfile(repo_root))
     if not skip_dart:
         items.extend(
             audit_dart_project(
@@ -813,12 +814,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Kiteon dependency license audit")
     parser.add_argument("--repo-root", default=None, help="Repository root directory (defaults to parent of tools/)")
     parser.add_argument("--skip-dart", action="store_true", help="Skip Dart/Flutter pubspec.lock audit")
+    parser.add_argument("--skip-node", action="store_true", help="Skip Node package-lock.json audit")
     parser.add_argument("--verbose", action="store_true", help="Print every audited dependency")
     parser.add_argument("--json", action="store_true", help="Emit JSON audit report")
     args = parser.parse_args(argv)
 
     root = Path(args.repo_root).resolve() if args.repo_root else Path(__file__).resolve().parent.parent
-    items = run_audit(root, skip_dart=args.skip_dart)
+    items = run_audit(root, skip_dart=args.skip_dart, skip_node=args.skip_node)
 
     fails = [i for i in items if i.status == "fail"]
     exceptions = [i for i in items if i.status == "exception"]

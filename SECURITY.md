@@ -43,12 +43,13 @@ When remote access is enabled via `--relay` (see [ADR 0003](docs/adr/0003-zero-k
 
 ---
 
-## 3. Reporting a Vulnerability
+## 3. Reporting a Vulnerability / 漏洞报告
 
 If you discover a security vulnerability in Kiteon (protocol cryptography, E2EE handshake, relay isolation, daemon/adapter path containment, or mobile key storage):
 
 1. **Do not open a public GitHub Issue** with exploit details or proof-of-concept payloads.
 2. Report privately using **GitHub Security Advisories** ("Report a vulnerability" under the repository's **Security** tab).
+   *(安全漏洞请通过仓库 **Security** 标签页下的 GitHub 私有漏洞报告渠道提交，请勿公开提交 Issue。)*
 3. Include:
    - Affected package/component and commit SHA or release version.
    - A clear reproduction scenario or minimal proof of concept.

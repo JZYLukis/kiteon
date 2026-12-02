@@ -20,13 +20,37 @@ A single lightweight **Kiteon Daemon** running on your machine orchestrates loca
 
 - **100% Standard & Compliant**: Connects exclusively through official public CLI/ACP entrypoints (`agy acp`, `zcode-acp`, and opt-in official SDK bridges such as `@kiteon/bridge-paseo`). Never reverse-engineers private protocols, never bundles proprietary binaries, and emits zero telemetry.
 - **Mandatory Application-Layer E2EE (`kiteon-e2ee-v1`)**: Pinned Ed25519 daemon identity + ephemeral X25519 ECDH + HKDF-SHA256 + AES-256-GCM with monotonic nonces. Pairing tokens are proven via transcript-bound HMAC and never transmitted in plaintext.
-- **Zero-Server Remote Access (`@kiteon/relay`)**: Deploy your own stateless zero-knowledge blind WebSocket relay to **Cloudflare Workers Durable Objects** (Free/Paid) or **Docker**. Kiteon Mobile races LAN (`400 ms` head start) against your relay so Wi-Fi stays instant and cellular fails over automatically with zero plaintext on the wire.
+- **Zero-Server Remote Access (`@kiteon/relay`)**: Deploy your own stateless zero-knowledge blind WebSocket relay to **Cloudflare Workers Durable Objects** (Free/Paid) or **Docker**. Kiteon Mobile races LAN (`150 ms` head start) against your relay so Wi-Fi stays instant and cellular fails over automatically with zero plaintext on the wire.
 - **Same-Thread Multi-Engine Handoff (`1 Thread : N ACP Sessions`)**: Switch engines mid-conversation (e.g., architecture in Engine A → implementation in Engine B → final review in Engine A) with compact context handoff and a unified document-flow timeline.
 - **Daily-Driver Native Flutter Mobile UX**:
   - Light-first physical surfaces with WCAG AA Teal accent (`#0F766E` / `#14B8A6`) and system dark mode; full English & Simplified Chinese UI.
   - Turn-grouped document-flow timeline, collapsible reasoning & tool cards, inline/full-screen Diff viewer, syntax-highlighted Markdown, in-session search, draft persistence, offline send queue, image attachments, and usage quick view.
   - Optional capability-negotiated `Project → Workspace → Tab` hierarchy and collapsible Tab switcher (active on workspace-capable backends such as `--backend paseo`).
   - Local SWR instant-paint cache, `seq` delta replay, active Android network-change recovery, `FLAG_SECURE`/privacy veil app lock, and OS backup exclusion.
+
+---
+
+## Why Kiteon?
+
+If you spend most of your time at your desk, local CLI/IDE agents are already enough. Kiteon is built for the real away-from-desk moments:
+
+- **Step away while long tasks run**: Approve or reject tool permissions, inspect structured diffs, or cancel a runaway turn from your phone over LAN or your own blind relay.
+- **Built for flaky mobile networks**: Drafts persist locally per thread, messages typed while offline queue cleanly and flush in order on reconnect, and strictly monotonic `seq` delta sync recovers missed frames with zero duplication or jumpiness.
+- **No vendor lock-in, no developer cloud**: One open ACP wire contract works across native ACP agents, standalone adapters (`zcode-acp`), and optional desktop bridges (`--backend paseo`), with all remote traffic encrypted end-to-end through your own relay.
+- **Single-pane phones & dual-pane wide screens**: Narrow screens (`< 600dp`) stay focused and compact; tablets and unfolded wide screens (`>= 600dp`) show a persistent dual-pane task list + live conversation view.
+
+---
+
+## Requirements & Compatibility
+
+| Layer | Requirements / Status |
+| :--- | :--- |
+| **Host Daemon (`@kiteon/daemon`)** | **Node.js 22+** on Windows, macOS, or Linux |
+| **Native ACP Engines (`--backend acp`)** | Any standard stdio ACP CLI (verified with `agy acp`; standalone `zcode-acp` adapter bundled for local `zcode app-server`) |
+| **Optional Paseo Bridge (`--backend paseo`)** | Local Paseo daemon over loopback `ws://127.0.0.1:6767/ws` via official Apache-2.0 `@getpaseo/client` |
+| **Self-Hosted Blind Relay (`@kiteon/relay`)** | Cloudflare Workers Durable Objects (Free or Paid tier) or Docker / Node 22+ behind TLS (`wss://`) |
+| **Mobile Client — Android (`apps/mobile`)** | Flutter 3.x / Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`); narrow `< 600dp` single-pane & `>= 600dp` dual-pane |
+| **Mobile Client — iOS (`apps/mobile/ios`)** | Experimental source tree; prebuilt packages and App Store signing are not yet distributed |
 
 ---
 
@@ -71,12 +95,57 @@ bash tools/quality_gate.sh
 
 ---
 
+## Building & Signing Android APKs
+
+```bash
+cd apps/mobile
+flutter pub get
+flutter build apk --split-per-abi
+```
+
+By design (**Rule 1**), release builds **never silently fall back to the insecure debug keystore**. Without `apps/mobile/android/key.properties`, `flutter build apk --release` produces an unsigned release APK (verified continuously in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+
+To sign your own release builds, create gitignored `apps/mobile/android/key.properties`:
+
+| Key | Description |
+| :--- | :--- |
+| `storeFile` | Path to your keystore file (relative paths resolve inside `apps/mobile/android/app/`) |
+| `storePassword` | Keystore password |
+| `keyAlias` | Signing key alias |
+| `keyPassword` | Signing key password |
+
+> **Switching between builds**: Android requires an identical signing certificate for in-place updates (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Switching between self-signed and prebuilt APKs requires uninstalling first, which clears local app data (cloud backups are disabled by design). Never commit keystores or `key.properties` — both `.gitignore` and `tools/privacy-guard.py` block them.
+
+---
+
+## Background, Battery & Privacy
+
+- **Battery-respectful background grace window**: Kiteon Mobile disconnects cleanly **~180 seconds** after entering the background to avoid continuous radio drain, then automatically reconnects and replays missed `seq` events upon returning to the foreground. Local notifications alert you to pending permission requests and turn completions during the grace window.
+- **Zero telemetry**: Zero analytics SDKs, zero crash beacons, and zero hardcoded developer endpoints. On-device QR scanning uses pure Apache-2.0 CameraX + ZXing Core.
+- **Secure keys & cloud backup exclusion**: Paired Ed25519 keys, app-lock secrets, and optional user-configured quota keys live in OS secure storage (`Android Keystore` / `iOS Keychain`), with `android:allowBackup="false"` and `data_extraction_rules.xml` preventing OS cloud extraction.
+- **Local SWR cache**: Cached thread summaries and conversation snapshots are stored as plain JSON inside app-private storage (inaccessible to other apps on non-rooted devices and excluded from cloud backups) so cold starts paint immediately.
+- **Lock-screen notifications**: By default, mobile OSes may preview notification titles/snippets on the lock screen. Configure "hide sensitive notification content" in system settings if you prefer private lock-screen alerts.
+
+---
+
+## Known Limitations
+
+- **Desktop Workbench (`apps/desktop`)** is deferred; host orchestration currently runs via headless `kiteon-daemon` CLI or bridges an existing local Paseo desktop daemon (`--backend paseo`).
+- **iOS builds** are experimental source-only; no prebuilt `.ipa` artifacts or App Store releases are provided yet.
+- **Background grace window (180 s)**: Real-time background alerts stop after the grace window disconnect until you reopen the app (trade-off for battery life without a persistent foreground service).
+- **Cross-engine switching in `--backend paseo`**: In-place model switching within the same provider works cleanly, while switching across different providers returns `UNSUPPORTED_IN_BRIDGE` (Paseo binds one agent to one provider).
+- **Release signing**: Self-built APKs signed with your own keystore cannot in-place upgrade prebuilt APKs signed with another key without uninstalling first.
+
+---
+
 ## Documentation
 
 ### Guides & Governance
+- [Changelog](CHANGELOG.md)
 - [Security Policy](SECURITY.md)
-- [Contributing Guide](CONTRIBUTING.md)
+- [Contributing Guide](CONTRIBUTING.md) ([简体中文](CONTRIBUTING.zh-CN.md))
 - [Third-Party Open-Source Notices](THIRD-PARTY-NOTICES.md)
+- [GitHub Actions CI Workflow](.github/workflows/ci.yml)
 - [Self-Hosted Blind Relay Deployment Guide](packages/relay/README.md) ([中文](packages/relay/README.zh-CN.md))
 - [Building Standalone ACP Adapters (`@kiteon/adapter-sdk`)](docs/adapter-authoring-guide.md)
 - [Standalone `zcode-acp` Adapter Guide](packages/adapters/zcode-acp/README.md)

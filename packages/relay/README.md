@@ -14,7 +14,7 @@ For full protocol & cryptographic details, see [ADR 0003](../../docs/adr/0003-ze
 - **Stateless Ed25519 slot authentication**: Your daemon connects to `/d/<channelId>` where `channelId = base64url(SHA-256("kiteon-relay-channel-v1" || daemonIdentityPub))` and proves ownership of `daemonIdentityPub` via a fresh server-issued challenge signature.
 - **Optional owner access token (`RELAY_ACCESS_TOKEN`)**: Strongly recommended on public endpoints so only your own daemon(s) can claim channels. The token is transmitted inside the post-upgrade `relay_auth` frame (never in URL query strings) and verified in constant time.
 - **Transparent client sockets**: Mobile clients connect to `/c/<channelId>` speaking unmodified `kiteon-e2ee-v1`. If the daemon is offline, the relay returns a standard `DAEMON_OFFLINE` `handshake_error` frame and closes with WebSocket code `1013`.
-- **Happy-Eyeballs LAN racing**: When you return home on Wi-Fi, Kiteon Mobile gives LAN a `400 ms` head start before racing the relay — fast LAN skips the relay completely while cellular automatically fails over to the relay.
+- **Happy-Eyeballs LAN racing**: When you return home on Wi-Fi, Kiteon Mobile gives LAN a `150 ms` head start before racing the relay — fast LAN skips the relay completely while cellular automatically fails over to the relay.
 
 ---
 

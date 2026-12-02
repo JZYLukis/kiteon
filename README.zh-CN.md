@@ -20,13 +20,37 @@
 
 - **100% 正门合规接入**：仅对接官方公开 CLI / ACP 标准入口（`agy acp`、`zcode-acp` 以及可选的官方 SDK 桥接 `@kiteon/bridge-paseo`）；绝不逆向私有协议，不打包闭源二进制，零遥测埋点。
 - **强制应用层端到端加密（`kiteon-e2ee-v1`）**：固定 Ed25519 主机身份公钥 + 临时 X25519 密钥协商 + HKDF-SHA256 + AES-256-GCM 递增 nonce 认证加密。配对令牌仅通过握手摘要 HMAC 证明，绝不明文上行。
-- **零开发者服务器的远程连接（`@kiteon/relay`）**：支持一键部署到个人 **Cloudflare Workers Durable Objects**（免费/付费版通用）或自建 **Docker** 容器。移动端采用局域网 `400 ms` 抢跑 + 盲中继竞速，在家秒走局域网、出门自动切至零知识中继，中继链路零明文泄露。
+- **零开发者服务器的远程连接（`@kiteon/relay`）**：支持一键部署到个人 **Cloudflare Workers Durable Objects**（免费/付费版通用）或自建 **Docker** 容器。移动端采用局域网 `150 ms` 抢跑 + 盲中继竞速，在家秒走局域网、出门自动切至零知识中继，中继链路零明文泄露。
 - **同窗跨引擎接力（`1 Thread : N ACP Sessions`）**：在同一会话时间线内无缝切换底层编码代理（如引擎 A 方案规划 → 引擎 B 编码实现 → 引擎 A 最终复核），自动注入高信噪比交接上下文。
 - **日常主力级原生移动端体验**：
   - 浅色优先克制质感视觉基线，WCAG AA 青绿色品牌强调色（`#0F766E` / `#14B8A6`）并随系统自适应深色模式，全量中英双语界面。
   - 按回合聚合的文档流对话视图、可折叠思考与工具卡片、内联/全屏 Diff 查看器、代码高亮 Markdown、会话内搜索、草稿持久化、离线发送队列、图片附件与用量速览。
   - 面向支持工作区层级的后端（如 `--backend paseo`）按能力协商启用 `项目 → 工作区 → 标签页` 导航与默认折叠的页头 Tab 切换器。
   - 本地 SWR 首帧秒显、`seq` 增量补帧、Android 原生切网事件主动恢复、应用锁（`FLAG_SECURE` / 隐私遮罩）与系统云备份排除。
+
+---
+
+## 为什么选择 Kiteon？
+
+如果你大多数时间都坐在电脑前，直接用本机 CLI/IDE 代理就已足够。Kiteon 专注解决**离开工位后的真实协作痛点**：
+
+- **长任务跑起来后放心走开**：在手机上实时查看流式推理与结构化 Diff、审批或拒绝高危工具权限、随时中止跑偏的回合。
+- **为弱网与频繁中断而生**：草稿按会话隔离落盘、断网时发出的消息进入本地队列按序补发、重连后按递增 `seq` 精准补帧不丢不跳。
+- **零厂商绑定、零开发者云**：一套开放 ACP 协议同时服务原生 ACP 引擎、独立适配器（`zcode-acp`）与可选桌面桥接（`--backend paseo`），所有公网流量均经你自己的零知识盲中继端到端加密传输。
+- **窄屏与宽屏双形态**：`< 600dp` 手机保持紧凑单栏；`>= 600dp` 平板或大屏展开为左侧任务列表 + 右侧实时会话双栏。
+
+---
+
+## 环境要求与兼容性
+
+| 层级 | 要求 / 当前状态 |
+| :--- | :--- |
+| **主机守护进程（`@kiteon/daemon`）** | **Node.js 22+**（Windows / macOS / Linux） |
+| **原生 ACP 引擎（`--backend acp`）** | 任意标准 stdio ACP CLI（已实测 `agy acp`，内置独立 `zcode-acp` 适配器桥接本机 `zcode app-server`） |
+| **可选 Paseo 桥接（`--backend paseo`）** | 通过官方 Apache-2.0 `@getpaseo/client` 连接本机回环 `ws://127.0.0.1:6767/ws` |
+| **自部署盲中继（`@kiteon/relay`）** | Cloudflare Workers Durable Objects（免费/付费版通用）或挂载 TLS（`wss://`）的 Docker / Node 22+ |
+| **移动端 — Android（`apps/mobile`）** | Flutter 3.x / Android（`arm64-v8a` / `armeabi-v7a` / `x86_64`）；支持 `< 600dp` 单栏与 `>= 600dp` 双栏 |
+| **移动端 — iOS（`apps/mobile/ios`）** | 实验性源码树，暂不提供预编译安装包或 App Store 签名分发 |
 
 ---
 
@@ -71,12 +95,57 @@ bash tools/quality_gate.sh
 
 ---
 
+## 构建与签名 Android APK
+
+```bash
+cd apps/mobile
+flutter pub get
+flutter build apk --split-per-abi
+```
+
+按安全准则（**Rule 1**），Release 构建**绝不会静默回落到不安全的 debug 签名密钥**。未配置 `apps/mobile/android/key.properties` 时，`flutter build apk --release` 会输出未签名的 Release APK（[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 会持续验证 R8 收缩混淆编译）。
+
+如需使用个人密钥签名，请在本地创建已忽略的 `apps/mobile/android/key.properties`：
+
+| 字段 | 说明 |
+| :--- | :--- |
+| `storeFile` | Keystore 文件路径（相对路径基于 `apps/mobile/android/app/` 解析） |
+| `storePassword` | Keystore 密码 |
+| `keyAlias` | 签名密钥别名 |
+| `keyPassword` | 签名密钥密码 |
+
+> **切换不同签名包须知**：Android 要求覆盖安装使用同一签名证书（否则报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。在自编译包与预编译包之间切换须先卸载旧应用，卸载会清除本机数据（系统云备份默认关闭）。切勿提交 keystore 或 `key.properties`（`.gitignore` 与 `tools/privacy-guard.py` 均会强制拦截）。
+
+---
+
+## 后台策略、电量与隐私披露
+
+- **省电后台宽限窗口**：退到后台约 **180 秒**后，Kiteon Mobile 会主动干净断开连接避免持续唤醒射频耗电；宽限窗口内可接收本地权限审批与回合完成提醒，回到前台时自动重连并按 `seq` 增量补帧。
+- **零遥测承诺**：零统计 SDK、零崩溃上报、代码内零硬编码开发者服务器。本地扫码使用纯 Apache-2.0 CameraX + ZXing Core。
+- **密钥存储与云备份排除**：配对 Ed25519 密钥、应用锁凭据与可选自定义额度 API Key 均存于系统安全存储（`Android Keystore` / `iOS Keychain`），并配置 `android:allowBackup="false"` 与 `data_extraction_rules.xml` 阻止系统云备份导出。
+- **本地 SWR 缓存说明**：任务列表与会话首帧缓存以明文 JSON 存于应用私有目录（非 root 设备上其他应用不可读，且不参与云备份），以实现冷启动秒开。
+- **锁屏通知内容**：系统默认可能在锁屏展示通知标题/摘要，如需隐藏请在系统通知设置中开启「隐藏敏感通知内容」。
+
+---
+
+## 已知边界与限制
+
+- **桌面端工作台（`apps/desktop`）**暂延后；当前可通过命令行 `kiteon-daemon` 直接托管，或通过 `--backend paseo` 桥接本机 Paseo 桌面端。
+- **iOS 端**当前仅提供实验性源码，尚未发布预编译包或 App Store 签名版本。
+- **后台 180 秒省电断连**：超过宽限窗口退入深度休眠后，不再持续推送实时后台通知（直至重新打开应用自动补帧），以换取日常低耗电。
+- **`--backend paseo` 下的跨引擎切换**：支持同引擎内切换模型；跨不同提供方切换会返回 `UNSUPPORTED_IN_BRIDGE`（Paseo 约束单个 Agent 绑定单一提供方）。
+- **签名隔离**：不同签名密钥构建的 APK 不可直接覆盖安装，切换前须卸载并重新配对。
+
+---
+
 ## 项目文档
 
 ### 使用指南与开源治理
+- [更新日志（CHANGELOG.md）](CHANGELOG.md)
 - [安全策略（SECURITY.md）](SECURITY.md)
-- [贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md)
+- [贡献指南（CONTRIBUTING.zh-CN.md）](CONTRIBUTING.zh-CN.md)（[English](CONTRIBUTING.md)）
 - [第三方开源组件声明（THIRD-PARTY-NOTICES.md）](THIRD-PARTY-NOTICES.md)
+- [GitHub Actions CI 配置](.github/workflows/ci.yml)
 - [零知识盲中继自部署指南](packages/relay/README.zh-CN.md)（[English](packages/relay/README.md)）
 - [独立 ACP 适配器开发指南（`@kiteon/adapter-sdk`）](docs/adapter-authoring-guide.md)
 - [独立 `zcode-acp` 适配器说明](packages/adapters/zcode-acp/README.md)

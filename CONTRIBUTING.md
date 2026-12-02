@@ -1,6 +1,8 @@
 # Contributing to Kiteon
 
-Thank you for your interest in contributing to **Kiteon**! This guide covers local setup, coding and documentation rules, testing discipline, and the pull request workflow.
+**English** | [简体中文](CONTRIBUTING.zh-CN.md)
+
+Thank you for your interest in contributing to **Kiteon**! Chinese and English are both welcome in issues and pull requests. This guide covers local setup, coding and documentation rules, testing discipline, CI checks, and the pull request workflow.
 
 ---
 
@@ -84,7 +86,7 @@ Kiteon uses English-first **Conventional Commits**:
 
 Before opening a pull request:
 
-- [ ] `bash tools/quality_gate.sh` passes completely (all privacy, license, Node, Dart, and Flutter checks green).
+- [ ] `bash tools/quality_gate.sh` passes completely (all privacy, license, Node, Dart, and Flutter checks green). CI (`.github/workflows/ci.yml`) additionally verifies Android debug and unsigned release R8 compilation.
 - [ ] Bug fixes include a red-green behavioral regression test.
 - [ ] User-facing copy changes are updated in both English and Simplified Chinese where applicable.
 - [ ] Any new dependency has been verified by `python tools/license-audit.py` and documented in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

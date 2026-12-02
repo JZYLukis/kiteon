@@ -14,7 +14,7 @@
 - **无状态 Ed25519 通道鉴权**：Daemon 连接 `/d/<channelId>`（其中 `channelId = base64url(SHA-256("kiteon-relay-channel-v1" || daemonIdentityPub))`），并通过服务端随机下发的挑战签名证明自己持有对应的 Ed25519 私钥。
 - **可选拥有者访问令牌（`RELAY_ACCESS_TOKEN`）**：强烈建议在公网实例上配置，确保只有你自己的 Daemon 可以接入。令牌在 WebSocket 握手升级后的 `relay_auth` 帧内传递（绝不出现在 URL Query 中），并采用恒定时间比对。
 - **透明客户端入口**：移动端直连 `/c/<channelId>`，协议与局域网直连完全一致。当本机 Daemon 离线时，中继返回标准 `DAEMON_OFFLINE` 错误帧并以状态码 `1013` 关闭连接。
-- **局域网优先竞速（Happy-Eyeballs）**：回到家连上 Wi-Fi 时，Kiteon Mobile 会优先给局域网 `400 ms` 抢跑窗口，局域网可用时完全跳过中继；在外部网络或蜂窝网络下自动切至盲中继。
+- **局域网优先竞速（Happy-Eyeballs）**：回到家连上 Wi-Fi 时，Kiteon Mobile 会优先给局域网 `150 ms` 抢跑窗口，局域网可用时完全跳过中继；在外部网络或蜂窝网络下自动切至盲中继。
 
 ---
 

@@ -1,0 +1,76 @@
+name: Bug report
+description: Report unexpected behavior in Daemon, Mobile, Relay, Adapters, or Protocol
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Chinese or English are both welcome. Please remove tokens, passwords, private file paths, and other secrets before attaching logs or screenshots.
+        中英文均可。附带日志或截图前，请先脱敏移除令牌、密码、本机私有路径等敏感信息。
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component / 所属模块
+      options:
+        - Mobile app — Android (apps/mobile)
+        - Mobile app — iOS (apps/mobile, experimental)
+        - Kiteon Daemon (packages/daemon)
+        - Blind Relay (packages/relay)
+        - Paseo Bridge (--backend paseo)
+        - ZCode ACP Adapter (packages/adapters/zcode-acp)
+        - Adapter SDK / Protocol (packages/adapter-sdk, packages/protocol)
+        - Docs / Tooling (docs, tools)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Backend & Transport / 后端与连接通道
+      options:
+        - Native ACP (--backend acp) over LAN
+        - Native ACP (--backend acp) over Blind Relay
+        - Paseo Bridge (--backend paseo) over LAN
+        - Paseo Bridge (--backend paseo) over Blind Relay
+        - Offline / Demo mode
+        - Not applicable
+    validations:
+      required: false
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened? / 发生了什么？
+      description: Describe the actual behavior and what you expected instead.（说明实际现象与预期行为）
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Kiteon version or commit SHA / 版本号或 Commit SHA
+      description: e.g. v1.0.0 or output of `git rev-parse --short HEAD`
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment / 运行环境
+      description: Host OS + Node version, and mobile OS version if applicable (e.g. Windows 11 + Node 22, Android 15)
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or screenshots (optional) / 脱敏日志或截图（可选）
+      description: Never include pairing URIs, relay tokens, API keys, or private host paths.
