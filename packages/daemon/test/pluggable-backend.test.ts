@@ -553,6 +553,21 @@ test("parseDaemonCliArgs parses --backend paseo, env overrides, and rejects inva
   assert.throws(() => parseDaemonCliArgs(["--backend", "unknown"], {}), /Invalid --backend/);
   assert.throws(() => parseDaemonCliArgs([], { KITEON_BACKEND: "invalid" }), /Invalid KITEON_BACKEND/);
   assert.throws(() => parseDaemonCliArgs(["--backend", "paseo", "--paseo-url", "http://127.0.0.1:6767"], {}));
+
+  // --local-only / KITEON_LOCAL_ONLY=1 bind strictly to 127.0.0.1 and reject conflicting non-loopback --host
+  assert.equal(defaultOpts.host, "0.0.0.0");
+  assert.equal(parseDaemonCliArgs(["--local-only"], {}).host, "127.0.0.1");
+  assert.equal(parseDaemonCliArgs([], { KITEON_LOCAL_ONLY: "1" }).host, "127.0.0.1");
+  assert.equal(parseDaemonCliArgs(["--local-only", "--host", "::1"], {}).host, "::1");
+  assert.equal(parseDaemonCliArgs(["--host", "0.0.0.0"], { KITEON_LOCAL_ONLY: "1" }).host, "0.0.0.0");
+  assert.throws(
+    () => parseDaemonCliArgs(["--local-only", "--host", "0.0.0.0"], {}),
+    /Cannot combine --local-only/,
+  );
+  assert.throws(
+    () => parseDaemonCliArgs(["--host", "192.168.1.20", "--local-only"], {}),
+    /Cannot combine --local-only/,
+  );
 });
 
 test("ADR 0006: session router degrades gracefully on native ACP and routes workspace RPCs on capable backends", async () => {

@@ -1,3 +1,4 @@
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { assertStrictWebSocketUrl } from "@kiteon/protocol";
@@ -105,6 +106,14 @@ function parseBackendList(raw: string, source: string): DaemonBackendKind[] {
   return out;
 }
 
+export function isLoopbackBindHost(rawHost: string): boolean {
+  const h = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h === "::1" || h === "0:0:0:0:0:0:0:1") {
+    return true;
+  }
+  return net.isIPv4(h) && h.startsWith("127.");
+}
+
 export function parseDaemonCliArgs(
   argv: string[],
   env: NodeJS.ProcessEnv = process.env,
@@ -131,7 +140,7 @@ export function parseDaemonCliArgs(
     qwenUrl: env.KITEON_QWEN_URL?.trim() || DEFAULT_QWEN_SERVER_URL,
     qwenToken: env.QWEN_SERVER_TOKEN?.trim() || undefined,
     allowInsecureRemoteQwen: false,
-    host: "0.0.0.0",
+    host: env.KITEON_LOCAL_ONLY === "1" ? "127.0.0.1" : "0.0.0.0",
     port: 8765,
     dataDir: path.join(os.homedir(), ".kiteon", "daemon"),
     daemonName: "Kiteon Host",
@@ -162,6 +171,7 @@ export function parseDaemonCliArgs(
   if (env.OPENCODE_SERVER_USERNAME?.trim()) args.explicitFlags.add("env:opencodeUsername");
   if (env.KITEON_QWEN_URL?.trim()) args.explicitFlags.add("env:qwenUrl");
   if (env.KITEON_RELAY_URL?.trim()) args.explicitFlags.add("env:relayUrl");
+  if (env.KITEON_LOCAL_ONLY === "1") args.explicitFlags.add("env:localOnly");
 
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i]!;
@@ -229,6 +239,11 @@ export function parseDaemonCliArgs(
       args.host = requireFlagValue(argv, i, flag);
       args.explicitFlags.add("--host");
       i += 1;
+    } else if (flag === "--local-only") {
+      args.explicitFlags.add("--local-only");
+      if (!args.explicitFlags.has("--host")) {
+        args.host = "127.0.0.1";
+      }
     } else if (flag === "--port") {
       const next = requireFlagValue(argv, i, flag);
       const parsedPort = Number(next);
@@ -323,6 +338,10 @@ export function parseDaemonCliArgs(
     } else {
       throw new Error(`Unknown option: ${flag}`);
     }
+  }
+
+  if (args.explicitFlags.has("--local-only") && !isLoopbackBindHost(args.host)) {
+    throw new Error(`Cannot combine --local-only with non-loopback --host (${args.host})`);
   }
 
   if (args.relayUrl) {

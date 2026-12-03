@@ -28,9 +28,14 @@ When remote access is enabled via `--relay` (see [ADR 0003](docs/adr/0003-zero-k
 - **Screen privacy**: App lock enforces `FLAG_SECURE` on Android and a privacy veil on iOS when locked or backgrounded.
 - **Release signing isolation**: Release builds never fall back silently to a debug keystore (`apps/mobile/android/app/build.gradle.kts`).
 
+### Network Bind Scope & Untrusted Wi-Fi Guidance
+- **Local Console (`127.0.0.1:8766`)**: Always bound strictly to loopback (`127.0.0.1`) with anti-DNS-rebinding `Host` validation, exact port-matched `Origin` + `application/json` CSRF checks, strict CSP (`default-src 'self'; frame-ancestors 'none'`), and single-use launch tokens exchanged for `HttpOnly; SameSite=Strict` cookies.
+- **E2EE WebSocket Hub (`:8765`)**: Binds `0.0.0.0` by default so phones on the same trusted home/office Wi-Fi can scan the QR code with zero firewall or CLI configuration. All pre-auth handshakes enforce mandatory `kiteon-e2ee-v1`, transcript-bound HMAC pairing proofs, per-IP handshake rate limits, and connection timeouts.
+- **Public / Untrusted Wi-Fi (`--local-only`)**: When operating on untrusted networks alongside a self-hosted Blind Relay, pass `--local-only` (or `KITEON_LOCAL_ONLY=1` / `--host 127.0.0.1`) to bind strictly to loopback and disable all inbound LAN listeners while retaining encrypted remote access via your relay.
+
 ### Compliance & Scope Boundaries
-- Kiteon connects strictly through official public CLI/ACP entrypoints (`agy acp`, `zcode-acp`, and opt-in official SDK bridges such as `@kiteon/bridge-paseo` over loopback `ws://127.0.0.1:6767/ws`).
-- Kiteon never reverse-engineers private vendor protocols, never proxies or stores vendor OAuth tokens on remote servers, and enforces symlink-safe workspace containment in `@kiteon/adapter-sdk` before reading files for diffs.
+- Kiteon connects strictly through official public CLI/ACP entrypoints (`agy acp`, `zcode-acp`, 10 verified ACP CLI presets, and opt-in official bridges such as `@kiteon/bridge-paseo`, `@kiteon/bridge-opencode`, and `@kiteon/bridge-qwen` over loopback/TLS).
+- Kiteon never reverse-engineers private vendor protocols, never proxies or stores vendor OAuth tokens on remote servers, and enforces canonical `realpath` workspace containment in `@kiteon/adapter-sdk` and `@kiteon/daemon` (`WorkspaceFsSandbox`).
 
 ---
 
@@ -38,7 +43,7 @@ When remote access is enabled via `--relay` (see [ADR 0003](docs/adr/0003-zero-k
 
 | Version | Security Support |
 | :--- | :--- |
-| `main` / upcoming `1.0.x` | Supported |
+| `1.0.x` / `main` | Supported |
 | Pre-`1.0` development snapshots (`0.1.x`) | Best-effort fixes on `main` only |
 
 ---

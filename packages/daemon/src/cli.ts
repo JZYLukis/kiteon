@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import readline from "node:readline";
-import { DaemonCliOptions, parseDaemonCliArgs } from "./cli-args.js";
+import { DaemonCliOptions, isLoopbackBindHost, parseDaemonCliArgs } from "./cli-args.js";
 import { KiteonConsoleServer } from "./console/console-server.js";
 import { DaemonHub } from "./runtime/daemon-hub.js";
 import { updateDesktopShortcuts } from "./runtime/desktop-shortcuts.js";
@@ -36,6 +36,7 @@ Backend Options:
 
 Network & Blind Relay Options:
   --host <addr>                  E2EE WebSocket bind address (default: 0.0.0.0)
+  --local-only                   Bind strictly to 127.0.0.1 (disable LAN listener; use with Blind Relay on untrusted Wi-Fi; or KITEON_LOCAL_ONLY=1)
   --port <port>                  E2EE WebSocket port (default: 8765)
   --url <ws://...>               Override advertised LAN WebSocket URL in pairing QR
   --relay <wss://...>            Self-hosted Blind Relay base URL (or KITEON_RELAY_URL)
@@ -113,6 +114,8 @@ function mergeCliIntoHostConfig(saved: DaemonHostConfig, opts: DaemonCliOptions)
   }
   if (f.has("--url") && opts.explicitUrl) {
     merged.network.explicitUrl = opts.explicitUrl;
+  } else if ((f.has("--local-only") || f.has("env:localOnly")) && isLoopbackBindHost(opts.host)) {
+    merged.network.explicitUrl = undefined;
   }
   if (f.has("--ttl-seconds")) {
     merged.network.ttlSeconds = opts.ttlSeconds;
@@ -162,7 +165,11 @@ async function main(): Promise<void> {
             : cfg.backend === "qwen"
               ? "Qwen"
               : "ACP";
-    const relayLabel = cfg.relay.enabled ? `Relay: ${hub.currentRelayStatus}` : "LAN";
+    const relayLabel = cfg.relay.enabled
+      ? `Relay: ${hub.currentRelayStatus}`
+      : isLoopbackBindHost(opts.host)
+        ? "Local-only"
+        : "LAN";
     return `Kiteon (${backendLabel} · ${relayLabel})`;
   };
 
@@ -385,11 +392,9 @@ async function main(): Promise<void> {
         }
       }
       if (
-        !opts.explicitUrl &&
+        !hub.currentConfig.network.explicitUrl &&
         process.platform === "win32" &&
-        opts.host !== "127.0.0.1" &&
-        opts.host !== "localhost" &&
-        opts.host !== "::1"
+        !isLoopbackBindHost(addr.host)
       ) {
         console.log(
           `[kiteon-daemon] LAN tip: ensure your phone and host are on the same Wi-Fi network and Windows Firewall allows inbound TCP ${addr.port}.`,
@@ -404,6 +409,15 @@ async function main(): Promise<void> {
 
     const currentCfg = hub.currentConfig;
     console.log(`[kiteon-daemon] Listening on ${addr.host}:${addr.port}${addr.wsPath}`);
+    if (isLoopbackBindHost(addr.host)) {
+      console.log(
+        `[kiteon-daemon] Network scope: loopback-only (${addr.host}; inbound LAN disabled — connect via Blind Relay or local loopback)`,
+      );
+    } else {
+      console.log(
+        `[kiteon-daemon] Network scope: LAN-reachable (${addr.host}:${addr.port}; mandatory kiteon-e2ee-v1 + single-use pairing token; pass --local-only with Blind Relay on untrusted/public Wi-Fi)`,
+      );
+    }
     console.log(
       currentCfg.enabledBackends.length > 1
         ? `[kiteon-daemon] Backends (multi-connector): ${currentCfg.enabledBackends.join(" + ")} (primary=${currentCfg.backend})`
