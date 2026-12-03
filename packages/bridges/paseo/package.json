@@ -1,18 +1,18 @@
 {
   "name": "@kiteon/bridge-paseo",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "dependencies": {
     "@getpaseo/client": "^0.18.1",
-    "@kiteon/daemon": "1.0.0",
-    "@kiteon/protocol": "1.0.0",
+    "@kiteon/daemon": "1.0.1",
+    "@kiteon/protocol": "1.0.1",
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@kiteon/relay": "1.0.0",
+    "@kiteon/relay": "1.0.1",
     "@types/ws": "^8.5.13"
   },
   "scripts": {

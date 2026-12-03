@@ -1,6 +1,6 @@
 {
   "name": "@kiteon/bridge-qwen",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Optional zero-core-coupling Qwen Code Server (qwen serve) HTTP/SSE live-continuity bridge for Kiteon Daemon",
   "license": "Apache-2.0",
   "type": "module",
@@ -12,7 +12,7 @@
     "test": "npm run build && node --test dist/test/*.test.js"
   },
   "dependencies": {
-    "@kiteon/daemon": "1.0.0",
-    "@kiteon/protocol": "1.0.0"
+    "@kiteon/daemon": "1.0.1",
+    "@kiteon/protocol": "1.0.1"
   }
 }

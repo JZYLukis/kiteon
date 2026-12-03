@@ -498,7 +498,7 @@ export class AcpClient extends EventEmitter {
         },
         terminal: false,
       },
-      clientInfo: { name: "kiteon-daemon", version: "1.0.0" },
+      clientInfo: { name: "kiteon-daemon", version: "1.0.1" },
     });
     this.lastInitCapabilities = extractInitializeCapabilities(res ?? {});
     return res;

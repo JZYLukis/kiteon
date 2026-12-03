@@ -1,7 +1,7 @@
 name: kiteon_mobile
 description: "Kiteon Mobile — local-first, zero-telemetry E2EE cross-device AI coding agent client."
 publish_to: 'none'
-version: 1.0.0+2026120201
+version: 1.0.1+2026120301
 
 environment:
   sdk: ">=3.5.0 <4.0.0"

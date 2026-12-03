@@ -11,6 +11,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using S
 
 ---
 
+## [1.0.1] - 2026-12-03
+
+Maintenance & hardening release (`versionCode` base `2026120301`).
+
+### Fixed & Improved
+
+- **Canonical Apache-2.0 `LICENSE` & Integrity Guard**: Replaced root `LICENSE` with the exact verbatim Apache License 2.0 text (ensuring automated SPDX / GitHub detection as `Apache-2.0`) and added canonical SHA-256 verification of `LICENSE` and `NOTICE` inside `tools/license-audit.py`.
+- **Android Build-Tools 37+ Release Verification & CI Reliability**: Updated `.github/workflows/release-verify.yml` and `tools/build_release_apks.py` to support Android build-tools 37+ `apksigner` output (`V2 Signer:` format) while failing closed on multi-signer / hybrid-signer APKs; added workflow concurrency serialization, official Gradle caching, and transient-network retries to `.github/workflows/ci.yml`.
+- **Loopback-Only Mode (`--local-only`) & Bind Scope Visibility**: Added `--local-only` / `KITEON_LOCAL_ONLY=1` to `@kiteon/daemon` for untrusted/public Wi-Fi usage alongside a self-hosted Blind Relay (rejecting conflicting non-loopback `--host` flags and suppressing persisted LAN URLs), added clear startup bind-scope logging, and documented public Wi-Fi guidance in `SECURITY.md`.
+- **Documentation Clarity & Download Verification**: Streamlined `README.md` and `README.zh-CN.md` with an explicit **Verification Scope** matrix, aligned dependency-exception and relay descriptions, and added cross-platform (bash + PowerShell) `SHA256SUMS` verification commands.
+
+---
+
 ## [1.0.0] - 2026-12-03
 
 Initial public `v1.0.0` release (`versionCode` base `2026120201`).

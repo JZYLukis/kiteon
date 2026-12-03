@@ -156,8 +156,8 @@ flowchart LR
 
 ### 方式 A — 开箱即用桌面端发行包（推荐，无需克隆代码）
 
-- **Windows 零环境独立版（无需预装 Node.js）**：从 GitHub Release 下载 `kiteon-daemon-1.0.0-win-x64.zip`（内置官方 OpenJS 签名 MIT 许可的 Node.js 22 运行时），解压后直接双击 **`Start Kiteon.bat`**。静默在后台运行（无残留黑框窗口），自动显示系统托盘并打开极简双轨引导页（**AI 助手一键配置** 或 **引导式人工问卷**），扫码连上后可一键开启**桌面快捷方式**与**开机自启**。
-- **macOS / Linux / 轻量跨平台便携包（需 Node.js 22+）**：下载 `kiteon-daemon-1.0.0-portable.tar.gz`（或 `kiteon-daemon-1.0.0-portable.zip`），解压后直接启动：
+- **Windows 零环境独立版（无需预装 Node.js）**：从 GitHub Release 下载 `kiteon-daemon-1.0.1-win-x64.zip`（内置官方 OpenJS 签名 MIT 许可的 Node.js 22 运行时），解压后直接双击 **`Start Kiteon.bat`**。静默在后台运行（无残留黑框窗口），自动显示系统托盘并打开极简双轨引导页（**AI 助手一键配置** 或 **引导式人工问卷**），扫码连上后可一键开启**桌面快捷方式**与**开机自启**。
+- **macOS / Linux / 轻量跨平台便携包（需 Node.js 22+）**：下载 `kiteon-daemon-1.0.1-portable.tar.gz`（或 `kiteon-daemon-1.0.1-portable.zip`），解压后直接启动：
   - **Windows**：双击 `Start Kiteon Daemon.bat`（如需查看终端日志可附加 `--foreground`）
   - **macOS**：双击 `start-kiteon-daemon.command`
   - **Linux / 终端**：运行 `./start-kiteon-daemon.sh`（或 `node bin/kiteon-daemon.mjs`）
@@ -226,7 +226,7 @@ Certificate SHA-256: 97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375
 ```bash
 # macOS / Linux（校验已下载的发布包与 APK）
 sha256sum -c --ignore-missing SHA256SUMS
-apksigner verify --print-certs kiteon-1.0.0-arm64-v8a.apk
+apksigner verify --print-certs kiteon-1.0.1-arm64-v8a.apk
 ```
 
 ```powershell

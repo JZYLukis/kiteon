@@ -90,7 +90,7 @@ function main(): void {
     process.exit(0);
   }
   if (version) {
-    process.stderr.write("zcode-acp 1.0.0\n");
+    process.stderr.write("zcode-acp 1.0.1\n");
     process.exit(0);
   }
 

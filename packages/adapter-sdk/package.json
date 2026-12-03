@@ -1,6 +1,6 @@
 {
   "name": "@kiteon/adapter-sdk",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Reusable stdio ACP (Agent Client Protocol) server SDK for building standalone, portable adapters.",
   "license": "Apache-2.0",
   "type": "module",
@@ -13,7 +13,7 @@
     }
   },
   "dependencies": {
-    "@kiteon/protocol": "1.0.0"
+    "@kiteon/protocol": "1.0.1"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

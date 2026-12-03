@@ -243,7 +243,7 @@ export class DaemonHub {
     this.config = structuredClone(options.initialConfig);
     this.cliSecrets = { ...(options.cliSecrets ?? {}) };
     this.env = options.env ?? process.env;
-    this.daemonVersion = options.daemonVersion ?? "1.0.0";
+    this.daemonVersion = options.daemonVersion ?? "1.0.1";
     this.backendFactory = options.backendFactory ?? createBackendFromHostConfig;
     this.onStateChange = options.onStateChange;
     this.onRequestQuit = options.onRequestQuit;
