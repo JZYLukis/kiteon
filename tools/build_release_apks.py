@@ -33,14 +33,19 @@ FORBIDDEN_APK_ENTRY_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Regex extracting SHA-256 certificate digest from `apksigner verify --print-certs`
-APKSIGNER_SHA256_RE = re.compile(
-    r"Signer\s+#1\s+certificate\s+SHA-256\s+digest:\s*([0-9a-fA-F]{64})",
-    re.IGNORECASE,
+# Regex extracting SHA-256 certificate digests from `apksigner verify --print-certs`
+# Compatible with both Android build-tools <=36 ("Signer #1 certificate SHA-256 digest:")
+# and build-tools 37+ ("V2 Signer: certificate SHA-256 digest:" / "V2 Signer #1 certificate SHA-256 digest:").
+APKSIGNER_CERT_SHA256_RE = re.compile(
+    r"^\s*(?!SourceStamp\b)(?:Signer\s+#\d+|V\d+(?:\.\d+)?\s+Signer(?:\s+#\d+)?:?)\s+certificate\s+SHA-256\s+digest:\s*([0-9a-fA-F:]{64,95})\s*$",
+    re.IGNORECASE | re.MULTILINE,
 )
-GENERIC_SHA256_RE = re.compile(r"SHA-256\s+digest:\s*([0-9a-fA-F]{64})", re.IGNORECASE)
+GENERIC_CERT_SHA256_RE = re.compile(
+    r"^\s*(?!SourceStamp\b).*?certificate\s+SHA-256\s+digest:\s*([0-9a-fA-F:]{64,95})\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 DEBUG_CERT_DN_RE = re.compile(r"CN\s*=\s*Android Debug\b", re.IGNORECASE)
-MULTI_SIGNER_RE = re.compile(r"Signer\s+#2\b", re.IGNORECASE)
+MULTI_SIGNER_RE = re.compile(r"(?:Signer|Certificate)\s+#2\b", re.IGNORECASE)
 PUBSPEC_VERSION_RE = re.compile(r"^\s*version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+([0-9]+))?\s*$")
 
 
@@ -75,9 +80,19 @@ def scan_apk_forbidden_entries(apk_path: Path) -> List[str]:
     return hits
 
 
+def extract_apksigner_cert_digests(output: str) -> List[str]:
+    matches = APKSIGNER_CERT_SHA256_RE.findall(output) or GENERIC_CERT_SHA256_RE.findall(output)
+    digests: List[str] = []
+    for raw in matches:
+        digest = raw.replace(":", "").lower()
+        if re.fullmatch(r"[0-9a-f]{64}", digest):
+            digests.append(digest)
+    return digests
+
+
 def parse_apksigner_sha256(output: str) -> Optional[str]:
-    m = APKSIGNER_SHA256_RE.search(output) or GENERIC_SHA256_RE.search(output)
-    return m.group(1).lower() if m else None
+    digests = extract_apksigner_cert_digests(output)
+    return digests[0] if len(digests) == 1 else None
 
 
 def find_apksigner() -> Optional[str]:
@@ -118,14 +133,14 @@ def verify_apk_signature(apk_path: Path, apksigner_bin: str) -> Tuple[bool, Opti
         cmd = ["cmd.exe", "/c", *cmd]
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-    digest = parse_apksigner_sha256(combined)
-    if proc.returncode != 0 or not digest:
-        return False, digest, combined.strip()
+    digests = extract_apksigner_cert_digests(combined)
+    if proc.returncode != 0 or not digests:
+        return False, None, combined.strip()
     if DEBUG_CERT_DN_RE.search(combined):
-        return False, digest, f"Refused debug-signed APK (CN=Android Debug):\n{combined.strip()}"
-    if MULTI_SIGNER_RE.search(combined):
-        return False, digest, f"Refused multi-signer APK (unexpected Signer #2):\n{combined.strip()}"
-    return True, digest, combined.strip()
+        return False, digests[0], f"Refused debug-signed APK (CN=Android Debug):\n{combined.strip()}"
+    if MULTI_SIGNER_RE.search(combined) or len(digests) > 1:
+        return False, digests[0], f"Refused multi-signer APK (found {len(digests)} signer cert(s)):\n{combined.strip()}"
+    return True, digests[0], combined.strip()
 
 
 def format_sha256sums(entries: Sequence[Tuple[str, str]]) -> str:

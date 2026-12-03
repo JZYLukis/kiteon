@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   privacy-and-licenses:
     name: Privacy Guard & License Unit Tests
@@ -103,6 +107,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -111,6 +119,26 @@ jobs:
       - name: Resolve Flutter dependencies
         run: flutter pub get
       - name: Compile check (debug APK)
-        run: flutter build apk --debug --target-platform android-arm64
+        run: |
+          for attempt in 1 2; do
+            if flutter build apk --debug --target-platform android-arm64; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              exit 1
+            fi
+            echo "Debug APK build failed on attempt $attempt (possible upstream Maven/Gradle transient error); retrying in 15s..."
+            sleep 15
+          done
       - name: Compile check (unsigned release APK with R8, artifact discarded)
-        run: flutter build apk --release --target-platform android-arm64
+        run: |
+          for attempt in 1 2; do
+            if flutter build apk --release --target-platform android-arm64; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              exit 1
+            fi
+            echo "Release APK build failed on attempt $attempt (possible upstream Maven/Gradle transient error); retrying in 15s..."
+            sleep 15
+          done

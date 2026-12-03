@@ -30,6 +30,26 @@ class BuildReleaseApksTests(unittest.TestCase):
             rel_tool.parse_apksigner_sha256(sample),
             "a1b2c3d4" + ("0" * 56),
         )
+        # Android build-tools 37+ V2 Signer format (ignoring SourceStamp & public key lines)
+        bt37 = (
+            "Verifies\n"
+            "V2 Signer: certificate DN: CN=Kiteon, O=Kiteon Open Source, C=US\n"
+            "V2 Signer: certificate SHA-256 digest: B1C2D3E4" + ("f" * 56) + "\n"
+            "V2 Signer: public key SHA-256 digest: " + ("9" * 64) + "\n"
+            "SourceStamp certificate SHA-256 digest: " + ("8" * 64) + "\n"
+        )
+        self.assertEqual(
+            rel_tool.parse_apksigner_sha256(bt37),
+            "b1c2d3e4" + ("f" * 56),
+        )
+        # Build-tools 37+ multi-signer / hybrid scheme without `#2` must be rejected
+        bt37_multi = (
+            "Verifies\n"
+            "V2 Signer: certificate SHA-256 digest: " + ("a" * 64) + "\n"
+            "V3.2 Signer: certificate SHA-256 digest: " + ("b" * 64) + "\n"
+        )
+        self.assertEqual(len(rel_tool.extract_apksigner_cert_digests(bt37_multi)), 2)
+        self.assertIsNone(rel_tool.parse_apksigner_sha256(bt37_multi))
         self.assertIsNone(rel_tool.parse_apksigner_sha256("DOES NOT VERIFY"))
 
     def test_rejects_debug_and_multi_signer_cert_output(self) -> None:
