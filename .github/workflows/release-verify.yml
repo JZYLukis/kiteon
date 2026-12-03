@@ -262,25 +262,37 @@ jobs:
           first_cert=""
           expected="$(echo "${EXPECTED_CERT_SHA256:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
           for apk in assets/*.apk; do
-            if ! out="$(apksigner verify --print-certs "$apk" 2>&1)"; then
+            if ! out="$(apksigner verify --print-certs -v "$apk" 2>&1)"; then
               echo "::error::apksigner verify failed for $(basename "$apk"): $out"
               fail=1
               continue
             fi
+            echo "--- apksigner output for $(basename "$apk") ---"
+            echo "$out"
             if echo "$out" | grep -qiE "CN\s*=\s*Android Debug\b"; then
               echo "::error::$(basename "$apk") is signed with an Android Debug certificate"
               fail=1
               continue
             fi
-            if echo "$out" | grep -qiE "Signer\s+#2\b"; then
-              echo "::error::$(basename "$apk") has unexpected multiple signers (Signer #2)"
+            if echo "$out" | grep -qiE "(Signer|Certificate)\s+#2\b"; then
+              echo "::error::$(basename "$apk") has unexpected multiple signers (#2)"
               fail=1
               continue
             fi
-            digest="$(echo "$out" | grep -i "Signer #1 certificate SHA-256 digest:" | head -1 | awk '{print tolower($NF)}')"
+            cert_lines="$(echo "$out" | grep -iE "certificate\s+SHA-256\s+digest:" || true)"
+            if [ -z "$cert_lines" ]; then
+              cert_lines="$(echo "$out" | grep -iE "SHA-256\s+digest:" | grep -vi "public key" || true)"
+            fi
+            cert_count="$(echo "$cert_lines" | grep -c . || true)"
+            if [ "$cert_count" -gt 1 ]; then
+              echo "::error::$(basename "$apk") has unexpected multiple certificate digests ($cert_count)"
+              fail=1
+              continue
+            fi
+            digest="$(echo "$cert_lines" | head -1 | awk '{print tolower($NF)}' | tr -d ':')"
             echo "$(basename "$apk"): SHA-256 cert = $digest"
-            if [ -z "$digest" ]; then
-              echo "::error::Could not extract SHA-256 certificate digest from $(basename "$apk")"
+            if ! echo "$digest" | grep -qE '^[0-9a-f]{64}$'; then
+              echo "::error::Could not extract valid 64-hex SHA-256 certificate digest from $(basename "$apk")"
               fail=1
               continue
             fi
