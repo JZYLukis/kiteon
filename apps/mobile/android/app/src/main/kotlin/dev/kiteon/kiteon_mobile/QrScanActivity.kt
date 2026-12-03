@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -34,11 +37,14 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.util.EnumMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -52,12 +58,18 @@ class QrScanActivity : Activity(), LifecycleOwner {
         const val EXTRA_HINT = "hint"
         const val EXTRA_INVALID_HINT = "invalidHint"
         const val EXTRA_CANCEL_LABEL = "cancelLabel"
+        const val EXTRA_GALLERY_LABEL = "galleryLabel"
+        const val EXTRA_GALLERY_NOT_FOUND = "galleryNotFound"
+        const val EXTRA_START_IN_GALLERY = "startInGallery"
         const val EXTRA_SCREEN_SECURE = "screenSecure"
         const val EXTRA_QR_VALUE = "qrValue"
         const val EXTRA_ERROR_CODE = "errorCode"
 
         private const val REQ_CAMERA_PERMISSION = 4101
+        private const val REQ_PICK_IMAGE = 4103
+        private const val KEY_PICKER_LAUNCHED = "pickerLaunched"
         private const val MAX_URI_LENGTH = 4096
+        private const val MAX_GALLERY_DECODE_DIM = 1600
     }
 
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -70,6 +82,9 @@ class QrScanActivity : Activity(), LifecycleOwner {
     private var cameraProvider: ProcessCameraProvider? = null
     private val finished = AtomicBoolean(false)
     private var invalidHintText: String = "QR code is not a valid kiteon://pair URI"
+    private var galleryNotFoundText: String = "No valid Kiteon QR code found in that image"
+    private var startInGalleryOnly: Boolean = false
+    private var pickerLaunched: Boolean = false
     private var lastInvalidShown = false
 
     private val decodeHints: Map<DecodeHintType, Any> = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
@@ -89,9 +104,22 @@ class QrScanActivity : Activity(), LifecycleOwner {
         val hintText = intent.getStringExtra(EXTRA_HINT) ?: "Align the Kiteon pairing QR code inside the frame"
         invalidHintText = intent.getStringExtra(EXTRA_INVALID_HINT) ?: invalidHintText
         val cancelLabel = intent.getStringExtra(EXTRA_CANCEL_LABEL) ?: "Paste URI Instead"
+        val galleryLabel = intent.getStringExtra(EXTRA_GALLERY_LABEL) ?: "From Photos"
+        galleryNotFoundText = intent.getStringExtra(EXTRA_GALLERY_NOT_FOUND) ?: galleryNotFoundText
+        startInGalleryOnly = intent.getBooleanExtra(EXTRA_START_IN_GALLERY, false)
+        pickerLaunched = savedInstanceState?.getBoolean(KEY_PICKER_LAUNCHED, false) ?: false
 
         cameraExecutor = Executors.newSingleThreadExecutor()
-        setContentView(buildScannerLayout(titleText, hintText, cancelLabel))
+        if (startInGalleryOnly) {
+            setContentView(buildGalleryHostLayout())
+            if (!pickerLaunched) {
+                pickerLaunched = true
+                launchGalleryPicker()
+            }
+            return
+        }
+
+        setContentView(buildScannerLayout(titleText, hintText, cancelLabel, galleryLabel))
 
         if (hasCameraPermission()) {
             startCamera()
@@ -99,6 +127,22 @@ class QrScanActivity : Activity(), LifecycleOwner {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA_PERMISSION)
         } else {
             finishWithError("PERMISSION_DENIED")
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_PICKER_LAUNCHED, pickerLaunched)
+    }
+
+    private fun buildGalleryHostLayout(): View {
+        return FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#161616"))
+            statusView = TextView(this@QrScanActivity).apply {
+                text = ""
+                visibility = View.GONE
+            }
+            addView(statusView)
         }
     }
 
@@ -161,7 +205,169 @@ class QrScanActivity : Activity(), LifecycleOwner {
         ).toInt()
     }
 
-    private fun buildScannerLayout(titleText: String, hintText: String, cancelLabel: String): View {
+    private fun launchGalleryPicker() {
+        val pickIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(pickIntent, REQ_PICK_IMAGE)
+        } catch (_: Throwable) {
+            if (startInGalleryOnly) {
+                finishWithError("GALLERY_UNAVAILABLE")
+            } else {
+                showStatusMessage(galleryNotFoundText)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PICK_IMAGE) return
+        val imageUri = if (resultCode == RESULT_OK) data?.data else null
+        if (imageUri == null) {
+            if (startInGalleryOnly && finished.compareAndSet(false, true)) {
+                setResult(RESULT_CANCELED)
+                finish()
+            }
+            return
+        }
+        decodeGalleryImageUri(imageUri)
+    }
+
+    private fun showStatusMessage(message: String) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                statusView.text = message
+                statusView.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun decodeGalleryImageUri(imageUri: Uri) {
+        if (isFinishing || isDestroyed || finished.get() || cameraExecutor.isShutdown) return
+        try {
+            cameraExecutor.execute {
+                if (isFinishing || isDestroyed || finished.get()) return@execute
+                val decoded = decodeQrFromUri(imageUri)
+                if (decoded != null && isLikelyValidPairingUri(decoded)) {
+                    if (finished.compareAndSet(false, true)) {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                val out = Intent().putExtra(EXTRA_QR_VALUE, decoded)
+                                setResult(RESULT_OK, out)
+                                finish()
+                            }
+                        }
+                    }
+                    return@execute
+                }
+                val msg = if (decoded != null) invalidHintText else galleryNotFoundText
+                if (startInGalleryOnly) {
+                    if (finished.compareAndSet(false, true)) {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                val out = Intent().putExtra(
+                                    EXTRA_ERROR_CODE,
+                                    if (decoded != null) "INVALID_QR_IN_IMAGE" else "NO_QR_IN_IMAGE",
+                                )
+                                setResult(RESULT_CANCELED, out)
+                                finish()
+                            }
+                        }
+                    }
+                } else {
+                    showStatusMessage(msg)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            // Activity shutting down concurrently; ignore safely.
+        }
+    }
+
+    private fun extractPixelsComposited(src: Bitmap, bgColor: Int?): IntArray {
+        val w = src.width
+        val h = src.height
+        val pixels = IntArray(w * h)
+        if (bgColor == null || !src.hasAlpha()) {
+            src.getPixels(pixels, 0, w, 0, 0, w, h)
+            return pixels
+        }
+        val flattened = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(flattened)
+            canvas.drawColor(bgColor)
+            canvas.drawBitmap(src, 0f, 0f, null)
+            flattened.getPixels(pixels, 0, w, 0, 0, w, h)
+        } finally {
+            flattened.recycle()
+        }
+        return pixels
+    }
+
+    private fun decodePixelsWithReader(reader: QRCodeReader, w: Int, h: Int, pixels: IntArray): String? {
+        val source = RGBLuminanceSource(w, h, pixels)
+        return decodeQrLuminance(reader, source)
+            ?: decodeQrLuminanceGlobal(reader, source)
+            ?: decodeQrLuminance(reader, source.invert())
+            ?: decodeQrLuminanceGlobal(reader, source.invert())
+    }
+
+    private fun decodeQrFromUri(imageUri: Uri): String? {
+        var bitmap: Bitmap? = null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(imageUri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, bounds)
+            }
+            val rawW = bounds.outWidth
+            val rawH = bounds.outHeight
+            if (rawW <= 0 || rawH <= 0) return null
+
+            var sample = 1
+            while (rawW / sample > MAX_GALLERY_DECODE_DIM || rawH / sample > MAX_GALLERY_DECODE_DIM) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            bitmap = contentResolver.openInputStream(imageUri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, decodeOpts)
+            } ?: return null
+
+            val w = bitmap.width
+            val h = bitmap.height
+            if (w <= 0 || h <= 0) return null
+            val hasAlpha = bitmap.hasAlpha()
+            // Composite transparent PNG/WebP QRs onto white (and fallback black) before recycling bitmap early.
+            val primaryPixels = extractPixelsComposited(bitmap, if (hasAlpha) Color.WHITE else null)
+            val altPixels = if (hasAlpha) extractPixelsComposited(bitmap, Color.BLACK) else null
+            bitmap.recycle()
+            bitmap = null
+
+            val reader = QRCodeReader()
+            decodePixelsWithReader(reader, w, h, primaryPixels)
+                ?: altPixels?.let { decodePixelsWithReader(reader, w, h, it) }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try {
+                bitmap?.recycle()
+            } catch (_: Throwable) {
+                // ignore
+            }
+        }
+    }
+
+    private fun buildScannerLayout(
+        titleText: String,
+        hintText: String,
+        cancelLabel: String,
+        galleryLabel: String,
+    ): View {
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
@@ -182,7 +388,7 @@ class QrScanActivity : Activity(), LifecycleOwner {
             background = GradientDrawable().apply {
                 setColor(Color.TRANSPARENT)
                 cornerRadius = dp(16).toFloat()
-                setStroke(dp(3), Color.parseColor("#4099FF"))
+                setStroke(dp(3), Color.parseColor("#14B8A6"))
             }
         }
         root.addView(viewfinder)
@@ -249,21 +455,53 @@ class QrScanActivity : Activity(), LifecycleOwner {
             gravity = Gravity.CENTER
             setPadding(0, dp(8), 0, 0)
         }
+        val stackVertical = resources.configuration.fontScale > 1.25f ||
+            resources.displayMetrics.widthPixels < dp(360)
+        val btnRow = LinearLayout(this).apply {
+            orientation = if (stackVertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            val rowLp = LinearLayout.LayoutParams(
+                if (stackVertical) LinearLayout.LayoutParams.MATCH_PARENT else LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            rowLp.topMargin = dp(12)
+            layoutParams = rowLp
+        }
+        val galleryBtn = Button(this).apply {
+            text = galleryLabel
+            isAllCaps = false
+            maxLines = 2
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F766E"))
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), Color.parseColor("#2DD4BF"))
+            }
+            val lp = LinearLayout.LayoutParams(
+                if (stackVertical) LinearLayout.LayoutParams.MATCH_PARENT else LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            if (stackVertical) lp.bottomMargin = dp(8) else lp.marginEnd = dp(10)
+            layoutParams = lp
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setOnClickListener {
+                launchGalleryPicker()
+            }
+        }
         val cancelBtn = Button(this).apply {
             text = cancelLabel
             isAllCaps = false
+            maxLines = 2
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#2B2B2B"))
                 cornerRadius = dp(8).toFloat()
                 setStroke(dp(1), Color.parseColor("#44FFFFFF"))
             }
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
+            layoutParams = LinearLayout.LayoutParams(
+                if (stackVertical) LinearLayout.LayoutParams.MATCH_PARENT else LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             )
-            lp.topMargin = dp(12)
-            layoutParams = lp
             setPadding(dp(16), dp(8), dp(16), dp(8))
             setOnClickListener {
                 if (finished.compareAndSet(false, true)) {
@@ -272,9 +510,11 @@ class QrScanActivity : Activity(), LifecycleOwner {
                 }
             }
         }
+        btnRow.addView(galleryBtn)
+        btnRow.addView(cancelBtn)
         bottomPanel.addView(hintView)
         bottomPanel.addView(statusView)
-        bottomPanel.addView(cancelBtn)
+        bottomPanel.addView(btnRow)
         root.addView(bottomPanel)
 
         // Apply dynamic system bar & display cutout insets so edge-to-edge Android 15/16
@@ -358,9 +598,11 @@ class QrScanActivity : Activity(), LifecycleOwner {
             if (isLikelyValidPairingUri(text)) {
                 if (finished.compareAndSet(false, true)) {
                     runOnUiThread {
-                        val out = Intent().putExtra(EXTRA_QR_VALUE, text)
-                        setResult(RESULT_OK, out)
-                        finish()
+                        if (!isFinishing && !isDestroyed) {
+                            val out = Intent().putExtra(EXTRA_QR_VALUE, text)
+                            setResult(RESULT_OK, out)
+                            finish()
+                        }
                     }
                 }
             } else if (!lastInvalidShown) {
@@ -378,6 +620,16 @@ class QrScanActivity : Activity(), LifecycleOwner {
     private fun decodeQrLuminance(reader: QRCodeReader, source: com.google.zxing.LuminanceSource): String? {
         return try {
             reader.decode(BinaryBitmap(HybridBinarizer(source)), decodeHints)?.text?.trim()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            reader.reset()
+        }
+    }
+
+    private fun decodeQrLuminanceGlobal(reader: QRCodeReader, source: com.google.zxing.LuminanceSource): String? {
+        return try {
+            reader.decode(BinaryBitmap(GlobalHistogramBinarizer(source)), decodeHints)?.text?.trim()
         } catch (_: Throwable) {
             null
         } finally {
@@ -445,9 +697,11 @@ class QrScanActivity : Activity(), LifecycleOwner {
     private fun finishWithError(code: String) {
         if (finished.compareAndSet(false, true)) {
             runOnUiThread {
-                val out = Intent().putExtra(EXTRA_ERROR_CODE, code)
-                setResult(RESULT_CANCELED, out)
-                finish()
+                if (!isFinishing && !isDestroyed) {
+                    val out = Intent().putExtra(EXTRA_ERROR_CODE, code)
+                    setResult(RESULT_CANCELED, out)
+                    finish()
+                }
             }
         }
     }

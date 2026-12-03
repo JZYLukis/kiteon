@@ -1,11 +1,16 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 import 'package:kiteon_mobile/state/host_store.dart';
 import 'package:kiteon_mobile/state/session_controller.dart';
 import 'package:kiteon_mobile/ui/kiteon_app.dart';
+import 'package:kiteon_mobile/ui/pairing_page.dart';
+import 'package:kiteon_mobile/ui/qr_scan_page.dart';
+import 'package:kiteon_mobile/core/l10n.dart';
+import 'package:kiteon_mobile/core/theme.dart';
 
 class _FakeKiteonClient extends KiteonClient {
   _FakeKiteonClient(super.options, this.harness);
@@ -305,6 +310,13 @@ void main() {
     await tester.pumpWidget(KiteonApp(controller: controller));
     await tester.pumpAndSettle();
 
+    // 0. Minimalist landing keeps manual URI form collapsed by default
+    expect(find.byKey(const Key('scan_qr_btn')), findsOneWidget);
+    expect(find.byKey(const Key('scan_qr_gallery_btn')), findsOneWidget);
+    expect(find.byKey(const Key('pairing_uri_field')), findsNothing);
+    await tester.tap(find.byKey(const Key('toggle_manual_uri_btn')));
+    await tester.pumpAndSettle();
+
     // 1. Invalid URI shows validation error without connecting
     await tester.enterText(find.byKey(const Key('pairing_uri_field')), 'http://invalid');
     await tester.tap(find.byKey(const Key('pair_connect_btn')));
@@ -403,6 +415,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(BottomSheet), findsNothing);
+    expect(find.byKey(const Key('scan_qr_btn')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('toggle_manual_uri_btn')));
+    await tester.pumpAndSettle();
     final uriField = tester.widget<TextField>(find.byKey(const Key('pairing_uri_field')));
     expect(uriField.controller!.text, isEmpty, reason: 'One-time pairing URI must never linger');
 
@@ -454,16 +469,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     // Modal PairingPage must still be open (was NOT double-popped!)
-    expect(find.byKey(const Key('pairing_uri_field')), findsOneWidget);
+    expect(find.byKey(const Key('scan_qr_btn')), findsOneWidget);
 
     // Scan valid QR against unreachable host -> fails cleanly, does NOT leak token into TextField
     await tester.tap(find.byKey(const Key('scan_qr_btn')));
     await tester.pumpAndSettle();
     triggerScan!(validUri);
     await tester.pumpAndSettle();
+    expect(find.byKey(const Key('pairing_error_text')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('toggle_manual_uri_btn')));
+    await tester.pumpAndSettle();
     final field = tester.widget<TextField>(find.byKey(const Key('pairing_uri_field')));
     expect(field.controller!.text, isEmpty, reason: 'Scanned pairingToken must never be exposed in TextField');
-    expect(find.byKey(const Key('pairing_error_text')), findsOneWidget);
 
     // Popping modal PairingPage returns cleanly to Demo Mode with NO leaked error banner (P1-1 & P2-2)
     await tester.binding.handlePopRoute();
@@ -581,7 +598,7 @@ void main() {
     // Exit demo mode -> returns cleanly to PairingPage
     await tester.tap(find.byKey(const Key('exit_demo_btn')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('pairing_uri_field')), findsOneWidget);
+    expect(find.byKey(const Key('scan_qr_btn')), findsOneWidget);
 
     controller.dispose();
   });
@@ -644,6 +661,9 @@ void main() {
 
     await tester.pumpWidget(KiteonApp(controller: controller));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('toggle_manual_uri_btn')));
+    await tester.tap(find.byKey(const Key('toggle_manual_uri_btn')));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('pairing_uri_field')), validUri);
     await tester.ensureVisible(find.byKey(const Key('pair_connect_btn')));
     await tester.pumpAndSettle();
@@ -701,5 +721,130 @@ void main() {
     expect(find.byKey(const Key('permission_banner_perm_multi_1')), findsOneWidget);
 
     controller.dispose();
+  });
+
+  testWidgets('Batch 3: PairingPage supports gallery QR import and safe clipboard auto-detect without echoing token',
+      (tester) async {
+    final kv = InMemoryKeyValueStore();
+    final harness = _FakeDaemonHarness();
+    final controller = SessionController(
+      hostStore: HostStore(kv),
+      clientFactory: (opts) => _FakeKiteonClient(opts, harness),
+    );
+    addTearDown(controller.dispose);
+
+    final secretTok = toBase64Url(randomBytes(32));
+    final relayUri = buildPairingUri(PairingUriData(
+      version: kiteonProtocolVersion,
+      url: 'ws://127.0.0.1:8765/ws',
+      relayUrl: 'wss://relay.example/c/testchan',
+      daemonIdentityPub: toBase64Url(randomBytes(32)),
+      pairingToken: secretTok,
+      daemonName: 'Desktop Hub',
+    ));
+
+    var galleryFail = true;
+    await tester.pumpWidget(MaterialApp(
+      theme: buildKiteonTheme(Brightness.light),
+      home: PairingPage(
+        controller: controller,
+        strings: const KiteonStrings(true),
+        clipboardReader: () async => relayUri,
+        galleryQrPicker: (s) async => galleryFail
+            ? GalleryQrResult(errorMessage: s.qrGalleryNotFound)
+            : GalleryQrResult(uri: relayUri),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // 1. Clipboard auto-detect shows banner with relay hint and NEVER leaks raw token text
+    expect(find.byKey(const Key('clipboard_pair_banner')), findsOneWidget);
+    expect(find.textContaining(secretTok), findsNothing);
+    expect(find.textContaining('4G/5G'), findsOneWidget);
+
+    // Dismissing hides clipboard banner
+    await tester.tap(find.byKey(const Key('clipboard_pair_dismiss_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('clipboard_pair_banner')), findsNothing);
+
+    // 2. Gallery QR error surfaces cleanly without crashing
+    await tester.tap(find.byKey(const Key('scan_qr_gallery_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('pairing_error_text')), findsOneWidget);
+    expect(harness.connectCalls, equals(0));
+
+    // 3. Valid gallery QR connects immediately
+    galleryFail = false;
+    await tester.tap(find.byKey(const Key('scan_qr_gallery_btn')));
+    await tester.pumpAndSettle();
+    expect(harness.connectCalls, equals(1));
+
+    // 4. Non-retryable clipboard failure dismisses stale clipboard banner immediately (P1 #4 regression)
+    final expiredCtrl = SessionController(
+      hostStore: HostStore(InMemoryKeyValueStore()),
+      clientFactory: (_) => throw KiteonClientException('Expired', code: 'INVALID_PAIRING_TOKEN'),
+    );
+    addTearDown(expiredCtrl.dispose);
+    await tester.pumpWidget(MaterialApp(
+      theme: buildKiteonTheme(Brightness.light),
+      home: PairingPage(
+        key: const ValueKey('expired_pairing_page'),
+        controller: expiredCtrl,
+        strings: const KiteonStrings(false),
+        clipboardReader: () async => relayUri,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('clipboard_pair_banner')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('clipboard_pair_connect_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('clipboard_pair_banner')), findsNothing);
+    expect(find.byKey(const Key('pairing_error_text')), findsOneWidget);
+
+    // 5. Tight 320x568 @ 2.0x textScale zero-overflow check on PairingPage & QrScanPage fallback (P1 #3 regression)
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    const qrChannel = MethodChannel('dev.kiteon/qr_scanner');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      qrChannel,
+      (call) async => throw PlatformException(code: 'CAMERA_UNAVAILABLE'),
+    );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(qrChannel, null);
+    });
+
+    for (final isZh in [false, true]) {
+      await tester.pumpWidget(MediaQuery(
+        data: const MediaQueryData(size: Size(320, 568), textScaler: TextScaler.linear(2.0)),
+        child: MaterialApp(
+          theme: buildKiteonTheme(Brightness.light),
+          home: PairingPage(
+            key: ValueKey('tight_pairing_$isZh'),
+            controller: controller,
+            strings: KiteonStrings(isZh),
+            isModal: true,
+            clipboardReader: () async => relayUri,
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(MediaQuery(
+        data: const MediaQueryData(size: Size(320, 568), textScaler: TextScaler.linear(2.0)),
+        child: MaterialApp(
+          theme: buildKiteonTheme(Brightness.light),
+          home: QrScanPage(
+            key: ValueKey('tight_qr_$isZh'),
+            strings: KiteonStrings(isZh),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('qr_gallery_fallback_btn')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
   });
 }

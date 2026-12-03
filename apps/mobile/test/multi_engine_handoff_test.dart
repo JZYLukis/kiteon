@@ -483,15 +483,19 @@ void main() {
     expect(pairAttempts, equals(1));
     expect(find.byKey(const Key('pairing_error_text')), findsOneWidget);
     expect(find.byKey(const Key('retry_scanned_qr_btn')), findsOneWidget);
-    final uriField =
-        tester.widget<TextField>(find.byKey(const Key('pairing_uri_field')));
-    expect(uriField.controller?.text ?? '', isEmpty,
-        reason: 'One-time token must never leak into visible TextField');
+    expect(find.byKey(const Key('pairing_uri_field')), findsNothing);
 
     // Tapping Retry Scanned QR retries cleanly without re-scanning; typing manually clears the retry button
     await tester.tap(find.byKey(const Key('retry_scanned_qr_btn')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('retry_scanned_qr_btn')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('toggle_manual_uri_btn')));
+    await tester.pumpAndSettle();
+    final uriField =
+        tester.widget<TextField>(find.byKey(const Key('pairing_uri_field')));
+    expect(uriField.controller?.text ?? '', isEmpty,
+        reason: 'One-time token must never leak into visible TextField');
 
     await tester.enterText(
         find.byKey(const Key('pairing_uri_field')), 'kiteon://pair');

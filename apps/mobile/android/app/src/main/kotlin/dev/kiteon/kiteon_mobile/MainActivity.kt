@@ -53,17 +53,21 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, QR_SCANNER_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "scanQr" -> {
+                    "scanQr", "scanQrFromGallery" -> {
                         if (pendingQrResult != null) {
                             result.error("SCAN_IN_PROGRESS", "QR scanner is already open", null)
                             return@setMethodCallHandler
                         }
                         pendingQrResult = result
+                        val startInGallery = call.method == "scanQrFromGallery"
                         val intent = Intent(this, QrScanActivity::class.java).apply {
                             putExtra(QrScanActivity.EXTRA_TITLE, call.argument<String>("title"))
                             putExtra(QrScanActivity.EXTRA_HINT, call.argument<String>("hint"))
                             putExtra(QrScanActivity.EXTRA_INVALID_HINT, call.argument<String>("invalidHint"))
                             putExtra(QrScanActivity.EXTRA_CANCEL_LABEL, call.argument<String>("cancelLabel"))
+                            putExtra(QrScanActivity.EXTRA_GALLERY_LABEL, call.argument<String>("galleryLabel"))
+                            putExtra(QrScanActivity.EXTRA_GALLERY_NOT_FOUND, call.argument<String>("galleryNotFound"))
+                            putExtra(QrScanActivity.EXTRA_START_IN_GALLERY, startInGallery)
                             putExtra(QrScanActivity.EXTRA_SCREEN_SECURE, screenSecureEnabled)
                         }
                         try {
@@ -124,7 +128,11 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        pendingQrResult?.success(null)
+        try {
+            pendingQrResult?.success(null)
+        } catch (_: Throwable) {
+            // Engine messenger may already be detached during activity teardown.
+        }
         pendingQrResult = null
         unregisterNetworkCallback()
         networkEventSink = null

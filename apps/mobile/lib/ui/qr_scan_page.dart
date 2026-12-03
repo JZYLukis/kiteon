@@ -9,6 +9,50 @@ import '../core/theme.dart';
 
 const MethodChannel _kQrScannerChannel = MethodChannel('dev.kiteon/qr_scanner');
 
+/// Result of picking a QR code image from the OS photo library.
+class GalleryQrResult {
+  const GalleryQrResult({this.uri, this.errorMessage});
+  final String? uri;
+  final String? errorMessage;
+}
+
+/// Invokes the pure Apache-2.0 Android ZXing photo-picker QR decoder directly.
+Future<GalleryQrResult> scanQrFromPhotoGallery(KiteonStrings strings) async {
+  try {
+    final raw = await _kQrScannerChannel.invokeMethod<String>('scanQrFromGallery', {
+      'title': strings.qrScanTitle,
+      'hint': strings.qrScanHint,
+      'invalidHint': strings.qrInvalidUri,
+      'cancelLabel': strings.usePasteInstead,
+      'galleryLabel': strings.pickQrFromGallery,
+      'galleryNotFound': strings.qrGalleryNotFound,
+    });
+    if (raw == null || raw.trim().isEmpty) {
+      return const GalleryQrResult();
+    }
+    final trimmed = raw.trim();
+    if (trimmed.length > kiteonMaxPairingUriLength) {
+      return GalleryQrResult(errorMessage: strings.qrInvalidUri);
+    }
+    try {
+      parsePairingUri(trimmed);
+    } catch (_) {
+      return GalleryQrResult(errorMessage: strings.qrInvalidUri);
+    }
+    return GalleryQrResult(uri: trimmed);
+  } on PlatformException catch (e) {
+    if (e.code == 'INVALID_QR_IN_IMAGE') {
+      return GalleryQrResult(errorMessage: strings.qrInvalidUri);
+    }
+    if (e.code == 'NO_QR_IN_IMAGE') {
+      return GalleryQrResult(errorMessage: strings.qrGalleryNotFound);
+    }
+    return GalleryQrResult(errorMessage: strings.qrGalleryUnavailable);
+  } on MissingPluginException {
+    return GalleryQrResult(errorMessage: strings.qrGalleryUnavailable);
+  }
+}
+
 typedef QrScannerSurfaceBuilder = Widget Function(
   BuildContext context,
   void Function(String rawValue) onRawScanned,
@@ -39,7 +83,9 @@ class QrScanPage extends StatefulWidget {
 
 class _QrScanPageState extends State<QrScanPage> {
   bool _handled = false;
-  bool _nativeLaunching = false;
+  late bool _nativeLaunching = widget.scannerSurfaceBuilder == null;
+  bool _nativeCallActive = false;
+  bool _galleryPicking = false;
   bool _cameraUnavailable = false;
   String? _invalidHint;
 
@@ -56,7 +102,8 @@ class _QrScanPageState extends State<QrScanPage> {
   }
 
   Future<void> _launchNativeScanner() async {
-    if (_nativeLaunching || _handled || !mounted) return;
+    if (_nativeCallActive || _galleryPicking || _handled || !mounted) return;
+    _nativeCallActive = true;
     setState(() {
       _nativeLaunching = true;
       _cameraUnavailable = false;
@@ -69,6 +116,8 @@ class _QrScanPageState extends State<QrScanPage> {
         'hint': s.qrScanHint,
         'invalidHint': s.qrInvalidUri,
         'cancelLabel': s.usePasteInstead,
+        'galleryLabel': s.pickQrFromGallery,
+        'galleryNotFound': s.qrGalleryNotFound,
       });
       if (!mounted || _handled) return;
       if (raw == null || raw.trim().isEmpty) {
@@ -91,6 +140,24 @@ class _QrScanPageState extends State<QrScanPage> {
         _nativeLaunching = false;
         _cameraUnavailable = true;
       });
+    } finally {
+      _nativeCallActive = false;
+    }
+  }
+
+  Future<void> _pickFromGalleryFallback() async {
+    if (_galleryPicking || _nativeCallActive || _handled || !mounted) return;
+    setState(() => _galleryPicking = true);
+    try {
+      final res = await scanQrFromPhotoGallery(widget.strings);
+      if (!mounted || _handled) return;
+      if (res.uri != null) {
+        _handleRawCode(res.uri!);
+      } else if (res.errorMessage != null) {
+        setState(() => _invalidHint = res.errorMessage);
+      }
+    } finally {
+      if (mounted) setState(() => _galleryPicking = false);
     }
   }
 
@@ -149,17 +216,19 @@ class _QrScanPageState extends State<QrScanPage> {
                   else if (_cameraUnavailable)
                     _CameraFallback(
                       strings: s,
+                      busy: _galleryPicking || _nativeCallActive,
                       onRetry: () => unawaited(_launchNativeScanner()),
+                      onPickGallery: _pickFromGalleryFallback,
                     )
                   else if (_invalidHint != null)
                     Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(20),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.qr_code_2_outlined, size: 42, color: c.destructive),
-                            const SizedBox(height: 12),
+                            Icon(Icons.qr_code_2_outlined, size: 40, color: c.destructive),
+                            const SizedBox(height: 10),
                             TextButton.icon(
                               onPressed: () => unawaited(_launchNativeScanner()),
                               icon: const Icon(Icons.refresh, size: 17),
@@ -175,7 +244,9 @@ class _QrScanPageState extends State<QrScanPage> {
                           ? const CircularProgressIndicator(strokeWidth: 2)
                           : _CameraFallback(
                               strings: s,
+                              busy: _galleryPicking || _nativeCallActive,
                               onRetry: () => unawaited(_launchNativeScanner()),
+                              onPickGallery: _pickFromGalleryFallback,
                             ),
                     ),
                   if (widget.scannerSurfaceBuilder != null)
@@ -235,32 +306,53 @@ class _QrScanPageState extends State<QrScanPage> {
 }
 
 class _CameraFallback extends StatelessWidget {
-  const _CameraFallback({required this.strings, required this.onRetry});
+  const _CameraFallback({
+    required this.strings,
+    required this.onRetry,
+    this.onPickGallery,
+    this.busy = false,
+  });
 
   final KiteonStrings strings;
   final VoidCallback onRetry;
+  final VoidCallback? onPickGallery;
+  final bool busy;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.videocam_off_outlined, size: 42, color: c.foregroundSubtlest),
-            const SizedBox(height: 12),
+            Icon(Icons.videocam_off_outlined, size: 40, color: c.foregroundSubtlest),
+            const SizedBox(height: 10),
             Text(
               strings.qrCameraUnavailable,
               textAlign: TextAlign.center,
               style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiBase),
             ),
-            const SizedBox(height: 12),
-            TextButton.icon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh, size: 17),
-              label: Text(strings.retry),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                if (onPickGallery != null)
+                  FilledButton.icon(
+                    key: const Key('qr_gallery_fallback_btn'),
+                    onPressed: busy ? null : onPickGallery,
+                    icon: const Icon(Icons.photo_library_outlined, size: 17),
+                    label: Text(strings.pickQrFromGallery),
+                  ),
+                TextButton.icon(
+                  onPressed: busy ? null : onRetry,
+                  icon: const Icon(Icons.refresh, size: 17),
+                  label: Text(strings.retry),
+                ),
+              ],
             ),
           ],
         ),

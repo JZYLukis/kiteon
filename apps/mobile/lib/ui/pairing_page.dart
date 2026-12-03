@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/error_format.dart';
@@ -11,9 +14,9 @@ import 'qr_scan_page.dart';
 
 /// Pairing & onboarding page.
 ///
-/// Used both as the root onboarding screen (when zero hosts are paired) and as
-/// a pushed modal route (`isModal: true`) when adding another host from the
-/// Task Home host switcher.
+/// Minimalist single-CTA flow: scan QR or pick QR from Photos, with safe
+/// clipboard pairing-link auto-detection (never echoing one-time tokens) and
+/// collapsible manual URI entry.
 class PairingPage extends StatefulWidget {
   const PairingPage({
     super.key,
@@ -23,6 +26,8 @@ class PairingPage extends StatefulWidget {
     this.onToggleLocale,
     this.onToggleTheme,
     this.qrScannerSurfaceBuilder,
+    this.galleryQrPicker,
+    this.clipboardReader,
   });
 
   final SessionController controller;
@@ -31,24 +36,98 @@ class PairingPage extends StatefulWidget {
   final VoidCallback? onToggleLocale;
   final VoidCallback? onToggleTheme;
   final QrScannerSurfaceBuilder? qrScannerSurfaceBuilder;
+  final Future<GalleryQrResult> Function(KiteonStrings strings)? galleryQrPicker;
+  final Future<String?> Function()? clipboardReader;
 
   @override
   State<PairingPage> createState() => _PairingPageState();
 }
 
-class _PairingPageState extends State<PairingPage> {
+class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   final TextEditingController _uriController = TextEditingController();
   bool _openingScanner = false;
-  String? _modalError;
-  // Kept strictly in-memory (never echoed into the visible TextField) so users can
-  // retry a scanned QR after switching Wi-Fi without re-scanning or leaking the token.
+  bool _showManualEntry = false;
+  String? _localError;
+  // Kept strictly in-memory (never echoed into visible TextField or labels) so users can
+  // retry a scanned QR or connect from clipboard without leaking the one-time token.
   String? _lastFailedScannedUri;
+  String? _clipboardPairingUri;
+  bool _clipboardHasRelay = false;
+  String? _dismissedClipboardUri;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_checkClipboardForPairingUri());
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted && !_openingScanner) {
+      unawaited(_checkClipboardForPairingUri());
+    }
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _lastFailedScannedUri = null;
+    _clipboardPairingUri = null;
+    _dismissedClipboardUri = null;
     _uriController.dispose();
     super.dispose();
+  }
+
+  Future<void> _checkClipboardForPairingUri() async {
+    if (_openingScanner) return;
+    String? raw;
+    try {
+      if (widget.clipboardReader != null) {
+        raw = await widget.clipboardReader!();
+      } else {
+        // Avoid invoking getPrimaryClip() (and Android 12+ paste toast) when clipboard has no text.
+        if (!await Clipboard.hasStrings()) return;
+        final data = await Clipboard.getData(Clipboard.kTextPlain);
+        raw = data?.text;
+      }
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty ||
+        trimmed.length > kiteonMaxPairingUriLength ||
+        !trimmed.startsWith('kiteon://pair')) {
+      if (_clipboardPairingUri != null) {
+        setState(() {
+          _clipboardPairingUri = null;
+          _clipboardHasRelay = false;
+        });
+      }
+      return;
+    }
+    if (trimmed == _dismissedClipboardUri) return;
+    try {
+      final parsed = parsePairingUri(trimmed);
+      if (!mounted) return;
+      final hasRelay = parsed.relayUrl != null && parsed.relayUrl!.isNotEmpty;
+      if (_clipboardPairingUri != trimmed || _clipboardHasRelay != hasRelay) {
+        setState(() {
+          _clipboardPairingUri = trimmed;
+          _clipboardHasRelay = hasRelay;
+        });
+      }
+    } catch (_) {
+      if (_clipboardPairingUri != null) {
+        setState(() {
+          _clipboardPairingUri = null;
+          _clipboardHasRelay = false;
+        });
+      }
+    }
   }
 
   static bool _isRetryableQrError(String? err) {
@@ -75,8 +154,11 @@ class _PairingPageState extends State<PairingPage> {
   Future<void> _scanQr() async {
     if (_openingScanner || widget.controller.isBusy) return;
     _openingScanner = true;
-    if (_lastFailedScannedUri != null) {
-      setState(() => _lastFailedScannedUri = null);
+    if (_lastFailedScannedUri != null || _localError != null) {
+      setState(() {
+        _lastFailedScannedUri = null;
+        _localError = null;
+      });
     }
     String? scanned;
     try {
@@ -96,19 +178,44 @@ class _PairingPageState extends State<PairingPage> {
     await _pairUri(scanned, clearFieldOnSuccess: false, fromQrScan: true);
   }
 
+  Future<void> _pickQrFromGallery() async {
+    if (_openingScanner || widget.controller.isBusy) return;
+    _openingScanner = true;
+    if (_lastFailedScannedUri != null || _localError != null) {
+      setState(() {
+        _lastFailedScannedUri = null;
+        _localError = null;
+      });
+    }
+    GalleryQrResult res;
+    try {
+      final picker = widget.galleryQrPicker ?? scanQrFromPhotoGallery;
+      res = await picker(widget.strings);
+    } finally {
+      _openingScanner = false;
+    }
+    if (!mounted) return;
+    if (res.uri != null && res.uri!.isNotEmpty) {
+      await _pairUri(res.uri!, clearFieldOnSuccess: false, fromQrScan: true);
+    } else if (res.errorMessage != null && res.errorMessage!.isNotEmpty) {
+      setState(() => _localError = res.errorMessage);
+    }
+  }
+
   Future<void> _pairUri(
     String rawUri, {
     required bool clearFieldOnSuccess,
     bool fromQrScan = false,
   }) async {
     setState(() {
-      if (widget.isModal) _modalError = null;
+      _localError = null;
       if (!fromQrScan) _lastFailedScannedUri = null;
     });
     final ok = await widget.controller.pairAndConnect(rawUri);
     if (!mounted) return;
     if (ok) {
       _lastFailedScannedUri = null;
+      _clipboardPairingUri = null;
       if (clearFieldOnSuccess) {
         _uriController.clear();
       }
@@ -121,11 +228,17 @@ class _PairingPageState extends State<PairingPage> {
         // Keep pairing failure scoped locally to modal so TaskHomeShell isn't polluted on Back.
         widget.controller.clearError();
       }
+      final isRetryable = _isRetryableQrError(err);
       final retainForRetry =
-          fromQrScan && !widget.controller.isConnected && _isRetryableQrError(err);
+          fromQrScan && (!widget.controller.isConnected || widget.controller.isDemoMode) && isRetryable;
       setState(() {
-        if (widget.isModal) _modalError = err;
+        if (widget.isModal) _localError = err;
         _lastFailedScannedUri = retainForRetry ? rawUri : null;
+        if (!isRetryable && rawUri == _clipboardPairingUri) {
+          _dismissedClipboardUri = _clipboardPairingUri;
+          _clipboardPairingUri = null;
+          _clipboardHasRelay = false;
+        }
       });
     }
   }
@@ -150,11 +263,16 @@ class _PairingPageState extends State<PairingPage> {
       listenable: widget.controller,
       builder: (context, _) {
         final ctrl = widget.controller;
-        final displayedError = widget.isModal ? _modalError : ctrl.lastError;
+        final displayedError = _localError ?? (widget.isModal ? null : ctrl.lastError);
         return Scaffold(
           appBar: AppBar(
             title: widget.isModal
-                ? Text(s.addHost, style: const TextStyle(fontWeight: FontWeight.w700))
+                ? Text(
+                    s.pairHeading,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  )
                 : Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -193,12 +311,12 @@ class _PairingPageState extends State<PairingPage> {
           ),
           body: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 500),
+              constraints: const BoxConstraints(maxWidth: 460),
               child: ListView(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(20),
+                    padding: const EdgeInsets.all(22),
                     decoration: BoxDecoration(
                       color: c.card,
                       borderRadius: BorderRadius.circular(AppRadius.card),
@@ -211,8 +329,8 @@ class _PairingPageState extends State<PairingPage> {
                         Row(
                           children: [
                             Container(
-                              width: 38,
-                              height: 38,
+                              width: 40,
+                              height: 40,
                               decoration: BoxDecoration(
                                 color: c.accent,
                                 borderRadius: BorderRadius.circular(AppRadius.sm),
@@ -234,64 +352,119 @@ class _PairingPageState extends State<PairingPage> {
                           s.pairSubtitle,
                           style: TextStyle(fontSize: AppType.uiCaption, color: c.foregroundSubtle, height: 1.5),
                         ),
-                        const SizedBox(height: 16),
+                        if (_clipboardPairingUri != null) ...[
+                          const SizedBox(height: 14),
+                          Container(
+                            key: const Key('clipboard_pair_banner'),
+                            padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+                            decoration: BoxDecoration(
+                              color: c.brandAccent.withValues(alpha: AppAlpha.light),
+                              borderRadius: BorderRadius.circular(AppRadius.sm),
+                              border: Border.all(color: c.brandAccent.withValues(alpha: AppAlpha.mid)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 2),
+                                      child: Icon(Icons.content_paste_go, size: 18, color: c.brandAccentBright),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            s.clipboardPairingDetected,
+                                            style: const TextStyle(fontSize: AppType.uiSm, fontWeight: FontWeight.w600),
+                                          ),
+                                          Text(
+                                            _clipboardHasRelay
+                                                ? s.clipboardPairingRelayHint
+                                                : s.clipboardPairingLanHint,
+                                            style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    IconButton(
+                                      key: const Key('clipboard_pair_dismiss_btn'),
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                      icon: Icon(Icons.close, size: 16, color: c.foregroundSubtle),
+                                      onPressed: () {
+                                        setState(() {
+                                          _dismissedClipboardUri = _clipboardPairingUri;
+                                          _clipboardPairingUri = null;
+                                        });
+                                      },
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: FilledButton(
+                                    key: const Key('clipboard_pair_connect_btn'),
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: c.brandAccent,
+                                      foregroundColor: c.onBrandAccent,
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                    ),
+                                    onPressed: (ctrl.isBusy || _openingScanner)
+                                        ? null
+                                        : () {
+                                            final uri = _clipboardPairingUri;
+                                            if (uri != null) {
+                                              unawaited(_pairUri(uri, clearFieldOnSuccess: false, fromQrScan: true));
+                                            }
+                                          },
+                                    child: Text(s.clipboardConnectAction),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 18),
                         PressScale(
                           child: FilledButton.icon(
                             key: const Key('scan_qr_btn'),
                             style: FilledButton.styleFrom(
                               backgroundColor: c.brandAccent,
                               foregroundColor: c.onBrandAccent,
-                              padding: const EdgeInsets.symmetric(vertical: 13),
+                              padding: const EdgeInsets.symmetric(vertical: 14),
                             ),
                             onPressed: ctrl.isBusy ? null : _scanQr,
-                            icon: const Icon(Icons.qr_code_scanner, size: 19),
-                            label: Text(s.scanQr, style: const TextStyle(fontWeight: FontWeight.w600)),
+                            icon: ctrl.isBusy
+                                ? SizedBox(
+                                    width: 17,
+                                    height: 17,
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: c.onBrandAccent),
+                                  )
+                                : const Icon(Icons.qr_code_scanner, size: 20),
+                            label: Text(s.scanQr, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
                           ),
                         ),
-                        const SizedBox(height: 18),
-                        Row(
-                          children: [
-                            const Expanded(child: Divider()),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 240),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 10),
-                                child: Text(
-                                  s.pasteUriLabel,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
-                                ),
-                              ),
-                            ),
-                            const Expanded(child: Divider()),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Semantics(
-                          container: true,
-                          textField: true,
-                          child: TextField(
-                            key: const Key('pairing_uri_field'),
-                            controller: _uriController,
-                            autocorrect: false,
-                            enableSuggestions: false,
-                            enableIMEPersonalizedLearning: false,
-                            maxLength: kiteonMaxPairingUriLength,
-                            buildCounter: (_, {required currentLength, required isFocused, required maxLength}) => null,
-                            maxLines: 2,
-                            style: const TextStyle(fontSize: AppType.uiCaption, fontFamily: 'monospace'),
-                            decoration: InputDecoration(hintText: s.pairUriHint),
-                            onChanged: (_) {
-                              if (_lastFailedScannedUri != null) {
-                                setState(() => _lastFailedScannedUri = null);
-                              }
-                            },
+                        const SizedBox(height: 10),
+                        OutlinedButton.icon(
+                          key: const Key('scan_qr_gallery_btn'),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            side: BorderSide(color: c.border),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
                           ),
+                          onPressed: ctrl.isBusy ? null : _pickQrFromGallery,
+                          icon: Icon(Icons.photo_library_outlined, size: 18, color: c.foregroundSubtle),
+                          label: Text(s.pickQrFromGallery, style: TextStyle(color: c.foreground)),
                         ),
                         if (displayedError != null) ...[
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 12),
                           Text(
                             formatUserFriendlyError(displayedError, s),
                             key: const Key('pairing_error_text'),
@@ -310,7 +483,7 @@ class _PairingPageState extends State<PairingPage> {
                                   minimumSize: const Size(0, 36),
                                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                 ),
-                                onPressed: (ctrl.isBusy || (widget.isModal && ctrl.isConnected))
+                                onPressed: (ctrl.isBusy || _openingScanner || (widget.isModal && ctrl.isConnected && !ctrl.isDemoMode))
                                     ? null
                                     : () => _pairUri(
                                           _lastFailedScannedUri!,
@@ -324,39 +497,96 @@ class _PairingPageState extends State<PairingPage> {
                           ],
                         ],
                         const SizedBox(height: 14),
-                        PressScale(
-                          child: FilledButton(
-                            key: const Key('pair_connect_btn'),
-                            style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)),
-                            onPressed: ctrl.isBusy
-                                ? null
-                                : () => _pairUri(_uriController.text, clearFieldOnSuccess: true),
-                            child: ctrl.isBusy
-                                ? SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(strokeWidth: 2, color: c.onBrand),
-                                  )
-                                : Text(s.pairAndConnect),
+                        Center(
+                          child: TextButton.icon(
+                            key: const Key('toggle_manual_uri_btn'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              foregroundColor: c.foregroundSubtle,
+                            ),
+                            onPressed: () {
+                              setState(() => _showManualEntry = !_showManualEntry);
+                            },
+                            icon: Icon(
+                              _showManualEntry ? Icons.expand_less : Icons.link,
+                              size: 16,
+                            ),
+                            label: Text(s.pasteUriLabel, style: const TextStyle(fontSize: AppType.uiSm)),
                           ),
                         ),
+                        if (_showManualEntry) ...[
+                          const SizedBox(height: 8),
+                          Semantics(
+                            container: true,
+                            textField: true,
+                            child: TextField(
+                              key: const Key('pairing_uri_field'),
+                              controller: _uriController,
+                              autocorrect: false,
+                              enableSuggestions: false,
+                              enableIMEPersonalizedLearning: false,
+                              maxLength: kiteonMaxPairingUriLength,
+                              buildCounter: (_, {required currentLength, required isFocused, required maxLength}) => null,
+                              maxLines: 2,
+                              style: const TextStyle(fontSize: AppType.uiCaption, fontFamily: 'monospace'),
+                              decoration: InputDecoration(hintText: s.pairUriHint),
+                              onChanged: (_) {
+                                if (_lastFailedScannedUri != null) {
+                                  setState(() => _lastFailedScannedUri = null);
+                                }
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          PressScale(
+                            child: FilledButton(
+                              key: const Key('pair_connect_btn'),
+                              style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)),
+                              onPressed: (ctrl.isBusy || _openingScanner)
+                                  ? null
+                                  : () => _pairUri(_uriController.text, clearFieldOnSuccess: true),
+                              child: ctrl.isBusy
+                                  ? SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(strokeWidth: 2, color: c.onBrand),
+                                    )
+                                  : Text(s.pairAndConnect),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
                   if (!widget.isModal) ...[
                     const SizedBox(height: 14),
-                    OutlinedButton.icon(
-                      key: const Key('enter_demo_btn'),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        side: BorderSide(color: c.border),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+                    Center(
+                      child: TextButton.icon(
+                        key: const Key('enter_demo_btn'),
+                        onPressed: (ctrl.isBusy || _openingScanner) ? null : _enterDemo,
+                        icon: Icon(Icons.play_circle_outline, size: 17, color: c.foregroundSubtle),
+                        label: Text(
+                          s.tryOfflineDemo,
+                          style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiSm),
+                        ),
                       ),
-                      onPressed: ctrl.isBusy ? null : _enterDemo,
-                      icon: Icon(Icons.play_circle_outline, size: 18, color: c.foregroundSubtle),
-                      label: Text(s.tryOfflineDemo, style: TextStyle(color: c.foreground)),
                     ),
                   ],
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.lock_outline, size: 13, color: c.foregroundSubtlest),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          s.pairE2eeFooter,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),

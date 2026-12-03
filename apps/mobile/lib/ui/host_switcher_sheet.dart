@@ -302,6 +302,10 @@ Future<void> showHostSwitcherSheet({
                     dense: true,
                     leading: Icon(Icons.qr_code_scanner, size: 20, color: c.brandAccentBright),
                     title: Text(strings.addHost, style: const TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text(
+                      strings.addHostSubtitle,
+                      style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                    ),
                     onTap: () {
                       Navigator.of(sheetCtx).pop();
                       rootNav.push<bool>(
