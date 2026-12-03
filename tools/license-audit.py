@@ -19,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -27,6 +28,9 @@ import urllib.parse
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+# Official verbatim Apache-2.0 text SHA-256 (LF line endings, https://www.apache.org/licenses/LICENSE-2.0.txt)
+APACHE_2_0_CANONICAL_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
 
 PERMISSIVE_SPDX_IDS: Set[str] = {
     "MIT",
@@ -793,6 +797,24 @@ def audit_android_gradle(gradle_path: Path) -> List[AuditItem]:
 # ---------------------------------------------------------------------------
 
 
+def verify_root_license(repo_root: Path) -> Optional[str]:
+    """Verify repository root LICENSE matches verbatim official Apache-2.0 text and NOTICE exists."""
+    lic_path = repo_root / "LICENSE"
+    if not lic_path.is_file():
+        return f"Missing repository root LICENSE at {lic_path}"
+    raw = lic_path.read_bytes().replace(b"\r\n", b"\n")
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != APACHE_2_0_CANONICAL_SHA256:
+        return (
+            f"Root LICENSE does not match verbatim Apache-2.0 text "
+            f"(got sha256={digest}, expected {APACHE_2_0_CANONICAL_SHA256})"
+        )
+    notice_path = repo_root / "NOTICE"
+    if not notice_path.is_file() or notice_path.stat().st_size == 0:
+        return f"Missing or empty repository NOTICE at {notice_path}"
+    return None
+
+
 def run_audit(repo_root: Path, *, skip_dart: bool = False, skip_node: bool = False) -> List[AuditItem]:
     items: List[AuditItem] = []
     if not skip_node:
@@ -820,17 +842,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     root = Path(args.repo_root).resolve() if args.repo_root else Path(__file__).resolve().parent.parent
+    root_lic_err = verify_root_license(root)
     items = run_audit(root, skip_dart=args.skip_dart, skip_node=args.skip_node)
 
     fails = [i for i in items if i.status == "fail"]
     exceptions = [i for i in items if i.status == "exception"]
     ok_count = sum(1 for i in items if i.status == "ok")
+    overall_ok = (len(fails) == 0) and (root_lic_err is None)
 
     if args.json:
         print(
             json.dumps(
                 {
-                    "ok": len(fails) == 0,
+                    "ok": overall_ok,
+                    "rootLicenseOk": root_lic_err is None,
+                    "rootLicenseError": root_lic_err,
                     "summary": {
                         "total": len(items),
                         "ok": ok_count,
@@ -842,7 +868,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 indent=2,
             )
         )
-        return 0 if not fails else 1
+        return 0 if overall_ok else 1
 
     if args.verbose:
         for item in items:
@@ -855,8 +881,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for exc in exceptions:
             print(f"  - {exc.ecosystem}:{exc.name}@{exc.version} ({exc.license}): {exc.note}")
 
-    if fails:
-        print(f"[license-audit] FAILED ({len(fails)} issue(s)):", file=sys.stderr)
+    if root_lic_err or fails:
+        total_err = len(fails) + (1 if root_lic_err else 0)
+        print(f"[license-audit] FAILED ({total_err} issue(s)):", file=sys.stderr)
+        if root_lic_err:
+            print(f"  - repo:LICENSE: {root_lic_err}", file=sys.stderr)
         for item in fails:
             print(
                 f"  - {item.ecosystem}:{item.name}@{item.version} [{item.license}]: {item.note}",
@@ -864,7 +893,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
         return 1
 
-    print(f"[license-audit] OK ({len(items)} packages checked: {ok_count} permissive, {len(exceptions)} audited exceptions)")
+    print(
+        f"[license-audit] OK (root LICENSE verbatim Apache-2.0; "
+        f"{len(items)} packages checked: {ok_count} permissive, {len(exceptions)} audited exceptions)"
+    )
     return 0
 
 

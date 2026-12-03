@@ -260,6 +260,44 @@ class EcosystemAuditTests(unittest.TestCase):
         posix_abs = license_audit._resolve_package_config_uri(cfg, "file:///opt/pub-cache/pkg")
         self.assertEqual(posix_abs.as_posix(), "/opt/pub-cache/pkg")
 
+    def test_verify_root_license_checks_verbatim_apache2_and_rejects_modified_text(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        self.assertIsNone(license_audit.verify_root_license(repo_root))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = pathlib.Path(tmp)
+            # Missing LICENSE fails
+            self.assertIsNotNone(license_audit.verify_root_license(troot))
+            # Modified LICENSE fails
+            (troot / "LICENSE").write_text("Apache License Version 2.0 (paraphrased)\n", encoding="utf-8")
+            (troot / "NOTICE").write_text("Kiteon\n", encoding="utf-8")
+            self.assertIsNotNone(license_audit.verify_root_license(troot))
+            # Canonical LICENSE with CRLF passes when NOTICE exists
+            canonical = (repo_root / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
+            (troot / "LICENSE").write_bytes(canonical.replace(b"\n", b"\r\n"))
+            self.assertIsNone(license_audit.verify_root_license(troot))
+            # Missing NOTICE fails
+            (troot / "NOTICE").unlink()
+            self.assertIsNotNone(license_audit.verify_root_license(troot))
+
+            # CLI --json mode returns exit code 1 and rootLicenseOk=false when LICENSE is tampered
+            (troot / "LICENSE").write_text("Modified\n", encoding="utf-8")
+            (troot / "NOTICE").write_text("Kiteon\n", encoding="utf-8")
+            (troot / "apps" / "mobile" / "android" / "app").mkdir(parents=True)
+            (troot / "apps" / "mobile" / "android" / "app" / "build.gradle.kts").write_text(
+                "dependencies {}\n", encoding="utf-8"
+            )
+            import io
+            from contextlib import redirect_stdout
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = license_audit.main(["--repo-root", str(troot), "--skip-node", "--skip-dart", "--json"])
+            self.assertEqual(rc, 1)
+            report = json.loads(buf.getvalue())
+            self.assertFalse(report["ok"])
+            self.assertFalse(report["rootLicenseOk"])
+            self.assertIn("verbatim Apache-2.0", report["rootLicenseError"])
+
 
 if __name__ == "__main__":
     unittest.main()
