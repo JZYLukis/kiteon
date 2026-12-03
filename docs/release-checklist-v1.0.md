@@ -66,11 +66,11 @@
 
 ## 4. Repository Flip & Tag Publication
 
-- [ ] Confirm GitHub repository settings: enable **Private vulnerability reporting** (GitHub Security Advisories) to match [SECURITY.md](../SECURITY.md).
-- [ ] Flip repository visibility from **Private** to **Public** (explicit human sign-off required).
-- [ ] Create annotated release tag `v1.0.0` with privacy-preserving `@users.noreply.github.com` tagger identity and push with explicit confirmation env var:
+- [x] Confirm GitHub repository settings: enable **Private vulnerability reporting** (GitHub Security Advisories) to match [SECURITY.md](../SECURITY.md).
+- [x] Flip repository visibility from **Private** to **Public** (explicit human sign-off required).
+- [x] Create annotated release tag `v1.0.0` with privacy-preserving `@users.noreply.github.com` tagger identity and push with explicit confirmation env var:
   ```bash
   git tag -a v1.0.0 -m "Kiteon v1.0.0"
   KITEON_CONFIRM_RELEASE=1 git push origin main v1.0.0
   ```
-- [ ] Publish GitHub Release `v1.0.0` with bilingual release notes, attaching `kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk`, Desktop Daemon bundles (`kiteon-daemon-1.0.0-win-x64.zip`, `kiteon-daemon-1.0.0-portable.zip`, and `kiteon-daemon-1.0.0-portable.tar.gz`), and unified `SHA256SUMS`, and verify [`.github/workflows/release-verify.yml`](../.github/workflows/release-verify.yml) turns green.
+- [x] Publish GitHub Release `v1.0.0` with bilingual release notes, attaching `kiteon-1.0.0-{arm64-v8a,armeabi-v7a,x86_64}.apk`, Desktop Daemon bundles (`kiteon-daemon-1.0.0-win-x64.zip`, `kiteon-daemon-1.0.0-portable.zip`, and `kiteon-daemon-1.0.0-portable.tar.gz`), and unified `SHA256SUMS`, and verify [`.github/workflows/release-verify.yml`](../.github/workflows/release-verify.yml) turns green.

@@ -11,9 +11,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using S
 
 ---
 
-## [1.0.0] - Release Candidate (Pending Explicit Human Sign-Off, `v1.0.0` Tag & Public Flip)
+## [1.0.0] - 2026-12-03
 
-Initial public `v1.0.0` release candidate (`versionCode` base `2026120201`; ready for explicit human release sign-off before tagging `v1.0.0` and flipping the repository Public).
+Initial public `v1.0.0` release (`versionCode` base `2026120201`).
 
 ### Added
 

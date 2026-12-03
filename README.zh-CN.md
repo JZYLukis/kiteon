@@ -8,7 +8,7 @@
 
 [English](README.md) | 简体中文
 
-> **当前状态**：**`v1.0.0` 发布就绪（待人工明确签字公开与打标）** — Apache-2.0 开源、本地优先、零遥测的通用 AI 编码代理端到端加密移动端遥控舱，已落地强制 `kiteon-e2ee-v1` 加密、**单 Daemon 多后端聚合中枢**（`--backends paseo,opencode,qwen,acp`）、官方桌面桥接（`--backend paseo` 实机已验证，`--backend opencode` 与 `--backend qwen` 官方协议契约已测并支持可选 `127.0.0.1` 托管启停）与原生 ACP（`agy acp`、`zcode-acp` 及 10 个国际/国产标准 ACP 预设：`claude-agent-acp`、`codex-acp`、`qwen --acp`、`kimi acp`、`qodercli --acp`、`codebuddy --acp`、`iflow --experimental-acp`、`traecli acp serve`、`dsh --profile acp`，支持 Windows `.cmd` 无 Shell 安全解包与工作区沙箱 ACP `fs`）、硬化 `127.0.0.1` 中英双语控制台（内置 3 步防呆配对引导向导）、零二进制系统托盘、跨平台免源码桌面便携包、自部署零知识盲中继、按能力自适应的 Flutter 原生双形态移动端、全栈许可证审计（`174` 个依赖零 GPL/AGPL）以及 CI 与发布包复验。
+> **当前状态**：**`v1.0.0` 正式公开发布** — Apache-2.0 开源、本地优先、零遥测的通用 AI 编码代理端到端加密移动端遥控舱，已落地强制 `kiteon-e2ee-v1` 加密、**单 Daemon 多后端聚合中枢**（`--backends paseo,opencode,qwen,acp`）、官方桌面桥接（`--backend paseo` 实机已验证，`--backend opencode` 与 `--backend qwen` 官方协议契约已测并支持可选 `127.0.0.1` 托管启停）与原生 ACP（`agy acp`、`zcode-acp` 及 10 个国际/国产标准 ACP 预设：`claude-agent-acp`、`codex-acp`、`qwen --acp`、`kimi acp`、`qodercli --acp`、`codebuddy --acp`、`iflow --experimental-acp`、`traecli acp serve`、`dsh --profile acp`，支持 Windows `.cmd` 无 Shell 安全解包与工作区沙箱 ACP `fs`）、硬化 `127.0.0.1` 中英双语控制台（AI Agent 一键配置 + 问卷分流引导两轨极简流程）、零二进制系统托盘、Windows 零环境独立包与跨平台免源码桌面便携包、自部署零知识盲中继、按能力自适应的 Flutter 原生双形态移动端（支持纯 Apache-2.0 相册识码）、全栈许可证审计（`174` 个依赖零 GPL/AGPL）以及 CI 与发布包复验。
 
 **桌面随便换，手机只留一个 Kiteon。**
 
