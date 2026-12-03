@@ -27,13 +27,13 @@
 
 ## 2. Adversarial Review Lessons Learned
 
-- **Batch 1 (`flash` review — 10 findings verified & fixed)**:
+- **Batch 1 (adversarial review — 10 findings verified & fixed)**:
   1. `privacy-guard.py --full` scanned only `HEAD`, which would miss uncommitted/untracked leaks when running `quality_gate.sh` locally → added `--worktree` scanning (`git ls-files --cached --others --exclude-standard`) and wired both `--full` and `--worktree` into `quality_gate.sh`.
   2. Early header matching on `"apache license"` in `classify_license_text` could mask copyleft terms appearing later in a dual/multi-component `LICENSE` file; similarly, BSD-4-Clause's advertising clause had to be rejected explicitly before BSD-3-Clause matching.
   3. `package-lock.json` v1 files without a `"packages"` map would previously default to `{}` and silently pass 0 checks; external `link: true` / `source == "path"` dependencies outside `repo_root` and colliding npm dedup keys also needed fail-closed enforcement.
   4. Single-line Gradle regex missed multi-line `implementation(...)`, `platform(...)`, `debugImplementation`/`ksp`/`kapt`, block comments, and `$ver` vs `$version` variable prefix collisions; replaced with a comment-stripping block parser and atomic regex interpolation.
   5. `quality_gate.sh` now probes for a real Python 3 interpreter (avoiding Windows Store stubs or Python 2), guards WSL UNC paths when invoking Windows SDK tools via `cmd.exe /c`, and stops `--help` before `set -uo pipefail`.
-- **Batch 2 (`flash` review — 4 findings verified & fixed)**:
+- **Batch 2 (adversarial review — 4 findings verified & fixed)**:
   1. Fixed two 3-level-deep relative ADR links (`../../docs/adr/` → `../../../docs/adr/`) in `packages/bridges/paseo/README.md` (all 147 relative Markdown & asset links across the 15 Phase 5 docs now resolve cleanly).
   2. Wrapped Dart/Flutter `cd` commands in subshells `(cd ... && ...)` in `README.md`, `README.zh-CN.md`, and `CONTRIBUTING.md` so running `bash tools/quality_gate.sh` sequentially never fails from directory drift into `apps/mobile/`.
   3. Corrected the `HOST` environment variable default in `packages/relay/README.md` and `README.zh-CN.md` (`0.0.0.0` in CLI & Docker; `127.0.0.1` in programmatic `KiteonRelayServer` API) and aligned the Cloudflare Tunnel note across EN/ZH.

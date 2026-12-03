@@ -234,12 +234,15 @@ def build_split_apks(
     if not flutter_bin:
         raise FileNotFoundError("flutter executable not found in PATH")
     full_version = f"{semver}+{build_number}" if build_number else semver
+    debug_info_dir = repo_root / "scratch" / f"debug-symbols-v{semver}"
+    debug_info_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
         flutter_bin,
         "build",
         "apk",
         "--release",
         "--split-per-abi",
+        f"--split-debug-info={debug_info_dir}",
         f"--dart-define=KITEON_APP_VERSION={full_version}",
     ]
     short_sha = _short_git_head(repo_root)

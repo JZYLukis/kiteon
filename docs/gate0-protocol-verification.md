@@ -50,7 +50,7 @@
    - **对策**：Daemon 重点做稳 `session/request_permission` 多端仲裁即可，无需重度实现客户端代写文件系统。
 3. **`zcode app-server` 启动环境与反向应答门槛**：
    - 脱离桌面壳启动时，必须注入 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`，并及时应答 `session/requestRuntimePreferences`、`interaction/requestOfficialMcpAuthHeaders`、`session/readReplyLanguage` 三类反向请求。
-   - 同时需支持可选配置个人 provider 配置路径，避免多服务商环境下模型列表歧义。
+   - 同时需支持可选配置用户自定义 provider 配置路径，避免多服务商环境下模型列表歧义。
 4. **`zcode app-server` 实时文本流依赖显式订阅**：
    - 未调用 `session/subscribe` 时，默认只广播 `v4/telemetry/event`（仅含 `chunkLength` 元数据，不含正文）与 `state.updated`。
    - **对策**：`zcode-acp` 适配器须在建会话后显式调用 `session/subscribe` 并对状态投影做增量差分，翻译为标准 ACP 流式通知。

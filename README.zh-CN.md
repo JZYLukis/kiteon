@@ -68,7 +68,7 @@ flowchart LR
 | :---: | :---: |
 | <img src="docs/screenshots/home-dark-zh.png" alt="任务主页（深色）" width="320" /> | <img src="docs/screenshots/conversation-dark-zh.png" alt="对话流（深色）" width="320" /> |
 
-### 宽屏 / 折叠屏展开双栏（`>= 600dp`）
+### 宽屏双栏（`>= 600dp`）
 
 <img src="docs/screenshots/dual-pane-light-zh.png" alt="宽屏双栏布局" width="760" />
 

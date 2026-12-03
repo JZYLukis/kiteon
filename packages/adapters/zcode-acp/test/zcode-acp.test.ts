@@ -293,10 +293,10 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
         kind: "tool_call",
         toolCallId: "tc_1",
         toolName: "Write",
-        input: { file_path: "G:\\workspace\\app\\src\\a.ts", content: "new" },
+        input: { file_path: "C:\\workspace\\app\\src\\a.ts", content: "new" },
       },
     },
-    "G:/workspace/app",
+    "C:/workspace/app",
     200000,
     tracker,
     false,
@@ -306,8 +306,8 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
   const tc = ev.updates[0]!;
   assert.equal(tc.sessionUpdate, "tool_call");
   if (tc.sessionUpdate === "tool_call") {
-    assert.deepEqual(tc.locations, [{ path: "G:/workspace/app/src/a.ts" }]);
-    assert.deepEqual(tc.content, [{ type: "diff", path: "G:/workspace/app/src/a.ts", oldText: "old", newText: "new" }]);
+    assert.deepEqual(tc.locations, [{ path: "C:/workspace/app/src/a.ts" }]);
+    assert.deepEqual(tc.content, [{ type: "diff", path: "C:/workspace/app/src/a.ts", oldText: "old", newText: "new" }]);
   }
 
   // Subagent (Agent), TodoWrite, WebFetch, and WebSearch tool kind + informative titles + rawOutput
@@ -321,7 +321,7 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
         input: { subagent_type: "Explore", description: "Check mobile renderer", prompt: "Inspect widget tree" },
       },
     },
-    "G:/workspace/app",
+    "C:/workspace/app",
     200000,
     tracker,
     false,
@@ -338,7 +338,7 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
       type: "model.streaming",
       payload: { kind: "tool_call", toolCallId: "tc_todo", toolName: "TodoWrite", input: { todos: [] } },
     },
-    "G:/workspace/app",
+    "C:/workspace/app",
     200000,
     tracker,
     false,
@@ -352,7 +352,7 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
       type: "model.streaming",
       payload: { kind: "tool_call", toolCallId: "tc_fetch", toolName: "WebFetch", input: { url: "https://example.com/docs" } },
     },
-    "G:/workspace/app",
+    "C:/workspace/app",
     200000,
     tracker,
     false,
@@ -367,7 +367,7 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
       type: "tool.updated",
       payload: { kind: "result", toolCallId: "tc_agent", result: { success: true, content: "Summary from subagent" } },
     },
-    "G:/workspace/app",
+    "C:/workspace/app",
     200000,
     tracker,
     false,
@@ -376,13 +376,13 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
     assert.equal(agentResult.updates[0].rawOutput, "Summary from subagent");
   }
 
-  // Flash P2-9 regressions: TaskCreate -> todo, mcp web_search -> web_search, create_agent -> subagent, bounded content
+  // Review P2-9 regressions: TaskCreate -> todo, mcp web_search -> web_search, create_agent -> subagent, bounded content
   const taskCreateEv = translateZCodeSessionEvent(
     {
       type: "model.streaming",
       payload: { kind: "tool_call", toolCallId: "tc_task_create", toolName: "TaskCreate", input: { subject: "Fix bug" } },
     },
-    "G:/workspace/app",
+    "C:/workspace/app",
     200000,
     tracker,
     false,
@@ -396,7 +396,7 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
       type: "model.streaming",
       payload: { kind: "tool_call", toolCallId: "tc_mcp_ws", toolName: "mcp__tools__web_search", input: { query: "acp" } },
     },
-    "G:/workspace/app",
+    "C:/workspace/app",
     200000,
     tracker,
     false,
@@ -410,7 +410,7 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
       type: "model.streaming",
       payload: { kind: "tool_call", toolCallId: "tc_create_ag", toolName: "create_agent", input: { title: "Audit" } },
     },
-    "G:/workspace/app",
+    "C:/workspace/app",
     200000,
     tracker,
     false,
@@ -425,7 +425,7 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
       type: "tool.updated",
       payload: { kind: "result", toolCallId: "tc_create_ag", result: { success: true, content: hugeOut } },
     },
-    "G:/workspace/app",
+    "C:/workspace/app",
     200000,
     tracker,
     false,
@@ -448,7 +448,7 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
       { role: "user", parts: [{ type: "text", text: "Hi" }] },
       { role: "assistant", parts: [{ type: "reasoning", text: "Think" }, { type: "text", text: "Hello" }] },
     ],
-    "G:/workspace/app",
+    "C:/workspace/app",
   );
   assert.deepEqual(
     replay.map((u) => u.sessionUpdate),
@@ -461,11 +461,11 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
     {
       toolCallId: "p1",
       toolName: "Edit",
-      input: { file_path: "G:\\workspace\\app\\a.ts", old_string: "a", new_string: "b" },
+      input: { file_path: "C:\\workspace\\app\\a.ts", old_string: "a", new_string: "b" },
     },
-    "G:/workspace/app",
+    "C:/workspace/app",
   );
-  assert.equal(permReq.toolCall.locations?.[0]?.path, "G:/workspace/app/a.ts");
+  assert.equal(permReq.toolCall.locations?.[0]?.path, "C:/workspace/app/a.ts");
   assert.equal(translateAcpOutcomeToZCode({ outcome: "selected", optionId: "allow" }).decision, "allow");
   assert.equal(translateAcpOutcomeToZCode({ outcome: "cancelled" }).decision, "deny");
 });
@@ -586,16 +586,16 @@ test("Adversarial review regressions: partial state.updated preserves models/com
       path: "src/main.ts",
       options: [{ id: "disallow", label: "Disallow" }],
     },
-    "G:/workspace/app",
+    "C:/workspace/app",
   );
-  assert.equal(permRel.toolCall.locations?.[0]?.path, "G:/workspace/app/src/main.ts");
+  assert.equal(permRel.toolCall.locations?.[0]?.path, "C:/workspace/app/src/main.ts");
   assert.equal(permRel.options[0]?.kind, "reject_once");
 
   // P2-13: SessionToolTracker deletes finished toolCallId on tool.updated result
   const tracker = { titleById: new Map<string, string>(), kindById: new Map<string, string>() };
   translateZCodeSessionEvent(
     { type: "model.streaming", payload: { kind: "tool_call", toolCallId: "tc_clean", toolName: "Read" } },
-    "G:/workspace/app",
+    "C:/workspace/app",
     200000,
     tracker,
     false,
@@ -603,7 +603,7 @@ test("Adversarial review regressions: partial state.updated preserves models/com
   assert.equal(tracker.titleById.has("tc_clean"), true);
   translateZCodeSessionEvent(
     { type: "tool.updated", payload: { kind: "result", toolCallId: "tc_clean", result: { success: true } } },
-    "G:/workspace/app",
+    "C:/workspace/app",
     200000,
     tracker,
     false,
@@ -800,7 +800,7 @@ test("translateZCodeHistoryMessages replays nested ZCode desktop message records
             state: {
               status: "completed",
               title: "Read src/parser.ts",
-              input: { filePath: "G:\\workspace\\app\\src\\parser.ts" },
+              input: { filePath: "C:\\workspace\\app\\src\\parser.ts" },
               output: longOut,
             },
           },
@@ -819,7 +819,7 @@ test("translateZCodeHistoryMessages replays nested ZCode desktop message records
         ],
       },
     ],
-    "G:/workspace/app",
+    "C:/workspace/app",
   );
 
   assert.equal(updates.length, 5);
@@ -837,7 +837,7 @@ test("translateZCodeHistoryMessages replays nested ZCode desktop message records
     assert.equal(updates[2]!.title, "Read src/parser.ts");
     assert.equal(updates[2]!.kind, "read");
     assert.equal(updates[2]!.status, "completed");
-    assert.deepEqual(updates[2]!.locations, [{ path: "G:/workspace/app/src/parser.ts" }]);
+    assert.deepEqual(updates[2]!.locations, [{ path: "C:/workspace/app/src/parser.ts" }]);
     const textItem = updates[2]!.content?.find((c) => c.type === "content");
     assert.ok(
       textItem &&

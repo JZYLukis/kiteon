@@ -196,7 +196,7 @@ test("extractToolMetadata normalizes paths, extracts Write/Edit/MultiEdit diffs,
   const outside = extractToolMetadata(
     "Write",
     { file_path: "C:\\Windows\\System32\\drivers\\etc\\hosts", content: "x" },
-    "G:\\workspace\\proj",
+    "C:\\workspace\\proj",
     () => {
       readerCalled = true;
       return "secret";
@@ -208,8 +208,8 @@ test("extractToolMetadata normalizes paths, extracts Write/Edit/MultiEdit diffs,
 
   const inside = extractToolMetadata(
     "Write",
-    { file_path: "/g%3A/workspace/proj/src/app.ts", content: "new code" },
-    "G:\\workspace\\proj",
+    { file_path: "/c%3A/workspace/proj/src/app.ts", content: "new code" },
+    "C:\\workspace\\proj",
     () => {
       readerCalled = true;
       return "old code";
@@ -217,7 +217,7 @@ test("extractToolMetadata normalizes paths, extracts Write/Edit/MultiEdit diffs,
   );
   assert.equal(readerCalled, true);
   assert.deepEqual(inside.diffs, [
-    { type: "diff", path: "G:/workspace/proj/src/app.ts", oldText: "old code", newText: "new code" },
+    { type: "diff", path: "C:/workspace/proj/src/app.ts", oldText: "old code", newText: "new code" },
   ]);
 
   const multi = extractToolMetadata(
@@ -234,8 +234,8 @@ test("extractToolMetadata normalizes paths, extracts Write/Edit/MultiEdit diffs,
   assert.equal(multi.diffs.length, 2);
   assert.equal(multi.diffs[0]?.path, "/workspace/proj/src/a.ts");
 
-  const rel = resolveWorkspacePath("src\\index.ts", "G:\\workspace\\proj", "win32");
-  assert.equal(rel.normalizedPath, "G:/workspace/proj/src/index.ts");
+  const rel = resolveWorkspacePath("src\\index.ts", "C:\\workspace\\proj", "win32");
+  assert.equal(rel.normalizedPath, "C:/workspace/proj/src/index.ts");
   assert.equal(rel.insideWorkspace, true);
 });
 

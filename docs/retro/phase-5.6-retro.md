@@ -44,9 +44,9 @@
 
 ---
 
-## 2. Independent `flash` Adversarial Reviews & Verified Fixes (Rule 6)
+## 2. Independent Adversarial Reviews & Verified Fixes (Rule 6)
 
-Every implementation batch underwent a dedicated independent `flash` adversarial review before committing, followed by a final **4-way parallel `flash` pre-release audit** across all recent changes (`3495c76..4c89262`: Mobile/Protocol, Daemon/Console Security, Bridges, and Release/CI/Docs), a dedicated **Batch 5.6-E `flash` adversarial review**, and a **2-way parallel Batch 5.6-F `flash` adversarial review** (Daemon/Security + Protocol/Bridges/Mobile/Docs). All **82 confirmed findings** (`2 P0`, `43 P1`, `37 P2`) were independently verified, fixed, and locked down with behavioral regression tests:
+Every implementation batch underwent a dedicated independent adversarial review before committing, followed by a final **4-way parallel pre-release audit** across all recent changes (`3495c76..4c89262`: Mobile/Protocol, Daemon/Console Security, Bridges, and Release/CI/Docs), a dedicated **Batch 5.6-E adversarial review**, a **2-way parallel Batch 5.6-F adversarial review** (Daemon/Security + Protocol/Bridges/Mobile/Docs), and dedicated Batch 5.6-G adversarial reviews across all 3 sub-batches. All **82 confirmed findings** (`2 P0`, `43 P1`, `37 P2` across 5.6-A–F, plus Batch 5.6-G regressions) were independently verified, fixed, and locked down with behavioral regression tests:
 
 | Audit Pass | Confirmed Findings | Highlights of Caught & Fixed Real Defects |
 | :--- | :---: | :--- |
@@ -63,6 +63,7 @@ Every implementation batch underwent a dedicated independent `flash` adversarial
 
 - **Ready Release Artifacts** (in gitignored `scratch/release-v1.0.0/`):
   - `kiteon-1.0.0-arm64-v8a.apk`, `kiteon-1.0.0-armeabi-v7a.apk`, `kiteon-1.0.0-x86_64.apk` (signed with persistent release cert SHA-256 `97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0`, zero HMS/telemetry verified)
+  - `kiteon-daemon-1.0.0-win-x64.zip` (zero-prerequisite Windows x64 standalone bundle embedding official OpenJS-signed MIT Node 22 + silent launcher + Desktop Shortcut & Start-at-Login helpers, live zero-`PATH` smoke-verified)
   - `kiteon-daemon-1.0.0-portable.zip`, `kiteon-daemon-1.0.0-portable.tar.gz` (self-contained Node 22+ bundles including `@kiteon/bridge-paseo` + `@kiteon/bridge-opencode` + `@kiteon/bridge-qwen` + `relay/`, live extract smoke-verified)
-  - Unified `SHA256SUMS` covering all 5 release assets
+  - Unified `SHA256SUMS` covering all 6 release assets
 - **Next Human Gate (Rule 7)**: Review [docs/release-checklist-v1.0.md](../release-checklist-v1.0.md) Section 4, confirm Private Vulnerability Reporting, flip repository visibility from Private to Public, create/push annotated tag `v1.0.0`, and publish GitHub Release `v1.0.0`.

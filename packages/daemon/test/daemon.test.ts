@@ -1059,7 +1059,7 @@ test("rename_thread protects custom title from ACP overwrite, and delete_thread 
     assert.equal(delAgain.ok, false);
     assert.equal(delAgain.error?.code, "THREAD_NOT_FOUND");
 
-    // Flash P1-1 regression: send_prompt & subscribe_thread on a deleting/deleted thread return THREAD_NOT_FOUND
+    // Review P1-1 regression: send_prompt & subscribe_thread on a deleting/deleted thread return THREAD_NOT_FOUND
     const sendDeleted = await client.request({ type: "send_prompt", threadId, text: "ghost prompt" });
     assert.equal(sendDeleted.ok, false);
     assert.equal(sendDeleted.error?.code, "THREAD_NOT_FOUND");
@@ -2088,7 +2088,7 @@ test("Engine model catalog: startup probe caches models across restart, create_t
     assert.equal(
       shrinkCore.journal.getEngineCatalog("guarded")?.models.find((m) => m.value === "base-b")?.description,
       "Fast model",
-      "Flash P3-4: singleton refresh must preserve existing model description",
+      "Review P3-4: singleton refresh must preserve existing model description",
     );
     assert.equal(shrinkCore.journal.getEngineCatalog("guarded")?.lastModelId, "base-b");
   } finally {
@@ -2098,7 +2098,7 @@ test("Engine model catalog: startup probe caches models across restart, create_t
   }
 });
 
-test("Flash P2-6: boundSubagentPayload bounds oversized subagent payloads while preserving SubagentInfo metadata", () => {
+test("Review P2-6: boundSubagentPayload bounds oversized subagent payloads while preserving SubagentInfo metadata", () => {
   const oversizedSteps = Array.from({ length: 65 }, (_, i) => ({
     id: `step-${i}`,
     kind: "tool",
@@ -2179,7 +2179,7 @@ test("DaemonCore + ACP end-to-end: structured question card metadata and answers
     assert.equal(questions[0]!.header, "Color");
     assert.equal(questions[0]!.options[1]!.optionId, "q:0:1");
 
-    // Flash P3-15 regression: combining a reject optionId ("decline") with answers is rejected
+    // Review P3-15 regression: combining a reject optionId ("decline") with answers is rejected
     const badCombo = await client.request({
       type: "reply_permission",
       threadId,

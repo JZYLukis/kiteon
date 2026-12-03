@@ -2068,7 +2068,7 @@ describe("Batch 2 adversarial review regressions", () => {
       assert.equal(doneSub.status, "completed");
       assert.equal(doneSub.result, "Found 2 root causes in timeline rendering.");
 
-      // Flash P1-1 regression: timeline arriving BEFORE upsert upgrades toolCallId once upsert supplies it
+      // Review P1-1 regression: timeline arriving BEFORE upsert upgrades toolCallId once upsert supplies it
       mockClient.emitProviderSubagentUpdate({
         kind: "timeline",
         parentAgentId: "parent-1",
@@ -2117,7 +2117,7 @@ describe("Batch 2 adversarial review regressions", () => {
       );
       assert.equal((linkedEv.payload.subagent as { stepCount?: number }).stepCount, 1);
 
-      // Flash P2-5 regression: identical unchanged upsert does NOT append/broadcast duplicate event
+      // Review P2-5 regression: identical unchanged upsert does NOT append/broadcast duplicate event
       const beforeCount = liveEvents.length;
       mockClient.emitProviderSubagentUpdate({
         kind: "upsert",
@@ -2326,7 +2326,7 @@ describe("Batch 2 adversarial review regressions", () => {
         answers: { "Which test runner should we use?": "node:test" },
       });
 
-      // Flash P1-1 & P1-4 & P2-7 regressions:
+      // Review P1-1 & P1-4 & P2-7 regressions:
       // 1. Untrusted rawInput optionId not in perm.actions is stripped
       const untrustedMapped = mapPaseoPermissionToKiteon("ag-live", {
         id: "perm-spoof-opt",
@@ -3402,7 +3402,7 @@ describe("Batch 2 adversarial review regressions", () => {
       assert.equal(b4.events.length, 1);
       assert.equal(b4.events[0]!.payload.text, "fresh epoch msg");
 
-      // Flash P2-6 regression: reconnect resync (agent.timeline.replacement) returning a
+      // Review P2-6 regression: reconnect resync (agent.timeline.replacement) returning a
       // full 120-entry tail completely past prevMax bumps syncGeneration so clients get fullReset=true!
       const epochBeforeGap = b4.syncEpoch!;
       mockClient.timelines.set("epoch-tab", {
@@ -4024,7 +4024,7 @@ describe("Batch 2 adversarial review regressions", () => {
         await bridge2.shutdown();
       }
 
-      // 5. Flash P1-1 regression: unclean crash (snapshot written WITHOUT flushAndClose committing
+      // 5. Review P1-1 regression: unclean crash (snapshot written WITHOUT flushAndClose committing
       //    writerRunId into cleanRunIds) MUST NOT reuse syncEpoch and MUST force fullReset!
       const crashIndexPath = path.join(dataDir, "paseo-timeline-cache", "index.json");
       const rawIndex = JSON.parse(fs.readFileSync(crashIndexPath, "utf8")) as {

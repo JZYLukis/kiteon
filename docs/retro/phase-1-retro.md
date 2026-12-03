@@ -1,7 +1,7 @@
 # Phase 1 Retrospective — Core Skeleton & Minimal E2EE LAN Loop
 
 > **Phase Scope**: Prove the complete local-first, zero-telemetry, application-layer E2EE chain from host ACP daemon to native mobile Flutter client over LAN before introducing rich UI polish in Phase 2.
-> **Delivery Model**: Executed in two sequential batches, each gated by an independent `flash` subagent adversarial review, main-model verification, red-green behavioral regression tests, and full privacy/license checks.
+> **Delivery Model**: Executed in two sequential batches, each gated by an independent adversarial review, primary verification, red-green behavioral regression tests, and full privacy/license checks.
 
 ---
 
@@ -21,7 +21,7 @@
 
 ## 2. What Went Well
 
-1. **Sequential batching + independent `flash` adversarial reviews caught real production bugs early**:
+1. **Sequential batching + independent adversarial reviews caught real production bugs early**:
    - **Batch 1 review (14 confirmed findings fixed)**: Eliminated plaintext `pairingToken` in `client_hello` (replaced with `pairingTokenId` + `pairingProof`), bound `clientId`/`clientLabel` into the signed handshake transcript, fixed ACP child-process `EPIPE`/`ENOENT` crash paths, added restart recovery, throttled `threads.json` writes during streaming, and hardened WS backpressure & rate limits.
    - **Batch 2 review (8 P1/P2 groups + 4 P3 nits confirmed & fixed)**: Hardened `KiteonClient` against invalid UTF-8 binary frames, post-`await` handshake phase resurrection, concurrent `connect()` races, `subscribeThread` disposal/disconnect leaks, and post-handshake plaintext `handshake_error` injection; isolated `SessionController` state across host switches; prevented `HostStore` from silently wiping corrupted identity/host records; added Android 12+ `dataExtractionRules` and iOS `NSAllowsLocalNetworking`; and fixed tool title preservation, empty `toolCallId` collisions, and small-viewport multi-permission overflow.
 2. **Golden test vectors + real cross-language E2E test eliminated guesswork**: Sharing `packages/protocol/test-vectors/e2ee-v1.json` and spawning the real compiled Node `@kiteon/daemon` from Dart `test` immediately verified end-to-end interoperability without needing mocks for the wire protocol.

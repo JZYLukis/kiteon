@@ -34,9 +34,9 @@
 
 ---
 
-## 2. Independent `flash` Adversarial Review & Verified Fixes (Rule 6)
+## 2. Independent Adversarial Review & Verified Fixes (Rule 6)
 
-An independent `flash` subagent audited all Phase 5.5 Batch B modules and surfaced **2 P1** and **6 P2** concrete defects. Every defect was independently verified, fixed, and covered by behavioral regression tests:
+An independent adversarial review audited all Phase 5.5 Batch B modules and surfaced **2 P1** and **6 P2** concrete defects. Every defect was independently verified, fixed, and covered by behavioral regression tests:
 
 | Severity | Finding | Fix & Regression Coverage |
 | :---: | :--- | :--- |

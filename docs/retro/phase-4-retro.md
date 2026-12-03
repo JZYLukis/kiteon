@@ -32,7 +32,7 @@
 
 ## 2. Adversarial Review Lessons Learned
 
-Every batch underwent an independent `flash` adversarial audit with all confirmed findings verified and fixed with behavioral regression tests:
+Every batch underwent an independent adversarial audit with all confirmed findings verified and fixed with behavioral regression tests:
 
 1. **Batch 1 (9 findings fixed — 5 P1, 3 P2, 1 P3)**:
    - Unwrapped `new URL()` in the Node HTTP handler would have allowed an unauthenticated remote crash on malformed request targets.

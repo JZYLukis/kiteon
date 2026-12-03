@@ -351,7 +351,7 @@ test("Windows path normalizer handles Gate 0 quirks, UNC, file://host, bare driv
   assert.equal(normalizeAgentPath("//C:/workspace/proj/file.txt"), "C:/workspace/proj/file.txt");
   assert.equal(normalizeAgentPath("\\C:\\workspace\\proj\\file.txt"), "C:/workspace/proj/file.txt");
   assert.equal(normalizeAgentPath("\\\\?\\C:\\workspace\\proj\\file.txt"), "C:/workspace/proj/file.txt");
-  assert.equal(normalizeAgentPath("/g%3A/workspace/proj/"), "G:/workspace/proj");
+  assert.equal(normalizeAgentPath("/c%3A/workspace/proj/"), "C:/workspace/proj");
   assert.equal(normalizeAgentPath("file:///d:/repo/src/a.ts"), "D:/repo/src/a.ts");
   assert.equal(normalizeAgentPath("file://localhost/d:/repo/src/a.ts"), "D:/repo/src/a.ts");
   assert.equal(normalizeAgentPath("file://fileserver/share/a.ts"), "//fileserver/share/a.ts");
@@ -360,18 +360,18 @@ test("Windows path normalizer handles Gate 0 quirks, UNC, file://host, bare driv
   assert.equal(normalizeAgentPath("C:"), "C:/");
   assert.equal(normalizeAgentPath("/c:"), "C:/");
   assert.equal(normalizeAgentPath("/opt/projects/app/"), "/opt/projects/app");
-  // Literal %20 or raw % in regular filesystem paths must NOT be mutated (even alongside leading /g%3A/)
+  // Literal %20 or raw % in regular filesystem paths must NOT be mutated (even alongside leading /c%3A/)
   assert.equal(normalizeAgentPath("C:\\workspace\\100%20real.txt"), "C:/workspace/100%20real.txt");
-  assert.equal(normalizeAgentPath("/g%3A/100%real/a.ts"), "G:/100%real/a.ts");
-  assert.equal(normalizeAgentPath("/g%3a/100%20real/a.ts"), "G:/100%20real/a.ts");
+  assert.equal(normalizeAgentPath("/c%3A/100%real/a.ts"), "C:/100%real/a.ts");
+  assert.equal(normalizeAgentPath("/c%3a/100%20real/a.ts"), "C:/100%20real/a.ts");
 
-  assert.equal(isPathInsideWorkspace("G:\\workspace\\proj", "/g%3A/workspace/proj/src/a.ts"), true);
+  assert.equal(isPathInsideWorkspace("C:\\workspace\\proj", "/c%3A/workspace/proj/src/a.ts"), true);
   assert.equal(isPathInsideWorkspace("C:", "C:/foo/bar.txt"), true);
   assert.equal(isPathInsideWorkspace("C:/workspace", "C:workspace/a.txt"), false); // drive-relative rejected
   assert.equal(isPathInsideWorkspace("/share", "file://attacker/share/a.ts"), false); // remote host rejected
-  assert.equal(isPathInsideWorkspace("G:\\workspace\\proj", "G:\\workspace\\proj-other\\a.ts"), false);
-  assert.equal(isPathInsideWorkspace("G:\\workspace\\proj", "G:\\workspace\\proj\\..\\secret.txt"), false);
-  assert.equal(toHostOsPath("/g%3A/workspace/proj", "win32"), "G:\\workspace\\proj");
+  assert.equal(isPathInsideWorkspace("C:\\workspace\\proj", "C:\\workspace\\proj-other\\a.ts"), false);
+  assert.equal(isPathInsideWorkspace("C:\\workspace\\proj", "C:\\workspace\\proj\\..\\secret.txt"), false);
+  assert.equal(toHostOsPath("/c%3A/workspace/proj", "win32"), "C:\\workspace\\proj");
   assert.equal(toHostOsPath("\\\\fileserver\\share\\a.ts", "win32"), "\\\\fileserver\\share\\a.ts");
   assert.equal(toHostOsPath("/opt/repo/a.ts", "linux"), "/opt/repo/a.ts");
 });
