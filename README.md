@@ -8,15 +8,31 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Status**: **`v1.0.0` Public Release** — Open-source Apache-2.0 local-first E2EE universal mobile cockpit for desktop AI coding agents, featuring mandatory `kiteon-e2ee-v1` encryption, **Single-Daemon Multi-Backend Aggregation** (`--backends paseo,opencode,qwen,acp`), official desktop host bridges (`--backend paseo` Live-Verified, `--backend opencode` & `--backend qwen` Official-Spec & Contract-Tested with optional `127.0.0.1` managed server lifecycle) alongside Native ACP (`agy acp`, standalone `zcode-acp`, and 10 standard ACP presets including `claude-agent-acp`, `codex-acp`, `qwen --acp`, `kimi acp`, `qodercli --acp`, `codebuddy --acp`, `iflow --experimental-acp`, `traecli acp serve`, and `dsh --profile acp` with Windows `.cmd` safe spawn & workspace-jailed ACP `fs`), hardened `127.0.0.1` bilingual browser console with linear two-track onboarding (AI Agent One-Click Setup + Guided Questionnaire), zero-binary OS-native tray, zero-prerequisite Windows x64 standalone & cross-platform portable daemon bundles, self-hosted zero-knowledge blind relay, capability-adaptive native Flutter mobile client (with Apache-2.0 gallery QR import), automated license audit (`174` dependencies, zero GPL/AGPL), and unified CI & release verification.
+> **Early Adopter Release (`v1.0`)** · Apache-2.0 · Local-first · Zero telemetry · Mandatory application-layer E2EE (`kiteon-e2ee-v1`) · No developer-operated servers.
+> Jump to: [Quick Start](#quick-start) · [Verification Scope](#verification-scope) · [Backend Capability Matrix](docs/backend-capability-matrix.md) · [Verify Downloads](#verifying-official-release-downloads)
 
 **Switch desktop AI coding tools freely; keep one consistent, encrypted Kiteon on your phone.**
 
-**Kiteon** is an open-source (Apache-2.0), local-first, zero-telemetry, **end-to-end encrypted universal mobile cockpit for any local AI coding agent** — like a kite tether in your pocket while your agents run on your desktop machine.
+**Kiteon** is an open-source (**Apache-2.0**), local-first **end-to-end encrypted mobile cockpit** for local desktop AI coding agents — like a kite tether in your pocket while your agents keep running on your desktop machine.
 
-A lightweight local **Kiteon Daemon** acts as your desktop connector hub: mount **one or multiple connectors simultaneously** over a single Ed25519 host identity and one QR code — combining **official desktop host bridges** (`--backend paseo`, `--backend opencode`, and `--backend qwen` for live desk ↔ mobile session continuity) with **open-standard ACP agents & adapters** (`agy acp`, `zcode-acp`, 10 turnkey global & Chinese CLI presets including `dsh --profile acp`, and custom `@kiteon/adapter-sdk` servers). **Kiteon Mobile** (native Flutter, `< 600dp` single-pane & `>= 600dp` dual-pane) connects exclusively to your Kiteon Daemon over mandatory application-layer **End-to-End Encryption (`kiteon-e2ee-v1`)** — directly over LAN or via your own self-hosted zero-knowledge blind relay — adapting its controls automatically to each backend's live `BackendCapabilitiesSnapshot` with zero vendor lock-in and zero developer-operated servers.
+- **Kiteon Daemon (Desktop Hub)**: Runs locally on your computer and mounts one or multiple connectors simultaneously over one Ed25519 host identity and one QR code — official desktop host bridges (`--backend paseo`, `--backend opencode`, `--backend qwen`) and standard ACP CLIs/adapters (`agy acp`, `zcode-acp`, and 10 turnkey presets including `claude-agent-acp`, `codex-acp`, `qwen --acp`, `kimi acp`, `dsh --profile acp`).
+- **Kiteon Mobile (Native Flutter)**: Connects exclusively to your Kiteon Daemon over mandatory **`kiteon-e2ee-v1`** (direct Wi-Fi LAN or your own self-hosted zero-knowledge blind relay), adapting its UI automatically to each backend's live `BackendCapabilitiesSnapshot`.
 
-> See the [Standard Backend Capability Template & Compatibility Matrix](docs/backend-capability-matrix.md) for an at-a-glance breakdown of what each connector supports (`Live Desktop Continuity` vs. `Headless Local Host`, `L0`/`L1`/`L2` tiers, and mobile restraint boundaries).
+### Verification Scope
+
+Kiteon `v1.0` is an active early-adopter release. Please review what has been live-tested versus contract-tested before relying on it in daily workflows:
+
+| Surface | Status | Details |
+| :--- | :--- | :--- |
+| **Native ACP (`agy acp`, `zcode-acp`) & Paseo Bridge** | **Live-Verified** | Verified end-to-end against real local hosts, E2EE LAN, and cellular Blind Relay |
+| **OpenCode (`opencode serve`) & Qwen Code (`qwen serve`) Bridges** | **Official-Spec & Contract-Tested** | Built strictly from official open-source specs; verified via mock-server & E2EE contract suites (live upstream CI planned for `v1.1`) |
+| **10 Built-in ACP CLI Presets** | **Protocol-Standard** | Auto-discovered and launched over standard stdio ACP (`Windows .cmd` zero-shell spawn + workspace-jailed `fs`) |
+| **Desktop Distribution** | **Windows Standalone + Cross-Platform Portable** | Zero-prerequisite Windows x64 bundle (embedded OpenJS Node 22) live-tested; macOS/Linux portable bundles require Node 22+ |
+| **Android Mobile Client** | **Signed GitHub Release APKs** | Sideloaded split APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`); not yet listed on Google Play / F-Droid |
+| **iOS Mobile Client** | **Experimental Source Tree** | Source under `apps/mobile/ios/`; no prebuilt `.ipa` or App Store signing yet |
+| **Security & Dependency Hygiene** | **Automated Gates (No External Audit Yet)** | Cross-language E2EE golden vectors, `174` audited dependencies (zero copyleft-propagating GPL/AGPL; 2 audited non-propagating exceptions in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)), and verbatim Apache-2.0 `LICENSE` check; independent third-party security audit not yet performed |
+
+> See [docs/backend-capability-matrix.md](docs/backend-capability-matrix.md) for the full connector-by-connector capability breakdown (`Live Desktop Continuity` vs. `Headless Local Host`).
 
 ---
 
@@ -34,7 +50,7 @@ flowchart LR
   Daemon["Kiteon Daemon (Local Multi-Connector Hub)<br/>AggregateSessionBackend · Monotonic seq Log · Permission Arbitration"]
 
   subgraph Backends["Pluggable Execution Connectors (Single or Simultaneous)"]
-    ACP["Native ACP (--backend acp)<br/>agy · zcode-acp · Claude · Codex · Qwen · Kimi · Qoder · CodeBuddy · iFlow · Trae"]
+    ACP["Native ACP (--backend acp)<br/>agy · zcode-acp · Claude · Codex · OpenCode · Qwen · Kimi · Qoder · CodeBuddy · iFlow · Trae · DSH"]
     Paseo["Paseo Bridge (--backend paseo)<br/>Loopback ws://127.0.0.1:6767/ws"]
     OpenCode["OpenCode Bridge (--backend opencode)<br/>Official HTTP REST + SSE (http://127.0.0.1:4096)"]
     Qwen["Qwen Code Bridge (--backend qwen)<br/>Official qwen serve HTTP/SSE (http://127.0.0.1:4170)"]
@@ -76,7 +92,7 @@ flowchart LR
 
 ## Highlights
 
-- **100% Standard & Compliant**: Connects exclusively through official public CLI/ACP entrypoints (`agy acp`, `zcode-acp`, 10 standard ACP presets covering Claude, Codex, OpenCode, Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae, and DeepSeek Harness `dsh`, plus zero-core-coupling desktop bridges `@kiteon/bridge-paseo`, `@kiteon/bridge-opencode`, and `@kiteon/bridge-qwen`). Never reverse-engineers private protocols, never bundles proprietary binaries, and emits zero telemetry.
+- **Standards-First & Auditable**: Connects exclusively through official public CLI/ACP entrypoints (`agy acp`, `zcode-acp`, 10 standard ACP presets covering Claude, Codex, OpenCode, Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae, and DeepSeek Harness `dsh`, plus zero-core-coupling desktop bridges `@kiteon/bridge-paseo`, `@kiteon/bridge-opencode`, and `@kiteon/bridge-qwen`; verification tier labeled transparently per connector). Never reverse-engineers private protocols, never bundles proprietary binaries, and emits zero telemetry.
 - **Single-Daemon Multi-Backend Hub ([ADR 0008](docs/adr/0008-single-daemon-multi-backend-aggregation.md))**: Mount one or multiple connectors simultaneously (`--backends paseo,opencode,qwen,acp` or toggle multiple cards in the `127.0.0.1` console) over one Ed25519 identity and one QR code, with strict connector fault isolation and automatic background recovery.
 - **Honest Capability-Adaptive Mobile UX**: Consumes live `BackendCapabilitiesSnapshot` over E2EE — silently hiding unsupported daily controls (such as image picker, cross-engine handoff, or workspace tabs) while offering a transparent **Backend Capability Card** and one-time onboarding summary inside Connection Details.
 - **Mandatory Application-Layer E2EE (`kiteon-e2ee-v1`)**: Pinned Ed25519 daemon identity + ephemeral X25519 ECDH + HKDF-SHA256 + AES-256-GCM with monotonic nonces. Pairing tokens are proven via transcript-bound HMAC and never transmitted in plaintext.
@@ -96,7 +112,7 @@ Desktop AI coding tools are evolving fast — you shouldn't have to give up your
 
 - **One mobile cockpit for any desktop agent**: Keep your preferred desktop host or CLI agent; plug the matching connector into **Kiteon Daemon** and keep the exact same native Flutter UI, Diff viewer, permission approvals, and encrypted transport on your phone.
 - **Stable desktop execution, zero mobile vendor login**: All model calls, local credentials, and workspace actions execute strictly from your desktop machine's stable network environment — your phone never logs into AI provider accounts or sends direct provider traffic over fluctuating cellular/roaming networks.
-- **Zero-prerequisite LAN + free, non-VPN-conflicting remote access**: Works over local Wi-Fi with zero accounts or servers (`150 ms` LAN head-start); for cellular access, deploy the ~200-line zero-knowledge blind relay to your own free Cloudflare Workers account (or Docker) over standard `wss://` — zero developer servers and never occupying your phone's system VPN slot.
+- **Zero-prerequisite LAN + free, non-VPN-conflicting remote access**: Works over local Wi-Fi with zero accounts or servers (`150 ms` LAN head-start; pass `--local-only` on untrusted/public Wi-Fi to bind strictly to `127.0.0.1`); for cellular access, deploy the lightweight stateless zero-knowledge blind relay (`packages/relay`) to your own free Cloudflare Workers account (or Docker) over standard `wss://` — zero developer servers and never occupying your phone's system VPN slot.
 - **Step away while long tasks run**: Approve or reject tool permissions, inspect structured diffs, or cancel a runaway turn from your phone — with **live desk ↔ mobile continuity** on supported desktop bridges (see [Capability Matrix](docs/backend-capability-matrix.md)).
 - **Built for flaky mobile networks**: Drafts persist locally per thread, messages typed while offline queue cleanly and flush in order on reconnect, and strictly monotonic `seq` delta sync recovers missed frames with zero duplication or jumpiness.
 - **Single-pane phones & dual-pane wide screens**: Narrow screens (`< 600dp`) stay focused and compact; tablets and unfolded wide screens (`>= 600dp`) show a persistent dual-pane task list + live conversation view.
@@ -146,7 +162,7 @@ Desktop AI coding tools are evolving fast — you shouldn't have to give up your
   - **macOS**: Double-click `start-kiteon-daemon.command`
   - **Linux / CLI**: Run `./start-kiteon-daemon.sh` (or `node bin/kiteon-daemon.mjs`)
 
-Launching starts the E2EE LAN hub (`:8765`), opens the hardened loopback-only **`127.0.0.1` management console** (`:8766`, protected by a single-use launch token) for linear onboarding, vector QR pairing (Kiteon Mobile also supports importing QR screenshots from Photos and one-tap clipboard detection), local host/engine auto-discovery, hot backend switching, the 3-step Blind Relay wizard, and live capability inspection, and shows a zero-binary OS-native system tray indicator on Windows/macOS (automatic headless fallback on Linux/SSH/CI; pass `--no-tray` or `--no-console` to disable).
+Launching starts the E2EE LAN hub (`:8765`, pass `--local-only` on untrusted Wi-Fi to disable LAN and use Blind Relay only), opens the hardened loopback-only **`127.0.0.1` management console** (`:8766`, protected by a single-use launch token) for linear onboarding, vector QR pairing (Kiteon Mobile also supports importing QR screenshots from Photos and one-tap clipboard detection), local host/engine auto-discovery, hot backend switching, the 3-step Blind Relay wizard, and live capability inspection, and shows a zero-binary OS-native system tray indicator on Windows/macOS (automatic headless fallback on Linux/SSH/CI; pass `--no-tray` or `--no-console` to disable).
 
 ### Option B — Build & Run From Source
 
@@ -197,7 +213,7 @@ To sign your own release builds, create gitignored `apps/mobile/android/key.prop
 
 > **Switching between builds**: Android requires an identical signing certificate for in-place updates (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Switching between self-signed and prebuilt APKs requires uninstalling first, which clears local app data (cloud backups are disabled by design). Never commit keystores or `key.properties` — both `.gitignore` and `tools/privacy-guard.py` block them.
 
-### Verifying Official Release APKs
+### Verifying Official Release Downloads
 
 All official prebuilt Android APKs are signed with the same persistent release certificate:
 
@@ -205,15 +221,28 @@ All official prebuilt Android APKs are signed with the same persistent release c
 Certificate SHA-256: 97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0
 ```
 
-Verify downloaded release APKs against `SHA256SUMS` and the certificate fingerprint:
+Verify downloaded release archives and APKs against `SHA256SUMS` and the certificate fingerprint:
 
 ```bash
-# Independently verify downloaded release APKs against SHA256SUMS & certificate fingerprint
-sha256sum -c SHA256SUMS
+# macOS / Linux (verify downloaded assets listed in SHA256SUMS)
+sha256sum -c --ignore-missing SHA256SUMS
 apksigner verify --print-certs kiteon-1.0.0-arm64-v8a.apk
 ```
 
-Every published GitHub Release is also independently re-verified by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) (canonical naming, `SHA256SUMS` 1-to-1 match, zero telemetry/HMS scan, and `apksigner` certificate pin). Maintainers build signed split APKs locally with `python tools/build_release_apks.py`.
+```powershell
+# Windows PowerShell (verify all downloaded files against SHA256SUMS)
+Get-Content SHA256SUMS | ForEach-Object {
+  $line = $_.Trim()
+  if (-not $line) { return }
+  $h, $f = $line -split '\s+', 2
+  if ($f -and (Test-Path $f)) {
+    $actual = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+    if ($actual -eq $h.ToLower()) { "OK  $f" } else { throw "MISMATCH $f" }
+  }
+}
+```
+
+Published GitHub Releases are verified by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) in a zero-secret runner (canonical naming, `SHA256SUMS` 1-to-1 bijection, daemon bundle hygiene, zero telemetry/HMS APK scan, and `apksigner` certificate pin). Maintainers build signed split APKs locally with `python tools/build_release_apks.py`.
 
 ---
 

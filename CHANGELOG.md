@@ -57,7 +57,7 @@ Initial public `v1.0.0` release (`versionCode` base `2026120201`).
   - Turn-grouped document-flow conversation view, collapsible thought & tool cards, syntax-highlighted Markdown, inline/full-screen Diff viewer, in-session search, draft persistence, offline send queue, image attachments, usage quick view, and local SWR instant-paint cache.
   - Pure Apache-2.0 on-device QR scanning (AndroidX CameraX + ZXing Core), local approval/completion notifications, app lock (`FLAG_SECURE` / iOS privacy veil), and OS cloud backup exclusion (`allowBackup="false"`).
 - **Governance, Security & Quality Gates**:
-  - Automated multi-ecosystem license audit (`tools/license-audit.py`, 174 packages audited, zero GPL/AGPL), repository & working-tree privacy guard (`tools/privacy-guard.py`), unified `tools/quality_gate.sh`, GitHub Actions CI, bilingual documentation, `SECURITY.md`, `CONTRIBUTING.md` / `CONTRIBUTING.zh-CN.md`, and `THIRD-PARTY-NOTICES.md`.
+  - Automated multi-ecosystem license audit (`tools/license-audit.py`, 174 packages audited: 172 permissive + 2 audited non-propagating exceptions in `THIRD-PARTY-NOTICES.md`, plus canonical Apache-2.0 root `LICENSE` verification), repository & working-tree privacy guard (`tools/privacy-guard.py`), unified `tools/quality_gate.sh`, GitHub Actions CI, bilingual documentation, `SECURITY.md`, `CONTRIBUTING.md` / `CONTRIBUTING.zh-CN.md`, and `THIRD-PARTY-NOTICES.md`.
 
 ### Known Limitations
 

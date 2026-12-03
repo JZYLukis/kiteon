@@ -8,15 +8,31 @@
 
 [English](README.md) | 简体中文
 
-> **当前状态**：**`v1.0.0` 正式公开发布** — Apache-2.0 开源、本地优先、零遥测的通用 AI 编码代理端到端加密移动端遥控舱，已落地强制 `kiteon-e2ee-v1` 加密、**单 Daemon 多后端聚合中枢**（`--backends paseo,opencode,qwen,acp`）、官方桌面桥接（`--backend paseo` 实机已验证，`--backend opencode` 与 `--backend qwen` 官方协议契约已测并支持可选 `127.0.0.1` 托管启停）与原生 ACP（`agy acp`、`zcode-acp` 及 10 个国际/国产标准 ACP 预设：`claude-agent-acp`、`codex-acp`、`qwen --acp`、`kimi acp`、`qodercli --acp`、`codebuddy --acp`、`iflow --experimental-acp`、`traecli acp serve`、`dsh --profile acp`，支持 Windows `.cmd` 无 Shell 安全解包与工作区沙箱 ACP `fs`）、硬化 `127.0.0.1` 中英双语控制台（AI Agent 一键配置 + 问卷分流引导两轨极简流程）、零二进制系统托盘、Windows 零环境独立包与跨平台免源码桌面便携包、自部署零知识盲中继、按能力自适应的 Flutter 原生双形态移动端（支持纯 Apache-2.0 相册识码）、全栈许可证审计（`174` 个依赖零 GPL/AGPL）以及 CI 与发布包复验。
+> **早期采用者公开发布（`v1.0`）** · Apache-2.0 · 本地优先 · 零遥测 · 强制应用层端到端加密（`kiteon-e2ee-v1`） · 零开发者服务器。
+> 快速跳转：[快速开始](#快速开始) · [验证边界一览](#当前验证边界) · [后端能力兼容矩阵](docs/backend-capability-matrix.md) · [校验官方发布包](#校验官方发布包verifying-downloads)
 
 **桌面随便换，手机只留一个 Kiteon。**
 
-**Kiteon** 是一个开源（Apache-2.0）、本地优先（Local-First）、零遥测、**强制端到端加密的通用 AI 编码代理移动端遥控舱**——就像攥在手里的加密风筝线，AI 编码代理继续在你电脑上运行，你离开工位后随时在手机上稳稳掌控。
+**Kiteon** 是一个开源（**Apache-2.0**）、本地优先的**端到端加密移动端 AI 编码遥控舱**——就像攥在手里的加密风筝线，AI 编码代理继续在你电脑上运行，你离开工位后随时在手机上掌控。
 
-本机运行的轻量 **Kiteon Daemon** 充当电脑端「万能连接中枢（积木插线板）」：支持**同时挂载一个或多个连接器**，共享同一套 Ed25519 主机身份与同一个配对二维码——按官方开放协议接入桌面宿主（如 `--backend paseo`、`--backend opencode` 与 `--backend qwen` 实现桌面 ↔ 手机实时共生接力），或托管标准 **ACP（Agent Client Protocol）** 编码代理与适配器（`agy acp`、`zcode-acp`、10 个开箱即用的国际与国产 CLI 预设含 `dsh --profile acp` 及自定义 `@kiteon/adapter-sdk`）；**Kiteon Mobile**（Flutter 原生，支持 `< 600dp` 窄屏单栏与 `>= 600dp` 宽屏双栏）**永远只连你的 Kiteon Daemon**，经强制应用层**端到端加密（`kiteon-e2ee-v1`）**直连局域网或经个人自部署的零知识盲中继通信，并依据实时 `BackendCapabilitiesSnapshot` 自动适配界面控件，确保无论桌面端怎么换，手机端始终保持完全一致的原生交互体验、零厂商绑定与零开发者服务器。
+- **Kiteon Daemon（电脑端多连接器中枢）**：运行在你本机电脑上，共享一套 Ed25519 主机身份与同一个配对二维码，可单开或同时挂载官方桌面桥接（`--backend paseo`、`--backend opencode`、`--backend qwen`）与标准 ACP CLI/适配器（`agy acp`、`zcode-acp` 及 10 个开箱即用的国际/国产预设）。
+- **Kiteon Mobile（Flutter 原生客户端）**：仅连接你的 Kiteon Daemon，强制经 **`kiteon-e2ee-v1`** 通过局域网或你自部署的零知识盲中继通信，并根据实时 `BackendCapabilitiesSnapshot` 自动适配界面控件。
 
-> 各后端接入后具体支持哪些能力、不支持哪些能力，请参阅 [标准后端接入能力模板与兼容矩阵（docs/backend-capability-matrix.md）](docs/backend-capability-matrix.md)（一目了然标明 `双端无缝接力` vs `独立无头托管`、`L0`/`L1`/`L2` 分层及移动端克制边界）。
+### 当前验证边界
+
+`v1.0` 处于早期采用者公开阶段，以下是各模块目前的真实测试层级（便于在日常使用前清晰评估）：
+
+| 模块 / 平台 | 验证层级 | 说明 |
+| :--- | :--- | :--- |
+| **原生 ACP（`agy acp`、`zcode-acp`）与 Paseo 桥接** | **实机已验证（Live-Verified）** | 已在真实本机宿主、Wi-Fi 局域网与 4G/5G 自部署盲中继上端到端验证 |
+| **OpenCode（`opencode serve`）与 Qwen Code（`qwen serve`）桥接** | **官方协议契约已测（Contract-Tested）** | 严格按官方开源协议实现并通过本地 Mock 服务端 + E2EE 契约测试（真实上游 nightly 集成计划在 `v1.1` 补齐） |
+| **10 个内置 ACP CLI 预设** | **开放协议标准** | 基于标准 stdio ACP 自动发现与拉起（支持 Windows `.cmd` 无 Shell 安全解包与工作区沙箱 `fs`） |
+| **桌面端发行包** | **Windows 零环境独立版 + 跨平台便携包** | Windows x64 独立包（内置 OpenJS 签名 Node 22）已实测；macOS / Linux 便携包需本机 Node 22+ |
+| **Android 移动端** | **已签名 GitHub Release APK** | 提供分 ABI 侧载安装包（`arm64-v8a` / `armeabi-v7a` / `x86_64`），暂未上架 Google Play / F-Droid |
+| **iOS 移动端** | **实验性源码树** | 源码位于 `apps/mobile/ios/`，暂不提供预编译 `.ipa` 或 App Store 签名分发 |
+| **安全与依赖合规** | **自动化门禁（尚无第三方外部审计）** | 跨语言 E2EE 黄金向量测试、`174` 项依赖许可审计（零传染性 GPL/AGPL，含 2 项已审计非传染例外见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)）、官方 Apache-2.0 `LICENSE` 原文校验；尚未委托独立第三方安全审计 |
+
+> 各连接器的详细支持/不支持项请参阅 [标准后端接入能力矩阵（docs/backend-capability-matrix.md）](docs/backend-capability-matrix.md)。
 
 ---
 
@@ -34,7 +50,7 @@ flowchart LR
   Daemon["Kiteon Daemon (本机多连接器聚合中枢)<br/>AggregateSessionBackend · 递增 seq 日志 · 权限仲裁"]
 
   subgraph Backends["可插拔执行连接器（支持单开或同时挂载）"]
-    ACP["原生 ACP (--backend acp)<br/>agy · zcode-acp · Claude · Codex · Qwen · Kimi · Qoder · CodeBuddy · iFlow · Trae"]
+    ACP["原生 ACP (--backend acp)<br/>agy · zcode-acp · Claude · Codex · OpenCode · Qwen · Kimi · Qoder · CodeBuddy · iFlow · Trae · DSH"]
     Paseo["Paseo 桥接 (--backend paseo)<br/>仅本机回环 ws://127.0.0.1:6767/ws"]
     OpenCode["OpenCode 桥接 (--backend opencode)<br/>官方 HTTP REST + SSE (http://127.0.0.1:4096)"]
     Qwen["Qwen Code 桥接 (--backend qwen)<br/>阿里官方 qwen serve HTTP/SSE (http://127.0.0.1:4170)"]
@@ -76,7 +92,7 @@ flowchart LR
 
 ## 核心特性
 
-- **100% 正门合规接入**：仅对接官方公开 CLI / ACP 标准入口（`agy acp`、`zcode-acp`、覆盖 Claude / Codex / OpenCode / Qwen / Kimi / Qoder / CodeBuddy / iFlow / Trae / DeepSeek Harness `dsh` 的 10 个官方标准 ACP 预设，以及与核心零耦合的桌面桥接 `@kiteon/bridge-paseo`、`@kiteon/bridge-opencode` 与 `@kiteon/bridge-qwen`）；绝不逆向私有协议，不打包闭源二进制，零遥测埋点。
+- **开放标准、合规可审计**：仅对接官方公开 CLI / ACP 标准入口（`agy acp`、`zcode-acp`、覆盖 Claude / Codex / OpenCode / Qwen / Kimi / Qoder / CodeBuddy / iFlow / Trae / DeepSeek Harness `dsh` 的 10 个官方标准 ACP 预设，以及与核心零耦合的桌面桥接 `@kiteon/bridge-paseo`、`@kiteon/bridge-opencode` 与 `@kiteon/bridge-qwen`，并按连接器如实标注验证层级）；绝不逆向私有协议，不打包闭源二进制，零遥测埋点。
 - **单 Daemon 多后端聚合（[ADR 0008](docs/adr/0008-single-daemon-multi-backend-aggregation.md)）**：同一套 Ed25519 主机身份与同一个配对二维码即可同时挂载多个连接器（如 `--backends paseo,opencode,qwen,acp` 或在 `127.0.0.1` 控制台多选启用），支持单连接器故障隔离与后台自动恢复。
 - **按能力自适应的透明移动端体验**：移动端经 E2EE 实时读取 `BackendCapabilitiesSnapshot`——日常界面默认静默隐藏当前后端不支持的控件（如图片附件、跨引擎交接或工作区标签页），同时在连接详情中提供一键可查的**实时后端能力卡片**与一次性透明摘要横幅。
 - **强制应用层端到端加密（`kiteon-e2ee-v1`）**：固定 Ed25519 主机身份公钥 + 临时 X25519 密钥协商 + HKDF-SHA256 + AES-256-GCM 递增 nonce 认证加密。配对令牌仅通过握手摘要 HMAC 证明，绝不明文上行。
@@ -96,7 +112,7 @@ flowchart LR
 
 - **桌面随便换，手机只用一个 Kiteon**：电脑上插上对应桌面端或 CLI 代理的连接积木，手机端永远保持同一套原生 Flutter 界面、Diff 查看器、权限审批与加密传输通道。
 - **电脑稳定出口执行，手机零厂商账号直连**：所有模型调用、代码读写与本地凭据均严格发生在你固定桌面主机的稳定网络环境中——手机端不登录任何 AI 厂商账号、不从波动的蜂窝/漫游网络直连模型服务，同时严守正门合规（绝不逆向闭源软件）。
-- **零前置局域网 + 不占手机 VPN 的个人免费远程连接**：在家同 Wi-Fi 下零注册零服务器直连（`150 ms` 局域网抢跑）；出门 4G/5G 时可将约 200 行的零知识盲中继一键部署到**你自己名下的免费 Cloudflare Workers 账号**（或自有 Docker），走标准 `wss://` 端到端加密转发——完全不依赖开发者服务器，也不会抢占手机系统 VPN 槽位。
+- **零前置局域网 + 不占手机 VPN 的个人免费远程连接**：在家同 Wi-Fi 下零注册零服务器直连（`150 ms` 局域网抢跑；公共 Wi-Fi 下可传 `--local-only` 仅监听 `127.0.0.1` 并改走盲中继）；出门 4G/5G 时可将轻量无状态零知识盲中继（`packages/relay`）一键部署到**你自己名下的免费 Cloudflare Workers 账号**（或自有 Docker），走标准 `wss://` 端到端加密转发——完全不依赖开发者服务器，也不会抢占手机系统 VPN 槽位。
 - **长任务跑起来后放心走开**：在手机上实时查看流式推理与结构化 Diff、审批或拒绝高危工具权限、随时中止跑偏的回合；在支持官方桌面协议的宿主上实现**桌面干活 → 手机接力 → 回桌无缝继续**（详见 [能力兼容矩阵](docs/backend-capability-matrix.md)）。
 - **为弱网与频繁中断而生**：草稿按会话隔离落盘、断网时发出的消息进入本地队列按序补发、重连后按递增 `seq` 精准补帧不丢不跳。
 - **窄屏与宽屏双形态**：`< 600dp` 手机保持紧凑单栏；`>= 600dp` 平板或大屏展开为左侧任务列表 + 右侧实时会话双栏。
@@ -146,7 +162,7 @@ flowchart LR
   - **macOS**：双击 `start-kiteon-daemon.command`
   - **Linux / 终端**：运行 `./start-kiteon-daemon.sh`（或 `node bin/kiteon-daemon.mjs`）
 
-启动后会自动拉起本机 E2EE 局域网中枢（`:8765`），打开**仅监听 `127.0.0.1` 的双语引导与管理控制台**（`:8766`，通过一次性高熵令牌换取 `HttpOnly; SameSite=Strict` 会话 Cookie），手机端支持相机扫码、**相册选二维码截图**与剪贴板连接码自动识别，并在高级控制台中提供多后端热切换、3 步个人盲中继向导与实时能力卡片检查，同时在 Windows / macOS 显示零二进制系统托盘（Linux / SSH / CI 自动优雅降级为无头模式，亦可传入 `--no-tray` / `--no-console`）。
+启动后会自动拉起本机 E2EE 局域网中枢（`:8765`，公共 Wi-Fi 场景可传 `--local-only` 关闭局域网监听、仅经盲中继通信），打开**仅监听 `127.0.0.1` 的双语引导与管理控制台**（`:8766`，通过一次性高熵令牌换取 `HttpOnly; SameSite=Strict` 会话 Cookie），手机端支持相机扫码、**相册选二维码截图**与剪贴板连接码自动识别，并在高级控制台中提供多后端热切换、3 步个人盲中继向导与实时能力卡片检查，同时在 Windows / macOS 显示零二进制系统托盘（Linux / SSH / CI 自动优雅降级为无头模式，亦可传入 `--no-tray` / `--no-console`）。
 
 ### 方式 B — 从源码构建运行
 
@@ -208,12 +224,25 @@ Certificate SHA-256: 97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375
 下载后请核验 `SHA256SUMS` 与签名证书指纹：
 
 ```bash
-# 独立校验文件完整性与签名证书指纹
-sha256sum -c SHA256SUMS
+# macOS / Linux（校验已下载的发布包与 APK）
+sha256sum -c --ignore-missing SHA256SUMS
 apksigner verify --print-certs kiteon-1.0.0-arm64-v8a.apk
 ```
 
-每次发布 GitHub Release 后，[`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) 也会在无私钥环境下独立复验命名规范、`SHA256SUMS` 严格 1 对 1 校验、零遥测/HMS 产物扫描以及 `apksigner` 证书指纹锁定。维护者本地打包命令：`python tools/build_release_apks.py`。
+```powershell
+# Windows PowerShell（一键校验当前目录已下载资产）
+Get-Content SHA256SUMS | ForEach-Object {
+  $line = $_.Trim()
+  if (-not $line) { return }
+  $h, $f = $line -split '\s+', 2
+  if ($f -and (Test-Path $f)) {
+    $actual = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+    if ($actual -eq $h.ToLower()) { "OK  $f" } else { throw "MISMATCH $f" }
+  }
+}
+```
+
+GitHub Release 资产由 [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) 在无私钥环境下独立复验（命名白名单、`SHA256SUMS` 1 对 1 匹配、桌面包卫生扫描、APK 零遥测/HMS 扫描以及 `apksigner` 证书指纹锁定）。维护者本地打包命令：`python tools/build_release_apks.py`。
 
 ---
 

@@ -55,7 +55,7 @@ kiteon/
 │   │   ├── opencode/               # Optional standalone OpenCode Server bridge (`--backend opencode`, zero external deps)
 │   │   └── qwen/                   # Optional standalone Qwen Code Server bridge (`--backend qwen`, zero external deps)
 │   ├── daemon/                     # Desktop multi-connector hub (AggregateSessionBackend, ACP, seq log, E2EE, console & tray)
-│   └── relay/                      # ~200-line stateless E2EE blind relay (Cloudflare Workers + Docker)
+│   └── relay/                      # Stateless E2EE blind relay (Cloudflare Workers + Docker)
 ├── docs/
 │   ├── INCEPTION.md
 │   ├── PROJECT_PLAN.md             # Authoritative living project blueprint & roadmap (change-controlled)

@@ -15,7 +15,7 @@
   python tools/privacy-guard.py --new-ref HEAD
   python tools/privacy-guard.py --full --check-git-identity
   ```
-- [x] Verify zero GPL/AGPL transitive dependencies and confirm [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) matches:
+- [x] Verify verbatim Apache-2.0 root `LICENSE` and zero copyleft-propagating GPL/AGPL transitive dependencies (with any narrow non-propagating exceptions pinned and documented in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)):
   ```bash
   python tools/license-audit.py --verbose
   ```

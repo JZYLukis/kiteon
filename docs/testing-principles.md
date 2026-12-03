@@ -37,7 +37,7 @@ This document defines how every package and app in Kiteon is tested and verified
 ## 4. Security, Privacy & License Gates
 
 - `tools/privacy-guard.py` runs automatically on every `pre-commit` (staged delta + git identity check) and `pre-push` (`--range` verification).
-- Every release candidate must pass a full dependency license check confirming zero GPL/AGPL transitive dependencies.
+- Every release candidate must pass a full dependency license check confirming verbatim Apache-2.0 root `LICENSE` and zero copyleft-propagating GPL/AGPL transitive dependencies (narrow non-propagating exceptions must be pinned and documented in `THIRD-PARTY-NOTICES.md`).
 - Batch planning, verification, and commits cleanly per task slice rather than leaving fragmented `wip` commits on `main`.
 
 ---
