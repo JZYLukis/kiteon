@@ -4,7 +4,8 @@
 # workflow_dispatch). Uses zero private signing keys; independently verifies:
 #   1. Canonical release asset naming & complete artifact sets:
 #      - Android split APKs: kiteon-<ver>-(arm64-v8a|armeabi-v7a|x86_64).apk
-#      - Desktop Daemon portable bundles (when attached): kiteon-daemon-<ver>-portable.(zip|tar.gz)
+#      - Desktop Daemon bundles (when attached):
+#        kiteon-daemon-<ver>-portable.(zip|tar.gz) and optional kiteon-daemon-<ver>-win-x64.zip
 #   2. Strict 1-to-1 bijection between uploaded release binaries and SHA256SUMS + bit-for-bit hash match
 #   3. Zero forbidden proprietary/telemetry/HMS artifacts inside APKs and zero test/dev/traversal entries in daemon bundles
 #   4. Valid Android v2/v3 APK signature via apksigner, zero debug certs (CN=Android Debug),
@@ -102,7 +103,7 @@ jobs:
             for b in "${bundles[@]}"; do
               base="$(basename "$b")"
               case "$base" in
-                "kiteon-daemon-${VER}-portable.zip"|"kiteon-daemon-${VER}-portable.tar.gz")
+                "kiteon-daemon-${VER}-portable.zip"|"kiteon-daemon-${VER}-portable.tar.gz"|"kiteon-daemon-${VER}-win-x64.zip")
                   ;;
                 *)
                   echo "::error::Unexpected daemon bundle asset filename: $base"
@@ -119,13 +120,13 @@ jobs:
             done
           fi
 
-          # 3. Reject any unexpected/unverified extra release assets outside canonical APKs, portable bundles, and SHA256SUMS
+          # 3. Reject any unexpected/unverified extra release assets outside canonical APKs, daemon bundles, and SHA256SUMS
           for f in assets/*; do
             base="$(basename "$f")"
             case "$base" in
               "SHA256SUMS"|\
               "kiteon-${VER}-arm64-v8a.apk"|"kiteon-${VER}-armeabi-v7a.apk"|"kiteon-${VER}-x86_64.apk"|\
-              "kiteon-daemon-${VER}-portable.zip"|"kiteon-daemon-${VER}-portable.tar.gz")
+              "kiteon-daemon-${VER}-portable.zip"|"kiteon-daemon-${VER}-portable.tar.gz"|"kiteon-daemon-${VER}-win-x64.zip")
                 ;;
               *)
                 echo "::error::Unexpected unverified release asset attached: $base"
@@ -166,7 +167,7 @@ jobs:
           cd assets
           sha256sum -c SHA256SUMS
 
-      - name: Scan portable daemon bundles for hygiene and structure
+      - name: Scan daemon bundles for hygiene and structure
         if: env.HAS_BUNDLES == '1'
         run: |
           VER="${TAG#v}"
@@ -178,6 +179,10 @@ jobs:
             else
               entries="$(tar -tzf "$b")"
             fi
+            if echo "$entries" | grep -qE '(^|/)\.\.(/|$)|^/'; then
+              echo "::error::$(basename "$b") contains unsafe path traversal entries"
+              fail=1
+            fi
             if echo "$entries" | grep -qiE '(^|/)(\.git|scratch|key\.properties|\.privacy-local-patterns|dist/test|node_modules/typescript|node_modules/@types)(/|$)'; then
               echo "::error::$(basename "$b") contains forbidden test/dev/private entries"
               fail=1
@@ -187,6 +192,30 @@ jobs:
               fail=1
             fi
           done
+          win_b="assets/kiteon-daemon-${VER}-win-x64.zip"
+          if [ -f "$win_b" ]; then
+            entries="$(unzip -Z1 "$win_b")"
+            if echo "$entries" | grep -qE '(^|/)\.\.(/|$)|^/'; then
+              echo "::error::$(basename "$win_b") contains unsafe path traversal entries"
+              fail=1
+            fi
+            if echo "$entries" | grep -qiE '(^|/)(\.git|scratch|key\.properties|\.privacy-local-patterns|dist/test|node_modules/typescript|node_modules/@types)(/|$)'; then
+              echo "::error::$(basename "$win_b") contains forbidden test/dev/private entries"
+              fail=1
+            fi
+            for req in \
+              "kiteon-${VER}-win-x64/Start Kiteon.bat" \
+              "kiteon-${VER}-win-x64/README.txt" \
+              "kiteon-${VER}-win-x64/app/bin/kiteon-daemon.mjs" \
+              "kiteon-${VER}-win-x64/app/bin/launch-hidden.ps1" \
+              "kiteon-${VER}-win-x64/app/runtime/node/node.exe" \
+              "kiteon-${VER}-win-x64/app/runtime/node/LICENSE"; do
+              if ! echo "$entries" | grep -qF "$req"; then
+                echo "::error::$(basename "$win_b") missing required entry: $req"
+                fail=1
+              fi
+            done
+          fi
           exit "$fail"
 
       - name: Scan APK entry paths for forbidden telemetry/HMS artifacts
