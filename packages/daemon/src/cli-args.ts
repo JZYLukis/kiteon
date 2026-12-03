@@ -316,6 +316,8 @@ export function parseDaemonCliArgs(
       i += 1;
     } else if (flag === "--no-qr") {
       args.showQr = false;
+    } else if (flag === "--foreground") {
+      // Handled by Windows batch launchers to keep attached terminal output; no-op inside Node CLI.
     } else if (flag === "--light-terminal") {
       args.invertQr = false;
     } else {

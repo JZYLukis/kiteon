@@ -3,6 +3,7 @@ import readline from "node:readline";
 import { DaemonCliOptions, parseDaemonCliArgs } from "./cli-args.js";
 import { KiteonConsoleServer } from "./console/console-server.js";
 import { DaemonHub } from "./runtime/daemon-hub.js";
+import { updateDesktopShortcuts } from "./runtime/desktop-shortcuts.js";
 import { DaemonHostConfig, loadHostConfig } from "./runtime/host-config.js";
 import { acquireInstanceLock } from "./runtime/instance-lock.js";
 import { openConsoleUrlWithFallback, SystemTrayController } from "./runtime/system-tray.js";
@@ -192,7 +193,9 @@ async function main(): Promise<void> {
     if (res.opened && process.platform === "win32") {
       pendingBrowserFallbacks.add(cancelFn);
     }
-    console.log(`[kiteon-daemon] Console one-time link (valid 2m): ${ticket.url}`);
+    if (process.env.KITEON_SILENT_LAUNCH !== "1") {
+      console.log(`[kiteon-daemon] Console one-time link (valid 2m): ${ticket.url}`);
+    }
     if (res.opened) {
       console.log(
         "[kiteon-daemon] Opening console in your browser... If it did not pop up, open the link above manually or right-click the Kiteon tray icon.",
@@ -335,7 +338,23 @@ async function main(): Promise<void> {
       onAction: (action) => {
         if (action === "open_console") openConsole();
         else if (action === "open_pairing") openConsole("pairing");
-        else if (action === "quit") void shutdown();
+        else if (action === "create_desktop_shortcut") {
+          void updateDesktopShortcuts({ dataDir: opts.dataDir }, { desktopShortcut: true })
+            .then((res) => {
+              hub?.logHub.info(
+                "tray",
+                res.desktopShortcut
+                  ? `Created Desktop shortcut at ${res.desktopPath ?? "Desktop"}`
+                  : "Desktop shortcut creation is not supported on this platform",
+              );
+            })
+            .catch((err) => {
+              hub?.logHub.warn(
+                "tray",
+                `Failed to create Desktop shortcut: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            });
+        } else if (action === "quit") void shutdown();
       },
       onLog: (level, message) => {
         hub?.logHub.log(level, "tray", message);

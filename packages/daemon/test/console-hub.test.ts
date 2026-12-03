@@ -18,6 +18,8 @@ import { KiteonRelayServer } from "@kiteon/relay";
 import {
   ACP_ENGINE_PRESETS,
   acquireInstanceLock,
+  buildDataDirHiddenLauncherScript,
+  buildKiteonIcoBuffer,
   buildMacOsTrayScript,
   buildWindowsBrowserOpenScript,
   buildWindowsTrayScript,
@@ -27,6 +29,7 @@ import {
   DaemonHub,
   DaemonLogHub,
   discoverLocalHostsAndEngines,
+  getDesktopShortcutStatus,
   instanceLockPath,
   isValidLoopbackConsoleUrl,
   isValidLoopbackHostHeader,
@@ -39,10 +42,12 @@ import {
   openLoopbackBrowserUrl,
   parseDaemonCliArgs,
   redactSensitiveText,
+  resolveDaemonLaunchTarget,
   saveHostConfig,
   shouldEnableSystemTray,
   SystemTrayController,
   toPublicHostConfig,
+  updateDesktopShortcuts,
   TrayAction,
 } from "../src/index.js";
 
@@ -1598,5 +1603,263 @@ test("Windows tray non-blocking WinForms pump, stderr draining, and resilient br
     } finally {
       fs.rmSync(probeDir, { recursive: true, force: true });
     }
+  }
+});
+
+test("Desktop shortcuts: ICO generator, launch target resolution, isolated Windows .lnk lifecycle, and Console /api/shortcuts guards", async () => {
+  // 0. --foreground CLI flag is accepted cleanly for Windows launcher parity
+  const fgParsed = parseDaemonCliArgs(["--foreground", "--no-open"]);
+  assert.equal(fgParsed.openBrowser, false);
+
+  // 1. Deterministic PNG-in-ICO generator
+  const ico1 = buildKiteonIcoBuffer();
+  const ico2 = buildKiteonIcoBuffer();
+  assert.deepEqual(ico1, ico2, "Kiteon ICO generation must be byte-deterministic");
+  assert.equal(ico1.readUInt16LE(0), 0);
+  assert.equal(ico1.readUInt16LE(2), 1); // ICO type
+  assert.equal(ico1.readUInt16LE(4), 1); // 1 image
+  assert.equal(ico1[6], 32);
+  assert.equal(ico1[7], 32);
+  assert.deepEqual(ico1.subarray(22, 30), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+  // 2. Non-Windows platform returns supported=false gracefully
+  const linuxStatus = await getDesktopShortcutStatus({
+    dataDir: mkTmpDir("kiteon-sc-linux-"),
+    platform: "linux",
+  });
+  assert.equal(linuxStatus.supported, false);
+  assert.equal(linuxStatus.desktopShortcut, false);
+  assert.equal(linuxStatus.autoStart, false);
+
+  // 3. Launch target resolution distinguishes standalone vs portable bundles
+  const fakeRoot = mkTmpDir("kiteon-sc-layout-");
+  try {
+    const standaloneEntry = path.join(fakeRoot, "win", "app", "bin", "kiteon-daemon.mjs");
+    const standalonePs = path.join(fakeRoot, "win", "app", "bin", "launch-hidden.ps1");
+    const standaloneNode = path.join(fakeRoot, "win", "app", "runtime", "node", "node.exe");
+    const standaloneBat = path.join(fakeRoot, "win", "Start Kiteon.bat");
+    fs.mkdirSync(path.dirname(standaloneEntry), { recursive: true });
+    fs.mkdirSync(path.dirname(standaloneNode), { recursive: true });
+    fs.writeFileSync(standaloneEntry, "// entry", "utf8");
+    fs.writeFileSync(standalonePs, "# ps", "utf8");
+    fs.writeFileSync(standaloneNode, "MZ", "utf8");
+    fs.writeFileSync(standaloneBat, "@echo off", "utf8");
+
+    const resolvedStandalone = resolveDaemonLaunchTarget({
+      dataDir: path.join(fakeRoot, "data"),
+      argv1: standaloneEntry,
+      execPath: process.execPath,
+    });
+    assert.ok(resolvedStandalone);
+    assert.equal(resolvedStandalone.kind, "standalone");
+    assert.equal(resolvedStandalone.nodeExe, standaloneNode);
+    assert.equal(resolvedStandalone.hiddenScriptPath, standalonePs);
+
+    const portableEntry = path.join(fakeRoot, "port", "bin", "kiteon-daemon.mjs");
+    const portablePs = path.join(fakeRoot, "port", "bin", "launch-hidden.ps1");
+    fs.mkdirSync(path.dirname(portableEntry), { recursive: true });
+    fs.writeFileSync(portableEntry, "// entry", "utf8");
+    fs.writeFileSync(portablePs, "# ps", "utf8");
+
+    const resolvedPortable = resolveDaemonLaunchTarget({
+      dataDir: path.join(fakeRoot, "data"),
+      argv1: portableEntry,
+      execPath: process.execPath,
+    });
+    assert.ok(resolvedPortable);
+    assert.equal(resolvedPortable.kind, "portable");
+    assert.equal(resolvedPortable.hiddenScriptPath, portablePs);
+
+    // 4. Real Windows isolated .lnk lifecycle + .NET Icon validation + PowerShell parse check
+    if (process.platform === "win32") {
+      const isoData = path.join(fakeRoot, "iso-data");
+      const isoDesktop = path.join(fakeRoot, "iso-desktop");
+      const isoStartup = path.join(fakeRoot, "iso-startup");
+      fs.mkdirSync(isoDesktop, { recursive: true });
+      fs.mkdirSync(isoStartup, { recursive: true });
+
+      const initial = await getDesktopShortcutStatus({
+        dataDir: isoData,
+        argv1: standaloneEntry,
+        execPath: process.execPath,
+        // Inherited KITEON_SC_* env vars must be ignored on status reads
+        env: { ...process.env, KITEON_SC_ACTION: "apply", KITEON_SC_SET_DESKTOP: "1" },
+        desktopDirOverride: isoDesktop,
+        startupDirOverride: isoStartup,
+      });
+      assert.equal(initial.supported, true);
+      assert.equal(initial.desktopShortcut, false);
+      assert.equal(initial.autoStart, false);
+
+      const enabled = await updateDesktopShortcuts(
+        {
+          dataDir: isoData,
+          argv1: standaloneEntry,
+          execPath: process.execPath,
+          desktopDirOverride: isoDesktop,
+          startupDirOverride: isoStartup,
+        },
+        { desktopShortcut: true, autoStart: true },
+      );
+      assert.equal(enabled.desktopShortcut, true);
+      assert.equal(enabled.autoStart, true);
+      assert.equal(fs.existsSync(path.join(isoDesktop, "Kiteon.lnk")), true);
+      assert.equal(fs.existsSync(path.join(isoStartup, "Kiteon.lnk")), true);
+      assert.equal(fs.existsSync(path.join(isoData, "kiteon.ico")), true);
+
+      // Verify .NET loads generated ICO and Startup .lnk has -NoOpen while Desktop .lnk does not
+      const inspectScript = [
+        "$ErrorActionPreference = 'Stop'",
+        "Add-Type -AssemblyName System.Drawing",
+        "$ic = New-Object System.Drawing.Icon($env:KITEON_TEST_ICO)",
+        "if ($ic.Width -ne 32 -or $ic.Height -ne 32) { throw 'Bad ICO dimensions' }",
+        "$ic.Dispose()",
+        "$sh = New-Object -ComObject WScript.Shell",
+        "$d = $sh.CreateShortcut($env:KITEON_TEST_DLNK)",
+        "$s = $sh.CreateShortcut($env:KITEON_TEST_SLNK)",
+        "if ($d.WindowStyle -ne 7 -or $s.WindowStyle -ne 7) { throw 'Expected minimized WindowStyle=7' }",
+        "if ($d.Arguments -match '-NoOpen') { throw 'Desktop shortcut must not pass -NoOpen' }",
+        "if ($s.Arguments -notmatch '-NoOpen') { throw 'Startup shortcut must pass -NoOpen' }",
+        "if ($d.Arguments -notmatch '-DataDir') { throw 'Desktop shortcut must preserve -DataDir' }",
+        "if ($s.Arguments -notmatch '-DataDir') { throw 'Startup shortcut must preserve -DataDir' }",
+        "$errs = $null",
+        "[System.Management.Automation.Language.Parser]::ParseFile($env:KITEON_TEST_PS_FILE, [ref]$null, [ref]$errs) | Out-Null",
+        "if ($errs.Count -gt 0) { throw $errs[0].Message }",
+        "Write-Output 'WIN_SHORTCUTS_OK'",
+      ].join("\n");
+      const psFileProbe = path.join(isoData, "parse-check-launch.ps1");
+      fs.writeFileSync(psFileProbe, `\ufeff${buildDataDirHiddenLauncherScript()}`, { encoding: "utf8" });
+      const inspectEncoded = Buffer.from(inspectScript, "utf16le").toString("base64");
+      const out = await new Promise<string>((resolve, reject) => {
+        const p = nodeSpawn(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-EncodedCommand", inspectEncoded],
+          {
+            env: {
+              ...process.env,
+              KITEON_TEST_ICO: path.join(isoData, "kiteon.ico"),
+              KITEON_TEST_DLNK: path.join(isoDesktop, "Kiteon.lnk"),
+              KITEON_TEST_SLNK: path.join(isoStartup, "Kiteon.lnk"),
+              KITEON_TEST_PS_FILE: psFileProbe,
+            },
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+          },
+        );
+        let stdout = "";
+        let stderr = "";
+        p.stdout?.on("data", (d) => (stdout += String(d)));
+        p.stderr?.on("data", (d) => (stderr += String(d)));
+        p.once("close", (code) =>
+          code === 0 ? resolve(stdout.trim()) : reject(new Error(`Inspect failed (${code}): ${stderr}`)),
+        );
+      });
+      assert.equal(out, "WIN_SHORTCUTS_OK");
+
+      const disabled = await updateDesktopShortcuts(
+        {
+          dataDir: isoData,
+          argv1: standaloneEntry,
+          execPath: process.execPath,
+          desktopDirOverride: isoDesktop,
+          startupDirOverride: isoStartup,
+        },
+        { desktopShortcut: false, autoStart: false },
+      );
+      assert.equal(disabled.desktopShortcut, false);
+      assert.equal(disabled.autoStart, false);
+      assert.equal(fs.existsSync(path.join(isoDesktop, "Kiteon.lnk")), false);
+      assert.equal(fs.existsSync(path.join(isoStartup, "Kiteon.lnk")), false);
+    }
+  } finally {
+    fs.rmSync(fakeRoot, { recursive: true, force: true });
+  }
+
+  // 5. Console /api/shortcuts auth, CSRF, and mutation validation
+  const dataDir = mkTmpDir("kiteon-sc-api-");
+  const hub = new DaemonHub({
+    dataDir,
+    wsHost: "127.0.0.1",
+    wsPort: 0,
+    initialConfig: createDefaultHostConfig("ShortcutTestHost"),
+    backendFactory: async ({ identityHost }) =>
+      new DaemonCore({
+        dataDir,
+        daemonName: "ShortcutTestHost",
+        identityHost,
+        engines: [],
+      }),
+  });
+  let mockDesktop = false;
+  let mockAutoStart = false;
+  const consoleServer = new KiteonConsoleServer({
+    hub,
+    port: 0,
+    getShortcuts: async () => ({
+      supported: true,
+      platform: "win32",
+      desktopShortcut: mockDesktop,
+      autoStart: mockAutoStart,
+      launchKind: "standalone",
+    }),
+    setShortcuts: async (mutation) => {
+      if (typeof mutation.desktopShortcut === "boolean") mockDesktop = mutation.desktopShortcut;
+      if (typeof mutation.autoStart === "boolean") mockAutoStart = mutation.autoStart;
+      return {
+        supported: true,
+        platform: "win32",
+        desktopShortcut: mockDesktop,
+        autoStart: mockAutoStart,
+        launchKind: "standalone",
+      };
+    },
+  });
+  await hub.start();
+  await consoleServer.start();
+  try {
+    const base = consoleServer.baseUrl;
+    const unauth = await fetch(`${base}/api/shortcuts`);
+    assert.equal(unauth.status, 401);
+
+    const { token } = consoleServer.issueLaunchToken();
+    const authRes = await fetch(`${base}/auth?token=${encodeURIComponent(token)}`, { redirect: "manual" });
+    const cookie = authRes.headers.get("set-cookie")?.split(";")[0] ?? "";
+    assert.ok(cookie);
+
+    const getRes = await fetch(`${base}/api/shortcuts`, { headers: { Cookie: cookie } });
+    assert.equal(getRes.status, 200);
+    const getJson = (await getRes.json()) as { ok: boolean; shortcuts: { desktopShortcut: boolean; autoStart: boolean } };
+    assert.equal(getJson.shortcuts.desktopShortcut, false);
+
+    // Reject missing Origin (CSRF protection)
+    const noOrigin = await fetch(`${base}/api/shortcuts`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ desktopShortcut: true }),
+    });
+    assert.equal(noOrigin.status, 403);
+
+    // Reject empty mutation payload
+    const badBody = await fetch(`${base}/api/shortcuts`, {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: base, "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(badBody.status, 400);
+
+    // Valid mutation succeeds
+    const okPost = await fetch(`${base}/api/shortcuts`, {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: base, "Content-Type": "application/json" },
+      body: JSON.stringify({ desktopShortcut: true, autoStart: true }),
+    });
+    assert.equal(okPost.status, 200);
+    const postJson = (await okPost.json()) as { ok: boolean; shortcuts: { desktopShortcut: boolean; autoStart: boolean } };
+    assert.equal(postJson.shortcuts.desktopShortcut, true);
+    assert.equal(postJson.shortcuts.autoStart, true);
+  } finally {
+    await consoleServer.close();
+    await hub.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });

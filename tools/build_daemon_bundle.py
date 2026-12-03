@@ -92,6 +92,10 @@ def canonical_bundle_names(semver: str) -> Tuple[str, str]:
     )
 
 
+def canonical_win_standalone_name(semver: str) -> str:
+    return f"kiteon-daemon-{semver}-win-x64.zip"
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -152,10 +156,25 @@ def _copy_tree_filtered(
     *,
     skip_dirs: Set[str] = frozenset(),
     skip_suffixes: Tuple[str, ...] = (".map", ".tsbuildinfo"),
+    contain_within: Optional[Path] = None,
 ) -> None:
     dst.mkdir(parents=True, exist_ok=True)
+    allowed_root = contain_within.resolve() if contain_within is not None else src.resolve()
+    visited_dirs: Set[Tuple[int, int]] = set()
     for root, dirs, files in os.walk(src, followlinks=True):
         root_path = Path(root)
+        real_root = root_path.resolve()
+        try:
+            real_root.relative_to(allowed_root)
+        except ValueError as exc:
+            raise RuntimeError(f"Refusing to follow symlink escaping allowed root: {root_path} -> {real_root}") from exc
+        st = os.stat(real_root)
+        dir_key = (st.st_dev, st.st_ino)
+        if dir_key in visited_dirs:
+            dirs[:] = []
+            continue
+        visited_dirs.add(dir_key)
+
         rel = root_path.relative_to(src)
         dirs[:] = sorted(d for d in dirs if d not in skip_dirs)
         target_dir = dst / rel
@@ -166,12 +185,20 @@ def _copy_tree_filtered(
             src_file = root_path / fname
             if not src_file.is_file():
                 continue
-            shutil.copy2(src_file, target_dir / fname)
+            real_file = src_file.resolve()
+            try:
+                real_file.relative_to(allowed_root)
+            except ValueError as exc:
+                raise RuntimeError(
+                    f"Refusing to bundle symlink escaping allowed root: {src_file} -> {real_file}"
+                ) from exc
+            shutil.copy2(real_file, target_dir / fname)
 
 
-def _write_text_file(path: Path, content: str, *, newline: str = "\n") -> None:
+def _write_text_file(path: Path, content: str, *, newline: str = "\n", utf8_bom: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8", newline=newline)
+    encoding = "utf-8-sig" if utf8_bom else "utf-8"
+    path.write_text(content, encoding=encoding, newline=newline)
 
 
 def _launcher_daemon_mjs() -> str:
@@ -202,20 +229,138 @@ def _launcher_zcode_mjs() -> str:
     )
 
 
-def _launcher_windows_bat() -> str:
+def _launcher_hidden_ps1(*, is_standalone: bool) -> str:
+    root_expr = "Split-Path -Parent $appDir" if is_standalone else "$appDir"
+    bat_name = "Start Kiteon.bat" if is_standalone else "Start Kiteon Daemon.bat"
+    return (
+        "param([switch]$NoOpen, [string]$DataDir = '', [string]$HostAddr = '', [int]$Port = -1, [int]$ConsolePort = -1)\n"
+        "$ErrorActionPreference = 'Stop'\n"
+        "$ProgressPreference = 'SilentlyContinue'\n"
+        "$binDir = $PSScriptRoot\n"
+        "$appDir = Split-Path -Parent $binDir\n"
+        f"$bundleRoot = {root_expr}\n"
+        "$bundledNode = Join-Path $appDir 'runtime\\node\\node.exe'\n"
+        "$nodeExe = $null\n"
+        "if (Test-Path -LiteralPath $bundledNode -PathType Leaf) {\n"
+        "  $nodeExe = $bundledNode\n"
+        "} else {\n"
+        "  $cmd = Get-Command node.exe -ErrorAction SilentlyContinue\n"
+        "  if ($cmd) { $nodeExe = $cmd.Source }\n"
+        "}\n"
+        "function Show-KiteonError([string]$msg) {\n"
+        "  try {\n"
+        "    if ([Environment]::UserInteractive -and (-not $env:KITEON_NO_DIALOG) -and (-not $env:CI)) {\n"
+        "      Add-Type -AssemblyName System.Windows.Forms\n"
+        "      [System.Windows.Forms.MessageBox]::Show($msg, 'Kiteon', 'OK', 'Error') | Out-Null\n"
+        "      return\n"
+        "    }\n"
+        "  } catch {}\n"
+        "  [Console]::Error.WriteLine($msg)\n"
+        "}\n"
+        "if (-not $nodeExe) {\n"
+        "  Show-KiteonError (\"Node.js 22+ was not found.`nDownload the zero-prerequisite Kiteon Windows Standalone bundle, or install Node.js 22 LTS from https://nodejs.org/`n`n未检测到 Node.js 22+。`n推荐直接下载「Kiteon Windows 零环境独立版」（内置运行环境），或前往 https://nodejs.org/ 安装 Node.js 22 LTS。\")\n"
+        "  exit 1\n"
+        "}\n"
+        "$entryScript = Join-Path $binDir 'kiteon-daemon.mjs'\n"
+        "if (-not (Test-Path -LiteralPath $entryScript -PathType Leaf)) {\n"
+        "  Show-KiteonError \"Missing daemon entrypoint: $entryScript\"\n"
+        "  exit 1\n"
+        "}\n"
+        f"$launcherBat = Join-Path $bundleRoot '{bat_name}'\n"
+        "if (Test-Path -LiteralPath $launcherBat -PathType Leaf) {\n"
+        "  $env:KITEON_LAUNCHER_PATH = $launcherBat\n"
+        "}\n"
+        "$env:KITEON_SILENT_LAUNCH = '1'\n"
+        "$logDir = if ($DataDir) { $DataDir } else { Join-Path ([Environment]::GetFolderPath('UserProfile')) '.kiteon\\daemon' }\n"
+        "if (-not (Test-Path -LiteralPath $logDir)) {\n"
+        "  New-Item -ItemType Directory -Path $logDir -Force | Out-Null\n"
+        "}\n"
+        "Get-ChildItem -LiteralPath $logDir -Filter 'daemon-launch-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip 6 | ForEach-Object {\n"
+        "  Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue\n"
+        "}\n"
+        "$stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff') + '-' + $PID\n"
+        "$stdoutLog = Join-Path $logDir (\"daemon-launch-$stamp.out.log\")\n"
+        "$stderrLog = Join-Path $logDir (\"daemon-launch-$stamp.err.log\")\n"
+        "$normEntry = $entryScript.TrimEnd('\\')\n"
+        "$quotedEntry = '\"' + ($normEntry -replace '\"', '\\\"') + '\"'\n"
+        "$parts = @($quotedEntry, '--no-qr')\n"
+        "if ($DataDir) {\n"
+        "  $normData = if ($DataDir -match '^[A-Za-z]:\\\\+$') { $DataDir.Substring(0, 2) + '\\.' } else { $DataDir.TrimEnd('\\') }\n"
+        "  $parts += '--data-dir'\n"
+        "  $parts += ('\"' + ($normData -replace '\"', '\\\"') + '\"')\n"
+        "}\n"
+        "if ($HostAddr -and ($HostAddr -match '^[A-Za-z0-9.:-]+$')) { $parts += '--host'; $parts += $HostAddr }\n"
+        "if ($Port -ge 0 -and $Port -le 65535) { $parts += '--port'; $parts += [string]$Port }\n"
+        "if ($ConsolePort -ge 0 -and $ConsolePort -le 65535) { $parts += '--console-port'; $parts += [string]$ConsolePort }\n"
+        "if ($NoOpen) { $parts += '--no-open' }\n"
+        "$argLine = $parts -join ' '\n"
+        "try {\n"
+        "  $proc = Start-Process -FilePath $nodeExe -ArgumentList $argLine -WorkingDirectory $bundleRoot -WindowStyle Hidden -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -PassThru\n"
+        "} catch {\n"
+        "  Show-KiteonError \"Failed to start Kiteon: $($_.Exception.Message)`nKiteon 启动失败：$($_.Exception.Message)\"\n"
+        "  exit 1\n"
+        "}\n"
+        "$deadline = [DateTime]::UtcNow.AddMilliseconds(2500)\n"
+        "while (-not $proc.HasExited -and [DateTime]::UtcNow -lt $deadline) {\n"
+        "  Start-Sleep -Milliseconds 150\n"
+        "}\n"
+        "if ($proc.HasExited) {\n"
+        "  if ($proc.ExitCode -eq 0) {\n"
+        "    Remove-Item -LiteralPath $stdoutLog -Force -ErrorAction SilentlyContinue\n"
+        "    Remove-Item -LiteralPath $stderrLog -Force -ErrorAction SilentlyContinue\n"
+        "    exit 0\n"
+        "  }\n"
+        "  $errText = ''\n"
+        "  if (Test-Path -LiteralPath $stderrLog) {\n"
+        "    $errText = (Get-Content -LiteralPath $stderrLog -Encoding UTF8 -Tail 10 -ErrorAction SilentlyContinue) -join \"`n\"\n"
+        "  }\n"
+        "  if (-not $errText -and (Test-Path -LiteralPath $stdoutLog)) {\n"
+        "    $errText = (Get-Content -LiteralPath $stdoutLog -Encoding UTF8 -Tail 10 -ErrorAction SilentlyContinue) -join \"`n\"\n"
+        "  }\n"
+        "  Show-KiteonError \"Kiteon exited unexpectedly (code $($proc.ExitCode)).`nKiteon 启动异常（退出码 $($proc.ExitCode)）。`n`n$errText\"\n"
+        "  exit $proc.ExitCode\n"
+        "}\n"
+        "exit 0\n"
+    )
+
+
+def _launcher_windows_bat(*, is_standalone: bool = False) -> str:
+    bin_rel = "app\\bin" if is_standalone else "bin"
+    node_rel = "app\\runtime\\node\\node.exe"
     return (
         "@echo off\n"
         "setlocal\n"
+        "title Kiteon\n"
         "cd /d \"%~dp0\"\n"
+        "if \"%~1\"==\"\" goto :silent_start\n"
+        "goto :foreground_run\n"
+        "\n"
+        ":silent_start\n"
+        "set \"KITEON_PS=%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\"\n"
+        "if not exist \"%KITEON_PS%\" set \"KITEON_PS=powershell.exe\"\n"
+        "where \"%KITEON_PS%\" >nul 2>nul\n"
+        "if errorlevel 1 (\n"
+        "  if not exist \"%KITEON_PS%\" goto :foreground_run\n"
+        ")\n"
+        f"\"%KITEON_PS%\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%~dp0{bin_rel}\\launch-hidden.ps1\"\n"
+        "exit /b %ERRORLEVEL%\n"
+        "\n"
+        ":foreground_run\n"
+        f"set \"KITEON_NODE=%~dp0{node_rel}\"\n"
+        "if exist \"%KITEON_NODE%\" goto :run_node\n"
         "where node >nul 2>nul\n"
         "if errorlevel 1 (\n"
         "  echo [Kiteon] Node.js 22+ was not found on PATH.\n"
-        "  echo [Kiteon] Please install Node.js 22 LTS from https://nodejs.org/\n"
-        "  echo [Kiteon] 未检测到 Node.js 22+，请前往 https://nodejs.org/ 下载安装。\n"
+        "  echo [Kiteon] Download the zero-prerequisite Kiteon Windows Standalone bundle, or install Node.js 22 LTS from https://nodejs.org/\n"
+        "  echo [Kiteon] 未检测到 Node.js 22+，推荐下载 Windows 零环境独立版或前往 https://nodejs.org/ 安装。\n"
         "  pause\n"
         "  exit /b 1\n"
         ")\n"
-        "node \"%~dp0bin\\kiteon-daemon.mjs\" %*\n"
+        "set \"KITEON_NODE=node\"\n"
+        "\n"
+        ":run_node\n"
+        "set \"KITEON_LAUNCHER_PATH=%~f0\"\n"
+        f"\"%KITEON_NODE%\" \"%~dp0{bin_rel}\\kiteon-daemon.mjs\" %*\n"
         "set EXITCODE=%ERRORLEVEL%\n"
         "if not \"%EXITCODE%\"==\"0\" (\n"
         "  echo.\n"
@@ -224,6 +369,34 @@ def _launcher_windows_bat() -> str:
         ")\n"
         "exit /b %EXITCODE%\n"
     )
+
+
+def _win_standalone_readme_txt(semver: str) -> str:
+    return f"""Kiteon Desktop Hub — Windows Standalone (v{semver})
+==================================================
+
+Zero prerequisites required (includes official OpenJS-signed Node.js 22 runtime).
+零前置环境（已内置官方 OpenJS 签名的 Node.js 22 运行时，无需额外安装 Node）。
+
+Quick Start / 快速开始
+----------------------
+1. Double-click "Start Kiteon.bat".
+   双击「Start Kiteon.bat」。
+2. Your browser will open the Kiteon setup page automatically, and the Kiteon icon
+   will appear in the Windows system tray (no terminal window stays open).
+   浏览器将自动打开极简引导页，同时右下角托盘出现 Kiteon 图标（不会残留黑框窗口）。
+3. After pairing, enable "Create Desktop Shortcut" or "Start at Login" right in the page.
+   配对完成后，可直接在页面一键创建桌面快捷方式或设置开机自启。
+
+Advanced CLI / 调试模式
+-----------------------
+  "Start Kiteon.bat" --foreground
+  "Start Kiteon.bat" --help
+
+All internal files, self-hosted Blind Relay deployment files (`app/relay/`), and open-source
+licenses (`app/LICENSE`, `app/NOTICE`, `app/THIRD-PARTY-NOTICES.md`, `app/runtime/node/LICENSE`)
+are stored neatly inside the `app/` folder.
+"""
 
 
 def _launcher_posix_sh() -> str:
@@ -336,13 +509,13 @@ def stage_portable_bundle(repo_root: Path, stage_dir: Path, semver: str) -> Path
         shutil.copy2(src_pkg / "package.json", dst_pkg / "package.json")
         if (src_pkg / "README.md").is_file():
             shutil.copy2(src_pkg / "README.md", dst_pkg / "README.md")
-        _copy_tree_filtered(src_dist, dst_pkg / "dist" / "src")
+        _copy_tree_filtered(src_dist, dst_pkg / "dist" / "src", contain_within=repo_root)
 
     # 2. Stage production-only external runtime dependencies
     ext_deps = resolve_external_prod_dependencies(repo_root)
     for dep_name, dep_src in ext_deps:
         dst_dep = bundle_root / "node_modules" / Path(*dep_name.split("/"))
-        _copy_tree_filtered(dep_src, dst_dep, skip_dirs=SKIP_EXT_DEP_DIRS)
+        _copy_tree_filtered(dep_src, dst_dep, skip_dirs=SKIP_EXT_DEP_DIRS, contain_within=repo_root)
 
     # 3. Stage self-hosted blind relay deployment files (self-contained for zero-clone Cloudflare/Docker setup)
     relay_src = repo_root / "packages" / "relay"
@@ -378,7 +551,17 @@ def stage_portable_bundle(repo_root: Path, stage_dir: Path, semver: str) -> Path
     # 4. Stage launchers, legal notices, and bilingual README
     _write_text_file(bundle_root / "bin" / "kiteon-daemon.mjs", _launcher_daemon_mjs(), newline="\n")
     _write_text_file(bundle_root / "bin" / "zcode-acp.mjs", _launcher_zcode_mjs(), newline="\n")
-    _write_text_file(bundle_root / "Start Kiteon Daemon.bat", _launcher_windows_bat(), newline="\r\n")
+    _write_text_file(
+        bundle_root / "bin" / "launch-hidden.ps1",
+        _launcher_hidden_ps1(is_standalone=False),
+        newline="\r\n",
+        utf8_bom=True,
+    )
+    _write_text_file(
+        bundle_root / "Start Kiteon Daemon.bat",
+        _launcher_windows_bat(is_standalone=False),
+        newline="\r\n",
+    )
     _write_text_file(bundle_root / "start-kiteon-daemon.sh", _launcher_posix_sh(), newline="\n")
     _write_text_file(bundle_root / "start-kiteon-daemon.command", _launcher_posix_sh(), newline="\n")
     _write_text_file(bundle_root / "README.txt", _readme_txt(semver), newline="\n")
@@ -387,6 +570,205 @@ def stage_portable_bundle(repo_root: Path, stage_dir: Path, semver: str) -> Path
         src_doc = repo_root / doc_name
         if src_doc.is_file():
             shutil.copy2(src_doc, bundle_root / doc_name)
+
+    return bundle_root
+
+
+def resolve_local_win_node_runtime(explicit_node_exe: Optional[Path] = None) -> Tuple[Path, Path]:
+    """Locate a verified Windows Node.js 22+ node.exe and its accompanying MIT LICENSE."""
+    if explicit_node_exe is not None:
+        node_exe = explicit_node_exe.resolve()
+    else:
+        found = shutil.which("node.exe") or shutil.which("node")
+        if not found:
+            raise FileNotFoundError(
+                "Could not locate local Windows node.exe. Pass --win-node-exe or --download-win-node."
+            )
+        node_exe = Path(found).resolve()
+
+    if not node_exe.is_file() or node_exe.suffix.lower() != ".exe":
+        raise FileNotFoundError(f"Expected Windows node.exe binary, got: {node_exe}")
+
+    # Verify PE header ('MZ') and, when running on Windows, verify major version >= 22
+    with node_exe.open("rb") as f:
+        magic = f.read(2)
+    if magic != b"MZ":
+        raise ValueError(f"File is not a valid Windows PE executable: {node_exe}")
+
+    if os.name == "nt":
+        ver_res = subprocess.run(
+            [str(node_exe), "-v"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+            check=False,
+        )
+        ver_str = (ver_res.stdout or "").strip()
+        m = re.fullmatch(r"v(\d+)\.\d+\.\d+.*", ver_str)
+        if ver_res.returncode != 0 or not m or int(m.group(1)) < 22:
+            raise RuntimeError(f"Embedded Node runtime must be v22+, got: {ver_str!r} ({node_exe})")
+
+    license_candidates = [
+        node_exe.parent / "LICENSE",
+        node_exe.parent / "LICENSE.txt",
+        node_exe.parent / "LICENSE.md",
+    ]
+    node_license = next((cand for cand in license_candidates if cand.is_file() and cand.stat().st_size > 0), None)
+    if node_license is None:
+        raise FileNotFoundError(
+            f"Missing official Node.js LICENSE file next to {node_exe}. Required for MIT license compliance."
+        )
+    return node_exe, node_license
+
+
+def download_official_win_node_runtime(node_version: str, cache_dir: Path) -> Tuple[Path, Path]:
+    """Download official node-v<ver>-win-x64.zip from nodejs.org, verify SHA-256, and extract node.exe + LICENSE."""
+    clean_ver = node_version.strip().lstrip("v")
+    if not re.fullmatch(r"(?:2[2-9]|[3-9]\d)\.\d+\.\d+", clean_ver):
+        raise ValueError(f"Unsupported Node.js version for Windows standalone bundle (need 22+): {node_version!r}")
+
+    zip_name = f"node-v{clean_ver}-win-x64.zip"
+    base_url = f"https://nodejs.org/dist/v{clean_ver}"
+    target_dir = cache_dir / f"node-v{clean_ver}-win-x64"
+    node_exe = target_dir / "node.exe"
+    node_license = target_dir / "LICENSE"
+    verified_marker = target_dir / ".verified.sha256"
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    if node_exe.is_file() and node_license.is_file() and verified_marker.is_file():
+        expected_cached = verified_marker.read_text(encoding="utf-8").strip().lower()
+        if re.fullmatch(r"[0-9a-f]{64}", expected_cached) and sha256_file(node_exe) == expected_cached:
+            return resolve_local_win_node_runtime(node_exe)
+
+    with urllib.request.urlopen(f"{base_url}/SHASUMS256.txt", timeout=30) as resp:
+        sums_text = resp.read().decode("utf-8")
+
+    expected_sha: Optional[str] = None
+    for line in sums_text.splitlines():
+        parts = line.strip().split()
+        if len(parts) == 2 and parts[1] == zip_name and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+            expected_sha = parts[0].lower()
+            break
+    if not expected_sha:
+        raise RuntimeError(f"Official SHASUMS256.txt at {base_url} did not contain {zip_name}")
+
+    zip_path = cache_dir / zip_name
+    if not zip_path.is_file() or sha256_file(zip_path) != expected_sha:
+        tmp_zip = cache_dir / f"{zip_name}.tmp"
+        with urllib.request.urlopen(f"{base_url}/{zip_name}", timeout=180) as resp:
+            with tmp_zip.open("wb") as out_f:
+                shutil.copyfileobj(resp, out_f)
+        actual_sha = sha256_file(tmp_zip)
+        if actual_sha != expected_sha:
+            tmp_zip.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"SHA-256 mismatch for {zip_name}: expected {expected_sha}, got {actual_sha}"
+            )
+        tmp_zip.replace(zip_path)
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    prefix = f"node-v{clean_ver}-win-x64/"
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member_rel, out_path in ((f"{prefix}node.exe", node_exe), (f"{prefix}LICENSE", node_license)):
+            if member_rel not in zf.namelist():
+                raise RuntimeError(f"Expected {member_rel} inside official {zip_name}")
+            tmp_out = out_path.with_suffix(out_path.suffix + ".tmp")
+            tmp_out.write_bytes(zf.read(member_rel))
+            tmp_out.replace(out_path)
+
+    resolved_exe, resolved_lic = resolve_local_win_node_runtime(node_exe)
+    tmp_marker = verified_marker.with_suffix(".tmp")
+    tmp_marker.write_text(sha256_file(resolved_exe) + "\n", encoding="utf-8")
+    tmp_marker.replace(verified_marker)
+    return resolved_exe, resolved_lic
+
+
+def stage_win_standalone_bundle(
+    repo_root: Path,
+    stage_dir: Path,
+    semver: str,
+    node_exe: Path,
+    node_license: Path,
+) -> Path:
+    """Stage a zero-prerequisite Windows x64 bundle with a clean 1-entry root layout."""
+    bundle_root = stage_dir / f"kiteon-{semver}-win-x64"
+    if bundle_root.exists():
+        shutil.rmtree(bundle_root)
+    bundle_root.mkdir(parents=True, exist_ok=True)
+    app_dir = bundle_root / "app"
+    app_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Stage workspace packages inside app/node_modules/@kiteon/*
+    for pkg_name, rel_path in BUNDLED_WORKSPACES:
+        src_pkg = repo_root / rel_path
+        src_dist = src_pkg / "dist" / "src"
+        if not src_dist.is_dir():
+            raise FileNotFoundError(
+                f"Missing compiled output at {src_dist}. Run 'npm run build' first."
+            )
+        dst_pkg = app_dir / "node_modules" / Path(*pkg_name.split("/"))
+        dst_pkg.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_pkg / "package.json", dst_pkg / "package.json")
+        if (src_pkg / "README.md").is_file():
+            shutil.copy2(src_pkg / "README.md", dst_pkg / "README.md")
+        _copy_tree_filtered(src_dist, dst_pkg / "dist" / "src", contain_within=repo_root)
+
+    # 2. Stage production-only external runtime dependencies
+    for dep_name, dep_src in resolve_external_prod_dependencies(repo_root):
+        dst_dep = app_dir / "node_modules" / Path(*dep_name.split("/"))
+        _copy_tree_filtered(dep_src, dst_dep, skip_dirs=SKIP_EXT_DEP_DIRS, contain_within=repo_root)
+
+    # 3. Stage self-hosted blind relay deployment files inside app/relay/
+    relay_src = repo_root / "packages" / "relay"
+    relay_dst = app_dir / "relay"
+    relay_dst.mkdir(parents=True, exist_ok=True)
+    for fname in ("package.json", "tsconfig.json", "wrangler.toml", "README.md", "README.zh-CN.md"):
+        fp = relay_src / fname
+        if fp.is_file():
+            shutil.copy2(fp, relay_dst / fname)
+    if (relay_src / "src").is_dir():
+        _copy_tree_filtered(relay_src / "src", relay_dst / "src")
+    if (relay_src / "dist" / "src").is_dir():
+        _copy_tree_filtered(relay_src / "dist" / "src", relay_dst / "dist" / "src")
+    _write_text_file(relay_dst / "Dockerfile", _standalone_relay_dockerfile(), newline="\n")
+    _write_text_file(relay_dst / "docker-compose.yml", _standalone_relay_compose(), newline="\n")
+    _copy_tree_filtered(
+        app_dir / "node_modules" / "@kiteon" / "protocol",
+        relay_dst / "node_modules" / "@kiteon" / "protocol",
+    )
+    if (app_dir / "node_modules" / "ws").is_dir():
+        _copy_tree_filtered(
+            app_dir / "node_modules" / "ws",
+            relay_dst / "node_modules" / "ws",
+        )
+
+    # 4. Stage official embedded Node 22 runtime + MIT LICENSE
+    node_dst = app_dir / "runtime" / "node"
+    node_dst.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(node_exe, node_dst / "node.exe")
+    shutil.copy2(node_license, node_dst / "LICENSE")
+
+    # 5. Stage internal scripts + clean 1-entry root launcher
+    _write_text_file(app_dir / "bin" / "kiteon-daemon.mjs", _launcher_daemon_mjs(), newline="\n")
+    _write_text_file(app_dir / "bin" / "zcode-acp.mjs", _launcher_zcode_mjs(), newline="\n")
+    _write_text_file(
+        app_dir / "bin" / "launch-hidden.ps1",
+        _launcher_hidden_ps1(is_standalone=True),
+        newline="\r\n",
+        utf8_bom=True,
+    )
+    for doc_name in ("LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.md"):
+        src_doc = repo_root / doc_name
+        if src_doc.is_file():
+            shutil.copy2(src_doc, app_dir / doc_name)
+
+    _write_text_file(
+        bundle_root / "Start Kiteon.bat",
+        _launcher_windows_bat(is_standalone=True),
+        newline="\r\n",
+    )
+    _write_text_file(bundle_root / "README.txt", _win_standalone_readme_txt(semver), newline="\r\n")
 
     return bundle_root
 
@@ -444,7 +826,8 @@ def scan_archive_entries(archive_path: Path) -> List[str]:
         with zipfile.ZipFile(archive_path, "r") as zf:
             for info in zf.infolist():
                 name = info.filename
-                if name.startswith("/") or ".." in Path(name).parts:
+                normalized_parts = re.split(r"[/\\]", name)
+                if name.startswith("/") or name.startswith("\\") or ".." in normalized_parts:
                     issues.append(f"traversal:{name}")
                 # Check Unix symlink mode bits in zip external_attr
                 unix_mode = (info.external_attr >> 16) & 0o170000
@@ -456,7 +839,8 @@ def scan_archive_entries(archive_path: Path) -> List[str]:
         with tarfile.open(archive_path, "r:gz") as tf:
             for member in tf.getmembers():
                 name = member.name
-                if name.startswith("/") or ".." in Path(name).parts:
+                normalized_parts = re.split(r"[/\\]", name)
+                if name.startswith("/") or name.startswith("\\") or ".." in normalized_parts:
                     issues.append(f"traversal:{name}")
                 if member.issym() or member.islnk():
                     issues.append(f"symlink:{name}")
@@ -570,6 +954,10 @@ def smoke_test_extracted_bundle(zip_path: Path, semver: str) -> None:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
 
         # Verify standalone zcode-acp binary & bundled bridge ESM imports resolve cleanly
         zcode_check = subprocess.run(
@@ -577,6 +965,8 @@ def smoke_test_extracted_bundle(zip_path: Path, semver: str) -> None:
             cwd=str(root),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             check=False,
         )
@@ -601,6 +991,8 @@ def smoke_test_extracted_bundle(zip_path: Path, semver: str) -> None:
             cwd=str(root),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             check=False,
         )
@@ -610,15 +1002,280 @@ def smoke_test_extracted_bundle(zip_path: Path, semver: str) -> None:
             )
 
 
+def smoke_test_win_standalone_bundle(zip_path: Path, semver: str) -> None:
+    """Extract the Windows standalone bundle and verify clean root + zero-external-Node boot."""
+    with tempfile.TemporaryDirectory(prefix="kiteon-win-standalone-smoke-") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(tmp_dir)
+
+        root = tmp_dir / f"kiteon-{semver}-win-x64"
+        if not root.is_dir():
+            raise FileNotFoundError(f"Missing Windows standalone root after extract: {root}")
+
+        root_entries = {p.name for p in root.iterdir()}
+        expected_root = {"Start Kiteon.bat", "README.txt", "app"}
+        if root_entries != expected_root:
+            raise RuntimeError(
+                f"Windows standalone root should stay ultra-clean {sorted(expected_root)}, got {sorted(root_entries)}"
+            )
+
+        node_exe = root / "app" / "runtime" / "node" / "node.exe"
+        node_lic = root / "app" / "runtime" / "node" / "LICENSE"
+        entry = root / "app" / "bin" / "kiteon-daemon.mjs"
+        ps_launcher = root / "app" / "bin" / "launch-hidden.ps1"
+        for required in (node_exe, node_lic, entry, ps_launcher):
+            if not required.is_file():
+                raise FileNotFoundError(f"Missing required Windows standalone file: {required}")
+
+        if os.name != "nt":
+            # Cross-platform build host: verify PE header only
+            if node_exe.read_bytes()[:2] != b"MZ":
+                raise RuntimeError("Embedded node.exe lacks PE MZ header")
+            return
+
+        # Validate launch-hidden.ps1 syntax with PowerShell Parser::ParseFile
+        ps_check = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                (
+                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+                    "$errs = $null; "
+                    "[System.Management.Automation.Language.Parser]::ParseFile($env:KITEON_PS_TEST, [ref]$null, [ref]$errs) | Out-Null; "
+                    "if ($errs.Count -gt 0) { $errs | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 1 }"
+                ),
+            ],
+            env={**os.environ, "KITEON_PS_TEST": str(ps_launcher)},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            check=False,
+        )
+        if ps_check.returncode != 0:
+            raise RuntimeError(f"launch-hidden.ps1 failed PowerShell parse check: {ps_check.stderr}")
+
+        # Run embedded node.exe with PATH stripped of external Node to prove zero prerequisites
+        minimal_env = {
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+            "TEMP": str(tmp_dir),
+            "TMP": str(tmp_dir),
+            "USERPROFILE": str(tmp_dir),
+            "PATH": "",
+        }
+        help_res = subprocess.run(
+            [str(node_exe), str(entry), "--help"],
+            cwd=str(root),
+            env=minimal_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=False,
+        )
+        if help_res.returncode != 0 or "Kiteon Daemon" not in help_res.stdout:
+            raise RuntimeError(
+                f"Windows standalone --help failed without system PATH (rc={help_res.returncode}): {help_res.stderr or help_res.stdout}"
+            )
+
+        # Verify Start Kiteon.bat --foreground --help works cleanly (regression for cmd.exe shift vs %*)
+        bat_help = subprocess.run(
+            ["cmd.exe", "/c", str(root / "Start Kiteon.bat"), "--foreground", "--help"],
+            cwd=str(root),
+            env={**minimal_env, "COMSPEC": os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            check=False,
+        )
+        if bat_help.returncode != 0 or "Kiteon Daemon" not in bat_help.stdout:
+            raise RuntimeError(
+                f"Start Kiteon.bat --foreground --help failed (rc={bat_help.returncode}): {bat_help.stderr or bat_help.stdout}"
+            )
+
+        data_dir = tmp_dir / "standalone-data"
+        proc = subprocess.Popen(
+            [
+                str(node_exe),
+                str(entry),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--console-port",
+                "0",
+                "--data-dir",
+                str(data_dir),
+                "--no-tray",
+                "--no-open",
+                "--no-qr",
+            ],
+            cwd=str(root),
+            env=minimal_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        ws_port: Optional[int] = None
+        console_port: Optional[int] = None
+        deadline = time.monotonic() + 15.0
+        try:
+            assert proc.stdout is not None
+            while time.monotonic() < deadline and (ws_port is None or console_port is None):
+                line = proc.stdout.readline()
+                if not line:
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                    continue
+                m_ws = re.search(r"Listening on 127\.0\.0\.1:(\d+)/ws", line)
+                if m_ws:
+                    ws_port = int(m_ws.group(1))
+                m_con = re.search(r"Local Console: http://127\.0\.0\.1:(\d+)", line)
+                if m_con:
+                    console_port = int(m_con.group(1))
+            if ws_port is None or console_port is None:
+                err_out = proc.stderr.read() if proc.stderr else ""
+                raise RuntimeError(f"Windows standalone failed live boot with empty PATH: {err_out}")
+            with urllib.request.urlopen(f"http://127.0.0.1:{ws_port}/health", timeout=5) as resp:
+                health = json.loads(resp.read().decode("utf-8"))
+                if not health.get("ok"):
+                    raise RuntimeError(f"Unexpected /health payload from Windows standalone: {health}")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+
+        # Verify launch-hidden.ps1 twice against an isolated data dir (regression for log-file lock on 2nd launch)
+        ps_exe = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        ps_cmd = str(ps_exe) if ps_exe.is_file() else "powershell.exe"
+        hidden_data = tmp_dir / "hidden-double-launch"
+        hidden_env = {
+            **os.environ,
+            "KITEON_NO_TRAY": "1",
+            "KITEON_NO_DIALOG": "1",
+        }
+        lock_file = hidden_data / "daemon.lock.json"
+        spawned_pid: Optional[int] = None
+        try:
+            launch1 = subprocess.run(
+                [
+                    ps_cmd,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(ps_launcher),
+                    "-NoOpen",
+                    "-DataDir",
+                    str(hidden_data),
+                    "-HostAddr",
+                    "127.0.0.1",
+                    "-Port",
+                    "0",
+                    "-ConsolePort",
+                    "0",
+                ],
+                cwd=str(root),
+                env=hidden_env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                check=False,
+            )
+            if launch1.returncode != 0:
+                logs = [p.read_text(encoding="utf-8", errors="replace") for p in hidden_data.glob("daemon-launch-*.log")] if hidden_data.is_dir() else []
+                raise RuntimeError(f"First launch-hidden.ps1 failed (rc={launch1.returncode}): {logs}")
+            wait_lock_deadline = time.monotonic() + 10.0
+            lock_data: Optional[Dict[str, object]] = None
+            while time.monotonic() < wait_lock_deadline:
+                if lock_file.is_file():
+                    try:
+                        parsed_lock = json.loads(lock_file.read_text(encoding="utf-8"))
+                        if isinstance(parsed_lock, dict) and int(parsed_lock.get("consolePort", 0) or 0) > 0:
+                            lock_data = parsed_lock
+                            break
+                    except Exception:
+                        pass
+                time.sleep(0.1)
+            if not lock_data:
+                logs = [p.read_text(encoding="utf-8", errors="replace") for p in hidden_data.glob("daemon-launch-*.log")] if hidden_data.is_dir() else []
+                raise RuntimeError(f"First launch-hidden.ps1 did not publish consolePort in daemon.lock.json. logs={logs}")
+            spawned_pid = int(lock_data["pid"])
+
+            # Second launch must NOT fail with IOException on locked log files; it must exit 0 via single-instance handoff
+            launch2 = subprocess.run(
+                [
+                    ps_cmd,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(ps_launcher),
+                    "-NoOpen",
+                    "-DataDir",
+                    str(hidden_data),
+                    "-HostAddr",
+                    "127.0.0.1",
+                    "-Port",
+                    "0",
+                    "-ConsolePort",
+                    "0",
+                ],
+                cwd=str(root),
+                env=hidden_env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                check=False,
+            )
+            if launch2.returncode != 0:
+                logs = [p.read_text(encoding="utf-8", errors="replace") for p in hidden_data.glob("daemon-launch-*.log")] if hidden_data.is_dir() else []
+                raise RuntimeError(f"Second launch-hidden.ps1 failed (rc={launch2.returncode}): {logs}")
+        finally:
+            if spawned_pid is not None and spawned_pid > 0:
+                subprocess.run(
+                    ["taskkill", "/PID", str(spawned_pid), "/T", "/F"],
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                )
+                time.sleep(0.3)
+
+
 def format_sha256sums(entries: Sequence[Tuple[str, str]]) -> str:
     return "".join(f"{digest}  {filename}\n" for filename, digest in entries)
 
 
 def format_daemon_markdown_checksums(semver: str, entries: Sequence[Tuple[str, str]]) -> str:
     lines = [
-        f"### Desktop Daemon Portable Bundle Checksums (`v{semver}`)",
+        f"### Desktop Daemon Bundle Checksums (`v{semver}`)",
         "",
-        "Requires **Node.js 22+** (Windows / macOS / Linux, zero git clone required).",
+        "- `win-x64.zip`: **Zero-prerequisite Windows standalone** (includes official OpenJS-signed Node.js 22 runtime — unzip and double-click `Start Kiteon.bat`).",
+        "- `portable.zip` / `portable.tar.gz`: Lightweight cross-platform portable bundle (requires Node.js 22+, Windows / macOS / Linux).",
         "",
         "| Bundle | SHA-256 |",
         "| :--- | :--- |",
@@ -636,7 +1293,12 @@ def verify_daemon_bundle_dir(
     update_combined_sha256sums: bool = False,
 ) -> List[Tuple[str, str]]:
     zip_name, tar_name = canonical_bundle_names(semver)
+    win_standalone_name = canonical_win_standalone_name(semver)
     archives = [out_dir / zip_name, out_dir / tar_name]
+    win_standalone_path = out_dir / win_standalone_name
+    if win_standalone_path.is_file():
+        archives.append(win_standalone_path)
+
     for arc in archives:
         if not arc.is_file():
             raise FileNotFoundError(f"Missing portable daemon bundle: {arc}")
@@ -646,6 +1308,8 @@ def verify_daemon_bundle_dir(
 
     if run_smoke:
         smoke_test_extracted_bundle(archives[0], semver)
+        if win_standalone_path.is_file():
+            smoke_test_win_standalone_bundle(win_standalone_path, semver)
 
     entries = [(arc.name, sha256_file(arc)) for arc in archives]
     (out_dir / "DAEMON-SHA256SUMS").write_text(
@@ -703,9 +1367,46 @@ def build_daemon_bundles(
     return zip_path, tar_path
 
 
+def build_win_standalone_bundle(
+    repo_root: Path,
+    out_dir: Path,
+    semver: str,
+    *,
+    node_exe: Optional[Path] = None,
+    download_node_version: Optional[str] = None,
+    skip_build: bool = False,
+) -> Path:
+    if not skip_build:
+        npm_bin = shutil.which("npm.cmd") or shutil.which("npm")
+        if not npm_bin:
+            raise FileNotFoundError("npm executable not found on PATH")
+        cmd = [npm_bin, "run", "build"]
+        if os.name == "nt" and npm_bin.lower().endswith(".cmd"):
+            cmd = ["cmd.exe", "/c", *cmd]
+        print(f"[daemon-bundle] Running: {' '.join(cmd)}")
+        res = subprocess.run(cmd, cwd=str(repo_root))
+        if res.returncode != 0:
+            raise RuntimeError(f"npm run build failed with exit code {res.returncode}")
+
+    if download_node_version:
+        cache_dir = repo_root / "scratch" / "node-runtime-cache"
+        resolved_node, resolved_license = download_official_win_node_runtime(download_node_version, cache_dir)
+    else:
+        resolved_node, resolved_license = resolve_local_win_node_runtime(node_exe)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = out_dir / canonical_win_standalone_name(semver)
+    with tempfile.TemporaryDirectory(prefix="kiteon-win-standalone-stage-") as stage_str:
+        bundle_root = stage_win_standalone_bundle(
+            repo_root, Path(stage_str), semver, resolved_node, resolved_license
+        )
+        write_deterministic_zip(bundle_root, zip_path)
+    return zip_path
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build and verify cross-platform Kiteon Desktop Daemon portable bundles"
+        description="Build and verify cross-platform Kiteon Desktop Daemon portable & standalone bundles"
     )
     parser.add_argument("--repo-root", default=None, help="Repository root (defaults to parent of tools/)")
     parser.add_argument(
@@ -715,10 +1416,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument("--skip-build", action="store_true", help="Skip 'npm run build' before staging")
     parser.add_argument(
+        "--win-standalone",
+        action="store_true",
+        help="Also build zero-prerequisite Windows x64 standalone bundle embedding official Node 22 runtime",
+    )
+    parser.add_argument(
+        "--win-node-exe",
+        default=None,
+        help="Explicit path to official Windows Node.js 22+ node.exe (implies --win-standalone)",
+    )
+    parser.add_argument(
+        "--download-win-node",
+        default=None,
+        metavar="VER",
+        help="Download & SHA-256 verify official Windows Node.js 22+ from nodejs.org (implies --win-standalone)",
+    )
+    parser.add_argument(
         "--verify-only",
         metavar="DIR",
         default=None,
-        help="Verify existing canonical portable bundles inside DIR",
+        help="Verify existing canonical portable/standalone bundles inside DIR",
     )
     parser.add_argument("--skip-smoke", action="store_true", help="Skip live Node extract smoke test")
     parser.add_argument(
@@ -740,6 +1457,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             else (repo_root / "scratch" / f"release-v{semver}")
         )
         build_daemon_bundles(repo_root, out_dir, semver, skip_build=args.skip_build)
+        want_win_standalone = bool(args.win_standalone or args.win_node_exe or args.download_win_node)
+        if want_win_standalone:
+            build_win_standalone_bundle(
+                repo_root,
+                out_dir,
+                semver,
+                node_exe=Path(args.win_node_exe) if args.win_node_exe else None,
+                download_node_version=args.download_win_node,
+                skip_build=True,
+            )
 
     entries = verify_daemon_bundle_dir(
         out_dir,
@@ -747,7 +1474,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         run_smoke=not args.skip_smoke,
         update_combined_sha256sums=args.update_combined_sha256sums,
     )
-    print(f"[daemon-bundle] OK — verified {len(entries)} portable bundle(s) in {out_dir}")
+    print(f"[daemon-bundle] OK — verified {len(entries)} bundle(s) in {out_dir}")
     for name, digest in entries:
         print(f"  {digest}  {name}")
     return 0

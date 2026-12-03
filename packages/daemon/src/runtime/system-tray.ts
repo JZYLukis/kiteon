@@ -1,6 +1,6 @@
 import { ChildProcess, spawn } from "node:child_process";
 
-export type TrayAction = "open_console" | "open_pairing" | "quit";
+export type TrayAction = "open_console" | "open_pairing" | "create_desktop_shortcut" | "quit";
 
 export interface TrayAvailabilityDecision {
   enabled: boolean;
@@ -357,11 +357,13 @@ export function buildWindowsTrayScript(): string {
     "$statusItem.Enabled = $false",
     "$openItem = New-Object System.Windows.Forms.ToolStripMenuItem('Open Console')",
     "$pairItem = New-Object System.Windows.Forms.ToolStripMenuItem('Pairing QR')",
+    "$shortcutItem = New-Object System.Windows.Forms.ToolStripMenuItem('Create Desktop Shortcut')",
     "$quitItem = New-Object System.Windows.Forms.ToolStripMenuItem('Quit Daemon')",
     "$menu.Items.Add($statusItem) | Out-Null",
     "$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null",
     "$menu.Items.Add($openItem) | Out-Null",
     "$menu.Items.Add($pairItem) | Out-Null",
+    "$menu.Items.Add($shortcutItem) | Out-Null",
     "$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null",
     "$menu.Items.Add($quitItem) | Out-Null",
     "$notify.ContextMenuStrip = $menu",
@@ -369,6 +371,7 @@ export function buildWindowsTrayScript(): string {
     "$emit = { param($act) [Console]::Out.WriteLine('ACTION:' + $act); [Console]::Out.Flush() }",
     "$openItem.Add_Click({ & $emit 'open_console' })",
     "$pairItem.Add_Click({ & $emit 'open_pairing' })",
+    "$shortcutItem.Add_Click({ & $emit 'create_desktop_shortcut' })",
     "$notify.Add_DoubleClick({ & $emit 'open_console' })",
     "$quitItem.Add_Click({ & $emit 'quit'; [System.Windows.Forms.Application]::ExitThread() })",
     "$notify.Visible = $true",
@@ -660,6 +663,8 @@ export class SystemTrayController {
         this.options.onAction("open_console");
       } else if (line === "ACTION:open_pairing") {
         this.options.onAction("open_pairing");
+      } else if (line === "ACTION:create_desktop_shortcut") {
+        this.options.onAction("create_desktop_shortcut");
       } else if (line === "ACTION:quit") {
         this.options.onAction("quit");
       }

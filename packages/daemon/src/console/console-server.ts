@@ -1,5 +1,10 @@
 import crypto from "node:crypto";
 import http, { IncomingMessage, ServerResponse } from "node:http";
+import {
+  DesktopShortcutStatus,
+  getDesktopShortcutStatus,
+  updateDesktopShortcuts,
+} from "../runtime/desktop-shortcuts.js";
 import { DaemonHostConfigPatch } from "../runtime/host-config.js";
 import { DaemonHub, PairingOfferSnapshot } from "../runtime/daemon-hub.js";
 import { DaemonLogLevel } from "../runtime/log-hub.js";
@@ -29,6 +34,8 @@ export interface KiteonConsoleServerOptions {
   ipcSecret?: string;
   onFocusRequest?: (targetTab?: "pairing") => void;
   onRequestQuit?: () => void;
+  getShortcuts?: () => Promise<DesktopShortcutStatus>;
+  setShortcuts?: (mutation: { desktopShortcut?: boolean; autoStart?: boolean }) => Promise<DesktopShortcutStatus>;
 }
 
 interface PendingLaunchToken {
@@ -72,6 +79,11 @@ export class KiteonConsoleServer {
   private readonly explicitPort: boolean;
   private readonly onFocusRequest?: (targetTab?: "pairing") => void;
   private readonly onRequestQuit?: () => void;
+  private readonly getShortcuts: () => Promise<DesktopShortcutStatus>;
+  private readonly setShortcuts: (mutation: {
+    desktopShortcut?: boolean;
+    autoStart?: boolean;
+  }) => Promise<DesktopShortcutStatus>;
 
   private httpServer: http.Server | null = null;
   private boundPort = 0;
@@ -87,6 +99,12 @@ export class KiteonConsoleServer {
     this.ipcSecret = options.ipcSecret ?? crypto.randomBytes(32).toString("base64url");
     this.onFocusRequest = options.onFocusRequest;
     this.onRequestQuit = options.onRequestQuit;
+    this.getShortcuts =
+      options.getShortcuts ??
+      (() => getDesktopShortcutStatus({ dataDir: this.hub.dataDir }));
+    this.setShortcuts =
+      options.setShortcuts ??
+      ((mutation) => updateDesktopShortcuts({ dataDir: this.hub.dataDir }, mutation));
     this.hub.logHub.pinRedactedSecret(this.ipcSecret);
   }
 
@@ -587,6 +605,18 @@ export class KiteonConsoleServer {
         this.sendJson(res, 200, { ok: true, discovery });
         return;
       }
+      if (pathname === "/api/shortcuts") {
+        try {
+          const shortcuts = await this.getShortcuts();
+          this.sendJson(res, 200, { ok: true, shortcuts });
+        } catch (err) {
+          this.sendJson(res, 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
       if (pathname === "/api/logs") {
         const rawLevel = parsedUrl.searchParams.get("level");
         const level: DaemonLogLevel | undefined =
@@ -690,6 +720,30 @@ export class KiteonConsoleServer {
         if (pathname === "/api/logs/clear") {
           this.hub.logHub.clear();
           this.sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        if (pathname === "/api/shortcuts") {
+          const mutation: { desktopShortcut?: boolean; autoStart?: boolean } = {};
+          if (typeof body.desktopShortcut === "boolean") {
+            mutation.desktopShortcut = body.desktopShortcut;
+          }
+          if (typeof body.autoStart === "boolean") {
+            mutation.autoStart = body.autoStart;
+          }
+          if (mutation.desktopShortcut === undefined && mutation.autoStart === undefined) {
+            this.sendJson(res, 400, {
+              ok: false,
+              error: "Provide desktopShortcut and/or autoStart boolean fields",
+            });
+            return;
+          }
+          const shortcuts = await this.setShortcuts(mutation);
+          this.hub.logHub.info(
+            "console",
+            `Updated desktop shortcuts (desktop=${shortcuts.desktopShortcut}, autoStart=${shortcuts.autoStart})`,
+          );
+          this.sendJson(res, 200, { ok: true, shortcuts });
           return;
         }
 

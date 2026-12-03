@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import tarfile
 import tempfile
 import unittest
@@ -24,6 +25,10 @@ class BuildDaemonBundleTests(unittest.TestCase):
                 "kiteon-daemon-1.0.0-portable.zip",
                 "kiteon-daemon-1.0.0-portable.tar.gz",
             ),
+        )
+        self.assertEqual(
+            mod.canonical_win_standalone_name("1.0.0"),
+            "kiteon-daemon-1.0.0-win-x64.zip",
         )
 
     def test_scan_archive_flags_forbidden_and_traversal_entries(self) -> None:
@@ -90,6 +95,54 @@ class BuildDaemonBundleTests(unittest.TestCase):
             self.assertIn(f"kiteon-{semver}-arm64-v8a.apk", combined)
             self.assertIn(f"kiteon-daemon-{semver}-portable.zip", combined)
             self.assertIn(f"kiteon-daemon-{semver}-portable.tar.gz", combined)
+
+    def test_build_and_smoke_verify_win_standalone_bundle(self) -> None:
+        if os.name != "nt":
+            self.skipTest("Local Windows node.exe runtime test runs on Windows hosts")
+        repo_root = Path(__file__).resolve().parent.parent
+        semver = mod.read_root_version(repo_root)
+        with tempfile.TemporaryDirectory(prefix="kiteon-win-standalone-test-") as tmp:
+            out_dir = Path(tmp)
+            mod.build_daemon_bundles(repo_root, out_dir, semver, skip_build=True)
+            win_zip = mod.build_win_standalone_bundle(
+                repo_root, out_dir, semver, skip_build=True
+            )
+            self.assertTrue(win_zip.is_file())
+
+            # Verify deterministic hash across rebuilds
+            out_dir2 = out_dir / "second"
+            win_zip2 = mod.build_win_standalone_bundle(
+                repo_root, out_dir2, semver, skip_build=True
+            )
+            self.assertEqual(mod.sha256_file(win_zip), mod.sha256_file(win_zip2))
+
+            # Verify clean root layout & embedded MIT Node LICENSE inside archive
+            with zipfile.ZipFile(win_zip, "r") as zf:
+                names = set(zf.namelist())
+                prefix = f"kiteon-{semver}-win-x64/"
+                top_level = {
+                    n[len(prefix):].split("/", 1)[0]
+                    for n in names
+                    if n.startswith(prefix)
+                }
+                self.assertEqual(top_level, {"Start Kiteon.bat", "README.txt", "app"})
+                self.assertIn(f"{prefix}app/runtime/node/node.exe", names)
+                self.assertIn(f"{prefix}app/runtime/node/LICENSE", names)
+                self.assertIn(f"{prefix}app/bin/launch-hidden.ps1", names)
+                bat_txt = zf.read(f"{prefix}Start Kiteon.bat").decode("utf-8")
+                self.assertIn("launch-hidden.ps1", bat_txt)
+                self.assertIn(":foreground_run", bat_txt)
+
+            # Verify full zero-PATH smoke test & SHA256SUMS inclusion
+            entries = mod.verify_daemon_bundle_dir(
+                out_dir,
+                semver,
+                run_smoke=True,
+                update_combined_sha256sums=True,
+            )
+            self.assertEqual(len(entries), 3)
+            combined = (out_dir / "SHA256SUMS").read_text(encoding="utf-8")
+            self.assertIn(f"kiteon-daemon-{semver}-win-x64.zip", combined)
 
 
 if __name__ == "__main__":

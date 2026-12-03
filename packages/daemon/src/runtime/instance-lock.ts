@@ -293,8 +293,19 @@ export async function acquireInstanceLock(
         continue;
       }
 
-      const existing = snap.record;
+      let existing = snap.record;
       if (existing.pid !== process.pid && checkAlive(existing.pid)) {
+        // If the first instance just started (<4s ago) and has not published consolePort yet,
+        // wait briefly so rapid double-clicks hand off focus cleanly instead of failing.
+        if (existing.consolePort <= 0 && Date.now() - existing.startedAt < 4_000) {
+          for (let wait = 0; wait < 10; wait++) {
+            await delayMs(150);
+            const refreshed = readExistingLock(lockPath);
+            if (!refreshed || refreshed.pid !== existing.pid) break;
+            existing = refreshed;
+            if (existing.consolePort > 0) break;
+          }
+        }
         if (existing.consolePort > 0) {
           const focusStatus = await focusExisting(existing.consolePort, existing.ipcSecret);
           if (focusStatus === "focused") {
