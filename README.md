@@ -138,15 +138,15 @@ Desktop AI coding tools are evolving fast — you shouldn't have to give up your
 
 ## Quick Start
 
-### Option A — Portable Desktop Daemon Bundle (No Git Clone Required, Node 22+)
+### Option A — Ready-to-Run Desktop Bundle (Recommended, No Git Clone Required)
 
-Download `kiteon-daemon-1.0.0-portable.zip` (Windows) or `kiteon-daemon-1.0.0-portable.tar.gz` (macOS/Linux) from GitHub Releases, extract, and launch:
+- **Windows (Zero Prerequisites — No Node.js Required)**: Download `kiteon-daemon-1.0.0-win-x64.zip` from GitHub Releases (includes the official OpenJS-signed MIT Node.js 22 runtime), unzip, and double-click **`Start Kiteon.bat`**. Launches silently in the background with a system tray icon and opens the clean two-track setup page (**One-Click Setup via Your AI Agent** or **Guided Step-by-Step Setup**) — plus 1-click **Desktop Shortcut** and **Start at Windows Login** toggles upon pairing.
+- **macOS / Linux / Lightweight Portable (Node.js 22+)**: Download `kiteon-daemon-1.0.0-portable.tar.gz` (or `kiteon-daemon-1.0.0-portable.zip`), extract, and launch:
+  - **Windows**: Double-click `Start Kiteon Daemon.bat` (pass `--foreground` for attached terminal logs)
+  - **macOS**: Double-click `start-kiteon-daemon.command`
+  - **Linux / CLI**: Run `./start-kiteon-daemon.sh` (or `node bin/kiteon-daemon.mjs`)
 
-- **Windows**: Double-click `Start Kiteon Daemon.bat`
-- **macOS**: Double-click `start-kiteon-daemon.command`
-- **Linux / CLI**: Run `./start-kiteon-daemon.sh` (or `node bin/kiteon-daemon.mjs`)
-
-Launching starts the E2EE LAN hub (`:8765`), opens the hardened loopback-only **`127.0.0.1` management console** (`:8766`, protected by a single-use launch token) for vector QR pairing, local host/engine auto-discovery, hot backend switching, the 3-step Blind Relay wizard, and live capability inspection, and shows a zero-binary OS-native system tray indicator on Windows/macOS (automatic headless fallback on Linux/SSH/CI; pass `--no-tray` or `--no-console` to disable).
+Launching starts the E2EE LAN hub (`:8765`), opens the hardened loopback-only **`127.0.0.1` management console** (`:8766`, protected by a single-use launch token) for linear onboarding, vector QR pairing (Kiteon Mobile also supports importing QR screenshots from Photos and one-tap clipboard detection), local host/engine auto-discovery, hot backend switching, the 3-step Blind Relay wizard, and live capability inspection, and shows a zero-binary OS-native system tray indicator on Windows/macOS (automatic headless fallback on Linux/SSH/CI; pass `--no-tray` or `--no-console` to disable).
 
 ### Option B — Build & Run From Source
 
@@ -163,8 +163,8 @@ npm run test
 # 3. Start Kiteon Daemon (opens 127.0.0.1 management console + tray; add --no-open / --no-tray for headless)
 node packages/daemon/dist/src/cli.js --host 0.0.0.0 --port 8765
 
-# 4. Build cross-platform portable desktop daemon bundles (.zip + .tar.gz + SHA-256)
-python tools/build_daemon_bundle.py
+# 4. Build cross-platform portable + zero-prereq Windows standalone bundles (.zip + .tar.gz + SHA-256)
+python tools/build_daemon_bundle.py --win-standalone
 
 # 5. Run Dart client & Flutter mobile tests
 (cd apps/mobile/packages/kiteon_client && dart test)

@@ -138,15 +138,15 @@ flowchart LR
 
 ## 快速开始
 
-### 方式 A — 免克隆桌面便携包（推荐，仅需 Node.js 22+）
+### 方式 A — 开箱即用桌面端发行包（推荐，无需克隆代码）
 
-从 GitHub Release 下载 `kiteon-daemon-1.0.0-portable.zip`（Windows）或 `kiteon-daemon-1.0.0-portable.tar.gz`（macOS / Linux），解压后直接启动：
+- **Windows 零环境独立版（无需预装 Node.js）**：从 GitHub Release 下载 `kiteon-daemon-1.0.0-win-x64.zip`（内置官方 OpenJS 签名 MIT 许可的 Node.js 22 运行时），解压后直接双击 **`Start Kiteon.bat`**。静默在后台运行（无残留黑框窗口），自动显示系统托盘并打开极简双轨引导页（**AI 助手一键配置** 或 **引导式人工问卷**），扫码连上后可一键开启**桌面快捷方式**与**开机自启**。
+- **macOS / Linux / 轻量跨平台便携包（需 Node.js 22+）**：下载 `kiteon-daemon-1.0.0-portable.tar.gz`（或 `kiteon-daemon-1.0.0-portable.zip`），解压后直接启动：
+  - **Windows**：双击 `Start Kiteon Daemon.bat`（如需查看终端日志可附加 `--foreground`）
+  - **macOS**：双击 `start-kiteon-daemon.command`
+  - **Linux / 终端**：运行 `./start-kiteon-daemon.sh`（或 `node bin/kiteon-daemon.mjs`）
 
-- **Windows**：双击 `Start Kiteon Daemon.bat`
-- **macOS**：双击 `start-kiteon-daemon.command`
-- **Linux / 终端**：运行 `./start-kiteon-daemon.sh`（或 `node bin/kiteon-daemon.mjs`）
-
-启动后会自动拉起本机 E2EE 局域网中枢（`:8765`），打开**仅监听 `127.0.0.1` 的双语管理控制台**（`:8766`，通过一次性高熵令牌换取 `HttpOnly; SameSite=Strict` 会话 Cookie）以完成矢量二维码扫码配对、本机宿主与引擎自动发现、保留主机身份的热切换后端、3 步个人盲中继向导与实时能力卡片检查，并在 Windows / macOS 显示零二进制系统托盘（Linux / SSH / CI 自动优雅降级为无头模式，亦可传入 `--no-tray` / `--no-console`）。
+启动后会自动拉起本机 E2EE 局域网中枢（`:8765`），打开**仅监听 `127.0.0.1` 的双语引导与管理控制台**（`:8766`，通过一次性高熵令牌换取 `HttpOnly; SameSite=Strict` 会话 Cookie），手机端支持相机扫码、**相册选二维码截图**与剪贴板连接码自动识别，并在高级控制台中提供多后端热切换、3 步个人盲中继向导与实时能力卡片检查，同时在 Windows / macOS 显示零二进制系统托盘（Linux / SSH / CI 自动优雅降级为无头模式，亦可传入 `--no-tray` / `--no-console`）。
 
 ### 方式 B — 从源码构建运行
 
@@ -163,8 +163,8 @@ npm run test
 # 3. 启动本机 Kiteon Daemon（自动开启 127.0.0.1 控制台与系统托盘；无头环境可加 --no-open --no-tray）
 node packages/daemon/dist/src/cli.js --host 0.0.0.0 --port 8765
 
-# 4. 打包跨平台免源码桌面便携包（.zip + .tar.gz + SHA-256）
-python tools/build_daemon_bundle.py
+# 4. 打包跨平台便携包 + Windows 零环境独立包（.zip + .tar.gz + SHA-256）
+python tools/build_daemon_bundle.py --win-standalone
 
 # 5. 运行纯 Dart 客户端与 Flutter 移动端分析与测试
 (cd apps/mobile/packages/kiteon_client && dart test)
