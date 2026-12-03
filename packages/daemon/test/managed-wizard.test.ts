@@ -8,7 +8,7 @@ import test from "node:test";
 import { CONSOLE_APP_HTML, CONSOLE_APP_JS, CONSOLE_LOCKED_JS } from "../src/console/console-assets.js";
 import { KiteonConsoleServer } from "../src/console/console-server.js";
 import { DaemonHub } from "../src/runtime/daemon-hub.js";
-import { createDefaultHostConfig, loadHostConfig } from "../src/runtime/host-config.js";
+import { ACP_ENGINE_PRESETS, configFilePath, createDefaultHostConfig, loadHostConfig } from "../src/runtime/host-config.js";
 import { DaemonLogHub } from "../src/runtime/log-hub.js";
 import { ManagedServerSupervisor, parseLoopbackHttpTarget } from "../src/runtime/managed-servers.js";
 import { KiteonWsServer } from "../src/server/ws-server.js";
@@ -189,21 +189,49 @@ test("Console wizard assets parse cleanly and uphold DOM safety invariants", () 
   assert.doesNotThrow(() => new Function(CONSOLE_APP_JS));
   assert.doesNotThrow(() => new Function(CONSOLE_LOCKED_JS));
 
-  // Strict DOM safety: zero innerHTML / eval usage
+  // Strict DOM & CSP safety: zero innerHTML / eval / inline style= attributes
   assert.equal(CONSOLE_APP_JS.includes("innerHTML"), false);
   assert.equal(CONSOLE_LOCKED_JS.includes("innerHTML"), false);
+  assert.equal(/\sstyle=/.test(CONSOLE_APP_HTML), false, "CONSOLE_APP_HTML must not use inline style= under strict CSP");
 
-  // Required 3-step wizard + Advanced Settings toggle + managed server checkboxes exist in HTML
+  // Required linear two-track onboarding screens + Advanced Settings toggle + shortcuts cards exist in HTML
   for (const id of [
     'id="wizard-shell"',
+    'id="wiz-step-0"',
+    'id="wiz-step-ai"',
     'id="wiz-step-1"',
     'id="wiz-step-2"',
     'id="wiz-step-3"',
+    'id="wiz-step-4"',
+    'id="btn-wiz-track-ai"',
+    'id="btn-wiz-track-manual"',
+    'id="btn-wiz-copy-prompt"',
+    'id="btn-wiz-ai-reprobe"',
+    'id="btn-wiz-qr-expired-refresh"',
+    'id="wiz-shortcuts-card"',
+    'id="adv-shortcuts-card"',
     'id="btn-view-mode"',
     'id="opencode-managed-check"',
     'id="qwen-managed-check"',
   ]) {
     assert.ok(CONSOLE_APP_HTML.includes(id), `Expected ${id} in CONSOLE_APP_HTML`);
+  }
+
+  // Regression for P0 #1: every key returned by getSurveyRecommendation() MUST exist in catalog keys
+  const validCatalogKeys = new Set<string>([
+    "bridge:paseo",
+    "bridge:opencode",
+    "bridge:qwen",
+    "acp:agy",
+    "acp:zcode",
+    ...ACP_ENGINE_PRESETS.map((p) => `acp:${p.id}`),
+  ]);
+  const recSectionMatch = /function getSurveyRecommendation\(\)[\s\S]*?\n  \}/.exec(CONSOLE_APP_JS);
+  assert.ok(recSectionMatch, "Expected getSurveyRecommendation() in CONSOLE_APP_JS");
+  const keyMatches = [...recSectionMatch[0].matchAll(/key:\s*"([^"]+)"/g)].map((m) => m[1]!);
+  assert.ok(keyMatches.length >= 5, `Expected at least 5 recommendation keys, got ${keyMatches.length}`);
+  for (const key of keyMatches) {
+    assert.ok(validCatalogKeys.has(key), `Survey recommendation key '${key}' does not match any valid catalog key`);
   }
 });
 
@@ -478,6 +506,121 @@ test("DaemonHub auto-relaunches managed server across restarts and exposes CSRF-
   } finally {
     await consoleSrv.close().catch(() => undefined);
     await hub1.shutdown().catch(() => undefined);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AI-agent onboarding: /api/onboarding/sync-disk hot-reloads external config.json updates and rejects malformed JSON safely", async () => {
+  const dir = makeTempDir("kiteon-sync-disk-");
+  const dataDir = path.join(dir, "data");
+  const initialCfg = createDefaultHostConfig("InitialName");
+  const hub = new DaemonHub({
+    dataDir,
+    wsHost: "127.0.0.1",
+    wsPort: 0,
+    initialConfig: initialCfg,
+    backendFactory: async ({ config, identityHost }) =>
+      new DaemonCore({
+        dataDir,
+        daemonName: config.daemonName,
+        identityHost,
+        engines: [],
+      }),
+  });
+  const consoleSrv = new KiteonConsoleServer({ hub, port: 0 });
+  await hub.start();
+  await consoleSrv.start();
+
+  try {
+    const base = consoleSrv.baseUrl;
+    const origDaemonId = hub.identityHost.identityStore.daemonId;
+
+    // 1. Unauthenticated request blocked with 401
+    const unauth = await fetch(`${base}/api/onboarding/sync-disk`, {
+      method: "POST",
+      headers: { Origin: base, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(unauth.status, 401);
+
+    const { token } = consoleSrv.issueLaunchToken();
+    const authRes = await fetch(`${base}/auth?token=${encodeURIComponent(token)}`, { redirect: "manual" });
+    const cookie = authRes.headers.get("set-cookie")?.split(";")[0] ?? "";
+    assert.ok(cookie);
+
+    // 2. Missing Origin blocked with 403
+    const noOrigin = await fetch(`${base}/api/onboarding/sync-disk`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(noOrigin.status, 403);
+
+    // 3. No config.json yet -> changed=false, configExists=false
+    const res0 = await fetch(`${base}/api/onboarding/sync-disk`, {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: base, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(res0.status, 200);
+    const json0 = (await res0.json()) as {
+      ok: boolean;
+      changed: boolean;
+      reloaded: boolean;
+      status: { configExists: boolean; configPath: string };
+    };
+    assert.equal(json0.changed, false);
+    assert.equal(json0.reloaded, false);
+    assert.equal(json0.status.configExists, false);
+    assert.equal(json0.status.configPath, configFilePath(dataDir));
+
+    // 4. Malformed external JSON returns changed=true, reloaded=false with error and keeps hub alive
+    fs.writeFileSync(configFilePath(dataDir), "{ invalid json", "utf8");
+    const resBad = await fetch(`${base}/api/onboarding/sync-disk`, {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: base, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(resBad.status, 200);
+    const jsonBad = (await resBad.json()) as { changed: boolean; reloaded: boolean; error?: string };
+    assert.equal(jsonBad.changed, true);
+    assert.equal(jsonBad.reloaded, false);
+    assert.ok(jsonBad.error && jsonBad.error.length > 0);
+
+    // 5. Valid external config.json update (simulating user's AI agent) hot-reloads while preserving daemonId
+    const aiWritten = createDefaultHostConfig("AI Configured Host");
+    aiWritten.ui.language = "zh";
+    fs.writeFileSync(configFilePath(dataDir), JSON.stringify(aiWritten, null, 2), "utf8");
+    const resGood = await fetch(`${base}/api/onboarding/sync-disk`, {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: base, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(resGood.status, 200);
+    const jsonGood = (await resGood.json()) as {
+      changed: boolean;
+      reloaded: boolean;
+      status: { daemonId: string; daemonName: string; configExists: boolean; config: { ui: { language: string } } };
+    };
+    assert.equal(jsonGood.changed, true);
+    assert.equal(jsonGood.reloaded, true);
+    assert.equal(jsonGood.status.daemonId, origDaemonId);
+    assert.equal(jsonGood.status.daemonName, "AI Configured Host");
+    assert.equal(jsonGood.status.configExists, true);
+    assert.equal(jsonGood.status.config.ui.language, "zh");
+
+    // 6. Second poll with no further disk edits is idempotent (changed=false)
+    const resIdle = await fetch(`${base}/api/onboarding/sync-disk`, {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: base, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const jsonIdle = (await resIdle.json()) as { changed: boolean; reloaded: boolean };
+    assert.equal(jsonIdle.changed, false);
+    assert.equal(jsonIdle.reloaded, false);
+  } finally {
+    await consoleSrv.close().catch(() => undefined);
+    await hub.shutdown().catch(() => undefined);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

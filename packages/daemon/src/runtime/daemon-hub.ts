@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
@@ -28,9 +30,11 @@ import {
   ACP_ENGINE_PRESETS,
   AcpEnginePresetDefinition,
   applyHostConfigPatch,
+  configFilePath,
   DaemonHostConfig,
   DaemonHostConfigPatch,
   EffectiveSecrets,
+  loadHostConfig,
   normalizeRelayBaseUrl,
   PublicDaemonHostConfig,
   resolveEffectiveSecrets,
@@ -97,6 +101,8 @@ export interface DaemonStatusSnapshot {
   platform: NodeJS.Platform;
   protocolVersion: number;
   dataDir: string;
+  configPath: string;
+  configExists: boolean;
   daemonId: string;
   daemonName: string;
   channelId: string;
@@ -224,6 +230,8 @@ export class DaemonHub {
   private relayStatus: RelayUplinkStatus = "stopped";
   private relayDetail: string | undefined;
   private latestDiscovery: LocalDiscoveryReport | undefined;
+  private lastConfigDiskHash: string | null = null;
+  private lastFailedConfigDiskHash: string | null = null;
   private configQueue: Promise<unknown> = Promise.resolve();
   private started = false;
   private shuttingDown = false;
@@ -251,6 +259,18 @@ export class DaemonHub {
       ...(options.managedServerOptions ?? {}),
     });
     this.syncRedactedSecrets();
+    this.lastConfigDiskHash = this.readConfigDiskHash();
+  }
+
+  private readConfigDiskHash(): string | null {
+    const fp = configFilePath(this.dataDir);
+    try {
+      if (!fs.existsSync(fp)) return null;
+      const buf = fs.readFileSync(fp);
+      return crypto.createHash("sha256").update(buf).digest("hex");
+    } catch {
+      return null;
+    }
   }
 
   get currentConfig(): DaemonHostConfig {
@@ -806,12 +826,89 @@ export class DaemonHub {
     backendSwitched: boolean;
     relayReloaded: boolean;
   }> {
-    const run = this.configQueue.then(() => this.applyConfigAndReloadInner(patch));
+    const run = this.configQueue.then(() =>
+      this.applyNormalizedConfigInner(applyHostConfigPatch(this.config, patch), { skipSaveToDisk: false }),
+    );
     this.configQueue = run.catch(() => undefined);
     return run;
   }
 
-  private async applyConfigAndReloadInner(patch: DaemonHostConfigPatch): Promise<{
+  /**
+   * Checks whether `config.json` in `this.dataDir` was externally modified on disk
+   * (e.g. by a user's local AI coding agent during onboarding), validates it strictly,
+   * hot-reloads connectors/relay while preserving the Ed25519 host identity, and runs
+   * a live handshake probe.
+   */
+  async syncConfigFromDiskIfChanged(options?: { force?: boolean }): Promise<{
+    changed: boolean;
+    reloaded: boolean;
+    backendSwitched?: boolean;
+    relayReloaded?: boolean;
+    error?: string;
+    probeResults?: LiveHandshakeProbeItem[];
+    relayProbe?: RelayHealthProbeResult;
+  }> {
+    const force = options?.force === true;
+    const run = this.configQueue.then(async () => {
+      if (this.shuttingDown) {
+        return { changed: false, reloaded: false };
+      }
+      const currentHash = this.readConfigDiskHash();
+      if (!currentHash || currentHash === this.lastConfigDiskHash) {
+        return { changed: false, reloaded: false };
+      }
+      if (!force && currentHash === this.lastFailedConfigDiskHash) {
+        return { changed: false, reloaded: false };
+      }
+      let loaded: DaemonHostConfig;
+      try {
+        loaded = loadHostConfig(this.dataDir, this.config.daemonName);
+      } catch (err) {
+        const msg = this.logHub.redactText(err instanceof Error ? err.message : String(err));
+        this.lastFailedConfigDiskHash = currentHash;
+        this.logHub.warn("daemon", `External config.json update is invalid; waiting for valid config (${msg})`);
+        return { changed: true, reloaded: false, error: msg };
+      }
+      try {
+        const applied = await this.applyNormalizedConfigInner(loaded, { skipSaveToDisk: true });
+        this.lastConfigDiskHash = currentHash;
+        this.lastFailedConfigDiskHash = null;
+        this.logHub.info("daemon", "Hot-reloaded config.json updated externally on disk");
+        return {
+          changed: true,
+          reloaded: true,
+          backendSwitched: applied.backendSwitched,
+          relayReloaded: applied.relayReloaded,
+        };
+      } catch (err) {
+        const msg = this.logHub.redactText(err instanceof Error ? err.message : String(err));
+        this.lastFailedConfigDiskHash = currentHash;
+        this.logHub.warn("daemon", `Failed to apply external config.json update (${msg})`);
+        return { changed: true, reloaded: false, error: msg };
+      }
+    });
+    this.configQueue = run.catch(() => undefined);
+    const res = await run;
+    if (res.reloaded) {
+      const probeResults = await this.probeAllConfigured().catch(() => []);
+      const relayProbe =
+        this.config.relay.enabled && this.config.relay.baseUrl
+          ? await this.probeRelayHealth().catch((err) => ({
+              ok: false,
+              healthUrl: this.config.relay.baseUrl ?? "",
+              latencyMs: 0,
+              error: this.logHub.redactText(err instanceof Error ? err.message : String(err)),
+            }))
+          : undefined;
+      return { ...res, probeResults, ...(relayProbe ? { relayProbe } : {}) };
+    }
+    return res;
+  }
+
+  private async applyNormalizedConfigInner(
+    nextConfig: DaemonHostConfig,
+    options: { skipSaveToDisk: boolean },
+  ): Promise<{
     config: PublicDaemonHostConfig;
     backendSwitched: boolean;
     relayReloaded: boolean;
@@ -822,7 +919,6 @@ export class DaemonHub {
 
     const prevConfig = this.config;
     const prevSecrets = this.getEffectiveSecrets(prevConfig);
-    const nextConfig = applyHostConfigPatch(prevConfig, patch);
     const nextSecrets = this.getEffectiveSecrets(nextConfig);
 
     // Register newly submitted secrets BEFORE backendFactory or error logging runs so
@@ -846,12 +942,12 @@ export class DaemonHub {
 
     let nextBackend: KiteonSessionBackend | null = null;
     if (needBackendSwap && this.switchable) {
-      await this.managedServers.reconcile(nextConfig, nextSecrets);
       this.logHub.info(
         "backend",
         `Switching active connectors (${prevConfig.enabledBackends.join("+")} -> ${nextConfig.enabledBackends.join("+")}) while preserving host identity`,
       );
       try {
+        await this.managedServers.reconcile(nextConfig, nextSecrets);
         nextBackend = await this.backendFactory({
           dataDir: this.dataDir,
           config: nextConfig,
@@ -861,7 +957,7 @@ export class DaemonHub {
           onLog: (level, msg) => this.logHub.log(level, "backend", msg),
         });
       } catch (err) {
-        // Restore managed server state for previous config if hot-swap fails
+        // Restore managed server state for previous config if reconcile or hot-swap fails
         await this.managedServers.reconcile(prevConfig, prevSecrets).catch(() => undefined);
         throw err;
       }
@@ -873,17 +969,21 @@ export class DaemonHub {
 
     // Persist config.json BEFORE swapping live backends so a disk error rolls back
     // cleanly without shutting down the previous healthy backend.
-    let savedConfig: DaemonHostConfig;
-    try {
-      savedConfig = saveHostConfig(this.dataDir, nextConfig);
-    } catch (saveErr) {
-      if (nextBackend) {
-        await nextBackend.shutdown().catch(() => undefined);
+    let savedConfig: DaemonHostConfig = nextConfig;
+    if (!options.skipSaveToDisk) {
+      try {
+        savedConfig = saveHostConfig(this.dataDir, nextConfig);
+        this.lastConfigDiskHash = this.readConfigDiskHash();
+        this.lastFailedConfigDiskHash = null;
+      } catch (saveErr) {
+        if (nextBackend) {
+          await nextBackend.shutdown().catch(() => undefined);
+        }
+        if (needBackendSwap) {
+          await this.managedServers.reconcile(prevConfig, prevSecrets).catch(() => undefined);
+        }
+        throw saveErr;
       }
-      if (needBackendSwap) {
-        await this.managedServers.reconcile(prevConfig, prevSecrets).catch(() => undefined);
-      }
-      throw saveErr;
     }
 
     let backendSwitched = false;
@@ -1037,6 +1137,8 @@ export class DaemonHub {
       platform: process.platform,
       protocolVersion: PROTOCOL_VERSION,
       dataDir: this.dataDir,
+      configPath: configFilePath(this.dataDir),
+      configExists: fs.existsSync(configFilePath(this.dataDir)),
       daemonId: this.identityHost.identityStore.daemonId,
       daemonName: this.identityHost.identityStore.daemonName,
       channelId: this.channelId,

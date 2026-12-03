@@ -131,8 +131,8 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       step1Title: "Deploy Your Own Zero-Knowledge Relay",
       step2Title: "Connect Daemon to Your Relay",
       step3Title: "Live Connectivity Probe & Status",
-      cfDesc: "Run these commands inside packages/relay (works on Cloudflare Workers Free tier with SQLite Durable Objects):",
-      dockerDesc: "Start the non-root relay container behind a TLS reverse proxy (Caddy/Nginx) exposing wss://:",
+      cfDesc: "Run these commands inside relay/ (portable/standalone bundle) or packages/relay (monorepo) — works on Cloudflare Workers Free tier:",
+      dockerDesc: "Start the non-root relay container from relay/ (or packages/relay) behind a TLS reverse proxy (Caddy/Nginx) exposing wss://:",
       copyCommands: "Copy Commands",
       relayEnableLabel: "Enable outbound Blind Relay uplink",
       relayUrlLabel: "Relay Base URL (wss://...)",
@@ -171,42 +171,97 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       qwenManaged: "Auto-start & manage local qwen serve on 127.0.0.1 (reuses existing server if already running)",
       viewAdvanced: "Advanced Settings",
       viewWizard: "Guided Setup",
-      wizStep1Nav: "Choose Local AI Tools",
-      wizStep2Nav: "Live Self-Check",
-      wizStep3Nav: "Scan QR to Pair",
-      wizS1Title: "Step 1: Choose Installed AI Tools on This Computer",
-      wizS1Desc: "We scanned this computer for supported local desktop hosts and ACP CLIs. Pick one or more tools to control from your phone.",
-      wizRescan: "Rescan",
-      wizMoreTools: "Other supported tools (not detected on PATH)",
-      wizNext1: "Next: Save & Run Self-Check →",
-      wizSaving: "Saving & starting selected local hosts...",
-      wizEmptyHint: "No supported AI CLI or running desktop server was detected on PATH yet. Expand the list below or open Advanced Settings to add a custom command.",
-      wizSelectedCount: "selected",
-      wizPickOne: "Select at least one tool to continue",
-      wizManagedReady: "CLI installed · Kiteon will auto-start locally (127.0.0.1)",
-      wizExternalReuse: "Running · Will reuse your existing server",
-      wizS2Title: "Step 2: Live Handshake Self-Check",
-      wizS2Desc: "Testing each selected tool before generating your pairing QR code.",
-      wizReprobe: "Re-check",
-      wizProbing: "Running live handshake checks...",
+      wizToAdvanced: "Need multi-backend, logs, or custom config? Open Advanced Console",
+      wizHomeTitle: "Connect Your Computer & Phone",
+      wizHomeDesc: "Choose the easiest way to get started. Takes about 1 minute.",
+      wizRecBadge: "Recommended",
+      wizAiCardTitle: "One-Click Setup via Your AI Agent",
+      wizAiCardDesc: "Copy one prompt to the AI coding assistant you already use (Claude Code, Antigravity, Cursor, Codex, OpenCode, etc.) and let it configure everything automatically.",
+      wizManualCardTitle: "Guided Step-by-Step Setup",
+      wizManualCardDesc: "Answer 2 quick questions about how you code on desktop, then scan a QR code on your phone.",
+      wizAiTitle: "Let Your AI Agent Configure Kiteon",
+      wizAiDesc: "Copy the prompt below and paste it into any AI coding assistant on this computer. No passwords or tokens are included.",
+      wizAiRelayOpt: "Also help set up 4G/5G remote access away from home (optional)",
+      wizCopyPrompt: "Copy Setup Prompt",
+      wizAiWatching: "Listening automatically... As soon as your AI updates config.json, this page will move to QR pairing.",
+      wizAiReady: "Configuration updated and verified! Opening QR pairing...",
+      wizAiInvalid: "Config file changed but needs a fix: ",
+      wizAiNext: "Already Configured? Go to QR →",
+      wizS1Title: "How Do You Usually Code with AI on This Computer?",
+      wizS1Desc: "We will match the cleanest setup without clutter.",
+      wizQ1HubTitle: "Desktop Multi-Agent Hub",
+      wizQ1HubDesc: "Paseo, OpenCode, or Qwen Code — syncs the exact same live desktop conversation to your phone.",
+      wizQ1SingleTitle: "Single AI Coding Tool",
+      wizQ1SingleDesc: "Claude Code, Codex, Antigravity, ZCode, Kimi, Qoder, CodeBuddy, Trae, or DeepSeek Harness.",
+      wizQ1RecTitle: "Not Installed Yet / Help Me Choose",
+      wizQ1RecDesc: "Answer 2 tiny questions and we will recommend the single best tool for you.",
+      wizQ2Model: "Which AI models do you mainly use?",
+      wizQ2Billing: "How do you usually access or pay for them?",
+      wizQ3Net: "Where will you mainly use Kiteon?",
+      wizNetLan: "Home / Office Wi-Fi first (simplest)",
+      wizNetRemote: "Also on 4G/5G cellular away from home",
+      wizMClaude: "Claude",
+      wizMOpenai: "OpenAI GPT",
+      wizMGemini: "Google Gemini",
+      wizMChinese: "Qwen / Kimi / DeepSeek",
+      wizMMulti: "Multiple Models",
+      wizBSub: "Official Subscription",
+      wizBApi: "API Key",
+      wizBFree: "Free Tier / Quota",
+      wizNext: "Next →",
       wizBack: "← Back",
-      wizBackToCheck: "← Back to Self-Check",
+      wizRescan: "Rescan",
+      wizHubTitle: "Choose Your Desktop Hub",
+      wizHubDesc: "Select the desktop workspace hub you already use (no need to re-select individual CLIs inside it).",
+      wizSingleTitle: "Choose Your AI Coding Tool",
+      wizSingleDesc: "Pick the tool(s) you use on this computer.",
+      wizRecTitle: "Recommended Tool for Your Setup",
+      wizRecDesc: "Based on your answers, here is the simplest single tool to install and connect.",
+      wizMoreTools: "Show other supported tools (not detected yet)",
+      wizEmptyHub: "No running or installed desktop hub was detected yet. Start Paseo / OpenCode / Qwen first and click Rescan, or go back and pick a single tool.",
+      wizEmptySingle: "No supported AI coding CLI was detected yet. Expand the list below, or go back and choose Help Me Choose.",
+      wizHubRunning: "Running · Recommended",
+      wizHubManaged: "Installed · Auto-starts locally",
+      wizHubMissing: "Not installed",
+      wizToolInstalled: "Ready on this computer",
+      wizToolMissing: "Not detected",
+      wizHubSyncHint: "Desktop & phone stay synced in real time",
+      wizSingleHint: "Start & monitor tasks directly from your phone",
+      wizCopyInstall: "Copy Install Command",
+      wizRecInstalled: "Detected on this computer! Ready to continue.",
+      wizRecNotYet: "Install in your terminal, then click Rescan above.",
+      wizNextCheck: "Next: Check & Show QR →",
+      wizChecking: "Checking tool connectivity...",
+      wizCheckReady: "Ready! Opening QR code...",
+      wizCheckIssue: "One tool needs attention before pairing:",
+      wizReprobe: "Re-check",
       wizSkip2: "Continue Anyway",
-      wizNext2: "Next: Show Pairing QR →",
-      wizPassBadge: "Ready",
-      wizFailBadge: "Needs Attention",
-      wizAuthHint: "Sign in to this CLI in your desktop terminal first, then click Re-check.",
-      wizNoImagesNote: "Text-only (image attachments disabled by this CLI)",
-      wizManagedTag: "Kiteon-managed",
-      wizExternalTag: "Reusing existing server",
-      wizS3Title: "Step 3: Scan with Kiteon Mobile",
-      wizS3Desc: "Open Kiteon Mobile on your phone (same Wi-Fi/LAN) and scan this one-time E2EE QR code.",
+      wizPickOne: "Please select a tool to continue",
+      wizAuthHint: "Sign in to this tool in your desktop terminal first, then click Re-check.",
+      wizS3Title: "Scan with Kiteon Mobile",
+      wizS3Desc: "Keep your phone on the same Wi-Fi, open Kiteon Mobile, and tap Scan QR.",
+      wizS3DescRelay: "Remote relay is active — scan on either Wi-Fi or 4G/5G cellular.",
+      wizQrWaiting: "Waiting for your phone to scan...",
+      wizQrExpired: "QR code expired",
+      wizQrFallbackSum: "Having trouble scanning? Alternative options",
+      wizCopyUri: "Copy Pairing Link",
+      wizAlreadyPairedBtn: "Continue →",
+      wizS4Title: "Your Phone Is Connected!",
+      wizS4Desc: "Your encrypted connection is live. You can start coding from your phone right now.",
+      wizScDesktop: "Create Desktop Shortcut",
+      wizScDesktopSub: "Double-click Kiteon right from your Desktop next time (no hunting for folders).",
+      wizScAutoStart: "Start Quietly at Windows Login",
+      wizScAutoStartSub: "Starts silently in the system tray when your computer boots (no popup window).",
+      wizRemoteTitle: "Want to connect over 4G/5G away from home?",
+      wizRemoteTitlePriority: "Next: Enable 4G/5G Remote Access (as selected)",
+      wizRemoteDesc: "Set up your own free personal Blind Relay in 3 steps — no VPN required.",
+      wizOpenRelay: "Set Up 4G/5G Relay",
+      wizTrayNote: "You can close this tab anytime — Kiteon keeps running in your system tray.",
       wizFinish: "Open Full Console",
-      wizPairedArrived: "Mobile device connected! You can close this page or open the full console anytime.",
-      wizRelaySummary: "Need 4G/5G cellular access away from home? (Optional 3-step free personal Blind Relay)",
-      wizRelayHint: "Deploy your own zero-knowledge Blind Relay on Cloudflare Workers Free tier or Docker in 3 steps so your phone connects over cellular without VPNs.",
-      wizOpenRelay: "Open 3-Step Blind Relay Setup",
-      wizE2eeFoot: "All traffic is end-to-end encrypted (kiteon-e2ee-v1).",
+      advScTitle: "Desktop Shortcut & Auto-Start",
+      advScDesc: "Keep Kiteon one click away on Windows without opening folders.",
+      advScDesktop: "Create Desktop Shortcut (Kiteon)",
+      advScAutoStart: "Start quietly in system tray at Windows login",
     },
     zh: {
       appTitle: "Kiteon 宿主机控制台",
@@ -311,8 +366,8 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       step1Title: "部署你的个人零知识盲中继",
       step2Title: "配置守护进程连接中继",
       step3Title: "实时连通性探测与状态灯",
-      cfDesc: "在 packages/relay 目录运行以下 3 条命令（支持 Cloudflare Workers 免费套餐 SQLite Durable Objects）：",
-      dockerDesc: "在 TLS 反向代理（Caddy/Nginx）后启动非 root 中继容器并暴露 wss://：",
+      cfDesc: "在便携/独立包的 relay/ 目录（或源码仓库 packages/relay）运行以下 3 条命令（支持 Cloudflare Workers 免费套餐）：",
+      dockerDesc: "在 relay/（或 packages/relay）目录中于 TLS 反向代理（Caddy/Nginx）后启动非 root 中继容器并暴露 wss://：",
       copyCommands: "复制命令",
       relayEnableLabel: "启用出站盲中继上行连接",
       relayUrlLabel: "中继基础地址（wss://...）",
@@ -350,43 +405,98 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       opencodeManaged: "由 Kiteon 自动启动并托管本地 opencode serve（仅 127.0.0.1；若已运行则直接复用）",
       qwenManaged: "由 Kiteon 自动启动并托管本地 qwen serve（仅 127.0.0.1；若已运行则直接复用）",
       viewAdvanced: "高级设置",
-      viewWizard: "快速配对向导",
-      wizStep1Nav: "选择本机 AI 工具",
-      wizStep2Nav: "实时握手自检",
-      wizStep3Nav: "手机扫码配对",
-      wizS1Title: "第 1 步：选择这台电脑上已安装的 AI 工具",
-      wizS1Desc: "已自动扫描本机可用的桌面宿主服务与标准 ACP CLI。勾选你想在手机上远程控制的工具即可。",
-      wizRescan: "重新扫描",
-      wizMoreTools: "查看更多支持的工具（当前未在 PATH 检测到）",
-      wizNext1: "下一步：保存并握手自检 →",
-      wizSaving: "正在保存配置并启动选中的本地服务...",
-      wizEmptyHint: "当前未在 PATH 中检测到已知 AI CLI 或运行中的桌面服务。可展开下方列表手动勾选，或点击右上角“高级设置”自定义命令。",
-      wizSelectedCount: "项已选",
-      wizPickOne: "请至少选择 1 个工具以继续",
-      wizManagedReady: "已安装 CLI · 勾选后由 Kiteon 自动在 127.0.0.1 托管启动",
-      wizExternalReuse: "运行中 · 将直接复用你现有的本地服务",
-      wizS2Title: "第 2 步：实时握手自检",
-      wizS2Desc: "正在逐项验证已选工具能否正常启动并响应，确认无误后即可生成配对二维码。",
+      viewWizard: "初次连接向导",
+      wizToAdvanced: "需要多后端、能力详情或日志？切换到高级控制台",
+      wizHomeTitle: "连接你的电脑与手机",
+      wizHomeDesc: "选择最顺手的方式完成初次连接，大约只需 1 分钟。",
+      wizRecBadge: "推荐",
+      wizAiCardTitle: "AI 助手一键配置",
+      wizAiCardDesc: "复制一段提示词发给你正在用的 AI 编程助手（Claude Code、Antigravity、Cursor、Codex、OpenCode 等），让它帮你自动配好一切。",
+      wizManualCardTitle: "引导式人工配置",
+      wizManualCardDesc: "回答 2 个简单问题，按你的日常使用习惯一步步配好工具并扫码连接。",
+      wizAiTitle: "让你的 AI 助手一键配好 Kiteon",
+      wizAiDesc: "复制下方提示词，直接发给你电脑上正在用的任意 AI 编程助手（提示词不含任何密码或令牌）。",
+      wizAiRelayOpt: "同时帮我配好出门 4G/5G 远程连接（可选，默认先连家里 Wi-Fi）",
+      wizCopyPrompt: "一键复制提示词",
+      wizAiWatching: "正在自动监听配置变化… AI 助手改完 config.json 后，本页会自动进入扫码步骤。",
+      wizAiReady: "已检测到 AI 助手完成配置并自检通过！正在打开二维码…",
+      wizAiInvalid: "检测到配置文件已修改，但还需要修正：",
+      wizAiNext: "AI 已配好，直接去扫码 →",
+      wizS1Title: "你平时在电脑上怎么用 AI 编程？",
+      wizS1Desc: "我们会按你的习惯精准匹配，不堆多余选项。",
+      wizQ1HubTitle: "使用桌面聚合工作台",
+      wizQ1HubDesc: "Paseo、OpenCode、Qwen Code —— 电脑和手机实时同步看同一个对话。",
+      wizQ1SingleTitle: "直接使用单个 AI 编程工具",
+      wizQ1SingleDesc: "Claude Code、Codex、Antigravity、ZCode、Kimi、Qoder、CodeBuddy、Trae、DeepSeek Harness 等。",
+      wizQ1RecTitle: "还没装工具 / 不太确定选哪个",
+      wizQ1RecDesc: "回答 2 个小问题，帮你推荐唯一最适合的 1 个工具。",
+      wizQ2Model: "你平时主要用哪家的模型？",
+      wizQ2Billing: "你目前是怎么使用/付费的？",
+      wizQ3Net: "你主要在哪种网络下用手机连电脑？",
+      wizNetLan: "先在家 / 办公室连 Wi-Fi（最简单）",
+      wizNetRemote: "出门用手机 4G/5G 也要连",
+      wizMClaude: "Claude",
+      wizMOpenai: "OpenAI GPT",
+      wizMGemini: "Google Gemini",
+      wizMChinese: "国产千问 / Kimi / DeepSeek",
+      wizMMulti: "多模型混用",
+      wizBSub: "官方账号订阅",
+      wizBApi: "通用 API Key",
+      wizBFree: "先用免费额度",
+      wizNext: "下一步 →",
+      wizBack: "← 返回",
+      wizRescan: "重新检测",
+      wizHubTitle: "选择你的桌面工作台",
+      wizHubDesc: "选 1 个你正在用的桌面工作台即可（无需重复勾选里面的单个工具）。",
+      wizSingleTitle: "选择你的 AI 编程工具",
+      wizSingleDesc: "勾选你电脑上平时在用的 1~2 个工具即可。",
+      wizRecTitle: "为你推荐的最简起步工具",
+      wizRecDesc: "根据你的回答，推荐先装下面这 1 个工具即可开箱使用。",
+      wizMoreTools: "查看其他支持的单个工具（当前未检测到）",
+      wizEmptyHub: "暂未检测到运行中或已安装的桌面工作台。请先打开 Paseo / OpenCode / Qwen 后点击「重新检测」，或返回改选「单个 AI 编程工具」。",
+      wizEmptySingle: "暂未检测到已安装的 AI 编程工具。可以展开下方列表，或返回选择「还没装 / 帮我推荐」。",
+      wizHubRunning: "运行中 · 推荐直连",
+      wizHubManaged: "已安装 · 自动后台启动",
+      wizHubMissing: "未安装",
+      wizToolInstalled: "已就绪",
+      wizToolMissing: "未检测到",
+      wizHubSyncHint: "电脑与手机实时同步同一对话",
+      wizSingleHint: "用手机直接发起任务并查看改动",
+      wizCopyInstall: "复制安装命令",
+      wizRecInstalled: "已检测到这个工具！直接点下一步即可连接。",
+      wizRecNotYet: "在终端粘贴命令安装完成后，点右上角「重新检测」。",
+      wizNextCheck: "下一步：自动检查并生成二维码 →",
+      wizChecking: "正在自动检查工具连通性…",
+      wizCheckReady: "工具已就绪 ✓ 正在打开二维码…",
+      wizCheckIssue: "检测到以下工具需要先处理一下：",
       wizReprobe: "重新检测",
-      wizProbing: "正在执行实时握手自检...",
-      wizBack: "← 返回修改",
-      wizBackToCheck: "← 返回自检结果",
       wizSkip2: "仍然继续扫码",
-      wizNext2: "下一步：生成配对二维码 →",
-      wizPassBadge: "就绪",
-      wizFailBadge: "需处理",
-      wizAuthHint: "请先在电脑终端中完成该 CLI 的登录授权，然后点击“重新检测”。",
-      wizNoImagesNote: "仅文本（该 CLI 未声明图片附件能力）",
-      wizManagedTag: "由 Kiteon 托管运行",
-      wizExternalTag: "复用现有本地服务",
-      wizS3Title: "第 3 步：打开 Kiteon 手机端扫码连接",
-      wizS3Desc: "确保手机与电脑在同一 Wi-Fi/局域网下，打开 Kiteon 手机端扫描下方一次性端到端加密二维码。",
+      wizPickOne: "请先选择 1 个工具",
+      wizAuthHint: "请先在电脑终端里打开该工具完成登录授权，再点「重新检测」。",
+      wizS3Title: "用手机 Kiteon 扫一扫",
+      wizS3Desc: "确保手机和电脑连着同一个 Wi-Fi，打开手机 Kiteon 点「扫码连接」。",
+      wizS3DescRelay: "已开启远程盲中继，手机在 Wi-Fi 或 4G/5G 下均可直接扫码连接。",
+      wizQrWaiting: "等待手机扫码连接…",
+      wizQrExpired: "二维码已过期",
+      wizQrFallbackSum: "扫不了？查看备用方式",
+      wizCopyUri: "复制配对链接",
+      wizAlreadyPairedBtn: "继续 →",
+      wizS4Title: "已连上你的手机 ✓",
+      wizS4Desc: "端到端加密通道已建立，现在就可以在手机上直接对话和审批改动了。",
+      wizScDesktop: "在桌面创建 Kiteon 图标",
+      wizScDesktopSub: "以后直接双击桌面图标就能启动，不用再找文件夹。",
+      wizScAutoStart: "开机自动启动（静默后台托盘）",
+      wizScAutoStartSub: "电脑开机后自动在右下角托盘待命，不会弹窗口打扰。",
+      wizRemoteTitle: "出门用 4G/5G 也想连电脑？",
+      wizRemoteTitlePriority: "接下来：开启出门 4G/5G 远程连接（按你刚才的选择）",
+      wizRemoteDesc: "按 3 步部署自己的免费个人盲中继，无需 VPN，全程端到端加密。",
+      wizOpenRelay: "配置 4G/5G 盲中继",
+      wizTrayNote: "现在可以直接关闭此页面，Kiteon 会在右下角系统托盘持续运行。",
       wizFinish: "进入完整控制台",
-      wizPairedArrived: "已检测到手机配对连接！现在可关闭此页面，或随时进入完整控制台。",
-      wizRelaySummary: "需要外出 4G/5G 蜂窝远程连接？（可选 · 免费 3 步个人盲中继）",
-      wizRelayHint: "按 3 步将零知识盲中继部署到自己的 Cloudflare Workers 免费套餐或 Docker，外出无需 VPN 即可直连。",
-      wizOpenRelay: "前往 3 步盲中继配置",
-      wizE2eeFoot: "全程端到端加密（kiteon-e2ee-v1），零开发者服务器中转。",
+      advScTitle: "桌面快捷方式与开机自启",
+      advScDesc: "在 Windows 上一键固定 Kiteon，不再需要翻找文件夹。",
+      advScDesktop: "在桌面创建 Kiteon 快捷方式",
+      advScAutoStart: "开机后静默启动到系统托盘",
     },
   };
 
@@ -410,16 +520,30 @@ export const CONSOLE_APP_JS = String.raw`(function () {
 
   var state = {
     lang: "en",
+    langInitialized: false,
     langSaving: false,
     viewMode: "advanced",
     viewModeChosen: false,
-    wizardStep: 1,
+    wizardScreen: "0", // "0" | "ai" | "1" | "2" | "3" | "4"
+    wizardTrack: "manual", // "ai" | "manual"
+    wizSurveyUsage: "hub", // "hub" | "single" | "recommend"
+    wizSurveyModel: "claude",
+    wizSurveyBilling: "subscription",
+    wizSurveyNetwork: "lan", // "lan" | "remote"
+    wizSurveyInitialized: false,
     wizSelected: {},
-    wizInitialized: false,
+    wizSelectedForTrack: "",
     wizSaving: false,
     wizProbing: false,
     wizProbeSeq: 0,
     wizProbeResults: [],
+    wizAiSyncPromise: null,
+    wizAiWatchKind: "idle", // "idle" | "ready" | "error"
+    wizAiWatchDetail: "",
+    wizBaselinePairedCount: 0,
+    wizQrEnteredAt: 0,
+    shortcuts: null,
+    shortcutsBusy: false,
     activeTab: "pairing",
     status: null,
     discovery: null,
@@ -434,6 +558,7 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     toastTimer: null,
     countdownTimer: null,
     logTimer: null,
+    wizPollTimer: null,
   };
 
   function tr(key) {
@@ -630,31 +755,55 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     setText("btn-quit-daemon", "quitDaemon");
     setText("t-auto-refresh", "autoRefresh");
     setText("btn-view-mode", state.viewMode === "wizard" ? "viewAdvanced" : "viewWizard");
-    setText("t-wiz-step1-nav", "wizStep1Nav");
-    setText("t-wiz-step2-nav", "wizStep2Nav");
-    setText("t-wiz-step3-nav", "wizStep3Nav");
+    setText("btn-wiz-to-advanced", "wizToAdvanced");
+    setText("t-wiz-home-title", "wizHomeTitle");
+    setText("t-wiz-home-desc", "wizHomeDesc");
+    setText("t-wiz-rec-badge", "wizRecBadge");
+    setText("t-wiz-ai-card-title", "wizAiCardTitle");
+    setText("t-wiz-ai-card-desc", "wizAiCardDesc");
+    setText("t-wiz-manual-card-title", "wizManualCardTitle");
+    setText("t-wiz-manual-card-desc", "wizManualCardDesc");
+    setText("t-wiz-ai-title", "wizAiTitle");
+    setText("t-wiz-ai-desc", "wizAiDesc");
+    setText("t-wiz-ai-relay-opt", "wizAiRelayOpt");
+    setText("btn-wiz-copy-prompt", "wizCopyPrompt");
+    setText("btn-wiz-ai-back", "wizBack");
+    setText("btn-wiz-ai-reprobe", "wizReprobe");
+    setText("btn-wiz-ai-next", "wizAiNext");
     setText("t-wiz-s1-title", "wizS1Title");
     setText("t-wiz-s1-desc", "wizS1Desc");
+    setText("t-wiz-q2-model", "wizQ2Model");
+    setText("t-wiz-q2-billing", "wizQ2Billing");
+    setText("t-wiz-q3-net", "wizQ3Net");
+    setText("btn-wiz-back-1", "wizBack");
+    setText("btn-wiz-next-1", "wizNext");
     setText("btn-wiz-rescan", "wizRescan");
     setText("t-wiz-more-tools", "wizMoreTools");
-    setText("btn-wiz-next-1", state.wizSaving ? "wizSaving" : "wizNext1");
-    setText("t-wiz-s2-title", "wizS2Title");
-    setText("t-wiz-s2-desc", "wizS2Desc");
-    setText("btn-wiz-reprobe", "wizReprobe");
     setText("btn-wiz-back-2", "wizBack");
+    setText("btn-wiz-reprobe", "wizReprobe");
     setText("btn-wiz-skip-2", "wizSkip2");
-    setText("btn-wiz-next-2", "wizNext2");
     setText("t-wiz-s3-title", "wizS3Title");
-    setText("t-wiz-s3-desc", "wizS3Desc");
+    setText("t-wiz-qr-fallback-sum", "wizQrFallbackSum");
     setText("btn-wiz-refresh-qr", "refreshQr");
-    setText("t-wiz-uri-label", "pairUriLabel");
-    setText("btn-wiz-copy-uri", "copyUri");
-    setText("btn-wiz-finish", "wizFinish");
-    setText("t-wiz-relay-summary", "wizRelaySummary");
-    setText("t-wiz-relay-hint", "wizRelayHint");
+    setText("btn-wiz-qr-expired-refresh", "refreshQr");
+    setText("btn-wiz-copy-uri", "wizCopyUri");
+    setText("btn-wiz-back-3", "wizBack");
+    setText("btn-wiz-already-paired", "wizAlreadyPairedBtn");
+    setText("t-wiz-s4-title", "wizS4Title");
+    setText("t-wiz-s4-desc", "wizS4Desc");
+    setText("t-wiz-sc-desktop", "wizScDesktop");
+    setText("t-wiz-sc-desktop-sub", "wizScDesktopSub");
+    setText("t-wiz-sc-autostart", "wizScAutoStart");
+    setText("t-wiz-sc-autostart-sub", "wizScAutoStartSub");
+    setText("t-wiz-remote-desc", "wizRemoteDesc");
     setText("btn-wiz-open-relay", "wizOpenRelay");
-    setText("btn-wiz-back-3", "wizBackToCheck");
-    setText("t-wiz-e2ee-foot", "wizE2eeFoot");
+    setText("t-wiz-tray-note", "wizTrayNote");
+    setText("btn-wiz-finish", "wizFinish");
+    setText("t-adv-sc-title", "advScTitle");
+    setText("t-adv-sc-desc", "advScDesc");
+    setText("t-adv-sc-desktop", "advScDesktop");
+    setText("t-adv-sc-autostart", "advScAutoStart");
+    renderWizardAll();
   }
 
   function relayPillInfo(status) {
@@ -740,13 +889,29 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       wizIface.classList.toggle("hidden", (s.lanEndpoints || []).length <= 1);
     }
 
-    var wizPairedBanner = document.getElementById("wiz-paired-banner");
-    if (wizPairedBanner) {
-      var pairedNow = (s.pairedClients || []).length > 0;
-      wizPairedBanner.classList.toggle("hidden", !pairedNow);
-      if (pairedNow) {
-        wizPairedBanner.textContent = tr("wizPairedArrived");
-      }
+    var s3Desc = document.getElementById("t-wiz-s3-desc");
+    if (s3Desc) {
+      s3Desc.textContent = s.relay && s.relay.enabled && s.relay.status === "connected"
+        ? tr("wizS3DescRelay")
+        : tr("wizS3Desc");
+    }
+
+    var pairedClients = s.pairedClients || [];
+    var pairedCount = pairedClients.length;
+    var alreadyBtn = document.getElementById("btn-wiz-already-paired");
+    if (alreadyBtn) {
+      alreadyBtn.classList.toggle("hidden", pairedCount === 0);
+    }
+    var pairedSinceQr = pairedClients.some(function (c) {
+      return typeof c.pairedAt === "number" && c.pairedAt > state.wizQrEnteredAt;
+    });
+    if (
+      state.viewMode === "wizard" &&
+      state.wizardScreen === "3" &&
+      (pairedCount > state.wizBaselinePairedCount || pairedSinceQr)
+    ) {
+      state.wizBaselinePairedCount = pairedCount;
+      setWizardScreen("4");
     }
 
     var nameInput = document.getElementById("host-name-input");
@@ -791,6 +956,18 @@ export const CONSOLE_APP_JS = String.raw`(function () {
         wrap.appendChild(el("span", { className: "pill pill-info", textContent: "+ Blind Relay" }));
       }
     });
+    var waitTxt = document.getElementById("t-wiz-qr-waiting");
+    var waitDot = document.getElementById("wiz-qr-dot");
+    var expBtn = document.getElementById("btn-wiz-qr-expired-refresh");
+    if (waitTxt) {
+      waitTxt.textContent = remainSec > 0 ? tr("wizQrWaiting") : tr("wizQrExpired");
+    }
+    if (waitDot) {
+      waitDot.classList.toggle("hidden", remainSec === 0);
+    }
+    if (expBtn) {
+      expBtn.classList.toggle("hidden", remainSec > 0);
+    }
   }
 
   function renderDevices() {
@@ -1387,11 +1564,63 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     return apiGet("/api/discovery").then(function (data) {
       state.discovery = data.discovery;
       renderDiscovery();
-      if (!state.wizInitialized) {
-        initWizardSelection();
-      }
-      renderWizardStep1();
+      initSurveyDefaultsFromDiscovery();
+      renderWizardAll();
     });
+  }
+
+  function refreshShortcuts() {
+    return apiGet("/api/shortcuts")
+      .then(function (data) {
+        state.shortcuts = data.shortcuts || null;
+        renderShortcutsUi();
+      })
+      .catch(function () {
+        state.shortcuts = null;
+        renderShortcutsUi();
+      });
+  }
+
+  function renderShortcutsUi() {
+    var sc = state.shortcuts;
+    var supported = Boolean(sc && sc.supported);
+    var wizCard = document.getElementById("wiz-shortcuts-card");
+    var advCard = document.getElementById("adv-shortcuts-card");
+    if (wizCard) wizCard.classList.toggle("hidden", !supported);
+    if (advCard) advCard.classList.toggle("hidden", !supported);
+    if (!supported) return;
+    ["wiz-chk-desktop", "adv-chk-desktop"].forEach(function (id) {
+      var box = document.getElementById(id);
+      if (box) {
+        box.checked = Boolean(sc.desktopShortcut);
+        box.disabled = state.shortcutsBusy;
+      }
+    });
+    ["wiz-chk-autostart", "adv-chk-autostart"].forEach(function (id) {
+      var box = document.getElementById(id);
+      if (box) {
+        box.checked = Boolean(sc.autoStart);
+        box.disabled = state.shortcutsBusy;
+      }
+    });
+  }
+
+  function toggleShortcutSetting(mutation) {
+    if (state.shortcutsBusy) return;
+    state.shortcutsBusy = true;
+    renderShortcutsUi();
+    apiPost("/api/shortcuts", mutation)
+      .then(function (data) {
+        state.shortcuts = data.shortcuts || state.shortcuts;
+        showToast(tr("saved"), false);
+      })
+      .catch(function (err) {
+        showToast(err && err.message ? err.message : "Failed to update shortcut", true);
+      })
+      .finally(function () {
+        state.shortcutsBusy = false;
+        renderShortcutsUi();
+      });
   }
 
   function issueFreshQr(explicitIface) {
@@ -1418,32 +1647,63 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     var advEl = document.getElementById("advanced-shell");
     if (wizEl) wizEl.classList.toggle("hidden", state.viewMode !== "wizard");
     if (advEl) advEl.classList.toggle("hidden", state.viewMode !== "advanced");
+    if (document.body) {
+      document.body.classList.toggle("onboarding-mode", state.viewMode === "wizard");
+    }
     setText("btn-view-mode", state.viewMode === "wizard" ? "viewAdvanced" : "viewWizard");
     if (state.viewMode === "wizard") {
-      if (state.discovery) {
-        initWizardSelection();
-      }
-      renderWizardStep1();
-      renderWizardStep2();
-      if (state.wizardStep === 3 && !state.offer) {
-        issueFreshQr().catch(function () {});
-      }
+      initSurveyDefaultsFromDiscovery();
+      setWizardScreen(state.wizardScreen || "0");
     }
   }
 
-  function setWizardStep(step) {
-    state.wizardStep = step;
-    [1, 2, 3].forEach(function (n) {
-      var pill = document.getElementById("wiz-pill-" + n);
-      var panel = document.getElementById("wiz-step-" + n);
-      if (pill) {
-        pill.classList.toggle("active", n === step);
-        pill.classList.toggle("done", n < step);
-      }
-      if (panel) panel.classList.toggle("active", n === step);
+  function setWizardScreen(screen) {
+    state.wizardScreen = String(screen);
+    // Invalidate any in-flight save/probe transition when changing screens
+    state.wizProbeSeq += 1;
+    state.wizSaving = false;
+    state.wizProbing = false;
+    var panels = ["0", "ai", "1", "2", "3", "4"];
+    panels.forEach(function (id) {
+      var panel = document.getElementById("wiz-step-" + id);
+      if (panel) panel.classList.toggle("active", id === state.wizardScreen);
     });
-    if (step === 3) {
-      issueFreshQr().catch(function () {});
+    var progressBar = document.getElementById("wiz-progress-bar");
+    if (progressBar) {
+      progressBar.classList.toggle("hidden", state.wizardScreen === "0");
+      var stepIdx = 0;
+      if (state.wizardScreen === "1" || state.wizardScreen === "ai") stepIdx = 1;
+      else if (state.wizardScreen === "2") stepIdx = 2;
+      else if (state.wizardScreen === "3") stepIdx = 3;
+      else if (state.wizardScreen === "4") stepIdx = 4;
+      [1, 2, 3, 4].forEach(function (n) {
+        var dot = document.getElementById("wiz-dot-" + n);
+        if (!dot) return;
+        dot.classList.toggle("active", n === stepIdx);
+        dot.classList.toggle("done", n < stepIdx);
+      });
+    }
+    if (state.wizardScreen === "ai") {
+      state.wizAiWatchKind = "idle";
+      state.wizAiWatchDetail = "";
+      renderWizardAi();
+    } else if (state.wizardScreen === "1") {
+      renderWizardSurvey();
+    } else if (state.wizardScreen === "2") {
+      initSelectionForSurveyTrack(false);
+      state.wizProbeResults = [];
+      renderWizardStep2();
+    } else if (state.wizardScreen === "3") {
+      state.wizBaselinePairedCount = state.status && state.status.pairedClients
+        ? state.status.pairedClients.length
+        : 0;
+      state.wizQrEnteredAt = Date.now();
+      issueFreshQr().catch(function (err) {
+        showToast(err && err.message ? err.message : "Failed to generate QR", true);
+      });
+    } else if (state.wizardScreen === "4") {
+      renderWizardSuccess();
+      refreshShortcuts();
     }
   }
 
@@ -1455,133 +1715,493 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     items.push({
       key: "bridge:paseo",
       kind: "paseo",
-      name: tr("choicePaseoTitle"),
+      category: "hub",
+      name: "Paseo",
       detected: Boolean(d.paseo.reachable && d.paseo.bridgeAvailable),
-      badge: d.paseo.reachable ? tr("wizExternalReuse") : tr("notListening"),
+      running: Boolean(d.paseo.reachable),
+      badge: d.paseo.reachable ? tr("wizHubRunning") : tr("wizHubMissing"),
       badgeCls: d.paseo.reachable ? "pill pill-ok" : "pill pill-neutral",
-      tier: "gate0_verified",
-      detail: d.paseo.url,
+      hint: tr("wizHubSyncHint"),
     });
     var ocDetected = Boolean(d.opencode.bridgeAvailable && (d.opencode.reachable || d.opencode.cliInstalled));
     items.push({
       key: "bridge:opencode",
       kind: "opencode",
-      name: tr("choiceOpenCodeTitle"),
+      category: "hub",
+      name: "OpenCode",
       detected: ocDetected,
+      running: Boolean(d.opencode.reachable),
       needsManaged: Boolean(!d.opencode.reachable && d.opencode.cliInstalled),
       badge: d.opencode.reachable
-        ? tr("wizExternalReuse")
+        ? tr("wizHubRunning")
         : d.opencode.cliInstalled
-          ? tr("wizManagedReady")
-          : tr("notFound"),
+          ? tr("wizHubManaged")
+          : tr("wizHubMissing"),
       badgeCls: d.opencode.reachable
         ? "pill pill-ok"
         : d.opencode.cliInstalled
           ? "pill pill-info"
           : "pill pill-neutral",
-      tier: "contract_verified",
-      detail: d.opencode.url,
+      hint: tr("wizHubSyncHint"),
     });
     var qwDetected = Boolean(d.qwen.bridgeAvailable && (d.qwen.reachable || d.qwen.cliInstalled));
     items.push({
       key: "bridge:qwen",
       kind: "qwen",
-      name: tr("choiceQwenTitle"),
+      category: "hub",
+      name: "Qwen Code",
       detected: qwDetected,
+      running: Boolean(d.qwen.reachable),
       needsManaged: Boolean(!d.qwen.reachable && d.qwen.cliInstalled),
       badge: d.qwen.reachable
-        ? tr("wizExternalReuse")
+        ? tr("wizHubRunning")
         : d.qwen.cliInstalled
-          ? tr("wizManagedReady")
-          : tr("notFound"),
+          ? tr("wizHubManaged")
+          : tr("wizHubMissing"),
       badgeCls: d.qwen.reachable
         ? "pill pill-ok"
         : d.qwen.cliInstalled
           ? "pill pill-info"
           : "pill pill-neutral",
-      tier: "contract_verified",
-      detail: d.qwen.url,
+      hint: tr("wizHubSyncHint"),
     });
     (d.engines || []).forEach(function (eng) {
       items.push({
         key: "acp:" + eng.id,
         kind: "acp",
+        category: "single",
         engine: eng,
         name: eng.name,
         detected: Boolean(eng.installed),
-        badge: eng.installed ? tr("installed") : tr("notFound"),
+        badge: eng.installed ? tr("wizToolInstalled") : tr("wizToolMissing"),
         badgeCls: eng.installed ? "pill pill-ok" : "pill pill-neutral",
-        tier: eng.verification || "unverified_custom",
-        detail: eng.command + (eng.args && eng.args.length ? " " + eng.args.join(" ") : ""),
+        hint: tr("wizSingleHint"),
       });
     });
     return items;
   }
 
-  function initWizardSelection() {
+  function initSurveyDefaultsFromDiscovery() {
+    if (state.wizSurveyInitialized || !state.discovery) return;
     var items = buildWizardCatalogItems();
-    var s = state.status;
-    if (!s || items.length === 0) return;
-    var nextSel = {};
-    var enabled = s.config.enabledBackends || [s.config.backend];
-    var anyPreSelected = false;
-    items.forEach(function (it) {
-      if (it.kind === "paseo" && enabled.indexOf("paseo") !== -1) {
-        nextSel[it.key] = true;
-        anyPreSelected = true;
-      } else if (it.kind === "opencode" && enabled.indexOf("opencode") !== -1) {
-        nextSel[it.key] = true;
-        anyPreSelected = true;
-      } else if (it.kind === "qwen" && enabled.indexOf("qwen") !== -1) {
-        nextSel[it.key] = true;
-        anyPreSelected = true;
-      } else if (it.kind === "acp" && enabled.indexOf("acp") !== -1 && it.engine && it.engine.configured) {
-        // Preserve configured ACP engines even if currently undetected on PATH so Step 1 never deletes them silently.
-        nextSel[it.key] = true;
-        anyPreSelected = true;
-      }
-    });
-    if (!anyPreSelected) {
-      items.forEach(function (it) {
-        if (it.detected) nextSel[it.key] = true;
-      });
-    }
-    state.wizSelected = nextSel;
-    state.wizInitialized = true;
+    if (items.length === 0) return;
+    var hasHub = items.some(function (it) { return it.category === "hub" && it.detected; });
+    var hasSingle = items.some(function (it) { return it.category === "single" && it.detected; });
+    if (hasHub) state.wizSurveyUsage = "hub";
+    else if (hasSingle) state.wizSurveyUsage = "single";
+    else state.wizSurveyUsage = "recommend";
+    state.wizSurveyInitialized = true;
   }
 
-  function renderWizardStep1() {
+  function getSurveyRecommendation() {
+    var m = state.wizSurveyModel;
+    var b = state.wizSurveyBilling;
+    if (b === "api" || m === "multi") {
+      return {
+        key: "bridge:opencode",
+        name: "OpenCode",
+        installCmd: "npm install -g opencode-ai",
+        reasonEn: "Open-source (MIT) multi-provider coding agent that works cleanly with API keys across Claude, OpenAI, DeepSeek, and OpenRouter, with live desktop sync.",
+        reasonZh: "开源（MIT）多模型编程工作台，原生支持 OpenAI / Claude / DeepSeek / OpenRouter 等通用 API Key，并且电脑与手机实时同步同一对话。",
+      };
+    }
+    if (m === "chinese") {
+      return {
+        key: "bridge:qwen",
+        name: "Qwen Code",
+        installCmd: "npm install -g @qwen-code/qwen-code",
+        reasonEn: "Official Apache-2.0 coding CLI with generous OAuth quota and live desktop sync via Kiteon.",
+        reasonZh: "阿里官方开源（Apache-2.0）编程工具，支持免费登录额度，且通过 Kiteon 可与桌面端实时同步对话。",
+      };
+    }
+    if (m === "openai") {
+      return {
+        key: "acp:codex-acp",
+        name: "Codex CLI",
+        installCmd: "npm install -g @openai/codex @zed-industries/codex-acp",
+        reasonEn: "Reuses your existing OpenAI / ChatGPT subscription directly on your computer without managing extra API keys in Kiteon.",
+        reasonZh: "直接复用你现有的 ChatGPT / OpenAI 订阅登录，无需在 Kiteon 中额外填写 API Key。",
+      };
+    }
+    if (m === "gemini") {
+      return {
+        key: "acp:agy",
+        name: "Antigravity (agy)",
+        installCmd: "agy --version",
+        reasonEn: "Gate-0 verified built-in Antigravity CLI powered by Gemini models with Google account login.",
+        reasonZh: "已实机验证的内置 Antigravity (agy) CLI，直接使用 Google 账号登录并原生支持 Gemini 模型。",
+      };
+    }
+    return {
+      key: "acp:claude-acp",
+      name: "Claude Agent ACP",
+      installCmd: "npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp",
+      reasonEn: "Reuses your existing Claude subscription login directly on your computer with zero extra keys in Kiteon.",
+      reasonZh: "直接复用你电脑上现有的 Claude 账号订阅，无需在 Kiteon 里额外配置 API Key。",
+    };
+  }
+
+  function initSelectionForSurveyTrack(forceReset) {
+    var items = buildWizardCatalogItems();
+    if (items.length === 0) return;
+    if (!forceReset && state.wizSelectedForTrack === state.wizSurveyUsage) {
+      return;
+    }
+    var nextSel = {};
+    if (state.wizSurveyUsage === "hub") {
+      var hubs = items.filter(function (it) { return it.category === "hub"; });
+      var bestHub =
+        hubs.find(function (it) { return it.running; }) ||
+        hubs.find(function (it) { return it.detected; }) ||
+        null;
+      if (bestHub) nextSel[bestHub.key] = true;
+    } else if (state.wizSurveyUsage === "single") {
+      var singles = items.filter(function (it) { return it.category === "single" && it.detected; });
+      if (singles.length > 0) {
+        nextSel[singles[0].key] = true;
+      }
+    } else if (state.wizSurveyUsage === "recommend") {
+      var rec = getSurveyRecommendation();
+      var recItem = items.find(function (it) { return it.key === rec.key; });
+      if (recItem && recItem.detected) {
+        nextSel[recItem.key] = true;
+      }
+    }
+    state.wizSelected = nextSel;
+    state.wizSelectedForTrack = state.wizSurveyUsage;
+  }
+
+  function buildAiSetupPrompt() {
+    var s = state.status;
+    var d = state.discovery;
+    var includeRelay = Boolean(
+      document.getElementById("wiz-ai-include-relay") &&
+      document.getElementById("wiz-ai-include-relay").checked
+    );
+    var cfgPath = (s && s.configPath) ? s.configPath : "~/.kiteon/daemon/config.json";
+    var detectedLines = [];
+    if (d) {
+      if (d.paseo && d.paseo.reachable) detectedLines.push("- Paseo (running at " + d.paseo.url + ")");
+      if (d.opencode && (d.opencode.reachable || d.opencode.cliInstalled)) {
+        detectedLines.push("- OpenCode (" + (d.opencode.reachable ? "running" : "CLI installed") + ")");
+      }
+      if (d.qwen && (d.qwen.reachable || d.qwen.cliInstalled)) {
+        detectedLines.push("- Qwen Code (" + (d.qwen.reachable ? "running" : "CLI installed") + ")");
+      }
+      (d.engines || []).forEach(function (eng) {
+        if (eng.installed) detectedLines.push("- " + eng.name + " (id: " + eng.id + ")");
+      });
+    }
+    var detectedBlock = detectedLines.length > 0 ? detectedLines.join("\n") : (state.lang === "zh" ? "- 暂未检测到已安装工具" : "- None detected yet");
+
+    if (state.lang === "zh") {
+      var zhLines = [
+        "请帮我配置这台电脑上的 Kiteon，让我用手机远程操控本机 AI 编程工具：",
+        "",
+        "【本机安全上下文（不含任何密钥）】",
+        "- Kiteon 配置文件路径: " + cfgPath,
+        "- 当前自动扫描到的本机工具:",
+        detectedBlock,
+        "",
+        "【请你按顺序完成以下 3 件事】",
+        "1. 确认我要接入的工具：如果本机已运行 Paseo / OpenCode / Qwen Code 这类桌面聚合工作台，请优先只接入工作台（不要把里面已包含的单个 CLI 重复配一遍）；如果不确定我主力用哪个，先问我 1 个简短问题。",
+        "2. 读取并更新上述 config.json（保留原有字段、version: 1 与 ui.language: \"zh\"；不要修改 identity.json；不要在对话中让我粘贴密码或令牌）：",
+        "   - 接入 Paseo: 设置 \"backend\": \"paseo\", \"enabledBackends\": [\"paseo\"]",
+        "   - 接入 OpenCode: 设置 \"backend\": \"opencode\", \"enabledBackends\": [\"opencode\"], \"opencode.managed\": true",
+        "   - 接入 Qwen Code: 设置 \"backend\": \"qwen\", \"enabledBackends\": [\"qwen\"], \"qwen.managed\": true",
+        "   - 接入单个 ACP 工具（如 agy / zcode / claude-acp / codex-acp / kimi-acp / trae-acp / dsh-acp）: 设置 \"backend\": \"acp\", \"enabledBackends\": [\"acp\"] 并启用对应项",
+      ];
+      if (includeRelay) {
+        zhLines.push("3. 同时帮我配好出门 4G/5G 远程连接：引导我把 Kiteon 自带的零知识盲中继（relay/ 或 packages/relay）部署到我自己的 Cloudflare Workers 免费套餐或 Docker，并将 wss:// 地址写入 config.json 的 relay.baseUrl 且设置 relay.enabled = true（访问令牌请通过本地 config.json 0600 权限或环境变量 KITEON_RELAY_TOKEN 配置，切勿把明文令牌打印在聊天里）。");
+        zhLines.push("4. 全部改完后告诉我「已配置完成，请切回浏览器的 Kiteon 页面扫码连接」（页面会自动检测配置更新并弹出二维码）。");
+      } else {
+        zhLines.push("3. 改完并确认 JSON 格式合法后告诉我「已配置完成，请切回浏览器的 Kiteon 页面扫码连接」（页面会自动检测配置更新并弹出二维码）。");
+      }
+      return zhLines.join("\n");
+    }
+
+    var enLines = [
+      "Please help me configure Kiteon on this computer so I can control my local AI coding tool from Kiteon Mobile:",
+      "",
+      "[Safe Local Context — No Secrets Included]",
+      "- Kiteon config.json path: " + cfgPath,
+      "- Local tools currently detected:",
+      detectedBlock,
+      "",
+      "[Please Do These Steps]",
+      "1. Confirm which tool I use: if a multi-agent desktop hub (Paseo, OpenCode, or Qwen Code) is running, prefer connecting ONLY that hub instead of duplicating single CLIs inside it. Ask 1 short question only if ambiguous.",
+      "2. Safely update config.json above (preserve version: 1 and existing fields; never touch identity.json; never ask me to paste passwords or tokens into chat):",
+      "   - Paseo: set \"backend\": \"paseo\", \"enabledBackends\": [\"paseo\"]",
+      "   - OpenCode: set \"backend\": \"opencode\", \"enabledBackends\": [\"opencode\"], \"opencode.managed\": true",
+      "   - Qwen Code: set \"backend\": \"qwen\", \"enabledBackends\": [\"qwen\"], \"qwen.managed\": true",
+      "   - Single ACP tool (agy, zcode, claude-acp, codex-acp, etc.): set \"backend\": \"acp\", \"enabledBackends\": [\"acp\"] and enable the chosen tool.",
+    ];
+    if (includeRelay) {
+      enLines.push("3. Also guide me through deploying my personal zero-knowledge Blind Relay (in relay/ or packages/relay) on Cloudflare Workers Free tier or Docker, then set relay.enabled = true and relay.baseUrl = \"wss://...\" (keep the relay token local via 0600 config.json or KITEON_RELAY_TOKEN env var — never echo secrets in chat).");
+      enLines.push("4. When finished, tell me to switch back to the Kiteon browser tab — it auto-detects config.json updates and shows the pairing QR code.");
+    } else {
+      enLines.push("3. Validate the JSON and tell me to switch back to the Kiteon browser tab — it auto-detects config.json updates and shows the pairing QR code.");
+    }
+    return enLines.join("\n");
+  }
+
+  function renderWizardAi() {
+    var box = document.getElementById("wiz-ai-prompt");
+    if (box) box.textContent = buildAiSetupPrompt();
+    var watchTxt = document.getElementById("wiz-ai-watch-text");
+    var watchDot = document.getElementById("wiz-ai-watch-dot");
+    var watchBox = document.getElementById("wiz-ai-watch-box");
+    var reprobeBtn = document.getElementById("btn-wiz-ai-reprobe");
+    if (watchTxt) {
+      if (state.wizAiWatchKind === "ready") {
+        watchTxt.textContent = tr("wizAiReady");
+      } else if (state.wizAiWatchKind === "error") {
+        watchTxt.textContent = tr("wizAiInvalid") + (state.wizAiWatchDetail || "");
+      } else {
+        watchTxt.textContent = tr("wizAiWatching");
+      }
+    }
+    if (watchDot) {
+      watchDot.classList.toggle("hidden", state.wizAiWatchKind !== "idle");
+    }
+    if (watchBox) {
+      watchBox.className = state.wizAiWatchKind === "error"
+        ? "warn-box"
+        : state.wizAiWatchKind === "ready"
+          ? "notice"
+          : "wiz-watch-bar";
+    }
+    if (reprobeBtn) {
+      reprobeBtn.classList.toggle("hidden", state.wizAiWatchKind !== "error");
+    }
+  }
+
+  function evaluateAiSyncOutcome(data, manualAdvance) {
+    if (data.status) {
+      state.status = data.status;
+      syncBackendFormFromStatus();
+      renderHeaderAndKpis();
+      renderCapabilityCard();
+    }
+    if (data.changed && data.reloaded) {
+      var results = data.probeResults || [];
+      var firstFail = results.find(function (r) { return !r.ok; });
+      var relayFail = data.relayProbe && !data.relayProbe.ok ? data.relayProbe : null;
+      if (!firstFail && !relayFail) {
+        state.wizAiWatchKind = "ready";
+        state.wizAiWatchDetail = "";
+        renderWizardAi();
+        showToast(tr("wizAiReady"), false);
+        setTimeout(function () {
+          if (state.viewMode === "wizard" && state.wizardScreen === "ai") {
+            setWizardScreen("3");
+          }
+        }, 650);
+        return;
+      }
+      state.wizAiWatchKind = "error";
+      state.wizAiWatchDetail = firstFail
+        ? (firstFail.error || firstFail.name)
+        : (relayFail && relayFail.error ? ("Relay: " + relayFail.error) : "Relay health check failed");
+      renderWizardAi();
+      return;
+    }
+    if (data.changed && !data.reloaded && data.error) {
+      state.wizAiWatchKind = "error";
+      state.wizAiWatchDetail = data.error;
+      renderWizardAi();
+      return;
+    }
+    if (manualAdvance) {
+      setWizardScreen("3");
+    }
+  }
+
+  function pollAiDiskSync(manualAdvance, forceProbe) {
+    if (state.wizAiSyncPromise) {
+      if (manualAdvance || forceProbe) {
+        return state.wizAiSyncPromise.then(function () {
+          return pollAiDiskSync(manualAdvance, forceProbe);
+        });
+      }
+      return state.wizAiSyncPromise;
+    }
+    var req = apiPost("/api/onboarding/sync-disk", forceProbe ? { force: true } : {})
+      .then(function (data) {
+        if (forceProbe && !data.changed) {
+          return apiPost("/api/probe/all", {}).then(function (probeData) {
+            var relayCheck =
+              probeData.status && probeData.status.relay && probeData.status.relay.enabled
+                ? apiPost("/api/relay/probe", {}).then(function (r) { return r.probe; }).catch(function () { return null; })
+                : Promise.resolve(null);
+            return relayCheck.then(function (relayProbe) {
+              evaluateAiSyncOutcome(
+                {
+                  changed: true,
+                  reloaded: true,
+                  probeResults: probeData.results || [],
+                  relayProbe: relayProbe,
+                  status: probeData.status,
+                },
+                manualAdvance
+              );
+            });
+          });
+        }
+        evaluateAiSyncOutcome(data, manualAdvance);
+      })
+      .catch(function (err) {
+        if (forceProbe) {
+          state.wizAiWatchKind = "error";
+          state.wizAiWatchDetail = err && err.message ? err.message : "Probe failed";
+          renderWizardAi();
+        } else if (manualAdvance) {
+          setWizardScreen("3");
+        }
+      })
+      .finally(function () {
+        state.wizAiSyncPromise = null;
+      });
+    state.wizAiSyncPromise = req;
+    return req;
+  }
+
+  function renderWizardSurvey() {
+    var q1Box = document.getElementById("wiz-survey-q1");
+    var q2Wrap = document.getElementById("wiz-survey-q2-wrap");
+    var modelBox = document.getElementById("wiz-survey-model");
+    var billingBox = document.getElementById("wiz-survey-billing");
+    var netBox = document.getElementById("wiz-survey-network");
+    if (!q1Box) return;
+
+    clearNode(q1Box);
+    var q1Options = [
+      { id: "hub", title: tr("wizQ1HubTitle"), desc: tr("wizQ1HubDesc") },
+      { id: "single", title: tr("wizQ1SingleTitle"), desc: tr("wizQ1SingleDesc") },
+      { id: "recommend", title: tr("wizQ1RecTitle"), desc: tr("wizQ1RecDesc") },
+    ];
+    q1Options.forEach(function (opt) {
+      var selected = state.wizSurveyUsage === opt.id;
+      q1Box.appendChild(
+        el(
+          "button",
+          {
+            className: selected ? "wiz-hero-card selected" : "wiz-hero-card",
+            type: "button",
+            "aria-pressed": selected ? "true" : "false",
+            onClick: function () {
+              state.wizSurveyUsage = opt.id;
+              state.wizSelectedForTrack = "";
+              renderWizardSurvey();
+            },
+          },
+          [
+            el("div", null, [
+              el("div", { className: "wiz-hero-card-title", textContent: (selected ? "✓ " : "") + opt.title }),
+              el("div", { className: "wiz-hero-card-desc", textContent: opt.desc }),
+            ]),
+          ]
+        )
+      );
+    });
+
+    if (q2Wrap) {
+      q2Wrap.classList.toggle("hidden", state.wizSurveyUsage !== "recommend");
+    }
+
+    if (modelBox) {
+      clearNode(modelBox);
+      [
+        { id: "claude", label: tr("wizMClaude") },
+        { id: "openai", label: tr("wizMOpenai") },
+        { id: "gemini", label: tr("wizMGemini") },
+        { id: "chinese", label: tr("wizMChinese") },
+        { id: "multi", label: tr("wizMMulti") },
+      ].forEach(function (opt) {
+        var sel = state.wizSurveyModel === opt.id;
+        modelBox.appendChild(
+          el("button", {
+            className: sel ? "wiz-opt-pill selected" : "wiz-opt-pill",
+            type: "button",
+            textContent: opt.label,
+            onClick: function () {
+              state.wizSurveyModel = opt.id;
+              state.wizSelectedForTrack = "";
+              renderWizardSurvey();
+            },
+          })
+        );
+      });
+    }
+
+    if (billingBox) {
+      clearNode(billingBox);
+      [
+        { id: "subscription", label: tr("wizBSub") },
+        { id: "api", label: tr("wizBApi") },
+        { id: "free", label: tr("wizBFree") },
+      ].forEach(function (opt) {
+        var sel = state.wizSurveyBilling === opt.id;
+        billingBox.appendChild(
+          el("button", {
+            className: sel ? "wiz-opt-pill selected" : "wiz-opt-pill",
+            type: "button",
+            textContent: opt.label,
+            onClick: function () {
+              state.wizSurveyBilling = opt.id;
+              state.wizSelectedForTrack = "";
+              renderWizardSurvey();
+            },
+          })
+        );
+      });
+    }
+
+    if (netBox) {
+      clearNode(netBox);
+      [
+        { id: "lan", label: tr("wizNetLan") },
+        { id: "remote", label: tr("wizNetRemote") },
+      ].forEach(function (opt) {
+        var sel = state.wizSurveyNetwork === opt.id;
+        netBox.appendChild(
+          el("button", {
+            className: sel ? "wiz-opt-pill selected" : "wiz-opt-pill",
+            type: "button",
+            textContent: opt.label,
+            onClick: function () {
+              state.wizSurveyNetwork = opt.id;
+              renderWizardSurvey();
+            },
+          })
+        );
+      });
+    }
+  }
+
+  function renderWizardStep2() {
+    var titleEl = document.getElementById("t-wiz-s2-title");
+    var descEl = document.getElementById("t-wiz-s2-desc");
     var detBox = document.getElementById("wiz-detected-tools");
     var unBox = document.getElementById("wiz-uninstalled-tools");
     var emptyHint = document.getElementById("wiz-empty-hint");
     var moreDetails = document.getElementById("wiz-more-tools");
-    var summaryEl = document.getElementById("wiz-selection-summary");
-    var nextBtn = document.getElementById("btn-wiz-next-1");
+    var nextBtn = document.getElementById("btn-wiz-next-2");
     if (!detBox || !unBox) return;
+
     clearNode(detBox);
     clearNode(unBox);
+    if (emptyHint) emptyHint.classList.add("hidden");
+    if (moreDetails) moreDetails.classList.add("hidden");
+
     var items = buildWizardCatalogItems();
     if (items.length === 0) {
       detBox.appendChild(el("div", { className: "small", textContent: "..." }));
       return;
     }
-    var detectedItems = items.filter(function (it) { return it.detected; });
-    var otherItems = items.filter(function (it) { return !it.detected; });
 
-    function makeToolCard(it) {
+    function makeCleanCard(it, singleSelectMode) {
       var selected = Boolean(state.wizSelected[it.key]);
-      var tierLabel =
-        it.tier === "gate0_verified"
-          ? tr("gate0Verified")
-          : it.tier === "contract_verified"
-            ? tr("contractVerified")
-            : tr("customUnverified");
-      var tierCls =
-        it.tier === "gate0_verified"
-          ? "pill pill-ok"
-          : it.tier === "contract_verified"
-            ? "pill pill-info"
-            : "pill pill-warn";
       return el(
         "button",
         {
@@ -1589,8 +2209,15 @@ export const CONSOLE_APP_JS = String.raw`(function () {
           type: "button",
           "aria-pressed": selected ? "true" : "false",
           onClick: function () {
-            state.wizSelected[it.key] = !state.wizSelected[it.key];
-            renderWizardStep1();
+            if (state.wizSaving || state.wizProbing) return;
+            if (singleSelectMode) {
+              state.wizSelected = {};
+              state.wizSelected[it.key] = true;
+            } else {
+              state.wizSelected[it.key] = !state.wizSelected[it.key];
+            }
+            state.wizProbeResults = [];
+            renderWizardStep2();
           },
         },
         [
@@ -1598,41 +2225,140 @@ export const CONSOLE_APP_JS = String.raw`(function () {
             el("strong", { textContent: (selected ? "✓ " : "") + it.name }),
             el("span", { className: it.badgeCls, textContent: it.badge }),
           ]),
-          el("div", { className: "row" }, [
-            el("span", { className: tierCls, textContent: tierLabel }),
-            el("span", { className: "small mono", textContent: it.detail }),
-          ]),
+          el("div", { className: "small", textContent: it.hint }),
         ]
       );
     }
 
-    detectedItems.forEach(function (it) { detBox.appendChild(makeToolCard(it)); });
-    otherItems.forEach(function (it) { unBox.appendChild(makeToolCard(it)); });
-
-    if (emptyHint) {
-      emptyHint.classList.toggle("hidden", detectedItems.length > 0);
-      emptyHint.textContent = tr("wizEmptyHint");
-    }
-    if (moreDetails) {
-      moreDetails.classList.toggle("hidden", otherItems.length === 0);
-      if (detectedItems.length === 0 && otherItems.length > 0) {
-        moreDetails.open = true;
+    if (state.wizSurveyUsage === "hub") {
+      if (titleEl) titleEl.textContent = tr("wizHubTitle");
+      if (descEl) descEl.textContent = tr("wizHubDesc");
+      var hubs = items.filter(function (it) { return it.category === "hub"; });
+      var anyHubDetected = hubs.some(function (it) { return it.detected; });
+      hubs.forEach(function (it) { detBox.appendChild(makeCleanCard(it, true)); });
+      if (!anyHubDetected && emptyHint) {
+        emptyHint.classList.remove("hidden");
+        emptyHint.textContent = tr("wizEmptyHub");
       }
+    } else if (state.wizSurveyUsage === "single") {
+      if (titleEl) titleEl.textContent = tr("wizSingleTitle");
+      if (descEl) descEl.textContent = tr("wizSingleDesc");
+      var singles = items.filter(function (it) { return it.category === "single"; });
+      var detSingles = singles.filter(function (it) { return it.detected; });
+      var otherSingles = singles.filter(function (it) { return !it.detected; });
+      detSingles.forEach(function (it) { detBox.appendChild(makeCleanCard(it, false)); });
+      otherSingles.forEach(function (it) { unBox.appendChild(makeCleanCard(it, false)); });
+      if (detSingles.length === 0 && emptyHint) {
+        emptyHint.classList.remove("hidden");
+        emptyHint.textContent = tr("wizEmptySingle");
+      }
+      if (moreDetails && otherSingles.length > 0) {
+        moreDetails.classList.remove("hidden");
+        if (detSingles.length === 0) moreDetails.open = true;
+      }
+    } else {
+      if (titleEl) titleEl.textContent = tr("wizRecTitle");
+      if (descEl) descEl.textContent = tr("wizRecDesc");
+      var rec = getSurveyRecommendation();
+      var recItem = items.find(function (it) { return it.key === rec.key; });
+      var isInstalled = Boolean(recItem && recItem.detected);
+      if (isInstalled && recItem) {
+        if (!state.wizSelected[recItem.key]) {
+          state.wizSelected = {};
+          state.wizSelected[recItem.key] = true;
+        }
+      } else if (state.wizSelected[rec.key]) {
+        state.wizSelected = {};
+      }
+      detBox.appendChild(
+        el("div", { className: "list-item" }, [
+          el("div", { className: "row-between" }, [
+            el("strong", { textContent: rec.name }),
+            el("span", {
+              className: isInstalled ? "pill pill-ok" : "pill pill-info",
+              textContent: isInstalled ? tr("wizToolInstalled") : tr("wizRecBadge"),
+            }),
+          ]),
+          el("div", { className: "small mt-8", textContent: state.lang === "zh" ? rec.reasonZh : rec.reasonEn }),
+          el("div", { className: "code-box", textContent: rec.installCmd }),
+          el("div", { className: "row-between" }, [
+            el("button", {
+              className: "btn btn-sm",
+              type: "button",
+              textContent: tr("wizCopyInstall"),
+              onClick: function () { copyText(rec.installCmd); },
+            }),
+            el("span", {
+              className: "small",
+              textContent: isInstalled ? tr("wizRecInstalled") : tr("wizRecNotYet"),
+            }),
+          ]),
+        ])
+      );
     }
 
-    var selectedCount = items.filter(function (it) { return Boolean(state.wizSelected[it.key]); }).length;
-    if (summaryEl) {
-      summaryEl.textContent = selectedCount > 0
-        ? String(selectedCount) + " " + tr("wizSelectedCount")
-        : tr("wizPickOne");
-    }
+    var chosenCount = items.filter(function (it) { return Boolean(state.wizSelected[it.key]); }).length;
     if (nextBtn) {
-      nextBtn.disabled = state.wizSaving || selectedCount === 0;
-      nextBtn.textContent = state.wizSaving ? tr("wizSaving") : tr("wizNext1");
+      nextBtn.disabled = state.wizSaving || state.wizProbing || chosenCount === 0;
+      nextBtn.textContent = (state.wizSaving || state.wizProbing) ? tr("wizChecking") : tr("wizNextCheck");
     }
+    renderWizardProbeInline();
   }
 
-  function runWizardProbe() {
+  function renderWizardProbeInline() {
+    var box = document.getElementById("wiz-probe-list");
+    var reprobeBtn = document.getElementById("btn-wiz-reprobe");
+    var skipBtn = document.getElementById("btn-wiz-skip-2");
+    if (!box) return;
+    clearNode(box);
+
+    if (state.wizSaving || state.wizProbing) {
+      box.classList.remove("hidden");
+      box.appendChild(
+        el("div", { className: "wiz-watch-bar" }, [
+          el("span", { className: "pulse-dot" }),
+          el("span", { textContent: tr("wizChecking") }),
+        ])
+      );
+      if (reprobeBtn) reprobeBtn.classList.add("hidden");
+      if (skipBtn) skipBtn.classList.add("hidden");
+      return;
+    }
+
+    var results = state.wizProbeResults || [];
+    if (results.length === 0) {
+      box.classList.add("hidden");
+      if (reprobeBtn) reprobeBtn.classList.add("hidden");
+      if (skipBtn) skipBtn.classList.add("hidden");
+      return;
+    }
+
+    box.classList.remove("hidden");
+    var fails = results.filter(function (r) { return !r.ok; });
+    if (fails.length === 0) {
+      box.appendChild(el("div", { className: "notice", textContent: tr("wizCheckReady") }));
+      if (reprobeBtn) reprobeBtn.classList.add("hidden");
+      if (skipBtn) skipBtn.classList.add("hidden");
+      return;
+    }
+
+    box.appendChild(el("div", { className: "small mt-10", textContent: tr("wizCheckIssue") }));
+    fails.forEach(function (r) {
+      var children = [
+        el("strong", { textContent: r.name }),
+      ];
+      if (r.authRequired) {
+        children.push(el("div", { className: "warn-box", textContent: tr("wizAuthHint") }));
+      } else if (r.error) {
+        children.push(el("div", { className: "small mt-8", textContent: r.error }));
+      }
+      box.appendChild(el("div", { className: "list-item mt-8" }, children));
+    });
+    if (reprobeBtn) reprobeBtn.classList.remove("hidden");
+    if (skipBtn) skipBtn.classList.remove("hidden");
+  }
+
+  function runWizardProbeAndAutoAdvance() {
     var seq = ++state.wizProbeSeq;
     state.wizProbing = true;
     state.wizProbeResults = [];
@@ -1648,6 +2374,15 @@ export const CONSOLE_APP_JS = String.raw`(function () {
           renderCapabilityCard();
         }
         renderWizardStep2();
+        var anyOk = state.wizProbeResults.some(function (r) { return r.ok; });
+        var anyFail = state.wizProbeResults.some(function (r) { return !r.ok; });
+        if (anyOk && !anyFail) {
+          setTimeout(function () {
+            if (seq === state.wizProbeSeq && state.viewMode === "wizard" && state.wizardScreen === "2") {
+              setWizardScreen("3");
+            }
+          }, 550);
+        }
       })
       .catch(function (err) {
         if (seq !== state.wizProbeSeq) return;
@@ -1667,7 +2402,7 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       });
   }
 
-  function applyWizardStep1AndProbe() {
+  function applyWizardStep2AndProbe() {
     var items = buildWizardCatalogItems();
     var chosen = items.filter(function (it) { return Boolean(state.wizSelected[it.key]); });
     if (chosen.length === 0) {
@@ -1713,6 +2448,7 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     var patch = {
       backend: enabledBackends[0],
       enabledBackends: enabledBackends,
+      ui: { language: state.lang },
     };
     if (enabledBackends.indexOf("opencode") !== -1) {
       patch.opencode = { managed: opencodeManaged };
@@ -1740,91 +2476,68 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       };
     }
 
+    var saveSeq = ++state.wizProbeSeq;
     state.wizSaving = true;
-    renderWizardStep1();
+    renderWizardStep2();
     apiPost("/api/config", patch)
       .then(function (data) {
+        if (saveSeq !== state.wizProbeSeq || state.viewMode !== "wizard" || state.wizardScreen !== "2") {
+          return;
+        }
         state.wizSaving = false;
         state.status = data.status;
         syncBackendFormFromStatus();
         renderHeaderAndKpis();
         renderCapabilityCard();
-        setWizardStep(2);
-        return runWizardProbe();
+        return runWizardProbeAndAutoAdvance();
       })
       .catch(function (err) {
+        if (saveSeq !== state.wizProbeSeq) return;
         state.wizSaving = false;
-        renderWizardStep1();
+        renderWizardStep2();
         showToast(err && err.message ? err.message : "Failed to apply selection", true);
       });
   }
 
-  function renderWizardStep2() {
-    var box = document.getElementById("wiz-probe-list");
-    var nextBtn = document.getElementById("btn-wiz-next-2");
-    var skipBtn = document.getElementById("btn-wiz-skip-2");
-    var reprobeBtn = document.getElementById("btn-wiz-reprobe");
-    if (!box) return;
-    clearNode(box);
-    if (reprobeBtn) reprobeBtn.disabled = state.wizProbing;
-    if (state.wizProbing) {
-      box.appendChild(el("div", { className: "notice", textContent: tr("wizProbing") }));
-      if (nextBtn) nextBtn.disabled = true;
-      if (skipBtn) skipBtn.classList.add("hidden");
-      return;
+  function renderWizardSuccess() {
+    var remoteCard = document.getElementById("wiz-remote-card");
+    var remoteTitle = document.getElementById("t-wiz-remote-title");
+    var remoteBtn = document.getElementById("btn-wiz-open-relay");
+    var relayAlreadyOn = Boolean(state.status && state.status.relay && state.status.relay.enabled);
+    if (remoteCard) {
+      remoteCard.classList.toggle("hidden", relayAlreadyOn);
     }
-
-    var results = state.wizProbeResults || [];
-    var anyOk = false;
-    var anyFail = false;
-    results.forEach(function (r) {
-      if (r.ok) anyOk = true;
-      else anyFail = true;
-      var metaParts = [];
-      if (r.latencyMs > 0) metaParts.push(String(r.latencyMs) + "ms");
-      if (typeof r.modelsCount === "number" && r.modelsCount > 0) metaParts.push(String(r.modelsCount) + " models");
-      if (r.managedState === "managed") metaParts.push(tr("wizManagedTag"));
-      else if (r.managedState === "external") metaParts.push(tr("wizExternalTag"));
-      if (r.capabilities && r.capabilities.supportsImages === false) metaParts.push(tr("wizNoImagesNote"));
-
-      var children = [
-        el("div", { className: "row-between" }, [
-          el("strong", { textContent: r.name }),
-          el("span", {
-            className: r.ok ? "pill pill-ok" : "pill pill-danger",
-            textContent: r.ok ? tr("wizPassBadge") : tr("wizFailBadge"),
-          }),
-        ]),
-      ];
-      if (metaParts.length > 0) {
-        children.push(el("div", { className: "small", textContent: metaParts.join(" · ") }));
-      }
-      if (!r.ok) {
-        if (r.authRequired) {
-          var authSuffix =
-            r.authMethods && r.authMethods.length > 0 ? " (" + r.authMethods.join(", ") + ")" : "";
-          children.push(el("div", { className: "warn-box", textContent: tr("wizAuthHint") + authSuffix }));
-        }
-        if (r.error) {
-          children.push(el("div", { className: "small mono", textContent: r.error }));
-        }
-      }
-      box.appendChild(el("div", { className: "list-item" }, children));
-    });
-
-    if (nextBtn) {
-      nextBtn.disabled = !anyOk;
+    if (remoteTitle) {
+      remoteTitle.textContent = state.wizSurveyNetwork === "remote"
+        ? tr("wizRemoteTitlePriority")
+        : tr("wizRemoteTitle");
     }
-    if (skipBtn) {
-      skipBtn.classList.toggle("hidden", anyOk || !anyFail);
+    if (remoteBtn) {
+      remoteBtn.classList.toggle("btn-primary", state.wizSurveyNetwork === "remote");
     }
+    renderShortcutsUi();
+  }
+
+  function renderWizardAll() {
+    if (state.viewMode !== "wizard") return;
+    if (state.wizardScreen === "ai") renderWizardAi();
+    else if (state.wizardScreen === "1") renderWizardSurvey();
+    else if (state.wizardScreen === "2") renderWizardStep2();
+    else if (state.wizardScreen === "3") renderPairingCountdown();
+    else if (state.wizardScreen === "4") renderWizardSuccess();
   }
 
   function refreshStatus(syncForm) {
     return apiGet("/api/status").then(function (data) {
       state.status = data.status;
-      if (!state.langSaving && state.status && state.status.config && state.status.config.ui) {
-        state.lang = state.status.config.ui.language === "zh" ? "zh" : "en";
+      if (!state.langInitialized) {
+        state.langInitialized = true;
+        if (state.status && state.status.configExists && state.status.config && state.status.config.ui) {
+          state.lang = state.status.config.ui.language === "zh" ? "zh" : "en";
+        } else {
+          var navLang = (typeof navigator !== "undefined" && navigator.language ? navigator.language : "").toLowerCase();
+          state.lang = navLang.indexOf("zh") === 0 ? "zh" : "en";
+        }
       }
       applyStaticTranslations();
       renderHeaderAndKpis();
@@ -1836,6 +2549,7 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       if (state.status.discovery) {
         state.discovery = state.status.discovery;
         renderDiscovery();
+        initSurveyDefaultsFromDiscovery();
       }
       if (!state.viewModeChosen) {
         var explicitAdvHash =
@@ -1845,6 +2559,8 @@ export const CONSOLE_APP_JS = String.raw`(function () {
           window.location.hash === "#advanced";
         var hasPaired = (state.status.pairedClients || []).length > 0;
         setViewMode(!hasPaired && !explicitAdvHash ? "wizard" : "advanced");
+      } else {
+        renderWizardAll();
       }
     });
   }
@@ -1898,6 +2614,7 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       opencode: opencodePatch,
       qwen: qwenPatch,
       acp: acpPatch,
+      ui: { language: state.lang },
     })
       .then(function (data) {
         state.status = data.status;
@@ -1935,37 +2652,63 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     });
 
     document.getElementById("btn-view-mode").addEventListener("click", function () {
-      setViewMode(state.viewMode === "wizard" ? "advanced" : "wizard");
-    });
-    document.getElementById("wiz-pill-1").addEventListener("click", function () { setWizardStep(1); });
-    document.getElementById("wiz-pill-2").addEventListener("click", function () {
-      if (state.wizardStep === 1) {
-        applyWizardStep1AndProbe();
+      if (state.viewMode === "wizard") {
+        setViewMode("advanced");
       } else {
-        setWizardStep(2);
+        state.wizardScreen = "0";
+        setViewMode("wizard");
       }
     });
-    document.getElementById("wiz-pill-3").addEventListener("click", function () {
-      if (state.wizardStep === 1 && state.wizProbeResults.length === 0) {
-        applyWizardStep1AndProbe();
-      } else {
-        setWizardStep(3);
-      }
+    document.getElementById("btn-wiz-to-advanced").addEventListener("click", function () {
+      setViewMode("advanced");
+      switchTab("pairing");
+    });
+    document.getElementById("btn-wiz-track-ai").addEventListener("click", function () {
+      state.wizardTrack = "ai";
+      setWizardScreen("ai");
+    });
+    document.getElementById("btn-wiz-track-manual").addEventListener("click", function () {
+      state.wizardTrack = "manual";
+      setWizardScreen("1");
+    });
+    document.getElementById("wiz-ai-include-relay").addEventListener("change", renderWizardAi);
+    document.getElementById("btn-wiz-copy-prompt").addEventListener("click", function () {
+      copyText(buildAiSetupPrompt());
+    });
+    document.getElementById("btn-wiz-ai-back").addEventListener("click", function () { setWizardScreen("0"); });
+    document.getElementById("btn-wiz-ai-reprobe").addEventListener("click", function () {
+      pollAiDiskSync(false, true);
+    });
+    document.getElementById("btn-wiz-ai-next").addEventListener("click", function () {
+      pollAiDiskSync(true, false);
+    });
+    document.getElementById("btn-wiz-back-1").addEventListener("click", function () { setWizardScreen("0"); });
+    document.getElementById("btn-wiz-next-1").addEventListener("click", function () {
+      setWizardScreen("2");
     });
     document.getElementById("btn-wiz-rescan").addEventListener("click", function () {
       refreshDiscovery().then(function () { showToast("Local scan updated", false); }).catch(function (err) { showToast(err.message, true); });
     });
-    document.getElementById("btn-wiz-next-1").addEventListener("click", applyWizardStep1AndProbe);
+    document.getElementById("btn-wiz-back-2").addEventListener("click", function () { setWizardScreen("1"); });
+    document.getElementById("btn-wiz-next-2").addEventListener("click", applyWizardStep2AndProbe);
     document.getElementById("btn-wiz-reprobe").addEventListener("click", function () {
-      runWizardProbe().catch(function () {});
+      runWizardProbeAndAutoAdvance().catch(function () {});
     });
-    document.getElementById("btn-wiz-back-2").addEventListener("click", function () { setWizardStep(1); });
-    document.getElementById("btn-wiz-next-2").addEventListener("click", function () { setWizardStep(3); });
-    document.getElementById("btn-wiz-skip-2").addEventListener("click", function () { setWizardStep(3); });
-    document.getElementById("btn-wiz-back-3").addEventListener("click", function () { setWizardStep(2); });
-    document.getElementById("btn-wiz-refresh-qr").addEventListener("click", function () {
-      var wizSel = document.getElementById("wiz-qr-iface");
-      issueFreshQr(wizSel && !wizSel.classList.contains("hidden") ? wizSel.value : undefined).catch(function (err) { showToast(err.message, true); });
+    document.getElementById("btn-wiz-skip-2").addEventListener("click", function () { setWizardScreen("3"); });
+    document.getElementById("btn-wiz-back-3").addEventListener("click", function () {
+      setWizardScreen(state.wizardTrack === "ai" ? "ai" : "2");
+    });
+    document.getElementById("btn-wiz-already-paired").addEventListener("click", function () {
+      setWizardScreen("4");
+    });
+    ["btn-wiz-refresh-qr", "btn-wiz-qr-expired-refresh"].forEach(function (id) {
+      var btn = document.getElementById(id);
+      if (btn) {
+        btn.addEventListener("click", function () {
+          var wizSel = document.getElementById("wiz-qr-iface");
+          issueFreshQr(wizSel && !wizSel.classList.contains("hidden") ? wizSel.value : undefined).catch(function (err) { showToast(err.message, true); });
+        });
+      }
     });
     document.getElementById("wiz-qr-iface").addEventListener("change", function () {
       var val = document.getElementById("wiz-qr-iface").value;
@@ -1985,9 +2728,27 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       switchTab("relay");
     });
 
+    ["wiz-chk-desktop", "adv-chk-desktop"].forEach(function (id) {
+      var box = document.getElementById(id);
+      if (box) {
+        box.addEventListener("change", function () {
+          toggleShortcutSetting({ desktopShortcut: Boolean(box.checked) });
+        });
+      }
+    });
+    ["wiz-chk-autostart", "adv-chk-autostart"].forEach(function (id) {
+      var box = document.getElementById(id);
+      if (box) {
+        box.addEventListener("change", function () {
+          toggleShortcutSetting({ autoStart: Boolean(box.checked) });
+        });
+      }
+    });
+
     document.getElementById("btn-lang").addEventListener("click", function () {
       var nextLang = state.lang === "zh" ? "en" : "zh";
       state.lang = nextLang;
+      state.langInitialized = true;
       state.langSaving = true;
       applyStaticTranslations();
       renderHeaderAndKpis();
@@ -1995,8 +2756,6 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       renderDiscovery();
       renderCapabilityCard();
       renderRelayStatusBox();
-      renderWizardStep1();
-      renderWizardStep2();
       apiPost("/api/config", { ui: { language: nextLang } })
         .catch(function () {})
         .finally(function () { state.langSaving = false; });
@@ -2020,7 +2779,7 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     document.getElementById("btn-save-host-name").addEventListener("click", function () {
       var val = document.getElementById("host-name-input").value.trim();
       if (!val) return;
-      apiPost("/api/config", { daemonName: val })
+      apiPost("/api/config", { daemonName: val, ui: { language: state.lang } })
         .then(function () { return refreshStatus(false); })
         .then(function () { return issueFreshQr(); })
         .then(function () { showToast(tr("saved"), false); })
@@ -2134,6 +2893,7 @@ export const CONSOLE_APP_JS = String.raw`(function () {
               ? { mode: "clear" }
               : { mode: "keep" },
         },
+        ui: { language: state.lang },
       })
         .then(function (data) {
           state.status = data.status;
@@ -2203,14 +2963,22 @@ export const CONSOLE_APP_JS = String.raw`(function () {
   refreshStatus(true)
     .then(function () { return issueFreshQr(); })
     .then(function () { return refreshDiscovery(); })
+    .then(function () { return refreshShortcuts(); })
     .catch(function (err) { showToast(err && err.message ? err.message : "Init failed", true); });
 
   state.countdownTimer = setInterval(renderPairingCountdown, 1000);
+  state.wizPollTimer = setInterval(function () {
+    if (state.viewMode === "wizard" && state.wizardScreen === "ai") {
+      pollAiDiskSync(false);
+    } else if (state.viewMode === "wizard" && state.wizardScreen === "3") {
+      refreshStatus(false).catch(function () {});
+    }
+  }, 2200);
   state.logTimer = setInterval(function () {
     if (document.getElementById("log-autorefresh-check").checked && state.activeTab === "diagnostics") {
       refreshLogs().catch(function () {});
     }
-    if (state.activeTab === "pairing" || state.activeTab === "relay" || (state.viewMode === "wizard" && state.wizardStep === 3)) {
+    if (state.viewMode === "advanced" && (state.activeTab === "pairing" || state.activeTab === "relay")) {
       refreshStatus(false).catch(function () {});
     }
   }, 5000);

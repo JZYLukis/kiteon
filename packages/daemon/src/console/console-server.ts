@@ -717,6 +717,14 @@ export class KiteonConsoleServer {
           return;
         }
 
+        if (pathname === "/api/onboarding/sync-disk") {
+          const force = body.force === true;
+          const sync = await this.hub.syncConfigFromDiskIfChanged({ force });
+          const status = await this.hub.getStatusSnapshot();
+          this.sendJson(res, 200, { ok: true, ...sync, status });
+          return;
+        }
+
         if (pathname === "/api/logs/clear") {
           this.hub.logHub.clear();
           this.sendJson(res, 200, { ok: true });

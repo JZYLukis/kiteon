@@ -588,59 +588,47 @@ body {
   display: block;
 }
 
-.wiz-stepper {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+body.onboarding-mode .app-shell {
+  max-width: 640px;
+  padding-top: 28px;
+}
+
+body.onboarding-mode .topbar {
+  border-bottom: none;
+  padding-bottom: 6px;
+  margin-bottom: 12px;
+}
+
+body.onboarding-mode #hdr-subtitle,
+body.onboarding-mode #hdr-continuity,
+body.onboarding-mode #hdr-relay-pill,
+body.onboarding-mode #btn-view-mode {
+  display: none !important;
+}
+
+.wiz-progress {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   margin-bottom: 16px;
 }
 
-.wiz-step-pill {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  text-align: left;
-  font-family: inherit;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.wiz-step-pill.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--text);
-}
-
-.wiz-step-pill.done {
-  border-color: var(--accent-border);
-  color: var(--ok-text);
-}
-
-.wiz-step-num {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
+.wiz-progress-dot {
+  width: 28px;
+  height: 4px;
   border-radius: 999px;
-  background: var(--surface-subtle);
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 700;
-  flex-shrink: 0;
+  background: var(--border);
+  transition: background 0.2s ease, width 0.2s ease;
 }
 
-.wiz-step-pill.active .wiz-step-num,
-.wiz-step-pill.done .wiz-step-num {
+.wiz-progress-dot.active {
+  width: 42px;
   background: var(--accent);
-  color: #ffffff;
+}
+
+.wiz-progress-dot.done {
+  background: var(--accent-border);
 }
 
 .wiz-step-panel {
@@ -651,18 +639,136 @@ body {
   display: block;
 }
 
+.wiz-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 26px 24px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+
+.wiz-hero-title {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0 0 6px;
+}
+
+.wiz-hero-desc {
+  font-size: 14px;
+  color: var(--text-secondary);
+  margin: 0 0 20px;
+}
+
+.wiz-choice-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wiz-hero-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 18px 18px;
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  color: var(--text);
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+
+.wiz-hero-card:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.wiz-hero-card.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.wiz-hero-card-title {
+  font-size: 15px;
+  font-weight: 700;
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wiz-hero-card-desc {
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.wiz-hero-arrow {
+  color: var(--text-muted);
+  font-size: 18px;
+  line-height: 1;
+  padding-top: 2px;
+  flex-shrink: 0;
+}
+
+.wiz-q-block {
+  margin-top: 18px;
+}
+
+.wiz-q-label {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 10px;
+  color: var(--text);
+}
+
+.wiz-pill-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wiz-opt-pill {
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.wiz-opt-pill:hover {
+  border-color: var(--accent);
+}
+
+.wiz-opt-pill.selected {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
 .wiz-tool-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: 1fr;
+  gap: 10px;
   margin: 14px 0;
 }
 
 .wiz-tool-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 14px;
+  gap: 4px;
+  padding: 14px 16px;
   background: var(--surface);
   border: 2px solid var(--border);
   border-radius: var(--radius);
@@ -682,8 +788,43 @@ body {
   background: var(--accent-soft);
 }
 
+.wiz-prompt-box {
+  max-height: 210px;
+  overflow-y: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 10px 0 14px;
+}
+
+.wiz-watch-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-top: 14px;
+}
+
+.pulse-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+  animation: kiteon-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes kiteon-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.85); }
+}
+
 .wiz-details {
-  margin-top: 12px;
+  margin-top: 14px;
   padding: 10px 14px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
@@ -693,7 +834,7 @@ body {
 .wiz-details > summary {
   cursor: pointer;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-secondary);
 }
 
@@ -702,39 +843,111 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 18px;
+  margin-top: 22px;
   flex-wrap: wrap;
 }
 
-.wiz-qr-hero {
-  display: grid;
-  grid-template-columns: 270px 1fr;
-  gap: 24px;
+.wiz-qr-center {
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  margin-top: 14px;
+  text-align: center;
+  margin: 18px 0 10px;
 }
 
 .wiz-qr-box {
   background: #ffffff;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 16px;
   padding: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
 }
 
 .wiz-qr-box img {
-  width: 236px;
-  height: 236px;
+  width: 240px;
+  height: 240px;
   display: block;
 }
 
+.wiz-qr-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.wiz-success-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  border: 2px solid var(--accent-border);
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  font-weight: 700;
+  margin-bottom: 14px;
+}
+
+.wiz-shortcut-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  background: var(--surface-subtle);
+  margin-top: 14px;
+}
+
+.wiz-shortcut-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 0;
+  cursor: pointer;
+}
+
+.wiz-shortcut-item input {
+  margin-top: 3px;
+}
+
+.mt-8 {
+  margin-top: 8px;
+}
+
+.mt-10 {
+  margin-top: 10px;
+}
+
+.wiz-footer-bar {
+  text-align: center;
+  margin-top: 16px;
+}
+
+.link-btn {
+  background: none;
+  border: none;
+  padding: 4px 8px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.link-btn:hover {
+  color: var(--text-secondary);
+}
+
 @media (max-width: 760px) {
-  .wiz-stepper,
-  .wiz-tool-grid,
-  .wiz-qr-hero {
-    grid-template-columns: 1fr;
+  .wiz-card {
+    padding: 20px 16px;
   }
 }
 `;
@@ -767,104 +980,199 @@ export const CONSOLE_APP_HTML = `<!doctype html>
     </header>
 
     <section id="wizard-shell" class="wizard-shell hidden" aria-label="Guided Setup">
-      <div class="wiz-stepper">
-        <button class="wiz-step-pill active" id="wiz-pill-1" type="button">
-          <span class="wiz-step-num">1</span>
-          <span id="t-wiz-step1-nav">Choose Local AI Tools</span>
-        </button>
-        <button class="wiz-step-pill" id="wiz-pill-2" type="button">
-          <span class="wiz-step-num">2</span>
-          <span id="t-wiz-step2-nav">Live Self-Check</span>
-        </button>
-        <button class="wiz-step-pill" id="wiz-pill-3" type="button">
-          <span class="wiz-step-num">3</span>
-          <span id="t-wiz-step3-nav">Scan QR to Pair</span>
-        </button>
+      <div class="wiz-progress hidden" id="wiz-progress-bar" aria-hidden="true">
+        <span class="wiz-progress-dot" id="wiz-dot-1"></span>
+        <span class="wiz-progress-dot" id="wiz-dot-2"></span>
+        <span class="wiz-progress-dot" id="wiz-dot-3"></span>
+        <span class="wiz-progress-dot" id="wiz-dot-4"></span>
       </div>
 
-      <div class="wiz-step-panel active" id="wiz-step-1">
-        <div class="card">
+      <!-- Screen 0: Landing Split (AI Agent One-Click Setup vs Guided Questionnaire) -->
+      <div class="wiz-step-panel active" id="wiz-step-0">
+        <div class="wiz-card">
+          <h2 class="wiz-hero-title" id="t-wiz-home-title">Connect Your Computer &amp; Phone</h2>
+          <p class="wiz-hero-desc" id="t-wiz-home-desc">Choose the easiest way to get started. Takes about 1 minute.</p>
+          <div class="wiz-choice-stack">
+            <button class="wiz-hero-card" id="btn-wiz-track-ai" type="button">
+              <div>
+                <div class="wiz-hero-card-title">
+                  <span id="t-wiz-ai-card-title">One-Click Setup via Your AI Agent</span>
+                  <span class="pill pill-ok" id="t-wiz-rec-badge">Recommended</span>
+                </div>
+                <div class="wiz-hero-card-desc" id="t-wiz-ai-card-desc">Copy one prompt to the AI coding assistant you already use (Claude Code, Antigravity, Cursor, Codex, OpenCode, etc.) and let it configure everything automatically.</div>
+              </div>
+              <span class="wiz-hero-arrow">&rarr;</span>
+            </button>
+            <button class="wiz-hero-card" id="btn-wiz-track-manual" type="button">
+              <div>
+                <div class="wiz-hero-card-title">
+                  <span id="t-wiz-manual-card-title">Guided Step-by-Step Setup</span>
+                </div>
+                <div class="wiz-hero-card-desc" id="t-wiz-manual-card-desc">Answer 2 quick questions about how you code on desktop, then scan a QR code on your phone.</div>
+              </div>
+              <span class="wiz-hero-arrow">&rarr;</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Track A: AI Agent One-Click Setup -->
+      <div class="wiz-step-panel" id="wiz-step-ai">
+        <div class="wiz-card">
+          <h2 class="wiz-hero-title" id="t-wiz-ai-title">Let Your AI Agent Configure Kiteon</h2>
+          <p class="wiz-hero-desc" id="t-wiz-ai-desc">Copy the prompt below and paste it into any AI coding assistant on this computer.</p>
+          <label class="checkbox-row">
+            <input type="checkbox" id="wiz-ai-include-relay" />
+            <span id="t-wiz-ai-relay-opt">Also help set up 4G/5G remote access away from home (optional)</span>
+          </label>
+          <div class="code-box wiz-prompt-box" id="wiz-ai-prompt">...</div>
+          <div class="row">
+            <button class="btn btn-primary" id="btn-wiz-copy-prompt" type="button">Copy Prompt</button>
+          </div>
+          <div class="wiz-watch-bar" id="wiz-ai-watch-box">
+            <span class="pulse-dot" id="wiz-ai-watch-dot"></span>
+            <span id="wiz-ai-watch-text">Listening for config updates automatically...</span>
+          </div>
+          <div class="wiz-actions">
+            <button class="btn" id="btn-wiz-ai-back" type="button">&larr; Back</button>
+            <div class="row">
+              <button class="btn btn-sm hidden" id="btn-wiz-ai-reprobe" type="button">Re-check</button>
+              <button class="btn" id="btn-wiz-ai-next" type="button">Already Configured? Go to QR &rarr;</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Track B Step 1: Quick Questionnaire -->
+      <div class="wiz-step-panel" id="wiz-step-1">
+        <div class="wiz-card">
+          <h2 class="wiz-hero-title" id="t-wiz-s1-title">How Do You Usually Code with AI on This Computer?</h2>
+          <p class="wiz-hero-desc" id="t-wiz-s1-desc">We will match the cleanest setup for your workflow.</p>
+          <div class="wiz-choice-stack" id="wiz-survey-q1"></div>
+          <div id="wiz-survey-q2-wrap" class="hidden">
+            <div class="wiz-q-block">
+              <div class="wiz-q-label" id="t-wiz-q2-model">Which AI models do you mainly use?</div>
+              <div class="wiz-pill-group" id="wiz-survey-model"></div>
+            </div>
+            <div class="wiz-q-block">
+              <div class="wiz-q-label" id="t-wiz-q2-billing">How do you usually pay for or access them?</div>
+              <div class="wiz-pill-group" id="wiz-survey-billing"></div>
+            </div>
+          </div>
+          <div class="wiz-q-block">
+            <div class="wiz-q-label" id="t-wiz-q3-net">Where do you plan to use Kiteon?</div>
+            <div class="wiz-pill-group" id="wiz-survey-network"></div>
+          </div>
+          <div class="wiz-actions">
+            <button class="btn" id="btn-wiz-back-1" type="button">&larr; Back</button>
+            <button class="btn btn-primary" id="btn-wiz-next-1" type="button">Next &rarr;</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Track B Step 2: Matched Tool Selection + Automatic Silent Check -->
+      <div class="wiz-step-panel" id="wiz-step-2">
+        <div class="wiz-card">
           <div class="row-between">
             <div>
-              <h2 id="t-wiz-s1-title">Step 1: Choose Installed AI Tools on This Computer</h2>
-              <div class="muted" id="t-wiz-s1-desc">We automatically scanned your computer for supported desktop hosts and ACP CLIs. Pick one or more tools to connect to your phone.</div>
+              <h2 class="wiz-hero-title" id="t-wiz-s2-title">Choose Your Tool</h2>
+              <p class="wiz-hero-desc" id="t-wiz-s2-desc">Matched to your workflow.</p>
             </div>
             <button class="btn btn-sm" id="btn-wiz-rescan" type="button">Rescan</button>
           </div>
           <div id="wiz-detected-tools" class="wiz-tool-grid"></div>
           <div id="wiz-empty-hint" class="warn-box hidden"></div>
-          <details class="wiz-details" id="wiz-more-tools">
-            <summary id="t-wiz-more-tools">Other supported tools (not detected on PATH)</summary>
+          <details class="wiz-details hidden" id="wiz-more-tools">
+            <summary id="t-wiz-more-tools">Show other supported tools</summary>
             <div id="wiz-uninstalled-tools" class="wiz-tool-grid"></div>
           </details>
-          <div class="wiz-actions">
-            <span class="small" id="wiz-selection-summary"></span>
-            <button class="btn btn-primary" id="btn-wiz-next-1" type="button">Next: Save &amp; Run Self-Check &rarr;</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="wiz-step-panel" id="wiz-step-2">
-        <div class="card">
-          <div class="row-between">
-            <div>
-              <h2 id="t-wiz-s2-title">Step 2: Live Handshake Self-Check</h2>
-              <div class="muted" id="t-wiz-s2-desc">Verifying each selected tool can start and respond cleanly before generating your pairing QR code.</div>
-            </div>
-            <button class="btn btn-sm" id="btn-wiz-reprobe" type="button">Re-check</button>
-          </div>
-          <div id="wiz-probe-list"></div>
+          <div id="wiz-probe-list" class="hidden"></div>
           <div class="wiz-actions">
             <button class="btn" id="btn-wiz-back-2" type="button">&larr; Back</button>
             <div class="row">
+              <button class="btn btn-sm hidden" id="btn-wiz-reprobe" type="button">Re-check</button>
               <button class="btn btn-sm hidden" id="btn-wiz-skip-2" type="button">Continue Anyway</button>
-              <button class="btn btn-primary" id="btn-wiz-next-2" type="button">Next: Show Pairing QR &rarr;</button>
+              <button class="btn btn-primary" id="btn-wiz-next-2" type="button">Next: Show QR Code &rarr;</button>
             </div>
           </div>
         </div>
       </div>
 
+      <!-- Step 3: Minimalist Centered QR Pairing -->
       <div class="wiz-step-panel" id="wiz-step-3">
-        <div class="card">
-          <div class="row-between">
-            <div>
-              <h2 id="t-wiz-s3-title">Step 3: Scan with Kiteon Mobile</h2>
-              <div class="muted" id="t-wiz-s3-desc">Open Kiteon Mobile on your phone (same Wi-Fi/LAN) and scan this one-time E2EE QR code.</div>
-            </div>
-            <div class="row">
-              <select class="select hidden" id="wiz-qr-iface"></select>
-              <button class="btn btn-sm" id="btn-wiz-refresh-qr" type="button">Refresh QR</button>
-            </div>
-          </div>
-          <div id="wiz-paired-banner" class="notice hidden"></div>
-          <div class="wiz-qr-hero">
+        <div class="wiz-card">
+          <h2 class="wiz-hero-title" id="t-wiz-s3-title">Scan with Kiteon Mobile</h2>
+          <p class="wiz-hero-desc" id="t-wiz-s3-desc">Keep your phone on the same Wi-Fi, open Kiteon Mobile, and tap Scan QR.</p>
+          <div class="wiz-qr-center">
             <div class="wiz-qr-box">
               <img id="wiz-qr-img" alt="Kiteon Pairing QR" />
             </div>
-            <div>
-              <div class="row" id="wiz-qr-pills"></div>
-              <div class="field">
-                <label for="wiz-qr-uri" id="t-wiz-uri-label">Pairing URI</label>
-                <div class="code-box" id="wiz-qr-uri">...</div>
-              </div>
-              <div class="row">
-                <button class="btn btn-sm" id="btn-wiz-copy-uri" type="button">Copy Pairing URI</button>
-                <button class="btn btn-sm btn-primary" id="btn-wiz-finish" type="button">Open Full Console</button>
-              </div>
+            <div class="wiz-qr-status" id="wiz-qr-waiting">
+              <span class="pulse-dot" id="wiz-qr-dot"></span>
+              <span id="t-wiz-qr-waiting">Waiting for your phone to scan...</span>
+              <button class="btn btn-sm hidden" id="btn-wiz-qr-expired-refresh" type="button">Refresh QR</button>
             </div>
           </div>
-          <details class="wiz-details">
-            <summary id="t-wiz-relay-summary">Need 4G/5G cellular access away from home? (Optional 3-step free personal Blind Relay)</summary>
-            <div class="small" id="t-wiz-relay-hint">Deploy your own zero-knowledge Blind Relay on Cloudflare Workers Free tier or Docker in 3 steps so your phone stays connected over cellular without VPNs.</div>
-            <div class="row">
-              <button class="btn btn-sm" id="btn-wiz-open-relay" type="button">Open 3-Step Blind Relay Setup</button>
+          <details class="wiz-details" id="wiz-qr-fallback">
+            <summary id="t-wiz-qr-fallback-sum">Having trouble scanning? Alternative options</summary>
+            <div class="row mt-10">
+              <select class="select hidden" id="wiz-qr-iface"></select>
+              <button class="btn btn-sm" id="btn-wiz-refresh-qr" type="button">Refresh QR</button>
+              <button class="btn btn-sm" id="btn-wiz-copy-uri" type="button">Copy Pairing Link</button>
             </div>
+            <div class="row mt-8" id="wiz-qr-pills"></div>
+            <div class="code-box" id="wiz-qr-uri">...</div>
           </details>
           <div class="wiz-actions">
-            <button class="btn" id="btn-wiz-back-3" type="button">&larr; Back to Self-Check</button>
-            <span class="small" id="t-wiz-e2ee-foot">All traffic is end-to-end encrypted (kiteon-e2ee-v1).</span>
+            <button class="btn" id="btn-wiz-back-3" type="button">&larr; Back</button>
+            <button class="btn btn-sm hidden" id="btn-wiz-already-paired" type="button">Continue &rarr;</button>
           </div>
         </div>
+      </div>
+
+      <!-- Step 4: Connected Success & Quick Convenience Finish -->
+      <div class="wiz-step-panel" id="wiz-step-4">
+        <div class="wiz-card">
+          <div class="wiz-success-icon">&#10003;</div>
+          <h2 class="wiz-hero-title" id="t-wiz-s4-title">Your Phone Is Connected!</h2>
+          <p class="wiz-hero-desc" id="t-wiz-s4-desc">End-to-end encrypted link is live. You can start using Kiteon Mobile right now.</p>
+
+          <div class="wiz-shortcut-card hidden" id="wiz-shortcuts-card">
+            <label class="wiz-shortcut-item">
+              <input type="checkbox" id="wiz-chk-desktop" />
+              <div>
+                <strong id="t-wiz-sc-desktop">Create Desktop Shortcut</strong>
+                <div class="small" id="t-wiz-sc-desktop-sub">Launch Kiteon directly from your Desktop next time without opening folders.</div>
+              </div>
+            </label>
+            <label class="wiz-shortcut-item">
+              <input type="checkbox" id="wiz-chk-autostart" />
+              <div>
+                <strong id="t-wiz-sc-autostart">Start Quietly at Windows Login</strong>
+                <div class="small" id="t-wiz-sc-autostart-sub">Runs silently in the system tray when your computer boots (no popup window).</div>
+              </div>
+            </label>
+          </div>
+
+          <div class="wiz-shortcut-card hidden" id="wiz-remote-card">
+            <div class="row-between">
+              <div>
+                <strong id="t-wiz-remote-title">Need 4G/5G access away from home?</strong>
+                <div class="small" id="t-wiz-remote-desc">Set up your own free personal Blind Relay in 3 steps (no VPN required).</div>
+              </div>
+              <button class="btn btn-sm" id="btn-wiz-open-relay" type="button">Set Up 4G/5G Relay</button>
+            </div>
+          </div>
+
+          <div class="wiz-actions">
+            <span class="small" id="t-wiz-tray-note">You can close this tab anytime — Kiteon stays running in your system tray.</span>
+            <button class="btn btn-primary" id="btn-wiz-finish" type="button">Open Full Console</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="wiz-footer-bar">
+        <button class="link-btn" id="btn-wiz-to-advanced" type="button">Advanced Console</button>
       </div>
     </section>
 
@@ -924,6 +1232,19 @@ export const CONSOLE_APP_HTML = `<!doctype html>
           <button class="btn btn-sm" id="btn-refresh-devices" type="button">Refresh</button>
         </div>
         <div id="devices-list"></div>
+      </div>
+
+      <div class="card hidden" id="adv-shortcuts-card">
+        <h2 id="t-adv-sc-title">Desktop Shortcut &amp; Auto-Start</h2>
+        <div class="muted" id="t-adv-sc-desc">Keep Kiteon one click away on Windows without opening bundle folders.</div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="adv-chk-desktop" />
+          <span id="t-adv-sc-desktop">Create Desktop Shortcut (Kiteon)</span>
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="adv-chk-autostart" />
+          <span id="t-adv-sc-autostart">Start quietly in system tray at Windows login</span>
+        </label>
       </div>
     </section>
 
