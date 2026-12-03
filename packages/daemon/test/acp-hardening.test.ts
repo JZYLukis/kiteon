@@ -258,7 +258,7 @@ test("win-spawn unwraps npm/pnpm .cmd shims to direct node execution and blocks 
     fs.writeFileSync(npmCliCmd, "@echo off\r\n", "utf8");
     const dottedCmd = path.join(dir, "tool.v2.cmd");
     fs.writeFileSync(dottedCmd, "@echo off\r\n", "utf8");
-    const winEnv: NodeJS.ProcessEnv = { PATH: dir, PATHEXT: ".EXE;.CMD;.BAT" };
+    const winEnv: NodeJS.ProcessEnv = { PATH: `${path.join(dir, "missing")};${dir}`, PATHEXT: ".EXE;.CMD;.BAT" };
     assert.equal(resolveCommandOnPath("npm-cli", winEnv, "win32"), npmCliCmd);
     assert.equal(resolveCommandOnPath("tool.v2", winEnv, "win32"), dottedCmd);
   } finally {

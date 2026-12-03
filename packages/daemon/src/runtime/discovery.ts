@@ -54,11 +54,11 @@ export interface LocalDiscoveryReport {
   engines: DiscoveredAcpEngine[];
 }
 
-function isExecutableFile(candidate: string): boolean {
+function isExecutableFile(candidate: string, isWin: boolean): boolean {
   try {
     const stat = fs.statSync(candidate);
     if (!stat.isFile()) return false;
-    if (process.platform !== "win32") {
+    if (!isWin) {
       fs.accessSync(candidate, fs.constants.X_OK);
     }
     return true;
@@ -90,12 +90,12 @@ export function resolveCommandOnPath(
 
   const tryBase = (base: string): string | undefined => {
     if (!isWin) {
-      return isExecutableFile(base) ? path.resolve(base) : undefined;
+      return isExecutableFile(base, false) ? path.resolve(base) : undefined;
     }
     const baseLower = base.toLowerCase();
     const alreadyHasPathExt = lowerPathExts.some((ext) => ext.length > 0 && baseLower.endsWith(ext));
     if (alreadyHasPathExt) {
-      return isExecutableFile(base) ? path.resolve(base) : undefined;
+      return isExecutableFile(base, true) ? path.resolve(base) : undefined;
     }
     // On Windows, probe PATHEXT (.EXE/.CMD/.BAT/.COM) BEFORE checking extensionless files
     // so npm/pnpm/yarn POSIX `#!/bin/sh` shims never shadow their sibling `.cmd` launcher,
@@ -103,13 +103,13 @@ export function resolveCommandOnPath(
     for (const ext of pathExts) {
       const lowerExt = ext.toLowerCase();
       const lowerHit = `${base}${lowerExt}`;
-      if (isExecutableFile(lowerHit)) return path.resolve(lowerHit);
+      if (isExecutableFile(lowerHit, true)) return path.resolve(lowerHit);
       if (lowerExt !== ext) {
         const origHit = `${base}${ext}`;
-        if (isExecutableFile(origHit)) return path.resolve(origHit);
+        if (isExecutableFile(origHit, true)) return path.resolve(origHit);
       }
     }
-    if (path.extname(base) && isExecutableFile(base)) {
+    if (path.extname(base) && isExecutableFile(base, true)) {
       return path.resolve(base);
     }
     return undefined;
@@ -120,7 +120,7 @@ export function resolveCommandOnPath(
   }
 
   const rawPath = env.PATH || env.Path || "";
-  const dirs = rawPath.split(path.delimiter).filter(Boolean);
+  const dirs = rawPath.split(isWin ? ";" : ":").filter(Boolean);
   for (const dir of dirs) {
     const hit = tryBase(path.join(dir, trimmed));
     if (hit) return hit;
