@@ -281,7 +281,7 @@ void main() {
       findsOneWidget,
     );
 
-    // 3. Flash audit P3 regression: disconnecting while Switch Engine sheet is open disables confirm & hides refresh
+    // 3. Audit P3 regression: disconnecting while Switch Engine sheet is open disables confirm & hides refresh
     await tester.tap(find.byKey(const Key('engine_picker_btn')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('handoff_refresh_models_btn')), findsOneWidget);
@@ -502,7 +502,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('retry_scanned_qr_btn')), findsNothing);
 
-    // 4. Flash review P1: non-retryable INVALID_PAIRING_TOKEN must NOT retain token or offer retry button
+    // 4. Audit review P1: non-retryable INVALID_PAIRING_TOKEN must NOT retain token or offer retry button
     final invalidTokCtrl = SessionController(
       hostStore: HostStore(InMemoryKeyValueStore()),
       clientFactory: (_) => throw KiteonClientException('Expired token',

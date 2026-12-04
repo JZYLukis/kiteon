@@ -1372,7 +1372,7 @@ void main() {
     });
 
     testWidgets(
-      'Flash review regressions (P1-1..P1-4, P2-1..P2-6): manual live collapse, dual-pane turn_u_usr_2 isolation, search reveal of group & reasoning, error duration, denied l10n, attachment anchor, and cross-segment toolCallId isolation',
+      'Audit review regressions (P1-1..P1-4, P2-1..P2-6): manual live collapse, dual-pane turn_u_usr_2 isolation, search reveal of group & reasoning, error duration, denied l10n, attachment anchor, and cross-segment toolCallId isolation',
       (tester) async {
         // P2-3 unit check: mid-turn error stamps thoughtEndedAt & completedAt on open assistantTurn
         final errState = ThreadTimelineState(threadId: 't_err_dur');
@@ -1969,7 +1969,7 @@ void main() {
         expect(find.byKey(const Key('subagent_detail_sheet_tc_agent_1')),
             findsOneWidget);
 
-        // Flash P1-3 regression: push a live subagent step update while SubagentDetailSheet is open -> sheet updates live!
+        // Audit P1-3 regression: push a live subagent step update while SubagentDetailSheet is open -> sheet updates live!
         fakeClient.pushEvent(const EventRecord(
           seq: 5,
           ts: base + 1800,
@@ -2066,7 +2066,7 @@ void main() {
         expect(find.text('抓取网页 · docs.example.com/guide'), findsOneWidget);
 
         // 4b. Collapse subagent drawer, search for text inside subagent steps -> auto-reveals drawer,
-        //     and Flash P2-7 regression: tapping header while search is active collapses it cleanly!
+        //     and Audit P2-7 regression: tapping header while search is active collapses it cleanly!
         await tester
             .ensureVisible(find.byKey(const Key('subagent_row_tc_agent_1')));
         await tester.pump();
@@ -2092,7 +2092,7 @@ void main() {
         expect(
             find.byKey(const Key('subagent_drawer_tc_agent_1')), findsNothing);
 
-        // Flash P2-11 regression: in-session search matches rawInput URLs & commands!
+        // Audit P2-11 regression: in-session search matches rawInput URLs & commands!
         await tester.enterText(find.byKey(const Key('conv_search_field')),
             'docs.example.com/guide');
         await pumpExpansion();
@@ -2101,7 +2101,7 @@ void main() {
         await tester.tap(find.byKey(const Key('conv_search_close_btn')));
         await pumpExpansion();
 
-        // 5. Flash P1-2 regression: extreme narrow 320dp @ 2.0x text scale in dark mode has ZERO overflow!
+        // 5. Audit P1-2 regression: extreme narrow 320dp @ 2.0x text scale in dark mode has ZERO overflow!
         await tester.pumpWidget(
           MediaQuery(
             data: const MediaQueryData(
@@ -2128,7 +2128,7 @@ void main() {
     );
 
     testWidgets(
-      'Flash P2-10 & P1-4: SubagentRow preserves activityText when expanded and differentiates finished empty state',
+      'Audit P2-10 & P1-4: SubagentRow preserves activityText when expanded and differentiates finished empty state',
       (tester) async {
         var openA = true;
         var openB = true;
@@ -2702,7 +2702,7 @@ void main() {
     );
 
     testWidgets(
-      'Flash adversarial review regressions: ./ path parity with DiffViewerPage, 320dp@2.0x expanded InlineDiffPreview zero overflow, collapsed/multi-file GlobalKey anchors, isFileEditTool guards, collapsed groupFailedTools=false, empty diffs & succeeded rawOutput reveal',
+      'Adversarial review regressions: ./ path parity with DiffViewerPage, 320dp@2.0x expanded InlineDiffPreview zero overflow, collapsed/multi-file GlobalKey anchors, isFileEditTool guards, collapsed groupFailedTools=false, empty diffs & succeeded rawOutput reveal',
       (tester) async {
         // #4: Non-edit toolName (Bash) with edit-like title must NOT be misclassified as fileEdit;
         // MCP/str_replace edit names and spaced/backtick paths ARE classified & extracted.

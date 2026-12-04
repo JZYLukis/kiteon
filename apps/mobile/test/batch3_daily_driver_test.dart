@@ -152,7 +152,7 @@ void main() {
     expect(controller.activeTimeline?.isCachedPreview, isTrue);
     expect(controller.activeTimeline?.entries.first.text,
         equals('Cached user prompt'));
-    // Flash P1-4 regression: offline cached tool/subagent/step statuses must not stay stuck in_progress
+    // Audit P1-4 regression: offline cached tool/subagent/step statuses must not stay stuck in_progress
     final cachedSub = controller.activeTimeline!.entries[1];
     expect(cachedSub.status, isNull);
     expect(cachedSub.subagent?.status, isNull);

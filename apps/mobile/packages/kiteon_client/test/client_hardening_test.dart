@@ -1179,7 +1179,7 @@ void main() {
     expect(roundTripped.subagent?.id, equals('sub_1'));
     expect(roundTripped.subagent?.steps.length, equals(2));
 
-    // 4. Flash P1-1 & P2-8 regressions:
+    // 4. Audit P1-1 & P2-8 regressions:
     //    (a) Early fallback subagent_<id> row coalesces into real toolCallId without duplicate rows.
     //    (b) Terminal status resists late in_progress regression, and truncated snapshot preserves fuller steps.
     final coalesceState = ThreadTimelineState(threadId: 'thr_coalesce');
@@ -1379,7 +1379,7 @@ void main() {
     expect(firstQ['question'], equals('Which database should we use?'));
     expect(firstQ['options'], equals(['SQLite', 'PostgreSQL']));
 
-    // Flash P2-10 regression: malformed diff/option entries do not crash PendingPermission.fromJson,
+    // Audit P2-10 regression: malformed diff/option entries do not crash PendingPermission.fromJson,
     // and up to 24 options are preserved per question.
     final resilient = PendingPermission.fromJson({
       'requestId': 'perm_resilient',
@@ -2399,7 +2399,7 @@ void main() {
   });
 
   test(
-      'P1 Flash regressions (#1, #6, #7): resetGeneration increments on reset, split thought->message sets thoughtEndedAt, and completed older tool status survives null-status tail update',
+      'P1 audit regressions (#1, #6, #7): resetGeneration increments on reset, split thought->message sets thoughtEndedAt, and completed older tool status survives null-status tail update',
       () {
     const summary = ThreadSummary(
       threadId: 'thr_f',
@@ -2804,7 +2804,7 @@ void main() {
   });
 
   test(
-      'P2 Flash #2 regression: held push buffer coalesces directory noise, honors dropThreadIds, and fails closed on monotonic event overflow',
+      'P2 audit #2 regression: held push buffer coalesces directory noise, honors dropThreadIds, and fails closed on monotonic event overflow',
       () async {
     final srv = await _startWsServer();
     final clientId = await generateIdentityKeyPair();

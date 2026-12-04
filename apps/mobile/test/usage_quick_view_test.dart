@@ -519,7 +519,7 @@ void main() {
     });
 
     testWidgets(
-      'Batch 2 Flash regressions: strict URI authority/traversal, load-vs-upsert race, in-flight delete no-resurrect, disconnect clears usage, unknown providerId edit safe',
+      'Batch 2 audit regressions: strict URI authority/traversal, load-vs-upsert race, in-flight delete no-resurrect, disconnect clears usage, unknown providerId edit safe',
       (tester) async {
         // P1-1: raw authority, port, and path-traversal rejection parity
         const kimi = KimiCodingQuotaAdapter();

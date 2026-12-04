@@ -560,7 +560,7 @@ void main() {
     ctrl.dispose();
   });
 
-  test('ADR 0006 Batch 2 Flash review regressions: transient refresh error, workspace removal, sibling fallback, DemoClient & error formatting',
+  test('ADR 0006 Batch 2 audit review regressions: transient refresh error, workspace removal, sibling fallback, DemoClient & error formatting',
       () async {
     final kv = InMemoryKeyValueStore();
     final hostStore = HostStore(kv);

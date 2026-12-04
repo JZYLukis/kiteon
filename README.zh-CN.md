@@ -9,7 +9,7 @@
 [English](README.md) | 简体中文
 
 > **早期采用者公开发布（`v1.0`）** · Apache-2.0 · 本地优先 · 零遥测 · 强制应用层端到端加密（`kiteon-e2ee-v1`） · 零开发者服务器。
-> 快速跳转：[快速开始](#快速开始) · [验证边界一览](#当前验证边界) · [后端能力兼容矩阵](docs/backend-capability-matrix.md) · [校验官方发布包](#校验官方发布包verifying-downloads)
+> 快速跳转：[快速开始](#快速开始) · [验证边界一览](#当前验证边界) · [设计取舍摘要](docs/decisions.md) · [后端能力兼容矩阵](docs/backend-capability-matrix.md) · [校验官方发布包](#校验官方发布包verifying-downloads)
 
 **桌面随便换，手机只留一个 Kiteon。**
 
@@ -102,6 +102,7 @@ flowchart LR
   - 浅色优先克制质感视觉基线，WCAG AA 青绿色品牌强调色（`#0F766E` / `#14B8A6`）并随系统自适应深色模式，全量中英双语界面。
   - 按回合聚合的文档流对话视图、可折叠思考与工具卡片、内联/全屏 Diff 查看器、代码高亮 Markdown、会话内搜索、草稿持久化、离线发送队列、图片附件与用量速览。
   - 面向支持工作区层级的后端（如 `--backend paseo`）按能力协商启用 `项目 → 工作区 → 标签页` 导航与默认折叠的页头 Tab 切换器。
+  - 宽屏与折叠屏展开态专属优化（`>= 600dp`）：可拖拽调节与一键收起的双栏侧边栏（含悬浮拉手与紧凑宽屏抽屉）、底部拇指标签式右侧伴随检查器（`Diff / 子代理 / 计划`）与并排 Split Diff、物理竖向折痕自动吸附，以及 `1 / 2 / 3 / 4` 多窗格并发会话与全局焦点感知底部回复栏。
   - 本地 SWR 首帧秒显、`seq` 增量补帧、Android 原生切网事件主动恢复、应用锁（`FLAG_SECURE` / 隐私遮罩）与系统云备份排除。
 
 ---
@@ -115,7 +116,9 @@ flowchart LR
 - **零前置局域网 + 不占手机 VPN 的个人免费远程连接**：在家同 Wi-Fi 下零注册零服务器直连（`150 ms` 局域网抢跑；公共 Wi-Fi 下可传 `--local-only` 仅监听 `127.0.0.1` 并改走盲中继）；出门 4G/5G 时可将轻量无状态零知识盲中继（`packages/relay`）一键部署到**你自己名下的免费 Cloudflare Workers 账号**（或自有 Docker），走标准 `wss://` 端到端加密转发——完全不依赖开发者服务器，也不会抢占手机系统 VPN 槽位。
 - **长任务跑起来后放心走开**：在手机上实时查看流式推理与结构化 Diff、审批或拒绝高危工具权限、随时中止跑偏的回合；在支持官方桌面协议的宿主上实现**桌面干活 → 手机接力 → 回桌无缝继续**（详见 [能力兼容矩阵](docs/backend-capability-matrix.md)）。
 - **为弱网与频繁中断而生**：草稿按会话隔离落盘、断网时发出的消息进入本地队列按序补发、重连后按递增 `seq` 精准补帧不丢不跳。
-- **窄屏与宽屏双形态**：`< 600dp` 手机保持紧凑单栏；`>= 600dp` 平板或大屏展开为左侧任务列表 + 右侧实时会话双栏。
+- **窄屏手机、平板与折叠屏展开态全适配**：`< 600dp` 手机保持紧凑单栏；`>= 600dp` 平板或折叠屏展开态支持可收起双栏、并排伴随 Diff/子代理/计划检查器、折痕吸附分栏，以及最多 `2×2` 四窗格并发监控。
+
+**边界也要说清楚**：如果你绝大部分时间都在电脑前，只是偶尔拿起手机扫一眼进度，直接用桌面工具就完全够用。Kiteon 真正不可替代的场景只有一个——**人离开工位 + 电脑上的编码代理在跑长任务 + 中途需要你快速看 Diff、做审批或补指令**，同时不想为了换桌面工具在手机上装一堆体验割裂的配套 App。
 
 ---
 
@@ -200,7 +203,7 @@ flutter pub get
 flutter build apk --split-per-abi
 ```
 
-按安全准则（**Rule 1**），Release 构建**绝不会静默回落到不安全的 debug 签名密钥**。未配置 `apps/mobile/android/key.properties` 时，`flutter build apk --release` 会输出未签名的 Release APK（[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 会持续验证 R8 收缩混淆编译）。
+出于安全设计，Release 构建**绝不会静默回落到不安全的 debug 签名密钥**。未配置 `apps/mobile/android/key.properties` 时，`flutter build apk --release` 会输出未签名的 Release APK（[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 会持续验证 R8 收缩混淆编译）。
 
 如需使用个人密钥签名，请在本地创建已忽略的 `apps/mobile/android/key.properties`：
 
@@ -215,34 +218,36 @@ flutter build apk --split-per-abi
 
 ### 校验官方发布包（Verifying Downloads）
 
-所有官方预编译 Android APK 均使用同一长期正式签名证书签发：
+你不需要盲目“信任”预编译安装包——每一份官方发布产物都可以自行验证：
 
-```text
-Certificate SHA-256: 97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0
-```
+1. **签名指纹**：所有官方预编译 Android APK 均在维护者本机使用同一把长期正式证书签名（签名密钥永不上传至 CI）：
 
-下载后请核验 `SHA256SUMS` 与签名证书指纹：
+   ```text
+   Certificate SHA-256: 97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0
+   ```
 
-```bash
-# macOS / Linux（校验已下载的发布包与 APK）
-sha256sum -c --ignore-missing SHA256SUMS
-apksigner verify --print-certs kiteon-1.0.1-arm64-v8a.apk
-```
+2. **校验和（`SHA256SUMS`）**：下载后核对桌面压缩包与 APK 的 `SHA256SUMS` 及证书指纹：
 
-```powershell
-# Windows PowerShell（一键校验当前目录已下载资产）
-Get-Content SHA256SUMS | ForEach-Object {
-  $line = $_.Trim()
-  if (-not $line) { return }
-  $h, $f = $line -split '\s+', 2
-  if ($f -and (Test-Path $f)) {
-    $actual = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
-    if ($actual -eq $h.ToLower()) { "OK  $f" } else { throw "MISMATCH $f" }
-  }
-}
-```
+   ```bash
+   # macOS / Linux（校验已下载的发布包与 APK）
+   sha256sum -c --ignore-missing SHA256SUMS
+   apksigner verify --print-certs kiteon-1.0.1-arm64-v8a.apk
+   ```
 
-GitHub Release 资产由 [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) 在无私钥环境下独立复验（命名白名单、`SHA256SUMS` 1 对 1 匹配、桌面包卫生扫描、APK 零遥测/HMS 扫描以及 `apksigner` 证书指纹锁定）。维护者本地打包命令：`python tools/build_release_apks.py`。
+   ```powershell
+   # Windows PowerShell（一键校验当前目录已下载资产）
+   Get-Content SHA256SUMS | ForEach-Object {
+     $line = $_.Trim()
+     if (-not $line) { return }
+     $h, $f = $line -split '\s+', 2
+     if ($f -and (Test-Path $f)) {
+       $actual = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+       if ($actual -eq $h.ToLower()) { "OK  $f" } else { throw "MISMATCH $f" }
+     }
+   }
+   ```
+
+3. **源码与 CI 溯源**：每个 Release 均由本仓库对应 tag 提交构建（APK 的 `versionName` 内嵌构建 commit SHA），并由 [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) 在无私钥环境下独立复验（命名白名单、`SHA256SUMS` 1 对 1 匹配、桌面包卫生扫描、APK 零遥测/HMS 扫描以及 `apksigner` 证书指纹锁定）。维护者本地打包命令：`python tools/build_release_apks.py`。
 
 ---
 
@@ -268,26 +273,21 @@ GitHub Release 资产由 [`.github/workflows/release-verify.yml`](.github/workfl
 
 ## 项目文档
 
-### 使用指南与开源治理
+### 使用指南与治理
+- [设计取舍摘要（`docs/decisions.md`）](docs/decisions.md) — 面向用户与贡献者的精炼 `Problem / Decision / Cost` 摘要
+- [标准后端接入能力矩阵](docs/backend-capability-matrix.md) — 各连接器详细支持项与验证层级
 - [更新日志（CHANGELOG.md）](CHANGELOG.md)
 - [安全策略（SECURITY.md）](SECURITY.md)
 - [贡献指南（CONTRIBUTING.zh-CN.md）](CONTRIBUTING.zh-CN.md)（[English](CONTRIBUTING.md)）
 - [第三方开源组件声明（THIRD-PARTY-NOTICES.md）](THIRD-PARTY-NOTICES.md)
-- [GitHub Actions CI 配置](.github/workflows/ci.yml)
 - [零知识盲中继自部署指南](packages/relay/README.zh-CN.md)（[English](packages/relay/README.md)）
 - [独立 ACP 适配器开发指南（`@kiteon/adapter-sdk`）](docs/adapter-authoring-guide.md)
 - [桌面宿主桥接开发指南（`KiteonSessionBackend`）](docs/bridge-authoring-guide.md)
 - [独立 `zcode-acp` 适配器说明](packages/adapters/zcode-acp/README.md)
 - [可选 Paseo 桥接指南（`--backend paseo`）](packages/bridges/paseo/README.md)
-- [v1.0.0 公开发布人工核对清单](docs/release-checklist-v1.0.md)
 
-### 架构设计、规划书与阶段复盘
-- [项目开发规划书与路线图（含严格变更控制）](docs/PROJECT_PLAN.md)
-- [标准后端接入能力模板与兼容矩阵](docs/backend-capability-matrix.md)
-- [立项蓝图与创始规则](docs/INCEPTION.md)
+### 架构决策记录（ADR）
 - [测试分层与质量守则](docs/testing-principles.md)
-- [Gate 0 协议实测验证报告（`agy` & `zcode`）](docs/gate0-protocol-verification.md)
-- [Gate 0 主流生态连接器官方协议审计（`opencode serve` / Codex / Claude Code ACP / ZCode）](docs/gate0-ecosystem-connectors.md)
 - [ADR 0001 — 架构与积木化模块边界](docs/adr/0001-architecture-and-modular-boundaries.md)
 - [ADR 0002 — 宿主技术栈、Wire Protocol v1 与 E2EE 设计](docs/adr/0002-protocol-and-e2ee-design.md)
 - [ADR 0003 — 零知识盲中继与多通道竞速设计](docs/adr/0003-zero-knowledge-blind-relay-and-transport-racing.md)
@@ -296,7 +296,13 @@ GitHub Release 资产由 [`.github/workflows/release-verify.yml`](.github/workfl
 - [ADR 0006 — 可选项目/工作区层级与默认折叠 Tab 切换器](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md)
 - [ADR 0007 — 通用移动端遥控舱定位、桌面 Daemon 中枢与标准能力契约](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)
 - [ADR 0008 — 单 Daemon 多后端聚合架构](docs/adr/0008-single-daemon-multi-backend-aggregation.md)
-- 阶段复盘：[Phase 1](docs/retro/phase-1-retro.md) · [Phase 2](docs/retro/phase-2-retro.md) · [Phase 4](docs/retro/phase-4-retro.md) · [Phase 5](docs/retro/phase-5-retro.md) · [Phase 5.5](docs/retro/phase-5.5-retro.md) · [Phase 5.6](docs/retro/phase-5.6-retro.md)
+- [ADR 0009 — 宽屏与折叠屏展开态工作台及多窗格模式](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)
+
+---
+
+## 维护说明
+
+本项目由单人维护者按尽力而为（best effort）方式持续迭代。提交问题或需求前建议先查 [docs/decisions.md](docs/decisions.md) 与 [已知边界与限制](#已知边界与限制)——许多行为是有意的设计取舍而非缺陷；欢迎随时通过 GitHub Issue 反馈问题或建议（中英文均可）。
 
 ---
 

@@ -120,7 +120,7 @@ void main() {
     expect(formatUserFriendlyError('SocketException: Connection refused', zh), contains('切换电脑'));
     expect(formatUserFriendlyError('KiteonClientException(CUSTOM: Something broke)', en), equals('Something broke'));
 
-    // Flash review P2-3 regressions: preserve unrelated ')', rate-limit vs unauthorized,
+    // Audit review P2-3 regressions: preserve unrelated ')', rate-limit vs unauthorized,
     // RPC timeout vs connect timeout, TLS/version/crypto errors, line/length cap.
     expect(formatUserFriendlyError('KiteonClientException: Bad input (1)', en), equals('Bad input (1)'));
     expect(
@@ -381,7 +381,7 @@ void main() {
   );
 
   test(
-    'Batch B Flash review P1/P2/P3 regressions: backoff reset, resume safety, mid-sync drop, refresh concurrency, strict WS URL validation',
+    'Batch B audit review P1/P2/P3 regressions: backoff reset, resume safety, mid-sync drop, refresh concurrency, strict WS URL validation',
     () async {
       // P2-6 + P3-7: strict WebSocket URL validator & async updateHost future rejection
       expect(isValidWebSocketUrl('ws://192.168.1.10:8765/ws'), isTrue);
@@ -542,7 +542,7 @@ void main() {
   );
 
   testWidgets(
-    'Batch B Flash review P2-4 & P3-10 regressions: non-empty unsynced thread does not flash starter, starter prepends & focuses composer, long command chip zero overflow',
+    'Batch B audit review P2-4 & P3-10 regressions: non-empty unsynced thread does not flash starter, starter prepends & focuses composer, long command chip zero overflow',
     (tester) async {
       tester.view.physicalSize = const Size(360, 740);
       tester.view.devicePixelRatio = 1.0;

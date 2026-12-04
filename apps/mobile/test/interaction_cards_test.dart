@@ -450,7 +450,7 @@ void main() {
     expect(dismissed, isTrue);
   });
 
-  testWidgets('Flash regressions: duplicate keys, duplicate question text, duplicate option labels, cancelled/error turns, and didUpdateWidget reset', (tester) async {
+  testWidgets('Audit regressions: duplicate keys, duplicate question text, duplicate option labels, cancelled/error turns, and didUpdateWidget reset', (tester) async {
     // P2-9: cancelled/errored turns stop backward scan; MCP-prefixed ask_question matches
     final erroredTurn = [
       const TimelineEntry(

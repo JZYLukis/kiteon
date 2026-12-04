@@ -706,7 +706,7 @@ test("Live E2E regressions: singleton setModel snapshot preserves full available
   assert.equal(modelOpt?.options.length, 3);
   assert.equal(afterCollapsedSetModel.configOptions.find((o) => o.id === "thought_level")?.currentValue, "max");
 
-  // Flash review P2-4: mode-only patch without thoughtLevel preserves non-default reasoning level
+  // Audit review P2-4: mode-only patch without thoughtLevel preserves non-default reasoning level
   const withLowThought = buildAcpConfigFromSnapshot(
     { settings: { thoughtLevel: { current: "low" } } },
     afterCollapsedSetModel,
@@ -739,7 +739,7 @@ test("Live E2E regressions: singleton setModel snapshot preserves full available
   );
   assert.equal(afterFullRefresh.availableModels.length, 2);
 
-  // Bug #3 + Flash review P2-2/P2-3/P3-3: parseWindowsUninstallRegistryOutput handles spaces+dash,
+  // Bug #3 + audit review P2-2/P2-3/P3-3: parseWindowsUninstallRegistryOutput handles spaces+dash,
   // REG_EXPAND_SZ env expansion, drive roots, and ignores directory collisions.
   const sampleReg = [
     "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\zcode-app",
@@ -858,7 +858,7 @@ test("translateZCodeHistoryMessages replays nested ZCode desktop message records
     content: { type: "text", text: "Found a failing test in parser.ts." },
   });
 
-  // Flash review P1/P2/P3 regressions: malformed elements, duplicate toolCallId disambiguation,
+  // Audit review P1/P2/P3 regressions: malformed elements, duplicate toolCallId disambiguation,
   // part-level & flat synthetic/ignored filtering, input_text, state.error, title path norm, bounded rawInput.
   const edgeUpdates = translateZCodeHistoryMessages(
     [

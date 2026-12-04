@@ -9,7 +9,7 @@
 English | [简体中文](README.zh-CN.md)
 
 > **Early Adopter Release (`v1.0`)** · Apache-2.0 · Local-first · Zero telemetry · Mandatory application-layer E2EE (`kiteon-e2ee-v1`) · No developer-operated servers.
-> Jump to: [Quick Start](#quick-start) · [Verification Scope](#verification-scope) · [Backend Capability Matrix](docs/backend-capability-matrix.md) · [Verify Downloads](#verifying-official-release-downloads)
+> Jump to: [Quick Start](#quick-start) · [Verification Scope](#verification-scope) · [Design Decisions](docs/decisions.md) · [Backend Capability Matrix](docs/backend-capability-matrix.md) · [Verify Downloads](#verifying-official-release-downloads)
 
 **Switch desktop AI coding tools freely; keep one consistent, encrypted Kiteon on your phone.**
 
@@ -102,6 +102,7 @@ flowchart LR
   - Light-first physical surfaces with WCAG AA Teal accent (`#0F766E` / `#14B8A6`) and system dark mode; full English & Simplified Chinese UI.
   - Turn-grouped document-flow timeline, collapsible reasoning & tool cards, inline/full-screen Diff viewer, syntax-highlighted Markdown, in-session search, draft persistence, offline send queue, image attachments, and usage quick view.
   - Optional capability-negotiated `Project → Workspace → Tab` hierarchy and collapsible Tab switcher (active on workspace-capable backends such as `--backend paseo`).
+  - Adaptive wide-screen & foldable cockpit (`>= 600dp`): collapsible resizable dual-pane sidebar (with floating edge handles and overlay drawer), docked bottom-tabbed Right Companion Inspector (`Diff` / `Subagent` / `Plan`) with side-by-side Split Diff, vertical hinge alignment, and `1 / 2 / 3 / 4`-pane concurrent sessions with a global focus-aware bottom reply dock.
   - Local SWR instant-paint cache, `seq` delta replay, active Android network-change recovery, `FLAG_SECURE`/privacy veil app lock, and OS backup exclusion.
 
 ---
@@ -115,7 +116,9 @@ Desktop AI coding tools are evolving fast — you shouldn't have to give up your
 - **Zero-prerequisite LAN + free, non-VPN-conflicting remote access**: Works over local Wi-Fi with zero accounts or servers (`150 ms` LAN head-start; pass `--local-only` on untrusted/public Wi-Fi to bind strictly to `127.0.0.1`); for cellular access, deploy the lightweight stateless zero-knowledge blind relay (`packages/relay`) to your own free Cloudflare Workers account (or Docker) over standard `wss://` — zero developer servers and never occupying your phone's system VPN slot.
 - **Step away while long tasks run**: Approve or reject tool permissions, inspect structured diffs, or cancel a runaway turn from your phone — with **live desk ↔ mobile continuity** on supported desktop bridges (see [Capability Matrix](docs/backend-capability-matrix.md)).
 - **Built for flaky mobile networks**: Drafts persist locally per thread, messages typed while offline queue cleanly and flush in order on reconnect, and strictly monotonic `seq` delta sync recovers missed frames with zero duplication or jumpiness.
-- **Single-pane phones & dual-pane wide screens**: Narrow screens (`< 600dp`) stay focused and compact; tablets and unfolded wide screens (`>= 600dp`) show a persistent dual-pane task list + live conversation view.
+- **Phones, tablets & unfolded foldables**: Narrow screens (`< 600dp`) stay focused and single-pane; tablets and unfolded foldables (`>= 600dp`) unlock a collapsible dual-pane layout, docked side-by-side Diff/Subagent/Plan inspector, hinge-aligned splits, and up to `2×2` concurrent agent panes.
+
+**To be clear about the boundary**: if you spend almost all your time at your desk and only glance at an agent occasionally, your desktop tool alone is plenty. Kiteon is built for one specific workflow — **stepping away from your desk while coding agents keep running and still needing fast human review, diff inspection, or permission approval** without juggling separate mobile apps for each desktop tool.
 
 ---
 
@@ -200,7 +203,7 @@ flutter pub get
 flutter build apk --split-per-abi
 ```
 
-By design (**Rule 1**), release builds **never silently fall back to the insecure debug keystore**. Without `apps/mobile/android/key.properties`, `flutter build apk --release` produces an unsigned release APK (verified continuously in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+By design, release builds **never silently fall back to the insecure debug keystore**. Without `apps/mobile/android/key.properties`, `flutter build apk --release` produces an unsigned release APK (verified continuously in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
 To sign your own release builds, create gitignored `apps/mobile/android/key.properties`:
 
@@ -215,34 +218,36 @@ To sign your own release builds, create gitignored `apps/mobile/android/key.prop
 
 ### Verifying Official Release Downloads
 
-All official prebuilt Android APKs are signed with the same persistent release certificate:
+You do not need to blindly trust prebuilt downloads — you can verify every release artifact yourself:
 
-```text
-Certificate SHA-256: 97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0
-```
+1. **Signing certificate**: All official prebuilt Android APKs are signed locally with the same persistent release certificate (never stored on CI runners):
 
-Verify downloaded release archives and APKs against `SHA256SUMS` and the certificate fingerprint:
+   ```text
+   Certificate SHA-256: 97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0
+   ```
 
-```bash
-# macOS / Linux (verify downloaded assets listed in SHA256SUMS)
-sha256sum -c --ignore-missing SHA256SUMS
-apksigner verify --print-certs kiteon-1.0.1-arm64-v8a.apk
-```
+2. **Checksums (`SHA256SUMS`)**: Verify downloaded desktop bundles and APKs against the release's `SHA256SUMS` file and certificate fingerprint:
 
-```powershell
-# Windows PowerShell (verify all downloaded files against SHA256SUMS)
-Get-Content SHA256SUMS | ForEach-Object {
-  $line = $_.Trim()
-  if (-not $line) { return }
-  $h, $f = $line -split '\s+', 2
-  if ($f -and (Test-Path $f)) {
-    $actual = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
-    if ($actual -eq $h.ToLower()) { "OK  $f" } else { throw "MISMATCH $f" }
-  }
-}
-```
+   ```bash
+   # macOS / Linux (verify downloaded assets listed in SHA256SUMS)
+   sha256sum -c --ignore-missing SHA256SUMS
+   apksigner verify --print-certs kiteon-1.0.1-arm64-v8a.apk
+   ```
 
-Published GitHub Releases are verified by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) in a zero-secret runner (canonical naming, `SHA256SUMS` 1-to-1 bijection, daemon bundle hygiene, zero telemetry/HMS APK scan, and `apksigner` certificate pin). Maintainers build signed split APKs locally with `python tools/build_release_apks.py`.
+   ```powershell
+   # Windows PowerShell (verify all downloaded files against SHA256SUMS)
+   Get-Content SHA256SUMS | ForEach-Object {
+     $line = $_.Trim()
+     if (-not $line) { return }
+     $h, $f = $line -split '\s+', 2
+     if ($f -and (Test-Path $f)) {
+       $actual = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+       if ($actual -eq $h.ToLower()) { "OK  $f" } else { throw "MISMATCH $f" }
+     }
+   }
+   ```
+
+3. **Source & CI provenance**: Every GitHub Release is built from its tagged commit in this repository (embedded in the APK `versionName`) and independently verified by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) in a zero-secret runner (canonical naming, `SHA256SUMS` 1-to-1 bijection, daemon bundle hygiene, zero telemetry/HMS APK scan, and `apksigner` certificate pin). Maintainers build signed split APKs locally with `python tools/build_release_apks.py`.
 
 ---
 
@@ -269,25 +274,20 @@ Published GitHub Releases are verified by [`.github/workflows/release-verify.yml
 ## Documentation
 
 ### Guides & Governance
+- [Design Decisions Digest (`docs/decisions.md`)](docs/decisions.md) — Concise `Problem / Decision / Cost` summary of intentional trade-offs
+- [Backend Capability Matrix](docs/backend-capability-matrix.md) — Connector-by-connector protocol support and verification status
 - [Changelog](CHANGELOG.md)
 - [Security Policy](SECURITY.md)
 - [Contributing Guide](CONTRIBUTING.md) ([简体中文](CONTRIBUTING.zh-CN.md))
 - [Third-Party Open-Source Notices](THIRD-PARTY-NOTICES.md)
-- [GitHub Actions CI Workflow](.github/workflows/ci.yml)
 - [Self-Hosted Blind Relay Deployment Guide](packages/relay/README.md) ([中文](packages/relay/README.zh-CN.md))
 - [Building Standalone ACP Adapters (`@kiteon/adapter-sdk`)](docs/adapter-authoring-guide.md)
 - [Building Desktop Host Bridges (`KiteonSessionBackend`)](docs/bridge-authoring-guide.md)
 - [Standalone `zcode-acp` Adapter Guide](packages/adapters/zcode-acp/README.md)
 - [Optional Paseo Bridge Guide (`--backend paseo`)](packages/bridges/paseo/README.md)
-- [v1.0.0 Public Release Checklist](docs/release-checklist-v1.0.md)
 
-### Architecture, Planning & Retrospectives
-- [Living Project Blueprint & Roadmap (Change-Controlled)](docs/PROJECT_PLAN.md)
-- [Standard Backend Capability Template & Compatibility Matrix](docs/backend-capability-matrix.md)
-- [Inception Blueprint (zh-CN)](docs/INCEPTION.md)
-- [Testing Principles & Quality Discipline](docs/testing-principles.md)
-- [Gate 0 Protocol Verification Report (`agy` & `zcode`)](docs/gate0-protocol-verification.md)
-- [Gate 0 Ecosystem Connectors Audit (`opencode serve`, Codex, Claude Code ACP, ZCode)](docs/gate0-ecosystem-connectors.md)
+### Architecture Records
+- [Testing Principles](docs/testing-principles.md)
 - [ADR 0001 — Architecture & Modular Boundaries](docs/adr/0001-architecture-and-modular-boundaries.md)
 - [ADR 0002 — Host Stack, Wire Protocol v1 & E2EE Design](docs/adr/0002-protocol-and-e2ee-design.md)
 - [ADR 0003 — Zero-Knowledge Blind Relay & Transport Racing](docs/adr/0003-zero-knowledge-blind-relay-and-transport-racing.md)
@@ -296,7 +296,13 @@ Published GitHub Releases are verified by [`.github/workflows/release-verify.yml
 - [ADR 0006 — Optional Project/Workspace Hierarchy & Collapsible Tab Switcher](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md)
 - [ADR 0007 — Universal Mobile Cockpit, Desktop Daemon Hub & Capability Contract](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)
 - [ADR 0008 — Single-Daemon Multi-Backend Aggregation](docs/adr/0008-single-daemon-multi-backend-aggregation.md)
-- Retrospectives: [Phase 1](docs/retro/phase-1-retro.md) · [Phase 2](docs/retro/phase-2-retro.md) · [Phase 4](docs/retro/phase-4-retro.md) · [Phase 5](docs/retro/phase-5-retro.md) · [Phase 5.5](docs/retro/phase-5.5-retro.md) · [Phase 5.6](docs/retro/phase-5.6-retro.md)
+- [ADR 0009 — Large-Screen & Foldable Cockpit and Multi-Pane Mode](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)
+
+---
+
+## Maintenance
+
+Maintained as a **single-maintainer, best-effort** open-source project. Before reporting a bug or requesting a behavior change, please check [docs/decisions.md](docs/decisions.md) and [Known Limitations](#known-limitations) — several constraints are intentional trade-offs. Bug reports, connector feedback, and feature discussions are always welcome via GitHub Issues (in English or Chinese).
 
 ---
 

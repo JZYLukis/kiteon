@@ -1,6 +1,6 @@
 # AGENTS.md — Kiteon Project Guide
 
-> Single bootstrap entrypoint for AI sessions and contributors.
+> Single bootstrap entrypoint for contributors and automated engineering workflows.
 > Keep this file current, concise, and strictly compliant with public-facing neutral phrasing.
 
 ---
@@ -10,10 +10,12 @@
 - **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry, **end-to-end encrypted universal mobile cockpit for any desktop AI coding agent** ("Switch desktop tools freely; keep one consistent Kiteon on your phone"). A lightweight local **Kiteon Daemon** acts as the desktop multi-connector hub (mounting one or multiple connectors simultaneously: official desktop host bridges such as Paseo, OpenCode Server, and Qwen Code Server alongside standard ACP agents/adapters such as `agy acp`, `zcode-acp`, and 10 global/Chinese CLI ACP presets including `dsh --profile acp`), while **Kiteon Mobile** connects exclusively to Kiteon Daemon over `kiteon-e2ee-v1`.
 - **Current Stage**: **`v1.0.0` Released (Public — Entering Phase 6 / `v1.1` per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md))** — Phases 0–5, 5.5 (Batch A/B), and 5.6 (Batches A–G, `v2.5-blueprint`) are all green, tagged `v1.0.0`, and published: protocol/E2EE + `BackendCapabilitiesSnapshot` + `VerificationTier` & `EngineRuntimeCapabilities` TS/Dart parity, capability-adaptive Flutter mobile client with minimalist pairing + Apache-2.0 photo-gallery QR import + safe clipboard auto-detect, single-daemon multi-backend aggregation (`AggregateSessionBackend` + `ADR 0008`), Windows `.cmd` zero-shell shim spawn + workspace-jailed ACP `fs/read_text_file` & Diff-approved `fs/write_text_file` + `authMethods` capture, `zcode-acp`, Paseo bridge (`Live-Verified`), OpenCode Server bridge & Qwen Code Server bridge (`Official-Spec & Contract-Tested`, zero external deps, optional `127.0.0.1` managed server lifecycle), 10 verified global & Chinese ACP CLI presets (including `dsh --profile acp`), blind relay, hardened `127.0.0.1` bilingual Desktop Daemon Console with strictly linear two-track onboarding (AI Agent One-Click Setup with disk hot-reload + Guided Questionnaire separating hubs from single CLIs + minimalist QR + Connected completion screen with Desktop Shortcut & Start-at-Login), zero-binary OS-native tray, per-`--data-dir` single-instance lock, portable & zero-prerequisite standalone Windows x64 Desktop Daemon bundles (embedded OpenJS-signed MIT Node 22 + silent launcher) + signed split Android APKs + unified `SHA256SUMS`, license audit, and 12-step `quality_gate.sh` → Next: Phase 6 (`v1.1`) per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
 - **Key Reference Docs**:
+  - [docs/decisions.md](docs/decisions.md) — **Public design decisions digest** (`Problem / Decision / Cost` summary for users & contributors)
   - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — **Authoritative living project blueprint & roadmap** (governed by explicit change-control)
   - [docs/backend-capability-matrix.md](docs/backend-capability-matrix.md) — Standard 3-part Backend Capability Assessment Template & Live Compatibility Matrix (with two-tier verification honesty)
   - [docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md) — Universal mobile cockpit positioning, Desktop Daemon Hub, capability contract, console security invariants & change-control governance
   - [docs/adr/0008-single-daemon-multi-backend-aggregation.md](docs/adr/0008-single-daemon-multi-backend-aggregation.md) — Single-daemon multi-backend aggregation, ID namespacing, fault isolation & lossless config migration
+  - [docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md) — Large-screen & foldable adaptive cockpit, touch gestures, two-column sheets, bottom-tabbed Companion Inspector & `1/2/3/4`-pane concurrent sessions
   - [docs/INCEPTION.md](docs/INCEPTION.md) — Founding blueprint and design rationale
   - [docs/gate0-protocol-verification.md](docs/gate0-protocol-verification.md) — Verified protocol behavior for `agy acp` and `zcode app-server`
   - [docs/gate0-ecosystem-connectors.md](docs/gate0-ecosystem-connectors.md) — Official protocol audit for OpenCode Server (`opencode serve`), Qwen Code (`qwen serve`/`--acp`), DSH (`dsh --profile acp`/`dsh web`), T3 Code (`t3 serve`), Orca, Kimi, Qoder, CodeBuddy, iFlow, Trae, Codex, Claude Code ACP & ZCode
@@ -57,6 +59,7 @@ kiteon/
 │   ├── daemon/                     # Desktop multi-connector hub (AggregateSessionBackend, ACP, seq log, E2EE, console & tray)
 │   └── relay/                      # Stateless E2EE blind relay (Cloudflare Workers + Docker)
 ├── docs/
+│   ├── decisions.md                # Concise public design decisions digest (Problem / Decision / Cost)
 │   ├── INCEPTION.md
 │   ├── PROJECT_PLAN.md             # Authoritative living project blueprint & roadmap (change-controlled)
 │   ├── backend-capability-matrix.md # Standard 3-part backend assessment template & live compatibility matrix
@@ -64,7 +67,7 @@ kiteon/
 │   ├── gate0-protocol-verification.md
 │   ├── gate0-ecosystem-connectors.md # Gate 0 official protocol audit for OpenCode, Qwen, Chinese ACP CLIs, Codex, Claude & ZCode
 │   ├── testing-principles.md
-│   ├── adr/                        # Numbered Architecture Decision Records (0001–0008)
+│   ├── adr/                        # Numbered Architecture Decision Records (0001–0009)
 │   └── retro/                      # Phase-end retrospectives
 └── tools/
     ├── build_daemon_bundle.py      # Deterministic cross-platform portable Desktop Daemon bundle builder & smoke verifier
@@ -95,7 +98,7 @@ kiteon/
 ### Rule 3 — Privacy Guard & Public-Facing Neutrality
 - `tools/privacy-guard.py` is active from Commit #1 via `git config core.hooksPath tools/hooks`.
 - **Never hardcode personal strings into tracked files** (including inside `privacy-guard.py`). Put machine-specific strings only in gitignored `.privacy-local-patterns.txt` or `~/.kiteon-privacy-local.txt`.
-- Maintain strict **public-facing neutrality** across all code, comments, docs, ADRs, issues, and changelogs: zero real usernames, hostnames, local absolute paths, device serials, specific personal hardware models, or maintainer usage habits. Use neutral terms (e.g., "narrow/single-pane vs. wide/dual-pane layout", "varies by device/ROM").
+- Maintain strict **public-facing neutrality** across all code, comments, test names, docs, ADRs, issues, commits, and changelogs: zero real usernames, hostnames, local absolute paths, device serials, specific personal hardware models, maintainer usage habits, or internal AI-development scaffolding (specific model names, internal subagent tiers, or assistant-specific workflow jargon). Use neutral engineering terms (e.g., "narrow/single-pane vs. wide/dual-pane layout", "varies by device/ROM", "independent adversarial review", "audit regressions").
 
 ### Rule 4 — Living Blueprint Change-Control, Phased Execution, ADRs & UI Semantics First
 - Execute strictly in phase order per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md). Write `docs/retro/phase-N-retro.md` upon closing each phase.
@@ -110,7 +113,7 @@ kiteon/
 ### Rule 6 — Testing, Red-Green Regressions, Adversarial Review & Batch Delivery
 - Follow [docs/testing-principles.md](docs/testing-principles.md): automated tests & deterministic state/log assertions come before manual checks.
 - Every bug fix requires a red-before / green-after behavioral regression test plus a horizontal scan of sibling call sites.
-- **Sequential Batch & Adversarial Review Gate**: Deliver multi-batch phases strictly sequentially. After completing a batch (all tests green), run an independent **adversarial review via a `flash` subagent**; the main model must independently verify every reported issue, fix all confirmed defects (with regression tests), and re-verify before advancing to the next batch.
+- **Sequential Batch & Adversarial Review Gate**: Deliver multi-batch phases strictly sequentially. After completing a batch (all tests green), run an **independent adversarial review**; independently verify every reported issue, fix all confirmed defects (with regression tests), and re-verify before advancing to the next batch.
 
 ### Rule 7 — Versioning & Release Confirmation Discipline
 - Use SemVer (embedding short `HEAD` SHA in build artifacts) with strictly monotonic date-based build numbers (`YYYYMMDDNN`). Routine commits do not bump versions.

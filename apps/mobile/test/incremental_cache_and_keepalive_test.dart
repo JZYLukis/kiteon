@@ -593,7 +593,7 @@ void main() {
   });
 
   test(
-      'Flash review regressions (P1-1, P2-3, P2-4, P2-7, P3-5): rapid disk-cached tab switch unsubscribes A, mid-read delete never resurrects, trailing event never clobbers disk cache, removeThread scrubs pending save, and 0-delta reselect skips disk rewrite',
+      'Audit review regressions (P1-1, P2-3, P2-4, P2-7, P3-5): rapid disk-cached tab switch unsubscribes A, mid-read delete never resurrects, trailing event never clobbers disk cache, removeThread scrubs pending save, and 0-delta reselect skips disk rewrite',
       () async {
     final blob = _CountingBlobStore();
     final seedCache = LocalCache(blob, debounce: Duration.zero);

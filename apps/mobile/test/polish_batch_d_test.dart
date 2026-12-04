@@ -290,12 +290,12 @@ void main() {
       expect(find.byKey(const Key('agent_working_indicator')), findsNothing);
       expect(find.textContaining('Starting analysis', findRichText: true), findsOneWidget);
 
-      // Flash P2-3 regression: tool_call appended after an active assistantTurn must NOT re-show working row
+      // Audit P2-3 regression: tool_call appended after an active assistantTurn must NOT re-show working row
       fakeClient.emitToolCallAfterAssistant();
       await tester.pump(const Duration(milliseconds: 50));
       expect(find.byKey(const Key('agent_working_indicator')), findsNothing);
 
-      // Flash P2-2 regression: disconnecting mid-turn immediately suppresses working row
+      // Audit P2-2 regression: disconnecting mid-turn immediately suppresses working row
       fakeClient.simulateDisconnect();
       await tester.pump(const Duration(milliseconds: 50));
       expect(find.byKey(const Key('agent_working_indicator')), findsNothing);
@@ -304,7 +304,7 @@ void main() {
   );
 
   testWidgets(
-    'Batch D Flash review regressions: multi-block independent folding, 36dp copy touch target, and dark/light theme disabled/selected states',
+    'Batch D audit review regressions: multi-block independent folding, 36dp copy touch target, and dark/light theme disabled/selected states',
     (tester) async {
       // P3-4 & P3-5: verify dark & light theme selection tokens + disabled SegmentedButton styling
       final darkTheme = buildKiteonTheme(Brightness.dark);

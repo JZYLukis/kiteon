@@ -454,7 +454,7 @@ void main() {
     expect(loaded!.timelines.length, equals(25));
   });
 
-  test('Flash review regressions (P2-5, P2-7): stale subscribe after reconnect keeps new loading token active & speculative preSub never resurrects host-deleted thread',
+  test('Audit review regressions (P2-5, P2-7): stale subscribe after reconnect keeps new loading token active & speculative preSub never resurrects host-deleted thread',
       () async {
     final kv = _CountingKvStore();
     final hostStore = HostStore(kv);
@@ -590,7 +590,7 @@ void main() {
     ctrl3.dispose();
   });
 
-  testWidgets('Flash review regression (P1-1): cold-launch notification tap waits until AppLock finishes loading',
+  testWidgets('Audit review regression (P1-1): cold-launch notification tap waits until AppLock finishes loading',
       (tester) async {
     final lockKv = _DelayedLockKvStore();
     // Pre-configure a PIN so AppLock will be locked once loaded
@@ -1209,7 +1209,7 @@ void main() {
   });
 
   test(
-      'P1 Flash #1 regression: loadOlderHistory aborts when fullReset SyncBatch arrives on the same syncEpoch mid-flight',
+      'P1 audit #1 regression: loadOlderHistory aborts when fullReset SyncBatch arrives on the same syncEpoch mid-flight',
       () async {
     final hostStore = HostStore(InMemoryKeyValueStore());
     final daemonPub = toBase64Url(randomBytes(32));
@@ -1333,7 +1333,7 @@ void main() {
   });
 
   testWidgets(
-      'P1 Flash regressions (#2, #4, #9): 2.0x narrow LoadOlderHistoryRow zero overflow, stable scroll on prepend during unfollowed stream, and KiteonApp controller swap safe',
+      'P1 audit regressions (#2, #4, #9): 2.0x narrow LoadOlderHistoryRow zero overflow, stable scroll on prepend during unfollowed stream, and KiteonApp controller swap safe',
       (tester) async {
     tester.view.physicalSize = const Size(320, 568);
     tester.view.devicePixelRatio = 1.0;

@@ -115,7 +115,7 @@ To keep host configuration, pairing, and troubleshooting off the phone while avo
 [docs/PROJECT_PLAN.md](../PROJECT_PLAN.md), this ADR, and [docs/backend-capability-matrix.md](../backend-capability-matrix.md) together serve as Kiteon's authoritative **Living Development Blueprint**.
 
 - The blueprint is intentionally **not frozen forever** — real-world implementation feedback may warrant adjustments.
-- However, **no contributor or AI session may silently deviate from or amend** Kiteon's product positioning, capability tiering (L0/L1/L2), mobile restraint red lines, desktop modification boundary, security invariants, or phase deliverables during implementation.
+- However, **no contributor or automated workflow may silently deviate from or amend** Kiteon's product positioning, capability tiering (L0/L1/L2), mobile restraint red lines, desktop modification boundary, security invariants, or phase deliverables during implementation.
 - Any proposed change MUST follow a three-step change-control loop:
   1. **Explicit Discussion**: Surface the concrete trade-off, evidence, and impact clearly before changing direction.
   2. **Explicit Human Approval**: Obtain clear maintainer sign-off before editing the blueprint or diverging in code.

@@ -615,7 +615,7 @@ test("ClientMessage strict runtime validation", () => {
     }),
   );
 
-  // Flash adversarial regressions (P1-3, P2-11): >512 char question keys allowed up to 2048;
+  // Adversarial review regressions (P1-3, P2-11): >512 char question keys allowed up to 2048;
   // blank answer strings / empty arrays and null bytes in updatedInput rejected.
   const longKey = "Q".repeat(800);
   const longKeyMsg = parseClientMessage({

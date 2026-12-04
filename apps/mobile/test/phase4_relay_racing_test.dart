@@ -771,7 +771,7 @@ void main() {
     ctrlMem.dispose();
     await memMonitor.dispose();
 
-    // 6. Flash P2-3 regression: Wi-Fi -> cellular arriving while a connect race is stalled (_busy == true)
+    // 6. Audit P2-3 regression: Wi-Fi -> cellular arriving while a connect race is stalled (_busy == true)
     //    must abort the stalled LAN race immediately and win via cellular Relay-first!
     final busyMonitor = InMemoryNetworkMonitor(initialTransport: NetworkTransportType.wifi);
     final stalledBusyLan = Completer<ServerReadyInfo>();
@@ -810,7 +810,7 @@ void main() {
     ctrlBusy.dispose();
     await busyMonitor.dispose();
 
-    // 7. Flash P3-7 regression: Background cellular -> Wi-Fi transition clears stale Relay preference on resume
+    // 7. Audit P3-7 regression: Background cellular -> Wi-Fi transition clears stale Relay preference on resume
     final resumeMonitor = InMemoryNetworkMonitor(initialTransport: NetworkTransportType.cellular);
     final attemptedResume = <String>[];
     final ctrlResume = SessionController(

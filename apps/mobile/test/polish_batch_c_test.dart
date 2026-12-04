@@ -186,7 +186,7 @@ void main() {
   });
 
   testWidgets(
-    'Batch C Flash review regressions: timeline title updates out-of-band, THREAD_NOT_FOUND/INVALID_TITLE localized, control chars rejected, live sheet disables on remote delete',
+    'Batch C audit review regressions: timeline title updates out-of-band, THREAD_NOT_FOUND/INVALID_TITLE localized, control chars rejected, live sheet disables on remote delete',
     (tester) async {
       // P2-4: formatUserFriendlyError maps THREAD_NOT_FOUND and INVALID_TITLE cleanly
       const en = KiteonStrings(false);

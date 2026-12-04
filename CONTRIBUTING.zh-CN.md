@@ -2,13 +2,22 @@
 
 [English](CONTRIBUTING.md) | **简体中文**
 
-欢迎参与 **Kiteon** 开源共建！Issue 与 Pull Request 均支持中文或英文。本文说明本地开发环境配置、合规与代码规范、测试纪律、CI 校验以及 PR 提交流程。
+欢迎参与 **Kiteon** 开源共建！Issue 与 Pull Request 均支持中文或英文。
+
+## 动手写代码之前（协作边界与预期）
+
+所有实质性贡献都从 **Issue** 开始：先确认问题、对齐方向，再写代码，避免白费功夫。
+
+- **先查有意取舍**：提 Bug 或改交互前请先看 [docs/decisions.md](docs/decisions.md) 与 README 的「已知边界与限制」，部分约束属于有意取舍。
+- **既有交互与视觉设计**：现有界面风格与交互流调整在 Issue 中讨论拍板，不直接接收未经确认的设计改动 PR。
+- **欢迎范围**：已在 Issue 中确认的 Bug 修复、自包含新功能、独立 ACP 适配器或桌面宿主桥接均欢迎提 PR；未经确认的大范围重构或功能 PR 可能不经评审直接关闭。
+- **单人尽力而为维护**：Issue 代表问题或需求记录，不构成对特定修复时间或版本的承诺。
 
 ---
 
 ## 1. 环境要求
 
-- **Node.js 22+** 与 **npm**（工作区：`protocol`、`adapter-sdk`、`adapters/zcode-acp`、`bridges/paseo`、`relay`、`daemon`）
+- **Node.js 22+** 与 **npm**（工作区：`protocol`、`adapter-sdk`、`adapters/zcode-acp`、`bridges/paseo`、`bridges/opencode`、`bridges/qwen`、`relay`、`daemon`）
 - **Python 3.10+**（运行 `tools/privacy-guard.py` 与 `tools/license-audit.py`）
 - **Dart 3.5+ / Flutter 3.x**（构建和测试 `apps/mobile` 与 `apps/mobile/packages/kiteon_client`）
 - **Git**（需启用仓库内置 hooks）
@@ -45,10 +54,10 @@ bash tools/quality_gate.sh
 ### 合规、许可协议与零遥测
 - **仅限宽松开源协议**：仅允许引入与 Apache-2.0 兼容的宽松协议依赖（**MIT**、**Apache-2.0**、**BSD-2/3-Clause**、**ISC**、**0BSD**、**Unlicense**、**CC0-1.0**）；严禁引入 **GPL / AGPL / LGPL** 依赖。任何新增依赖必须通过 `python tools/license-audit.py` 审计，并同步登记到 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 - **仅对接官方公开入口**：只连接官方公开 CLI / ACP 标准入口或独立开源适配器；绝不逆向私有协议，不植入任何遥测 SDK。
-- **公开中立表达**：代码、注释、ADR、提交信息与文档中不得出现个人设备型号、真实用户名、主机名、设备序列号或本机绝对路径。
+- **公开中立表达**：代码、注释、测试名、ADR、提交信息与文档中不得出现个人设备型号、真实用户名、主机名、设备序列号、本机绝对路径，也不得混入内部模型名或特定开发工具审查黑话。
 
 ### 积木化架构与 ADR
-- 保持 [ADR 0001](docs/adr/0001-architecture-and-modular-boundaries.md) 至 [ADR 0006](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md) 确立的模块边界：
+- 保持 [docs/decisions.md](docs/decisions.md) 及 [ADR 0001](docs/adr/0001-architecture-and-modular-boundaries.md) 至 [ADR 0009](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md) 确立的模块边界：
   - `packages/protocol`：零运行时依赖；TypeScript 与 Dart（`apps/mobile/packages/kiteon_client`）保持线级一致，并以共享黄金测试向量校验。
   - `packages/adapter-sdk` 与 `packages/adapters/*`：独立标准 stdio ACP 适配器，可在 Kiteon 之外独立运行。
   - `packages/bridges/*`：可选桥接模块，与 `@kiteon/daemon` 核心零耦合。
@@ -72,7 +81,7 @@ bash tools/quality_gate.sh
 ```
 
 - **类型（type）**：`feat`、`fix`、`docs`、`refactor`、`test`、`chore`、`perf`、`build`、`ci`
-- **允许范围（scope）**：`repo`、`protocol`、`adapter-sdk`、`adapter-zcode`、`bridge-paseo`、`daemon`、`relay`、`mobile`、`desktop`、`docs`、`tools`
+- **允许范围（scope）**：`repo`、`protocol`、`adapter-sdk`、`adapter-zcode`、`bridge-paseo`、`bridge-opencode`、`bridge-qwen`、`daemon`、`relay`、`mobile`、`desktop`、`docs`、`tools`
 
 ---
 

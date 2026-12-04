@@ -423,7 +423,7 @@ void main() {
   );
 
   testWidgets(
-    'Batch 1 Flash review regressions: 320dp @ 2.0x overflow guards, Add Commands preserves draft, offline running queue & menu gating, draggable orb long-press, duplicate model dedup, late UiPrefs load',
+    'Batch 1 audit review regressions: 320dp @ 2.0x overflow guards, Add Commands preserves draft, offline running queue & menu gating, draggable orb long-press, duplicate model dedup, late UiPrefs load',
     (tester) async {
       // P3-2 & P2-9 unit guards
       expect(brandLogoAsset('cluster-k8s'), isNull);

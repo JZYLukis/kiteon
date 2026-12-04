@@ -196,7 +196,7 @@ void main() {
   });
 
   testWidgets(
-    'Batch A Flash review regressions: tight keyboard + attachment + slash menu zero overflow, live sheet status, POSIX case recentWorkspaces',
+    'Batch A audit review regressions: tight keyboard + attachment + slash menu zero overflow, live sheet status, POSIX case recentWorkspaces',
     (tester) async {
       tester.view.physicalSize = const Size(360, 740);
       tester.view.devicePixelRatio = 1.0;

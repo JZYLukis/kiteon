@@ -1058,7 +1058,7 @@ void main() {
     });
   });
 
-  group('Flash adversarial review regressions', () {
+  group('Adversarial review regressions', () {
     test('P0-1: AppLockGate lock screen preserves active unread on resume and keeps background OS alerts enabled until unlocked', () async {
       final kv = InMemoryKeyValueStore();
       final hostStore = HostStore(kv);

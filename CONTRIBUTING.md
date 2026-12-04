@@ -2,13 +2,22 @@
 
 **English** | [简体中文](CONTRIBUTING.zh-CN.md)
 
-Thank you for your interest in contributing to **Kiteon**! Chinese and English are both welcome in issues and pull requests. This guide covers local setup, coding and documentation rules, testing discipline, CI checks, and the pull request workflow.
+Thank you for your interest in contributing to **Kiteon**! Chinese and English are both welcome in issues and pull requests.
+
+## Before You Write Code (Scope & Expectations)
+
+All substantive contributions start with an **issue**: confirm the problem and direction there first before writing code.
+
+- **Check intentional trade-offs first**: Read [docs/decisions.md](docs/decisions.md) and the README's Known Limitations before reporting a bug or proposing a redesign — many constraints are deliberate.
+- **UI & interaction design**: Changes to existing visual design or interaction flows are discussed and decided in issues rather than accepted via unconfirmed PRs.
+- **Self-contained PRs**: Bug fixes, standalone ACP adapters, desktop host bridges, and features confirmed in an issue are welcome as PRs. Unconfirmed feature PRs or sweeping refactors may be closed without review to avoid wasted effort.
+- **Best-effort maintenance**: Kiteon is maintained by a single maintainer on a best-effort basis; an open issue is a record, not a commitment to a specific fix or timeline.
 
 ---
 
 ## 1. Prerequisites
 
-- **Node.js 22+** and **npm** (workspaces: `protocol`, `adapter-sdk`, `adapters/zcode-acp`, `bridges/paseo`, `relay`, `daemon`)
+- **Node.js 22+** and **npm** (workspaces: `protocol`, `adapter-sdk`, `adapters/zcode-acp`, `bridges/paseo`, `bridges/opencode`, `bridges/qwen`, `relay`, `daemon`)
 - **Python 3.10+** (used by `tools/privacy-guard.py` and `tools/license-audit.py`)
 - **Dart 3.5+ / Flutter 3.x** (required for `apps/mobile` and `apps/mobile/packages/kiteon_client`)
 - **Git** with repository hooks enabled
@@ -45,10 +54,10 @@ bash tools/quality_gate.sh
 ### Compliance, Licensing & Zero Telemetry
 - **Permissive licenses only**: Only add dependencies with Apache-2.0-compatible permissive licenses (**MIT**, **Apache-2.0**, **BSD-2/3-Clause**, **ISC**, **0BSD**, **Unlicense**, **CC0-1.0**). Never introduce **GPL / AGPL / LGPL** dependencies. Every new dependency must pass `python tools/license-audit.py` and be reflected in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - **Standard entrypoints only**: Connect only through official public CLI / ACP entrypoints or standalone open-source adapters. Never reverse-engineer private protocols or bundle telemetry SDKs.
-- **Public-facing neutrality**: Keep code, comments, ADRs, commit messages, and documentation free of personal hardware models, real usernames, hostnames, device serials, or local absolute paths.
+- **Public-facing neutrality**: Keep code, comments, test names, ADRs, commit messages, and documentation free of personal hardware models, real usernames, hostnames, device serials, local absolute paths, or internal assistant/model workflow jargon.
 
 ### Architecture & ADRs
-- Preserve modular "building block" boundaries recorded in [ADR 0001](docs/adr/0001-architecture-and-modular-boundaries.md) through [ADR 0006](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md):
+- Preserve modular "building block" boundaries recorded in [docs/decisions.md](docs/decisions.md) and [ADR 0001](docs/adr/0001-architecture-and-modular-boundaries.md) through [ADR 0009](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md):
   - `packages/protocol`: zero runtime dependencies; TypeScript and Dart (`apps/mobile/packages/kiteon_client`) must remain wire-identical and verified by shared golden vectors.
   - `packages/adapter-sdk` & `packages/adapters/*`: standalone standard stdio ACP servers usable outside Kiteon.
   - `packages/bridges/*`: optional bridges isolated from `@kiteon/daemon` core.
@@ -74,7 +83,7 @@ Kiteon uses English-first **Conventional Commits**:
 ```
 
 - **Types**: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `perf`, `build`, `ci`
-- **Allowed scopes**: `repo`, `protocol`, `adapter-sdk`, `adapter-zcode`, `bridge-paseo`, `daemon`, `relay`, `mobile`, `desktop`, `docs`, `tools`
+- **Allowed scopes**: `repo`, `protocol`, `adapter-sdk`, `adapter-zcode`, `bridge-paseo`, `bridge-opencode`, `bridge-qwen`, `daemon`, `relay`, `mobile`, `desktop`, `docs`, `tools`
 - Examples:
   - `feat(relay): support sub-path routing via RELAY_BASE_PATH`
   - `fix(adapter-zcode): normalize windows drive letter paths`

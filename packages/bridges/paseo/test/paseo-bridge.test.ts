@@ -3045,7 +3045,7 @@ describe("Batch 2 adversarial review regressions", () => {
     }
   });
 
-  it("Flash review regressions (P1-2, P1-3, P2-4): concurrent createThread survives slow listThreads, late fetchAgent preserves live permission/usage, and transient listCommands failure preserves cached commands", async () => {
+  it("Audit review regressions (P1-2, P1-3, P2-4): concurrent createThread survives slow listThreads, late fetchAgent preserves live permission/usage, and transient listCommands failure preserves cached commands", async () => {
     const dataDir = mkTmpDir("kiteon-paseo-perf-reg-");
     const mockClient = new MockPaseoDaemonClient();
     mockClient.agents.set("perm-tab", {
@@ -3728,7 +3728,7 @@ describe("Batch 2 adversarial review regressions", () => {
     }
   });
 
-  it("Flash review regressions (P1-1, P1-2, P1-3): concurrent subscribeThread shielding, freshAgent enrichments after stale snapshot, and failed background hydration retry without listener leak", async () => {
+  it("Audit review regressions (P1-1, P1-2, P1-3): concurrent subscribeThread shielding, freshAgent enrichments after stale snapshot, and failed background hydration retry without listener leak", async () => {
     const dataDir = mkTmpDir("kiteon-paseo-snap-flash-");
     const mockClient = new MockPaseoDaemonClient();
     mockClient.agents.set("snap-race", {
@@ -3749,7 +3749,7 @@ describe("Batch 2 adversarial review regressions", () => {
 
     const bridge = await createPaseoBridgeBackend({
       dataDir,
-      daemonName: "Flash Snap Host",
+      daemonName: "Snap Host",
       clientFactory: () => mockClient,
       warmUnsubscribeTtlMs: 0,
       staleSnapshotGraceMs: 40,
@@ -4058,7 +4058,7 @@ describe("Batch 2 adversarial review regressions", () => {
     }
   });
 
-  it("P1 Flash #3 regression: emits historyCursor when all tail entries are unmapped and hasOlder is true", async () => {
+  it("P1 audit #3 regression: emits historyCursor when all tail entries are unmapped and hasOlder is true", async () => {
     const dataDir = mkTmpDir("kiteon-paseo-unmapped-tail-");
     const mockClient = new MockPaseoDaemonClient();
     mockClient.agents.set("unmapped-tail", {

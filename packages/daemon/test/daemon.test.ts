@@ -1914,7 +1914,7 @@ test("Engine model catalog: startup probe caches models across restart, create_t
     fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 
-  // 7. Flash audit P1/P2 regressions: custom-ID `category: "model"` option + partial `set_config_option` response
+  // 7. Audit P1/P2 regressions: custom-ID `category: "model"` option + partial `set_config_option` response
   const customDataDir = makeTempDir("kiteon-custom-model-opt-data-");
   const customWsDir = makeTempDir("kiteon-custom-model-opt-ws-");
   const customAgentScript = `
