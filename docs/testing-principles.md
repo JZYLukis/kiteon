@@ -24,10 +24,14 @@ This document defines how every package and app in Kiteon is tested and verified
 
 ---
 
-## 2. Red-Green Bug Regression Law & Horizontal Scan
+## 2. Red-Green Bug Regression Law, Core Principles & Horizontal Scan
 
-- **Every bug fix requires a failing-before / passing-after behavioral regression test** that reproduces the user-visible defect.
+- **Evidence over inference & artifact parity**: Judge state transitions with deterministic logs/assertions (never visual guesswork), judge rendered UI with widget/visual assertions (mechanism-green does not guarantee user-visible correctness), and test release-only or CI-specific build paths on matching build artifacts rather than assuming debug passes imply release/CI parity.
+- **One-shot batched verification (Plan → Test → Fix → Push)**: Plan test scope upfront and deliver cohesive, verified batches instead of fragmented trial-and-error pushes that churn CI and leave regressions behind.
+- **Strong semantic assertions & zero silent skips**: Assert positive terminal states (e.g., loading dismissed + expected rows/widgets mounted) rather than weak fallback states. Treat skipped or environment-blocked tests as blockers until resolved or explicitly tracked.
+- **Every bug fix requires a failing-before / passing-after behavioral regression test** that reproduces the user-visible defect permanently so the same defect class cannot escape twice.
 - **Horizontal scan**: Whenever fixing a bug in one call site or handler, scan sibling call sites across the module/monorepo for the same defect class before declaring the fix complete.
+- **Workflow & tooling parity rule**: Any edit to `.github/workflows/*.yml`, `tools/*`, or git hooks must be executed verbatim locally (including exact output paths and cross-shell environment isolation) before pushing, and verified against a 100% green remote CI run (`gh run watch`) before closing the task.
 
 ---
 

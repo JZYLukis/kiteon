@@ -12,6 +12,7 @@
 #   bash tools/quality_gate.sh
 #   bash tools/quality_gate.sh --skip-mobile
 #   bash tools/quality_gate.sh --skip-git-identity
+#   bash tools/quality_gate.sh --with-android-compile
 
 set -uo pipefail
 
@@ -21,6 +22,7 @@ cd "$REPO_ROOT"
 
 SKIP_MOBILE=0
 CHECK_GIT_IDENTITY=1
+WITH_ANDROID_COMPILE=0
 
 for arg in "$@"; do
   case "$arg" in
@@ -30,8 +32,11 @@ for arg in "$@"; do
     --skip-git-identity)
       CHECK_GIT_IDENTITY=0
       ;;
+    --with-android-compile)
+      WITH_ANDROID_COMPILE=1
+      ;;
     -h|--help)
-      sed -n '2,14p' "${BASH_SOURCE[0]}"
+      sed -n '2,15p' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     *)
@@ -109,6 +114,27 @@ run_flutter_in() {
   run_win_or_native_in "$dir" flutter "$@"
 }
 
+run_bundle_smoke_py() {
+  # Under WSL on a mounted Windows drive (/mnt/g/...) where npm/node are
+  # Windows binaries, run Windows python.exe so node.exe is visible on PATH.
+  local npm_bin
+  npm_bin="$(command -v npm 2>/dev/null || true)"
+  if [ -n "$npm_bin" ] && is_wsl_mounted_win_tool "$npm_bin" && command -v python.exe >/dev/null 2>&1; then
+    run_win_or_native_in "$REPO_ROOT" python -I tools/test_build_daemon_bundle.py
+    return $?
+  fi
+  "$PY" -I tools/test_build_daemon_bundle.py
+}
+
+run_android_debug_compile_check() {
+  run_flutter_in apps/mobile build apk --debug --target-platform android-arm64 || return $?
+  if [ ! -f "apps/mobile/build/app/outputs/flutter-apk/app-debug.apk" ]; then
+    echo "[quality-gate] ERROR: Expected apps/mobile/build/app/outputs/flutter-apk/app-debug.apk not found." >&2
+    return 1
+  fi
+  echo "[quality-gate] Verified debug APK output: apps/mobile/build/app/outputs/flutter-apk/app-debug.apk"
+}
+
 STEP_NAMES=()
 STEP_STATUS=()
 STEP_SECONDS=()
@@ -184,7 +210,7 @@ fi
 # 3. Node Workspaces (protocol, adapter-sdk, adapter-zcode, relay, daemon, bridge-paseo, bridge-opencode, bridge-qwen)
 run_step "Node workspaces build & typecheck" run_npm run typecheck
 run_step "Node workspaces unit & integration tests" run_npm run test
-run_step "Portable desktop daemon bundle build & smoke tests" "$PY" -I tools/test_build_daemon_bundle.py
+run_step "Portable desktop daemon bundle build & smoke tests" run_bundle_smoke_py
 
 # 4. Dart & Flutter Mobile (static analysis, unit, behavioral, WCAG contrast & 600dp responsive tests)
 if [ "$SKIP_MOBILE" -eq 0 ]; then
@@ -207,7 +233,14 @@ if [ "$SKIP_MOBILE" -eq 0 ]; then
     STEP_SECONDS+=("0s")
   else
     run_step "Flutter mobile analyze" run_flutter_in apps/mobile analyze
-    run_step "Flutter mobile unit, behavioral & visual/theme baseline tests" run_flutter_in apps/mobile test
+    if [ -n "${FLUTTER_TEST_JOBS:-}" ]; then
+      run_step "Flutter mobile unit, behavioral & visual/theme baseline tests (-j ${FLUTTER_TEST_JOBS})" run_flutter_in apps/mobile test -j "${FLUTTER_TEST_JOBS}"
+    else
+      run_step "Flutter mobile unit, behavioral & visual/theme baseline tests" run_flutter_in apps/mobile test
+    fi
+    if [ "$WITH_ANDROID_COMPILE" -eq 1 ]; then
+      run_step "Android debug compile check (CI parity)" run_android_debug_compile_check
+    fi
   fi
 fi
 

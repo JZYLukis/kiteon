@@ -27,6 +27,7 @@
   - [docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md) — Optional `Project → Workspace → Tab` hierarchy & collapsible Tab switcher
   - [docs/adapter-authoring-guide.md](docs/adapter-authoring-guide.md) — Step-by-step standalone stdio ACP adapter guide
   - [docs/bridge-authoring-guide.md](docs/bridge-authoring-guide.md) — Step-by-step zero-core-coupling desktop host bridge guide (`KiteonSessionBackend`)
+  - [docs/release-discipline.md](docs/release-discipline.md) — Authoritative release window protocol (two-step green-CI-before-tag, immutable tags, pre-push & post-push closure)
   - [docs/release-checklist-v1.0.md](docs/release-checklist-v1.0.md) — Human sign-off checklist for `v1.0.0` release
   - [docs/testing-principles.md](docs/testing-principles.md) — Test layering, red-green regression, and visual baseline rules
   - [docs/retro/phase-1-retro.md](docs/retro/phase-1-retro.md) — Phase 1 delivery summary, adversarial review lessons, and Phase 2 handoff
@@ -117,9 +118,10 @@ kiteon/
 - Every bug fix requires a red-before / green-after behavioral regression test plus a horizontal scan of sibling call sites.
 - **Sequential Batch & Adversarial Review Gate**: Deliver multi-batch phases strictly sequentially. After completing a batch (all tests green), run an **independent adversarial review**; independently verify every reported issue, fix all confirmed defects (with regression tests), and re-verify before advancing to the next batch.
 
-### Rule 7 — Versioning & Release Confirmation Discipline
-- Use SemVer (embedding short `HEAD` SHA in build artifacts) with strictly monotonic date-based build numbers (`YYYYMMDDNN`). Routine commits do not bump versions.
-- Any version bump, release tag, public repository flip, or public push/release requires explicit human sign-off.
+### Rule 7 — Versioning, Two-Step Release & Post-Push CI Closure
+- Follow [docs/release-discipline.md](docs/release-discipline.md): use SemVer (embedding short `HEAD` SHA in build artifacts) with strictly monotonic date-based build numbers (`YYYYMMDDNN`). Routine commits do not bump versions; published release tags (`v*`) are immutable and never moved or deleted.
+- **Two-step release gate (never tag before green CI)**: Push version-bump commits to `main` first and wait until GitHub Actions `CI` is 100% green on that exact commit before tagging, building signed release artifacts, or publishing a GitHub Release (`tools/hooks/pre-push` enforces tag parity + green remote CI on `refs/tags/v*`).
+- **Pre-push verbatim verification & post-push closure**: Test edits to `.github/workflows/*` or `tools/*` verbatim locally before pushing, and verify remote `CI` finishes green (`gh run watch`) before declaring any push complete. Any version bump, release tag, public repository flip, or public push/release requires explicit human sign-off.
 
 ### Rule 8 — Communication & Self-Contained Documentation
 - Communicate with the user in plain, jargon-light language; briefly explain necessary technical terms on first use.

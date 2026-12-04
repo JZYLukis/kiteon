@@ -244,6 +244,116 @@ class BuildReleaseApksTests(unittest.TestCase):
             md = (out / "RELEASE-CHECKSUMS.md").read_text(encoding="utf-8")
             self.assertIn("NOT verified", md)
 
+    def test_verify_release_tag_push_enforces_immutability_parity_and_green_ci(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory(prefix="kiteon-tag-gate-") as tmp:
+            repo = pathlib.Path(tmp) / "repo"
+            (repo / "apps" / "mobile").mkdir(parents=True)
+
+            def git(*args: str) -> str:
+                p = subprocess.run(
+                    ["git", *args],
+                    cwd=str(repo),
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return p.stdout.strip()
+
+            git("init")
+            git("config", "user.name", "Kiteon Tester")
+            git("config", "user.email", "tester@users.noreply.github.com")
+            (repo / "package.json").write_text('{"name":"kiteon","version":"1.0.2"}\n', encoding="utf-8")
+            (repo / "apps" / "mobile" / "pubspec.yaml").write_text(
+                "name: kiteon_mobile\nversion: 1.0.2+2026120501\n", encoding="utf-8"
+            )
+            (repo / "CHANGELOG.md").write_text("# Changelog\n\n## [1.0.2] - 2026-12-05\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-m", "chore(repo): bump version to 1.0.2")
+            commit_sha = git("rev-parse", "HEAD")
+
+            # Lightweight tag -> rejected
+            git("tag", "v1.0.2-light")
+            light_sha = git("rev-parse", "v1.0.2-light")
+            with self.assertRaisesRegex(RuntimeError, "annotated tag"):
+                rel_tool.verify_release_tag_push(
+                    repo,
+                    "refs/tags/v1.0.2",
+                    light_sha,
+                    rel_tool.ZERO_GIT_SHA,
+                    confirm_release=True,
+                    ci_check_fn=lambda _r, _s: (True, "ok"),
+                )
+
+            # Annotated tag on matching commit
+            git("tag", "-a", "v1.0.2", "-m", "Release v1.0.2")
+            tag_sha = git("rev-parse", "v1.0.2")
+
+            # 1. Existing remote tag (move/delete) -> blocked by immutability rule
+            with self.assertRaisesRegex(RuntimeError, "immutable"):
+                rel_tool.verify_release_tag_push(
+                    repo,
+                    "refs/tags/v1.0.2",
+                    tag_sha,
+                    commit_sha,
+                    confirm_release=True,
+                    ci_check_fn=lambda _r, _s: (True, "ok"),
+                )
+
+            # 2. Missing KITEON_CONFIRM_RELEASE=1 -> blocked
+            with self.assertRaisesRegex(RuntimeError, "KITEON_CONFIRM_RELEASE=1"):
+                rel_tool.verify_release_tag_push(
+                    repo,
+                    "refs/tags/v1.0.2",
+                    tag_sha,
+                    rel_tool.ZERO_GIT_SHA,
+                    confirm_release=False,
+                    ci_check_fn=lambda _r, _s: (True, "ok"),
+                )
+
+            # 3. Version mismatch -> blocked
+            git("tag", "-a", "v1.0.3", "-m", "Release v1.0.3")
+            bad_tag_sha = git("rev-parse", "v1.0.3")
+            with self.assertRaisesRegex(RuntimeError, "does not match package.json"):
+                rel_tool.verify_release_tag_push(
+                    repo,
+                    "refs/tags/v1.0.3",
+                    bad_tag_sha,
+                    rel_tool.ZERO_GIT_SHA,
+                    confirm_release=True,
+                    ci_check_fn=lambda _r, _s: (True, "ok"),
+                )
+
+            # 4. Failing / missing remote CI -> blocked
+            with self.assertRaisesRegex(RuntimeError, "no passing"):
+                rel_tool.verify_release_tag_push(
+                    repo,
+                    "refs/tags/v1.0.2",
+                    tag_sha,
+                    rel_tool.ZERO_GIT_SHA,
+                    confirm_release=True,
+                    ci_check_fn=lambda _r, _s: (False, "no passing CI run"),
+                )
+
+            # 5. Matching annotated tag + confirmation + passing CI -> succeeds!
+            resolved = rel_tool.verify_release_tag_push(
+                repo,
+                "refs/tags/v1.0.2",
+                tag_sha,
+                rel_tool.ZERO_GIT_SHA,
+                confirm_release=True,
+                ci_check_fn=lambda _r, sha: (sha == commit_sha, "CI passed"),
+            )
+            self.assertEqual(resolved, commit_sha)
+
+            # 6. Invalid YYYYMMDDNN build code -> rejected
+            with self.assertRaises(ValueError):
+                rel_tool.validate_build_number("2026139901")
+            with self.assertRaises(ValueError):
+                rel_tool.validate_build_number("18096")
+            rel_tool.validate_build_number("2026120501")
+
 
 if __name__ == "__main__":
     unittest.main()

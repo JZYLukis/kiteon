@@ -15,7 +15,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -56,6 +58,177 @@ GENERIC_CERT_SHA256_RE = re.compile(
 DEBUG_CERT_DN_RE = re.compile(r"CN\s*=\s*Android Debug\b", re.IGNORECASE)
 MULTI_SIGNER_RE = re.compile(r"(?:Signer|Certificate)\s+#2\b", re.IGNORECASE)
 PUBSPEC_VERSION_RE = re.compile(r"^\s*version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+([0-9]+))?\s*$")
+RELEASE_TAG_REF_RE = re.compile(r"^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$")
+ZERO_GIT_SHA = "0" * 40
+
+
+def validate_build_number(build_number: Optional[str]) -> None:
+    """Validate strictly monotonic 10-digit YYYYMMDDNN build code."""
+    if not build_number or not re.fullmatch(r"\d{10}", build_number):
+        raise ValueError(
+            f"Mobile build number must be 10-digit YYYYMMDDNN (got {build_number!r})"
+        )
+    date_part, seq_part = build_number[:8], int(build_number[8:])
+    if not (1 <= seq_part <= 99):
+        raise ValueError(
+            f"Mobile build number daily sequence must be 01..99 (got {build_number!r})"
+        )
+    try:
+        dt.datetime.strptime(date_part, "%Y%m%d")
+    except ValueError as exc:
+        raise ValueError(
+            f"Mobile build number has invalid calendar date YYYYMMDD (got {build_number!r})"
+        ) from exc
+
+
+def _git_stdout(repo_root: Path, args: Sequence[str]) -> str:
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"git {' '.join(args)} failed (rc={proc.returncode}): {proc.stderr.strip()}"
+        )
+    return proc.stdout
+
+
+def _check_github_ci_green(repo_root: Path, commit_sha: str) -> Tuple[bool, str]:
+    gh_bin = shutil.which("gh") or shutil.which("gh.exe")
+    if not gh_bin:
+        return (
+            False,
+            "GitHub CLI ('gh') not found on PATH; cannot verify remote CI status before release tag push.",
+        )
+    proc = subprocess.run(
+        [
+            gh_bin,
+            "run",
+            "list",
+            "--workflow",
+            "CI",
+            "--commit",
+            commit_sha,
+            "--status",
+            "completed",
+            "--json",
+            "conclusion,databaseId,url",
+        ],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        return (
+            False,
+            f"gh run list failed (rc={proc.returncode}): {proc.stderr.strip()}",
+        )
+    try:
+        runs = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError as exc:
+        return False, f"Failed to parse gh run list JSON: {exc}"
+    if not isinstance(runs, list):
+        return False, "Unexpected non-list JSON from gh run list"
+    for item in runs:
+        if isinstance(item, dict) and str(item.get("conclusion", "")).lower() == "success":
+            run_id = item.get("databaseId", "")
+            return True, f"GitHub Actions CI passed (run {run_id})"
+    conclusions = [
+        str(item.get("conclusion", "unknown"))
+        for item in runs
+        if isinstance(item, dict)
+    ]
+    detail = f"found conclusions={conclusions}" if conclusions else "no completed CI runs found"
+    return (
+        False,
+        f"Commit {commit_sha[:7]} has no passing GitHub Actions 'CI' run ({detail}). "
+        "Push the version-bump commit to main first, wait for CI to pass ('gh run watch'), then push the release tag.",
+    )
+
+
+def verify_release_tag_push(
+    repo_root: Path,
+    remote_ref: str,
+    local_sha: str,
+    remote_sha: str,
+    *,
+    confirm_release: bool,
+    skip_ci_check: bool = False,
+    ci_check_fn: Optional[Callable[[Path, str], Tuple[bool, str]]] = None,
+) -> str:
+    """Enforce release-tag immutability, confirmation, version/changelog parity, and green remote CI."""
+    if remote_sha and remote_sha != ZERO_GIT_SHA:
+        raise RuntimeError(
+            f"Release tags ({remote_ref}) are immutable and must not be deleted or moved. "
+            "Ship the next PATCH release instead."
+        )
+    if not confirm_release:
+        raise RuntimeError(
+            f"Pushing release tag ({remote_ref}) requires explicit human confirmation "
+            "(set KITEON_CONFIRM_RELEASE=1)."
+        )
+    m = RELEASE_TAG_REF_RE.fullmatch(remote_ref)
+    if not m:
+        raise RuntimeError(
+            f"Release tag ref must match refs/tags/vMAJOR.MINOR.PATCH (got {remote_ref!r})"
+        )
+    tag_ver = m.group(1)
+
+    obj_type = _git_stdout(repo_root, ["cat-file", "-t", local_sha]).strip()
+    if obj_type != "tag":
+        raise RuntimeError(
+            f"Release tag {remote_ref} must be an annotated tag (git tag -a v{tag_ver} -m ...), "
+            f"not a lightweight {obj_type!r} ref."
+        )
+
+    target_commit = _git_stdout(repo_root, ["rev-parse", f"{local_sha}^{{commit}}"]).strip()
+
+    pkg_raw = _git_stdout(repo_root, ["show", f"{target_commit}:package.json"])
+    pkg_ver = str(json.loads(pkg_raw).get("version", "")).strip()
+    if pkg_ver != tag_ver:
+        raise RuntimeError(
+            f"Tag version v{tag_ver} does not match package.json version {pkg_ver!r} at {target_commit[:7]}."
+        )
+
+    pubspec_raw = _git_stdout(repo_root, ["show", f"{target_commit}:apps/mobile/pubspec.yaml"])
+    pub_ver: Optional[str] = None
+    pub_build: Optional[str] = None
+    for line in pubspec_raw.splitlines():
+        pm = PUBSPEC_VERSION_RE.match(line)
+        if pm:
+            pub_ver, pub_build = pm.group(1), pm.group(2)
+            break
+    if pub_ver != tag_ver:
+        raise RuntimeError(
+            f"Tag version v{tag_ver} does not match apps/mobile/pubspec.yaml version {pub_ver!r} at {target_commit[:7]}."
+        )
+    validate_build_number(pub_build)
+
+    changelog_raw = _git_stdout(repo_root, ["show", f"{target_commit}:CHANGELOG.md"])
+    if not re.search(rf"^##\s+\[{re.escape(tag_ver)}\]", changelog_raw, re.MULTILINE):
+        raise RuntimeError(
+            f"CHANGELOG.md at {target_commit[:7]} is missing a '## [{tag_ver}]' release section."
+        )
+
+    if skip_ci_check:
+        print(
+            f"[pre-push] WARNING: KITEON_SKIP_CI_CHECK=1 bypassed remote CI verification for {remote_ref} ({target_commit[:7]}).",
+            file=sys.stderr,
+        )
+    else:
+        checker = ci_check_fn or _check_github_ci_green
+        ok, msg = checker(repo_root, target_commit)
+        if not ok:
+            raise RuntimeError(msg)
+        print(f"[pre-push] OK: {remote_ref} ({target_commit[:7]}) - {msg}")
+
+    return target_commit
 
 
 def read_mobile_version(pubspec_path: Path) -> Tuple[str, Optional[str]]:
@@ -518,9 +691,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         action="store_true",
         help="Allow building from a dirty git working tree (appends -dirty to KITEON_BUILD_SHA)",
     )
+    parser.add_argument(
+        "--verify-tag-push",
+        nargs=3,
+        metavar=("REMOTE_REF", "LOCAL_SHA", "REMOTE_SHA"),
+        default=None,
+        help="Verify release-tag immutability, confirmation, version/changelog parity, and green remote CI (for pre-push hook)",
+    )
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo_root).resolve() if args.repo_root else Path(__file__).resolve().parent.parent
+    if args.verify_tag_push:
+        remote_ref, local_sha, remote_sha = args.verify_tag_push
+        verify_release_tag_push(
+            repo_root,
+            remote_ref,
+            local_sha,
+            remote_sha,
+            confirm_release=os.environ.get("KITEON_CONFIRM_RELEASE") == "1",
+            skip_ci_check=os.environ.get("KITEON_SKIP_CI_CHECK") == "1",
+        )
+        return 0
+
     mobile_dir = repo_root / "apps" / "mobile"
     semver, build_number = read_mobile_version(mobile_dir / "pubspec.yaml")
 

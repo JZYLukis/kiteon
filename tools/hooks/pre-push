@@ -34,10 +34,7 @@ ZERO="0000000000000000000000000000000000000000"
 while read -r local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in
     refs/tags/v*)
-      if [ "${KITEON_CONFIRM_RELEASE:-0}" != "1" ]; then
-        echo "[pre-push] BLOCKED: Pushing release tag ($remote_ref) requires explicit human confirmation (set KITEON_CONFIRM_RELEASE=1)." >&2
-        exit 1
-      fi
+      "$PY" -I tools/build_release_apks.py --verify-tag-push "$remote_ref" "$local_sha" "$remote_sha"
       ;;
   esac
 
