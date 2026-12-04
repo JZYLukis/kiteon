@@ -580,7 +580,7 @@ void main() {
   );
 
   testWidgets(
-    'Batch 3 Flash review regressions: Android Back dismisses Tab dropdown first, tight 360x260 @ 2.0x IME & 600dp sidebar zero overflow, actions sheet scroll & remote tab auto-focus',
+    'Batch 3 audit review regressions: Android Back dismisses Tab dropdown first, tight 360x260 @ 2.0x IME & 600dp sidebar zero overflow, actions sheet scroll & remote tab auto-focus',
     (tester) async {
       final boot = await _bootHierarchyController();
       final ctrl = boot.controller;
@@ -674,6 +674,12 @@ void main() {
         ),
       );
       await _pumpFrames(tester);
+      // ADR 0009: unfolding from an active narrow conversation auto-collapses the sidebar;
+      // expand it explicitly here to verify zero overflow on the 600dp compact sidebar @ 2.0x ZH.
+      if (find.byKey(const Key('toggle_pane_expanded_btn')).evaluate().isNotEmpty) {
+        await tester.tap(find.byKey(const Key('toggle_pane_expanded_btn')));
+        await _pumpFrames(tester);
+      }
       await tester.tap(find.byKey(const Key('task_mode_workspaces')));
       await _pumpFrames(tester);
       expect(find.byKey(const Key('project_group_proj_alpha')), findsOneWidget);

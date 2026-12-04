@@ -6,6 +6,7 @@ import 'package:markdown/markdown.dart' as md;
 import '../core/code_highlight.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
+import 'wide_layout_widgets.dart';
 
 final RegExp _localLinkRe = RegExp(r'\[([^\[\]\n]+)\]\(([A-Za-z]:[\\/][^)\n]*|/[^\s)][^)\n]*)\)');
 final RegExp _fenceOpenRe = RegExp(r'^[ \t]*(`{3,}|~{3,})(.*)$');
@@ -421,8 +422,9 @@ class _CollapsibleCodeBlockState extends State<_CollapsibleCodeBlock> {
             ],
           ),
         ),
-        _HorizontalCodeScroll(
+        WideHorizontalScrollHint(
           padding: const EdgeInsets.all(12),
+          fadeColor: c.surface,
           child: spans != null
               ? Text.rich(TextSpan(style: widget.baseStyle, children: spans), softWrap: false)
               : Text(displayedSource, style: widget.baseStyle, softWrap: false),
@@ -467,39 +469,6 @@ class _CollapsibleCodeBlockState extends State<_CollapsibleCodeBlock> {
             ),
           ),
       ],
-    );
-  }
-}
-
-class _HorizontalCodeScroll extends StatefulWidget {
-  const _HorizontalCodeScroll({required this.padding, required this.child});
-
-  final EdgeInsets padding;
-  final Widget child;
-
-  @override
-  State<_HorizontalCodeScroll> createState() => _HorizontalCodeScrollState();
-}
-
-class _HorizontalCodeScrollState extends State<_HorizontalCodeScroll> {
-  final ScrollController _controller = ScrollController();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scrollbar(
-      controller: _controller,
-      child: SingleChildScrollView(
-        controller: _controller,
-        scrollDirection: Axis.horizontal,
-        padding: widget.padding,
-        child: widget.child,
-      ),
     );
   }
 }

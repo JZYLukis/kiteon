@@ -10,6 +10,7 @@ import '../core/theme.dart';
 import '../state/session_controller.dart';
 import 'brand_logo.dart';
 import 'session_controls_sheet.dart';
+import 'wide_layout_widgets.dart';
 
 /// Shared default client for optional user-configured direct HTTPS quota queries.
 /// Performs zero outbound requests unless the user explicitly adds an account.
@@ -35,6 +36,7 @@ Future<void> showUsageQuickSheet({
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
+    constraints: wideSheetConstraints(context),
     builder: (ctx) => _UsageQuickSheet(
       controller: controller,
       strings: strings,
@@ -353,60 +355,70 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
                               if (providers.isNotEmpty) ...[
                                 _UsageSectionLabel(s.usageHostProvidersHeading),
                                 const SizedBox(height: 8),
-                                for (final p in providers) ...[
-                                  _ProviderQuotaCard(
-                                    key: Key('usage_provider_card_${p.id}'),
-                                    title: p.displayName,
-                                    brandHint: '${p.providerId} ${p.displayName}',
-                                    badge: p.planLabel ?? p.accountLabel,
-                                    ok: p.status == 'available',
-                                    errorText: p.error ??
-                                        (p.status != 'available' ? s.usageUnavailableLabel : null),
-                                    windows: [
-                                      for (final w in p.windows)
-                                        _QuotaBarData(
-                                          label: w.label,
-                                          remainingPercent:
-                                              w.remainingPercent ?? (100.0 - (w.usedPercent ?? 0.0)),
-                                          resetLabel: w.resetsAt != null
-                                              ? formatUsageResetTime(
-                                                  DateTime.tryParse(w.resetsAt!),
-                                                  _updatedAt ?? DateTime.now(),
-                                                )
-                                              : '',
-                                          tone: w.tone,
-                                        ),
-                                    ],
-                                    notes: p.notes,
-                                    strings: s,
-                                  ),
-                                  const SizedBox(height: 10),
-                                ],
+                                WideTwoColumnGrid(
+                                  key: const Key('usage_providers_grid'),
+                                  rowSpacing: 10,
+                                  children: [
+                                    for (final p in providers)
+                                      _ProviderQuotaCard(
+                                        key: Key('usage_provider_card_${p.id}'),
+                                        title: p.displayName,
+                                        brandHint: '${p.providerId} ${p.displayName}',
+                                        badge: p.planLabel ?? p.accountLabel,
+                                        ok: p.status == 'available',
+                                        errorText: p.error ??
+                                            (p.status != 'available' ? s.usageUnavailableLabel : null),
+                                        windows: [
+                                          for (final w in p.windows)
+                                            _QuotaBarData(
+                                              label: w.label,
+                                              remainingPercent:
+                                                  w.remainingPercent ?? (100.0 - (w.usedPercent ?? 0.0)),
+                                              resetLabel: w.resetsAt != null
+                                                  ? formatUsageResetTime(
+                                                      DateTime.tryParse(w.resetsAt!),
+                                                      _updatedAt ?? DateTime.now(),
+                                                    )
+                                                  : '',
+                                              tone: w.tone,
+                                            ),
+                                        ],
+                                        notes: p.notes,
+                                        strings: s,
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
                               ],
                               if (_externalSnapshots.isNotEmpty) ...[
                                 _UsageSectionLabel(s.usageExternalHeading),
                                 const SizedBox(height: 8),
-                                for (final ext in _externalSnapshots) ...[
-                                  _ProviderQuotaCard(
-                                    key: Key('usage_external_card_${ext.entryId}'),
-                                    title: ext.displayTitle,
-                                    brandHint: '${ext.providerId} ${ext.providerName}',
-                                    ok: ext.ok,
-                                    errorText: ext.error,
-                                    hintText: ext.hint,
-                                    windows: [
-                                      for (final w in ext.windows)
-                                        _QuotaBarData(
-                                          label: w.label,
-                                          remainingPercent: w.remainingPercent,
-                                          resetLabel: w.resetLabel,
-                                        ),
-                                    ],
-                                    notes: ext.notes,
-                                    strings: s,
-                                  ),
-                                  const SizedBox(height: 10),
-                                ],
+                                WideTwoColumnGrid(
+                                  key: const Key('usage_external_grid'),
+                                  rowSpacing: 10,
+                                  children: [
+                                    for (final ext in _externalSnapshots)
+                                      _ProviderQuotaCard(
+                                        key: Key('usage_external_card_${ext.entryId}'),
+                                        title: ext.displayTitle,
+                                        brandHint: '${ext.providerId} ${ext.providerName}',
+                                        ok: ext.ok,
+                                        errorText: ext.error,
+                                        hintText: ext.hint,
+                                        windows: [
+                                          for (final w in ext.windows)
+                                            _QuotaBarData(
+                                              label: w.label,
+                                              remainingPercent: w.remainingPercent,
+                                              resetLabel: w.resetLabel,
+                                            ),
+                                        ],
+                                        notes: ext.notes,
+                                        strings: s,
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
                               ],
                               _buildHostContextCard(
                                 context: context,
@@ -461,70 +473,73 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
             ),
           )
         else
-          for (final entry in entries) ...[
-            Builder(
-              builder: (_) {
-                final adapter = externalQuotaAdapterById(entry.providerId);
-                final title = entry.label.trim().isEmpty
-                    ? (adapter?.displayName ?? entry.providerId)
-                    : '${adapter?.displayName ?? entry.providerId} · ${entry.label.trim()}';
-                final asset = brandLogoAsset('${entry.providerId} ${adapter?.displayName ?? ''}');
-                return Container(
-                  key: Key('usage_ext_row_${entry.id}'),
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: c.card,
-                    borderRadius: BorderRadius.circular(AppRadius.sm),
-                    border: Border.all(color: c.borderFaint),
-                  ),
-                  child: Row(
-                    children: [
-                      if (asset != null) ...[
-                        BrandLogo(asset: asset, size: 18),
-                        const SizedBox(width: 8),
-                      ],
-                      Expanded(
-                        child: Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: AppType.uiSm, fontWeight: FontWeight.w600),
-                        ),
+          WideTwoColumnGrid(
+            rowSpacing: 8,
+            children: [
+              for (final entry in entries)
+                Builder(
+                  builder: (_) {
+                    final adapter = externalQuotaAdapterById(entry.providerId);
+                    final title = entry.label.trim().isEmpty
+                        ? (adapter?.displayName ?? entry.providerId)
+                        : '${adapter?.displayName ?? entry.providerId} · ${entry.label.trim()}';
+                    final asset = brandLogoAsset('${entry.providerId} ${adapter?.displayName ?? ''}');
+                    return Container(
+                      key: Key('usage_ext_row_${entry.id}'),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: c.card,
+                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                        border: Border.all(color: c.borderFaint),
                       ),
-                      Switch.adaptive(
-                        key: Key('usage_ext_toggle_${entry.id}'),
-                        value: entry.enabled,
-                        onChanged: (v) {
-                          unawaited(store.setEnabled(entry.id, v));
-                          if (!v) {
-                            widget.externalQuotaClient.evict(entry.id);
-                          }
-                        },
+                      child: Row(
+                        children: [
+                          if (asset != null) ...[
+                            BrandLogo(asset: asset, size: 18),
+                            const SizedBox(width: 8),
+                          ],
+                          Expanded(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: AppType.uiSm, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          Switch.adaptive(
+                            key: Key('usage_ext_toggle_${entry.id}'),
+                            value: entry.enabled,
+                            onChanged: (v) {
+                              unawaited(store.setEnabled(entry.id, v));
+                              if (!v) {
+                                widget.externalQuotaClient.evict(entry.id);
+                              }
+                            },
+                          ),
+                          IconButton(
+                            key: Key('usage_ext_edit_${entry.id}'),
+                            tooltip: s.usageEditAccountTooltip,
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(Icons.edit_outlined, size: 18, color: c.foregroundSubtle),
+                            onPressed: () => unawaited(_openAddOrEditExternalDialog(entry)),
+                          ),
+                          IconButton(
+                            key: Key('usage_ext_delete_${entry.id}'),
+                            tooltip: s.usageDeleteAccountTooltip,
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(Icons.delete_outline, size: 18, color: c.destructive),
+                            onPressed: () {
+                              unawaited(store.remove(entry.id));
+                              widget.externalQuotaClient.evict(entry.id);
+                            },
+                          ),
+                        ],
                       ),
-                      IconButton(
-                        key: Key('usage_ext_edit_${entry.id}'),
-                        tooltip: s.usageEditAccountTooltip,
-                        visualDensity: VisualDensity.compact,
-                        icon: Icon(Icons.edit_outlined, size: 18, color: c.foregroundSubtle),
-                        onPressed: () => unawaited(_openAddOrEditExternalDialog(entry)),
-                      ),
-                      IconButton(
-                        key: Key('usage_ext_delete_${entry.id}'),
-                        tooltip: s.usageDeleteAccountTooltip,
-                        visualDensity: VisualDensity.compact,
-                        icon: Icon(Icons.delete_outline, size: 18, color: c.destructive),
-                        onPressed: () {
-                          unawaited(store.remove(entry.id));
-                          widget.externalQuotaClient.evict(entry.id);
-                        },
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-          ],
+                    );
+                  },
+                ),
+            ],
+          ),
         const SizedBox(height: 12),
         FilledButton.icon(
           key: const Key('usage_add_external_btn'),
@@ -669,7 +684,8 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      Flexible(
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 190),
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.centerRight,

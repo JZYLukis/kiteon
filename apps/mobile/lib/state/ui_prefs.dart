@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../core/breakpoints.dart';
 import 'file_kv_store.dart';
 
 const String _kUiPrefsBlobKey = 'ui_prefs_v1';
@@ -26,6 +27,7 @@ class UiPrefsController extends ChangeNotifier {
     bool initialAutoDrainQueue = true,
     bool initialNotificationsEnabled = true,
     bool initialDualPaneCollapsed = false,
+    double? initialDualPaneSidebarWidth,
     Set<String> initialHomeCollapsedGroups = const {},
     Map<String, String> initialAcknowledgedBackendCapsByHost = const {},
   })  : _locale = initialLocale,
@@ -38,6 +40,10 @@ class UiPrefsController extends ChangeNotifier {
         _autoDrainQueue = initialAutoDrainQueue,
         _notificationsEnabled = initialNotificationsEnabled,
         _dualPaneCollapsed = initialDualPaneCollapsed,
+        _dualPaneSidebarWidth = initialDualPaneSidebarWidth?.clamp(
+          kiteonSidebarMinWidth,
+          kiteonSidebarMaxWidth,
+        ),
         _homeCollapsedGroups = Set<String>.of(initialHomeCollapsedGroups),
         _acknowledgedBackendCapsByHost =
             Map<String, String>.of(initialAcknowledgedBackendCapsByHost);
@@ -53,6 +59,7 @@ class UiPrefsController extends ChangeNotifier {
   bool _autoDrainQueue;
   bool _notificationsEnabled;
   bool _dualPaneCollapsed;
+  double? _dualPaneSidebarWidth;
   final Set<String> _homeCollapsedGroups;
   final Map<String, String> _acknowledgedBackendCapsByHost;
   final Set<String> _removedAcknowledgedCapHosts = {};
@@ -72,6 +79,7 @@ class UiPrefsController extends ChangeNotifier {
   bool get autoDrainQueue => _autoDrainQueue;
   bool get notificationsEnabled => _notificationsEnabled;
   bool get dualPaneCollapsed => _dualPaneCollapsed;
+  double? get dualPaneSidebarWidth => _dualPaneSidebarWidth;
   Set<String> get homeCollapsedGroups => Set.unmodifiable(_homeCollapsedGroups);
   bool isBackendCapabilitiesAcknowledged(String hostKey, String signature) =>
       _acknowledgedBackendCapsByHost[hostKey] == signature;
@@ -147,6 +155,17 @@ class UiPrefsController extends ChangeNotifier {
       if (!_dirtyFields.contains('dualPaneCollapsed') &&
           decoded['dualPaneCollapsed'] is bool) {
         _dualPaneCollapsed = decoded['dualPaneCollapsed']! as bool;
+      }
+      if (!_dirtyFields.contains('dualPaneSidebarWidth') &&
+          decoded['dualPaneSidebarWidth'] is num) {
+        final parsedWidth =
+            (decoded['dualPaneSidebarWidth']! as num).toDouble();
+        if (parsedWidth.isFinite && parsedWidth > 0) {
+          _dualPaneSidebarWidth = parsedWidth.clamp(
+            kiteonSidebarMinWidth,
+            kiteonSidebarMaxWidth,
+          );
+        }
       }
       if (!_dirtyFields.contains('homeCollapsedGroups') &&
           decoded['homeCollapsedGroups'] is List) {
@@ -290,6 +309,17 @@ class UiPrefsController extends ChangeNotifier {
     await _persist();
   }
 
+  Future<void> setDualPaneSidebarWidth(double? width) async {
+    final normalized = (width != null && width.isFinite && width > 0)
+        ? width.clamp(kiteonSidebarMinWidth, kiteonSidebarMaxWidth)
+        : null;
+    if (_dualPaneSidebarWidth == normalized) return;
+    _dirtyFields.add('dualPaneSidebarWidth');
+    _dualPaneSidebarWidth = normalized;
+    _safeNotify();
+    await _persist();
+  }
+
   Future<void> setHomeGroupCollapsed(String groupKey, bool collapsed) async {
     final changed = collapsed
         ? _homeCollapsedGroups.add(groupKey)
@@ -354,6 +384,8 @@ class UiPrefsController extends ChangeNotifier {
         'autoDrainQueue': _autoDrainQueue,
         'notificationsEnabled': _notificationsEnabled,
         'dualPaneCollapsed': _dualPaneCollapsed,
+        if (_dualPaneSidebarWidth != null)
+          'dualPaneSidebarWidth': _dualPaneSidebarWidth,
         'homeCollapsedGroups': _homeCollapsedGroups.toList(growable: false),
         'acknowledgedBackendCapsByHost':
             Map<String, String>.of(_acknowledgedBackendCapsByHost),

@@ -13,6 +13,7 @@ import 'conversation_turn_model.dart';
 import 'inline_diff_preview.dart';
 import 'markdown_view.dart';
 import 'motion.dart';
+import 'wide_layout_widgets.dart';
 
 typedef DiffTotalsResolver = ({int add, int del}) Function(TimelineEntry entry);
 typedef EntryKeyResolver = GlobalKey Function(TimelineEntry entry, int index);
@@ -377,6 +378,7 @@ class TurnWorkSection extends StatefulWidget {
     this.onDismissSearchReveal,
     this.subagentLiveListenable,
     this.subagentLiveResolver,
+    this.onOpenSubagentDetail,
   });
 
   final TurnWorkDisplayItem turn;
@@ -409,6 +411,13 @@ class TurnWorkSection extends StatefulWidget {
   final void Function(String key)? onDismissSearchReveal;
   final Listenable? subagentLiveListenable;
   final SubagentLiveResolver? subagentLiveResolver;
+  final void Function(
+    TimelineEntry entry, {
+    required String badge,
+    required String headline,
+    required bool running,
+    required bool failed,
+  })? onOpenSubagentDetail;
 
   @override
   State<TurnWorkSection> createState() => _TurnWorkSectionState();
@@ -937,6 +946,7 @@ class _TurnWorkSectionState extends State<TurnWorkSection> {
               onToggle: (next) => widget.onToggleTool(stateKey, next),
               liveListenable: widget.subagentLiveListenable,
               liveResolver: widget.subagentLiveResolver,
+              onOpenDetail: widget.onOpenSubagentDetail,
             ),
           );
         }
@@ -1766,6 +1776,7 @@ class SubagentRow extends StatelessWidget {
     this.onDismissSearchReveal,
     this.liveListenable,
     this.liveResolver,
+    this.onOpenDetail,
   });
 
   final TimelineEntry entry;
@@ -1779,13 +1790,31 @@ class SubagentRow extends StatelessWidget {
   final VoidCallback? onDismissSearchReveal;
   final Listenable? liveListenable;
   final SubagentLiveResolver? liveResolver;
+  final void Function(
+    TimelineEntry entry, {
+    required String badge,
+    required String headline,
+    required bool running,
+    required bool failed,
+  })? onOpenDetail;
 
   void _openDetailSheet(BuildContext context,
       ({String badge, String headline}) header, bool running, bool failed) {
+    if (onOpenDetail != null) {
+      onOpenDetail!(
+        entry,
+        badge: header.badge,
+        headline: header.headline,
+        running: running,
+        failed: failed,
+      );
+      return;
+    }
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
+      constraints: wideSheetConstraints(context),
       builder: (_) => SubagentDetailSheet(
         entry: entry,
         badge: header.badge,
@@ -2413,6 +2442,7 @@ class SubagentDetailSheet extends StatelessWidget {
     required this.codeHighlightEnabled,
     this.liveListenable,
     this.liveResolver,
+    this.embedded = false,
   });
 
   final TimelineEntry entry;
@@ -2424,6 +2454,7 @@ class SubagentDetailSheet extends StatelessWidget {
   final bool codeHighlightEnabled;
   final Listenable? liveListenable;
   final SubagentLiveResolver? liveResolver;
+  final bool embedded;
 
   Widget _buildSheetContent(
     BuildContext context, {
@@ -2446,191 +2477,199 @@ class SubagentDetailSheet extends StatelessWidget {
         : (curEntry.rawOutput?.trim() ?? '');
     final summaryLine = summarizeSubagentToolSteps(steps, s);
 
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: embedded
+              ? const EdgeInsets.fromLTRB(12, 8, 8, 8)
+              : const EdgeInsets.fromLTRB(16, 0, 12, 10),
+          child: Row(
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: curRunning
+                      ? c.running.withValues(alpha: 0.14)
+                      : (curFailed
+                          ? c.destructive.withValues(alpha: 0.12)
+                          : c.secondary),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  curBadge,
+                  style: TextStyle(
+                    fontSize: AppType.uiXs,
+                    fontWeight: FontWeight.w600,
+                    color: curRunning
+                        ? c.running
+                        : (curFailed ? c.destructive : c.foregroundSubtle),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  curHeadline,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: AppType.uiBase, fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (resultText.isNotEmpty)
+                IconButton(
+                  tooltip: s.copyOutputTooltip,
+                  icon: Icon(Icons.copy_outlined,
+                      size: 18, color: c.foregroundSubtle),
+                  onPressed: () {
+                    unawaited(
+                        Clipboard.setData(ClipboardData(text: resultText))
+                            .catchError((Object _) {}));
+                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                      SnackBar(
+                          content: Text(s.outputCopied),
+                          duration: const Duration(seconds: 1)),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+        Divider(height: 1, thickness: 0.6, color: c.border),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            children: [
+              if (summaryLine != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Row(
+                    children: [
+                      Icon(Icons.layers_outlined,
+                          size: 14, color: c.foregroundSubtlest),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          summaryLine,
+                          style: TextStyle(
+                              fontSize: AppType.uiCaption,
+                              color: c.foregroundSubtle),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (steps.isEmpty && activityText.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Icon(
+                          Icons.bolt_outlined,
+                          size: 14,
+                          color: curRunning ? c.running : c.foregroundSubtlest,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          activityText,
+                          style: TextStyle(
+                            fontSize: AppType.uiCaption,
+                            color: curRunning ? c.running : c.foregroundSubtle,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (promptText.isNotEmpty) ...[
+                Text(
+                  s.subagentPromptHeading,
+                  style: TextStyle(
+                    fontSize: AppType.uiCaption,
+                    fontWeight: FontWeight.w600,
+                    color: c.foregroundSubtlest,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: c.surface,
+                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                    border: Border.all(color: c.border),
+                  ),
+                  child: SelectableText(
+                    promptText,
+                    style: TextStyle(
+                        fontSize: AppType.uiCaption,
+                        color: c.foreground,
+                        height: 1.5),
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+              if (steps.isNotEmpty) ...[
+                Text(
+                  '${s.subagentStepsHeading} (${sub?.effectiveStepCount ?? steps.length})',
+                  style: TextStyle(
+                    fontSize: AppType.uiCaption,
+                    fontWeight: FontWeight.w600,
+                    color: c.foregroundSubtlest,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                for (final step in steps)
+                  _SubagentStepTile(
+                    step: step,
+                    strings: s,
+                    compact: false,
+                    parentRunning: curRunning,
+                  ),
+                const SizedBox(height: 14),
+              ],
+              if (resultText.isNotEmpty) ...[
+                Text(
+                  s.subagentResultHeading,
+                  style: TextStyle(
+                    fontSize: AppType.uiCaption,
+                    fontWeight: FontWeight.w600,
+                    color: curFailed ? c.destructive : c.foregroundSubtlest,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                KiteonMarkdownView(
+                  data: resultText,
+                  strings: s,
+                  streaming: curRunning,
+                  codeHighlightEnabled: codeHighlightEnabled,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+
+    if (embedded) {
+      return KeyedSubtree(
+        key: Key('subagent_inspector_body_${entry.id}'),
+        child: content,
+      );
+    }
+
     return FractionallySizedBox(
       heightFactor: 0.85,
       child: SafeArea(
         key: Key('subagent_detail_sheet_${entry.id}'),
         top: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 12, 10),
-              child: Row(
-                children: [
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: curRunning
-                          ? c.running.withValues(alpha: 0.14)
-                          : (curFailed
-                              ? c.destructive.withValues(alpha: 0.12)
-                              : c.secondary),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      curBadge,
-                      style: TextStyle(
-                        fontSize: AppType.uiXs,
-                        fontWeight: FontWeight.w600,
-                        color: curRunning
-                            ? c.running
-                            : (curFailed ? c.destructive : c.foregroundSubtle),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      curHeadline,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: AppType.uiBase,
-                          fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  if (resultText.isNotEmpty)
-                    IconButton(
-                      tooltip: s.copyOutputTooltip,
-                      icon: Icon(Icons.copy_outlined,
-                          size: 18, color: c.foregroundSubtle),
-                      onPressed: () {
-                        unawaited(
-                            Clipboard.setData(ClipboardData(text: resultText))
-                                .catchError((Object _) {}));
-                        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                          SnackBar(
-                              content: Text(s.outputCopied),
-                              duration: const Duration(seconds: 1)),
-                        );
-                      },
-                    ),
-                ],
-              ),
-            ),
-            Divider(height: 1, thickness: 0.6, color: c.border),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-                children: [
-                  if (summaryLine != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Row(
-                        children: [
-                          Icon(Icons.layers_outlined,
-                              size: 14, color: c.foregroundSubtlest),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              summaryLine,
-                              style: TextStyle(
-                                  fontSize: AppType.uiCaption,
-                                  color: c.foregroundSubtle),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  if (steps.isEmpty && activityText.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: Icon(
-                              Icons.bolt_outlined,
-                              size: 14,
-                              color:
-                                  curRunning ? c.running : c.foregroundSubtlest,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              activityText,
-                              style: TextStyle(
-                                fontSize: AppType.uiCaption,
-                                color:
-                                    curRunning ? c.running : c.foregroundSubtle,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  if (promptText.isNotEmpty) ...[
-                    Text(
-                      s.subagentPromptHeading,
-                      style: TextStyle(
-                        fontSize: AppType.uiCaption,
-                        fontWeight: FontWeight.w600,
-                        color: c.foregroundSubtlest,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: c.surface,
-                        borderRadius: BorderRadius.circular(AppRadius.sm),
-                        border: Border.all(color: c.border),
-                      ),
-                      child: SelectableText(
-                        promptText,
-                        style: TextStyle(
-                            fontSize: AppType.uiCaption,
-                            color: c.foreground,
-                            height: 1.5),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                  ],
-                  if (steps.isNotEmpty) ...[
-                    Text(
-                      '${s.subagentStepsHeading} (${sub?.effectiveStepCount ?? steps.length})',
-                      style: TextStyle(
-                        fontSize: AppType.uiCaption,
-                        fontWeight: FontWeight.w600,
-                        color: c.foregroundSubtlest,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    for (final step in steps)
-                      _SubagentStepTile(
-                        step: step,
-                        strings: s,
-                        compact: false,
-                        parentRunning: curRunning,
-                      ),
-                    const SizedBox(height: 14),
-                  ],
-                  if (resultText.isNotEmpty) ...[
-                    Text(
-                      s.subagentResultHeading,
-                      style: TextStyle(
-                        fontSize: AppType.uiCaption,
-                        fontWeight: FontWeight.w600,
-                        color: curFailed ? c.destructive : c.foregroundSubtlest,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    KiteonMarkdownView(
-                      data: resultText,
-                      strings: s,
-                      streaming: curRunning,
-                      codeHighlightEnabled: codeHighlightEnabled,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-        ),
+        child: content,
       ),
     );
   }

@@ -510,6 +510,7 @@ class UnifiedComposerBar extends StatelessWidget {
     this.onModelTap,
     this.attachmentsBar,
     this.maxHeight,
+    this.maxContentWidth,
   });
 
   final TextEditingController controller;
@@ -533,6 +534,26 @@ class UnifiedComposerBar extends StatelessWidget {
   final VoidCallback onStop;
   final VoidCallback? onAddTap;
   final double? maxHeight;
+  final double? maxContentWidth;
+
+  void _triggerKeyboardSubmit() {
+    final hasContent = controller.text.trim().isNotEmpty || hasAttachments;
+    if (!hasContent) return;
+    if (!connected && canQueue) {
+      unawaited(HapticFeedback.mediumImpact().catchError((Object _) {}));
+      onQueue();
+      return;
+    }
+    if (connected && running && canQueue) {
+      unawaited(HapticFeedback.mediumImpact().catchError((Object _) {}));
+      onQueue();
+      return;
+    }
+    if (connected && !running && !sending) {
+      unawaited(HapticFeedback.mediumImpact().catchError((Object _) {}));
+      onSend();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -549,26 +570,34 @@ class UnifiedComposerBar extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
             child: attachmentsBar,
           ),
-        TextField(
-          key: const Key('prompt_input_field'),
-          controller: controller,
-          focusNode: focusNode,
-          keyboardType: TextInputType.multiline,
-          textInputAction: TextInputAction.newline,
-          minLines: 1,
-          maxLines: 5,
-          style: const TextStyle(fontSize: AppType.mobileInputSafe),
-          decoration: InputDecoration(
-            filled: false,
-            isCollapsed: true,
-            border: InputBorder.none,
-            enabledBorder: InputBorder.none,
-            focusedBorder: InputBorder.none,
-            hintText: running
-                ? strings.promptHintRunning
-                : (sending ? strings.promptHintSending : strings.promptHint),
-            hintStyle: TextStyle(color: c.foregroundSubtlest),
-            contentPadding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+        CallbackShortcuts(
+          bindings: <ShortcutActivator, VoidCallback>{
+            const SingleActivator(LogicalKeyboardKey.enter, control: true):
+                _triggerKeyboardSubmit,
+            const SingleActivator(LogicalKeyboardKey.enter, meta: true):
+                _triggerKeyboardSubmit,
+          },
+          child: TextField(
+            key: const Key('prompt_input_field'),
+            controller: controller,
+            focusNode: focusNode,
+            keyboardType: TextInputType.multiline,
+            textInputAction: TextInputAction.newline,
+            minLines: 1,
+            maxLines: 5,
+            style: const TextStyle(fontSize: AppType.mobileInputSafe),
+            decoration: InputDecoration(
+              filled: false,
+              isCollapsed: true,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              hintText: running
+                  ? strings.promptHintRunning
+                  : (sending ? strings.promptHintSending : strings.promptHint),
+              hintStyle: TextStyle(color: c.foregroundSubtlest),
+              contentPadding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+            ),
           ),
         ),
         Padding(
@@ -796,13 +825,23 @@ class UnifiedComposerBar extends StatelessWidget {
           : innerColumn,
     );
 
+    final centeredBubble = maxContentWidth != null
+        ? Center(
+            heightFactor: 1.0,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxContentWidth!),
+              child: bubble,
+            ),
+          )
+        : bubble;
+
     return ColoredBox(
       color: outerBg,
       child: SafeArea(
         top: false,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-          child: bubble,
+          child: centeredBubble,
         ),
       ),
     );

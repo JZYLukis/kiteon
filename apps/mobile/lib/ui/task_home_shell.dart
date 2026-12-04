@@ -8,16 +8,20 @@ import 'package:kiteon_client/kiteon_client.dart';
 import '../core/breakpoints.dart';
 import '../core/error_format.dart';
 import '../core/l10n.dart';
+import '../core/system_gestures.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
 import 'backend_capability_card.dart';
+import 'companion_inspector_pane.dart';
 import 'conversation_pane.dart';
 import 'host_switcher_sheet.dart';
+import 'multi_pane_cockpit.dart';
 import 'qr_scan_page.dart';
 import 'status_badge.dart';
 import 'task_home_model.dart';
 import 'usage_quick_sheet.dart';
+import 'wide_layout_widgets.dart';
 import 'workspace_dialogs.dart';
 
 /// Primary Task Home shell supporting collapsible time-bucket grouping
@@ -65,7 +69,8 @@ class TaskHomeShell extends StatefulWidget {
   State<TaskHomeShell> createState() => _TaskHomeShellState();
 }
 
-class _TaskHomeShellState extends State<TaskHomeShell> {
+class _TaskHomeShellState extends State<TaskHomeShell>
+    with WidgetsBindingObserver {
   final TextEditingController _promptController = TextEditingController();
   final TextEditingController _searchController = TextEditingController();
   // Shared GlobalKey preserves ConversationPane state (pending attachments,
@@ -77,6 +82,25 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
   bool _tabDropdownOpen = false;
   String _query = '';
   bool _paneCollapsed = false;
+  bool? _lastSyncedPrefCollapsed;
+  bool _hasUnfoldOverride = false;
+  bool? _lastWideLayout;
+  double? _lastLayoutWidth;
+  double? _savedSidebarWidth;
+  double? _draggingSidebarWidth;
+  double _sidebarDragAccumDx = 0.0;
+  CompanionInspectorState? _inspector;
+  bool _inspectorVisibleNow = false;
+  bool _inPaneOverlayActive = false;
+  double? _inspectorFraction;
+  double? _draggingInspectorWidth;
+  MultiPaneLayoutMode _multiPaneMode = MultiPaneLayoutMode.single;
+  List<String?> _paneSlots = <String?>[null];
+  int _focusedPaneIndex = 0;
+  int? _maximizedPaneIndex;
+  bool _multiPaneReplyExpanded = false;
+  bool _multiPaneVisibleNow = false;
+  bool _multiPaneOverlaySidebarOpen = false;
   final Set<String> _collapsedGroups = {};
   final Map<String, int> _groupVisibleCounts = {};
   final Set<String> _fullyExpandedGroups = {};
@@ -92,6 +116,8 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     _seedPrefs();
     _lastHostKey = widget.controller.activeHostKey;
     _knownSavedHostPubs = {
@@ -119,6 +145,12 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
       _lastThreadId = widget.controller.selectedThreadId;
       _lastWorkspaceId = widget.controller.selectedWorkspaceId;
       _tabDropdownOpen = false;
+      _inspector = null;
+      _draggingInspectorWidth = null;
+      _inspectorVisibleNow = false;
+      _inPaneOverlayActive = false;
+      unawaited(oldWidget.controller.setPinnedPaneThreads(const <String>[]));
+      _resetMultiPaneState(clearControllerPins: true);
     }
     if (oldWidget.uiPrefs != widget.uiPrefs) {
       oldWidget.uiPrefs?.removeListener(_onUiPrefsChanged);
@@ -161,6 +193,9 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     final prefs = widget.uiPrefs;
     if (prefs == null) return;
     _paneCollapsed = prefs.dualPaneCollapsed;
+    _lastSyncedPrefCollapsed = prefs.dualPaneCollapsed;
+    _hasUnfoldOverride = false;
+    _savedSidebarWidth = prefs.dualPaneSidebarWidth;
     _collapsedGroups
       ..clear()
       ..addAll(prefs.homeCollapsedGroups);
@@ -170,13 +205,25 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     if (!mounted) return;
     final prefs = widget.uiPrefs;
     if (prefs == null) return;
-    final nextCollapsed = prefs.dualPaneCollapsed;
+    final prefCollapsedChanged =
+        prefs.dualPaneCollapsed != _lastSyncedPrefCollapsed;
+    _lastSyncedPrefCollapsed = prefs.dualPaneCollapsed;
+    final nextCollapsed =
+        (prefCollapsedChanged && !_hasUnfoldOverride)
+            ? prefs.dualPaneCollapsed
+            : _paneCollapsed;
+    final nextWidth = prefs.dualPaneSidebarWidth;
     final nextGroups = prefs.homeCollapsedGroups;
     final groupsEqual = nextGroups.length == _collapsedGroups.length &&
         nextGroups.every(_collapsedGroups.contains);
-    if (nextCollapsed == _paneCollapsed && groupsEqual) return;
+    if (nextCollapsed == _paneCollapsed &&
+        nextWidth == _savedSidebarWidth &&
+        groupsEqual) {
+      return;
+    }
     setState(() {
       _paneCollapsed = nextCollapsed;
+      _savedSidebarWidth = nextWidth;
       _collapsedGroups
         ..clear()
         ..addAll(nextGroups);
@@ -205,6 +252,43 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
         _tabDropdownOpen = false;
         needsRebuild = true;
       }
+      if (_inspector != null && _inspector!.threadId != nextThread) {
+        _inspector = null;
+        _draggingInspectorWidth = null;
+        needsRebuild = true;
+      }
+      if (_multiPaneMode.isMultiPane && nextThread != null) {
+        final existingIdx = _paneSlots.indexOf(nextThread);
+        if (existingIdx >= 0) {
+          if (_focusedPaneIndex != existingIdx) {
+            _focusedPaneIndex = existingIdx;
+            needsRebuild = true;
+          }
+          if (_maximizedPaneIndex != null &&
+              _maximizedPaneIndex != existingIdx) {
+            _maximizedPaneIndex = existingIdx;
+            needsRebuild = true;
+          }
+        } else if (_focusedPaneIndex >= 0 &&
+            _focusedPaneIndex < _paneSlots.length) {
+          _paneSlots[_focusedPaneIndex] = nextThread;
+          if (_maximizedPaneIndex != null &&
+              _maximizedPaneIndex != _focusedPaneIndex) {
+            _maximizedPaneIndex = _focusedPaneIndex;
+          }
+          _syncPinnedPaneThreadsToController();
+          needsRebuild = true;
+        }
+      } else if (_multiPaneMode.isMultiPane &&
+          nextThread == null &&
+          nextWs == null &&
+          _lastWideLayout == false) {
+        // Returning all the way back to narrow Task Home while folded exits
+        // multi-pane cleanly so background subscriptions release and unfolding
+        // later lands on Dual-Pane Task Home rather than forcing the old grid.
+        _resetMultiPaneState(clearControllerPins: true);
+        needsRebuild = true;
+      }
       if (_activeCompletionAlert != null) {
         final dismissBgReached = !_activeCompletionAlert!.isActiveThread &&
             nextThread == _activeCompletionAlert!.threadId;
@@ -218,12 +302,21 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     }
     if (nextHost != _lastHostKey) {
       _lastHostKey = nextHost;
+      if (_multiPaneMode.isMultiPane) {
+        _resetMultiPaneState(clearControllerPins: true);
+        needsRebuild = true;
+      }
       if (_activeCompletionAlert != null) {
         _dismissCompletionAlert(notify: false);
         needsRebuild = true;
       }
       if (_tabDropdownOpen) {
         _tabDropdownOpen = false;
+        needsRebuild = true;
+      }
+      if (_inspector != null) {
+        _inspector = null;
+        _draggingInspectorWidth = null;
         needsRebuild = true;
       }
       final hadExpansion =
@@ -237,6 +330,37 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
         _closeSearch();
         return;
       }
+    } else if (_multiPaneMode.isMultiPane &&
+        widget.controller.connectionState ==
+            KiteonConnectionState.disconnected &&
+        widget.controller.threads.isEmpty &&
+        widget.controller.pinnedPaneThreadIds.isEmpty) {
+      // Explicit disconnect() cleared threads & pins while keeping activeHost;
+      // reset multi-pane slots cleanly so reconnect never faces unpinned ghosts.
+      _resetMultiPaneState();
+      needsRebuild = true;
+    } else if (_multiPaneMode.isMultiPane &&
+        (widget.controller.isConnected ||
+            widget.controller.threads.isNotEmpty)) {
+      final liveIds = {for (final t in widget.controller.threads) t.threadId};
+      var pruned = false;
+      for (var i = 0; i < _paneSlots.length; i++) {
+        final tid = _paneSlots[i];
+        if (tid != null && !liveIds.contains(tid)) {
+          _paneSlots[i] = null;
+          pruned = true;
+        }
+      }
+      if (_maximizedPaneIndex != null &&
+          (_maximizedPaneIndex! >= _paneSlots.length ||
+              _paneSlots[_maximizedPaneIndex!] == null)) {
+        _maximizedPaneIndex = null;
+        pruned = true;
+      }
+      if (pruned) {
+        _syncPinnedPaneThreadsToController();
+        needsRebuild = true;
+      }
     }
     if (needsRebuild) {
       setState(() {});
@@ -244,7 +368,88 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      SystemGestureExclusionBridge.invalidateCache();
+      if (mounted) setState(() {});
+    }
+  }
+
+  bool _handleHardwareKey(KeyEvent event) {
+    if (!mounted) return false;
+    if (event is! KeyDownEvent) return false;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+
+    // External keyboard Alt+1..4 focus switching in multi-pane mode (ADR 0009).
+    if (_multiPaneVisibleNow &&
+        _multiPaneMode.isMultiPane &&
+        !_inspectorVisibleNow &&
+        _maximizedPaneIndex == null &&
+        HardwareKeyboard.instance.isAltPressed) {
+      final targetIdx = switch (event.logicalKey) {
+        LogicalKeyboardKey.digit1 => 0,
+        LogicalKeyboardKey.digit2 => 1,
+        LogicalKeyboardKey.digit3 => 2,
+        LogicalKeyboardKey.digit4 => 3,
+        _ => -1,
+      };
+      if (targetIdx >= 0 && targetIdx < _multiPaneMode.slotCount) {
+        _focusPane(targetIdx);
+        return true;
+      }
+    }
+
+    if (event.logicalKey != LogicalKeyboardKey.escape) {
+      return false;
+    }
+    if (_tabDropdownOpen) {
+      setState(() => _tabDropdownOpen = false);
+      return true;
+    }
+    if (_multiPaneOverlaySidebarOpen) {
+      setState(() {
+        _multiPaneOverlaySidebarOpen = false;
+        if (_searchOpen) {
+          _searchController.clear();
+          _searchOpen = false;
+          _query = '';
+        }
+      });
+      return true;
+    }
+    if (_multiPaneReplyExpanded && _multiPaneVisibleNow) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      setState(() => _multiPaneReplyExpanded = false);
+      return true;
+    }
+    // Let ConversationPane handle Escape for its own search/context overlay
+    // before dismissing the docked Companion Inspector or sidebar search.
+    if (_inPaneOverlayActive) {
+      return false;
+    }
+    if (_inspector != null && _inspectorVisibleNow) {
+      setState(() {
+        _inspector = null;
+        _draggingInspectorWidth = null;
+      });
+      return true;
+    }
+    if (_maximizedPaneIndex != null && _multiPaneMode.isMultiPane) {
+      setState(() => _maximizedPaneIndex = null);
+      return true;
+    }
+    if (_searchOpen) {
+      _closeSearch();
+      return true;
+    }
+    return false;
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
+    unawaited(SystemGestureExclusionBridge.clear());
     _completionAlertTimer?.cancel();
     _completionAlertTimer = null;
     unawaited(_completionSub?.cancel());
@@ -260,7 +465,15 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     if (_searchOpen) {
       _closeSearch();
     } else {
-      setState(() => _searchOpen = true);
+      final w = MediaQuery.maybeSizeOf(context)?.width ?? 0;
+      setState(() {
+        _searchOpen = true;
+        if (_multiPaneVisibleNow && w > 0 && w < 1080.0) {
+          _multiPaneOverlaySidebarOpen = true;
+        } else if (_paneCollapsed) {
+          _paneCollapsed = false;
+        }
+      });
     }
   }
 
@@ -273,12 +486,485 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     });
   }
 
-  void _togglePaneCollapsed() {
-    if (!_paneCollapsed && _searchOpen) {
+  void _setPaneCollapsed(bool collapsed, {bool persist = true}) {
+    if (collapsed && _searchOpen) {
       _closeSearch();
     }
-    setState(() => _paneCollapsed = !_paneCollapsed);
-    unawaited(widget.uiPrefs?.setDualPaneCollapsed(_paneCollapsed));
+    _hasUnfoldOverride = false;
+    if (persist) {
+      _lastSyncedPrefCollapsed = collapsed;
+    }
+    if (_paneCollapsed == collapsed && _draggingSidebarWidth == null) {
+      if (persist) {
+        unawaited(widget.uiPrefs?.setDualPaneCollapsed(collapsed));
+      }
+      return;
+    }
+    setState(() {
+      _paneCollapsed = collapsed;
+      _draggingSidebarWidth = null;
+      // On foldable widths (< 1080dp), keep left sidebar and right inspector
+      // mutually exclusive so both active panes retain generous width.
+      if (!collapsed && _inspector != null) {
+        final w = MediaQuery.maybeSizeOf(context)?.width ?? 0;
+        if (w < 1080.0) {
+          _inspector = null;
+          _draggingInspectorWidth = null;
+        }
+      }
+    });
+    if (persist) {
+      unawaited(widget.uiPrefs?.setDualPaneCollapsed(collapsed));
+    }
+  }
+
+  void _togglePaneCollapsed() {
+    final w = MediaQuery.maybeSizeOf(context)?.width ?? 0;
+    if (_multiPaneVisibleNow && w > 0 && w < 1080.0) {
+      setState(() {
+        _multiPaneOverlaySidebarOpen = !_multiPaneOverlaySidebarOpen;
+        if (!_multiPaneOverlaySidebarOpen && _searchOpen) {
+          _searchController.clear();
+          _searchOpen = false;
+          _query = '';
+        }
+      });
+      return;
+    }
+    _setPaneCollapsed(!_paneCollapsed);
+  }
+
+  void _openInspector(CompanionInspectorState next) {
+    final screenW = MediaQuery.maybeSizeOf(context)?.width ?? 0;
+    setState(() {
+      _inspector = next;
+      _draggingInspectorWidth = null;
+      _maximizedPaneIndex = null;
+      _tabDropdownOpen = false;
+      _multiPaneOverlaySidebarOpen = false;
+      if (screenW < 1080.0) {
+        _paneCollapsed = true;
+        _hasUnfoldOverride = true;
+      }
+    });
+  }
+
+  void _closeInspector() {
+    if (_inspector == null && _draggingInspectorWidth == null) return;
+    setState(() {
+      _inspector = null;
+      _draggingInspectorWidth = null;
+    });
+  }
+
+  void _resetMultiPaneState({bool clearControllerPins = false}) {
+    _multiPaneMode = MultiPaneLayoutMode.single;
+    _paneSlots = <String?>[null];
+    _focusedPaneIndex = 0;
+    _maximizedPaneIndex = null;
+    _multiPaneReplyExpanded = false;
+    _multiPaneVisibleNow = false;
+    _multiPaneOverlaySidebarOpen = false;
+    _inPaneOverlayActive = false;
+    if (clearControllerPins) {
+      unawaited(widget.controller.setPinnedPaneThreads(const <String>[]));
+    }
+  }
+
+  void _syncPinnedPaneThreadsToController() {
+    if (!_multiPaneMode.isMultiPane) {
+      unawaited(widget.controller.setPinnedPaneThreads(const <String>[]));
+      return;
+    }
+    final pinned = <String>[
+      for (final tid in _paneSlots)
+        if (tid != null && tid.isNotEmpty) tid,
+    ];
+    unawaited(widget.controller.setPinnedPaneThreads(pinned));
+  }
+
+  List<String> _prioritizedAutoFillThreadIds(Set<String> excludeIds) {
+    final candidates = widget.controller.threads
+        .where((t) => !excludeIds.contains(t.threadId))
+        .toList();
+    int statusRank(ThreadSummary t) {
+      final st = widget.controller.displayStatusForThread(t);
+      if (st == 'waiting_permission') return 0;
+      if (st == 'running') return 1;
+      return 2;
+    }
+
+    candidates.sort((a, b) {
+      final r = statusRank(a).compareTo(statusRank(b));
+      if (r != 0) return r;
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
+    return candidates.map((t) => t.threadId).toList(growable: false);
+  }
+
+  void _setMultiPaneLayout(MultiPaneLayoutMode nextMode) {
+    final ctrl = widget.controller;
+    if (nextMode == _multiPaneMode && _maximizedPaneIndex == null) return;
+    final currentFocusedTid =
+        (_focusedPaneIndex >= 0 && _focusedPaneIndex < _paneSlots.length
+                ? _paneSlots[_focusedPaneIndex]
+                : null) ??
+            ctrl.selectedThreadId;
+
+    if (nextMode == MultiPaneLayoutMode.single) {
+      setState(() {
+        _multiPaneMode = MultiPaneLayoutMode.single;
+        _paneSlots = <String?>[currentFocusedTid];
+        _focusedPaneIndex = 0;
+        _maximizedPaneIndex = null;
+        _multiPaneReplyExpanded = false;
+        _multiPaneOverlaySidebarOpen = false;
+        _tabDropdownOpen = false;
+      });
+      unawaited(ctrl.setPinnedPaneThreads(const <String>[]));
+      if (currentFocusedTid != null &&
+          ctrl.selectedThreadId != currentFocusedTid) {
+        unawaited(ctrl.selectThread(currentFocusedTid));
+      }
+      return;
+    }
+
+    final existing = <String>[];
+    if (_multiPaneMode.isMultiPane) {
+      for (final tid in _paneSlots) {
+        if (tid != null && tid.isNotEmpty && !existing.contains(tid)) {
+          existing.add(tid);
+        }
+      }
+    } else if (currentFocusedTid != null && currentFocusedTid.isNotEmpty) {
+      existing.add(currentFocusedTid);
+    }
+
+    final fillPool = _prioritizedAutoFillThreadIds(existing.toSet());
+    final nextSlots = List<String?>.filled(nextMode.slotCount, null);
+    var cursor = 0;
+    for (final tid in existing) {
+      if (cursor >= nextSlots.length) break;
+      nextSlots[cursor++] = tid;
+    }
+    for (final tid in fillPool) {
+      if (cursor >= nextSlots.length) break;
+      nextSlots[cursor++] = tid;
+    }
+
+    var nextFocused = _focusedPaneIndex.clamp(0, nextMode.slotCount - 1);
+    if (nextSlots[nextFocused] == null && nextSlots.first != null) {
+      nextFocused = 0;
+    }
+    final screenW = MediaQuery.maybeSizeOf(context)?.width ?? 0;
+
+    setState(() {
+      _multiPaneMode = nextMode;
+      _paneSlots = nextSlots;
+      _focusedPaneIndex = nextFocused;
+      _maximizedPaneIndex = null;
+      _multiPaneReplyExpanded = false;
+      _multiPaneOverlaySidebarOpen = false;
+      _tabDropdownOpen = false;
+      _inPaneOverlayActive = false;
+      _inspector = null;
+      _draggingInspectorWidth = null;
+      if (screenW > 0 && screenW < 1080.0) {
+        _paneCollapsed = true;
+        _hasUnfoldOverride = true;
+        _draggingSidebarWidth = null;
+      }
+    });
+    _syncPinnedPaneThreadsToController();
+    final targetTid = nextSlots[nextFocused];
+    if (targetTid != null && ctrl.selectedThreadId != targetTid) {
+      unawaited(ctrl.selectThread(targetTid));
+    }
+  }
+
+  void _focusPane(int index) {
+    if (index < 0 || index >= _paneSlots.length) return;
+    final tid = _paneSlots[index];
+    if (_focusedPaneIndex != index) {
+      setState(() => _focusedPaneIndex = index);
+    }
+    if (tid != null && widget.controller.selectedThreadId != tid) {
+      unawaited(widget.controller.selectThread(tid));
+    }
+  }
+
+  void _toggleMaximizePane(int index) {
+    if (!_multiPaneMode.isMultiPane ||
+        index < 0 ||
+        index >= _paneSlots.length) {
+      return;
+    }
+    if (_maximizedPaneIndex == index) {
+      setState(() {
+        _maximizedPaneIndex = null;
+        _multiPaneReplyExpanded = false;
+      });
+      return;
+    }
+    final tid = _paneSlots[index];
+    if (tid != null && widget.controller.selectedThreadId != tid) {
+      unawaited(widget.controller.selectThread(tid));
+    }
+    setState(() {
+      _focusedPaneIndex = index;
+      _maximizedPaneIndex = index;
+      _multiPaneReplyExpanded = false;
+      _multiPaneOverlaySidebarOpen = false;
+    });
+  }
+
+  void _closePane(int index) {
+    if (!_multiPaneMode.isMultiPane ||
+        index < 0 ||
+        index >= _paneSlots.length) {
+      return;
+    }
+    final remaining = List<String?>.of(_paneSlots)..removeAt(index);
+    final nextMode = _multiPaneMode.shrunkModeAfterClose;
+    if (nextMode == MultiPaneLayoutMode.single) {
+      final keepTid = remaining.whereType<String>().firstOrNull ??
+          widget.controller.selectedThreadId;
+      setState(() {
+        _multiPaneMode = MultiPaneLayoutMode.single;
+        _paneSlots = <String?>[keepTid];
+        _focusedPaneIndex = 0;
+        _maximizedPaneIndex = null;
+        _multiPaneReplyExpanded = false;
+      });
+      unawaited(widget.controller.setPinnedPaneThreads(const <String>[]));
+      if (keepTid != null && widget.controller.selectedThreadId != keepTid) {
+        unawaited(widget.controller.selectThread(keepTid));
+      }
+      return;
+    }
+
+    while (remaining.length < nextMode.slotCount) {
+      remaining.add(null);
+    }
+    if (remaining.length > nextMode.slotCount) {
+      remaining.removeRange(nextMode.slotCount, remaining.length);
+    }
+    var nextFocused = _focusedPaneIndex;
+    if (index < nextFocused) {
+      nextFocused -= 1;
+    }
+    nextFocused = nextFocused.clamp(0, nextMode.slotCount - 1);
+    if (remaining[nextFocused] == null) {
+      final firstFilled = remaining.indexWhere((t) => t != null);
+      if (firstFilled >= 0) nextFocused = firstFilled;
+    }
+    setState(() {
+      _multiPaneMode = nextMode;
+      _paneSlots = remaining;
+      _focusedPaneIndex = nextFocused;
+      _maximizedPaneIndex = null;
+      _multiPaneReplyExpanded = false;
+    });
+    _syncPinnedPaneThreadsToController();
+    final targetTid = remaining[nextFocused];
+    if (targetTid != null && widget.controller.selectedThreadId != targetTid) {
+      unawaited(widget.controller.selectThread(targetTid));
+    }
+  }
+
+  Future<void> _swapPaneThread(int paneIndex) async {
+    if (!_multiPaneMode.isMultiPane ||
+        paneIndex < 0 ||
+        paneIndex >= _paneSlots.length) {
+      return;
+    }
+    final origHostKey = widget.controller.activeHostKey;
+    final picked = await showMultiPaneThreadPickerSheet(
+      context: context,
+      controller: widget.controller,
+      currentSlots: _paneSlots,
+      targetPaneIndex: paneIndex,
+      strings: widget.strings,
+      now: widget.homeNow,
+    );
+    if (!mounted ||
+        picked == null ||
+        widget.controller.activeHostKey != origHostKey ||
+        !_multiPaneMode.isMultiPane ||
+        paneIndex < 0 ||
+        paneIndex >= _paneSlots.length) {
+      return;
+    }
+    if (picked.createNew) {
+      await _showCreateThreadDialog(targetPaneIndex: paneIndex);
+      return;
+    }
+    final nextTid = picked.threadId;
+    if (nextTid == null || nextTid.isEmpty) return;
+    setState(() {
+      final prevInTarget = _paneSlots[paneIndex];
+      final existingIdx = _paneSlots.indexOf(nextTid);
+      if (existingIdx >= 0 && existingIdx != paneIndex) {
+        _paneSlots[existingIdx] = prevInTarget;
+      }
+      _paneSlots[paneIndex] = nextTid;
+      _focusedPaneIndex = paneIndex;
+    });
+    _syncPinnedPaneThreadsToController();
+    if (widget.controller.selectedThreadId != nextTid) {
+      unawaited(widget.controller.selectThread(nextTid));
+    }
+  }
+
+  void _addThreadToSplitPane(String threadId) {
+    final ctrl = widget.controller;
+    final screenW = MediaQuery.maybeSizeOf(context)?.width ?? 0;
+    if (_multiPaneMode.isMultiPane) {
+      final existingIdx = _paneSlots.indexOf(threadId);
+      if (existingIdx >= 0) {
+        setState(() {
+          _focusedPaneIndex = existingIdx;
+          _maximizedPaneIndex = null;
+          _multiPaneOverlaySidebarOpen = false;
+          _tabDropdownOpen = false;
+          _inspector = null;
+          _draggingInspectorWidth = null;
+        });
+        if (ctrl.selectedThreadId != threadId) {
+          unawaited(ctrl.selectThread(threadId));
+        }
+        return;
+      }
+      final emptyIdx = _paneSlots.indexOf(null);
+      if (emptyIdx >= 0) {
+        setState(() {
+          _paneSlots[emptyIdx] = threadId;
+          _focusedPaneIndex = emptyIdx;
+          _maximizedPaneIndex = null;
+          _multiPaneOverlaySidebarOpen = false;
+          _tabDropdownOpen = false;
+          _inspector = null;
+          _draggingInspectorWidth = null;
+        });
+        _syncPinnedPaneThreadsToController();
+        if (ctrl.selectedThreadId != threadId) {
+          unawaited(ctrl.selectThread(threadId));
+        }
+        return;
+      }
+      if (_multiPaneMode != MultiPaneLayoutMode.grid4) {
+        final nextMode = _multiPaneMode.nextExpandedMode;
+        final nextSlots = List<String?>.of(_paneSlots);
+        while (nextSlots.length < nextMode.slotCount) {
+          nextSlots.add(null);
+        }
+        final targetIdx = nextSlots.length - 1;
+        nextSlots[targetIdx] = threadId;
+        setState(() {
+          _multiPaneMode = nextMode;
+          _paneSlots = nextSlots;
+          _focusedPaneIndex = targetIdx;
+          _maximizedPaneIndex = null;
+          _multiPaneReplyExpanded = false;
+          _multiPaneOverlaySidebarOpen = false;
+          _tabDropdownOpen = false;
+          _inspector = null;
+          _draggingInspectorWidth = null;
+          if (screenW > 0 && screenW < 1080.0) {
+            _paneCollapsed = true;
+            _hasUnfoldOverride = true;
+            _draggingSidebarWidth = null;
+          }
+        });
+        _syncPinnedPaneThreadsToController();
+        if (ctrl.selectedThreadId != threadId) {
+          unawaited(ctrl.selectThread(threadId));
+        }
+        return;
+      }
+      // Already in full 2x2 grid: replace focused slot.
+      setState(() {
+        _paneSlots[_focusedPaneIndex] = threadId;
+        _maximizedPaneIndex = null;
+        _multiPaneOverlaySidebarOpen = false;
+        _tabDropdownOpen = false;
+        _inspector = null;
+        _draggingInspectorWidth = null;
+      });
+      _syncPinnedPaneThreadsToController();
+      if (ctrl.selectedThreadId != threadId) {
+        unawaited(ctrl.selectThread(threadId));
+      }
+      return;
+    }
+
+    final currentTid = ctrl.selectedThreadId;
+    if (currentTid == null || currentTid == threadId) {
+      unawaited(ctrl.selectThread(threadId));
+      return;
+    }
+    setState(() {
+      _multiPaneMode = MultiPaneLayoutMode.split2;
+      _paneSlots = <String?>[currentTid, threadId];
+      _focusedPaneIndex = 1;
+      _maximizedPaneIndex = null;
+      _multiPaneReplyExpanded = false;
+      _multiPaneOverlaySidebarOpen = false;
+      _tabDropdownOpen = false;
+      _inspector = null;
+      _draggingInspectorWidth = null;
+      if (screenW > 0 && screenW < 1080.0) {
+        _paneCollapsed = true;
+        _hasUnfoldOverride = true;
+        _draggingSidebarWidth = null;
+      }
+    });
+    _syncPinnedPaneThreadsToController();
+    unawaited(ctrl.selectThread(threadId));
+  }
+
+  void _onSelectThreadFromList(String threadId) {
+    _closeSearch();
+    if (!_multiPaneMode.isMultiPane) {
+      unawaited(widget.controller.selectThread(threadId));
+      return;
+    }
+    final existingIdx = _paneSlots.indexOf(threadId);
+    if (existingIdx >= 0) {
+      if (_maximizedPaneIndex != null || _multiPaneOverlaySidebarOpen) {
+        setState(() {
+          _maximizedPaneIndex = null;
+          _multiPaneOverlaySidebarOpen = false;
+        });
+      }
+      _focusPane(existingIdx);
+      return;
+    }
+    setState(() {
+      _maximizedPaneIndex = null;
+      _multiPaneOverlaySidebarOpen = false;
+      if (_focusedPaneIndex >= 0 && _focusedPaneIndex < _paneSlots.length) {
+        _paneSlots[_focusedPaneIndex] = threadId;
+      }
+    });
+    _syncPinnedPaneThreadsToController();
+    unawaited(widget.controller.selectThread(threadId));
+  }
+
+  void _inspectFromMultiPane(
+    String threadId,
+    CompanionInspectorState next,
+  ) {
+    final idx = _paneSlots.indexOf(threadId);
+    if (idx >= 0) {
+      _focusedPaneIndex = idx;
+    }
+    _multiPaneReplyExpanded = false;
+    _maximizedPaneIndex = null;
+    if (widget.controller.selectedThreadId != threadId) {
+      unawaited(widget.controller.selectThread(threadId));
+    }
+    _openInspector(next);
   }
 
   void _toggleGroupCollapsed(String groupKey) {
@@ -293,8 +979,10 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     unawaited(widget.uiPrefs?.setHomeGroupCollapsed(groupKey, nextCollapsed));
   }
 
-  Future<void> _showCreateThreadDialog(
-      {WorkspaceDescriptor? lockedWorkspace}) async {
+  Future<void> _showCreateThreadDialog({
+    WorkspaceDescriptor? lockedWorkspace,
+    int? targetPaneIndex,
+  }) async {
     FocusManager.instance.primaryFocus?.unfocus();
     final result = await showDialog<
         ({String cwd, String? engineId, String? modelId, String? workspaceId})>(
@@ -308,6 +996,12 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
     );
     if (!mounted) return;
     if (result != null && result.cwd.isNotEmpty) {
+      if (targetPaneIndex != null &&
+          _multiPaneMode.isMultiPane &&
+          targetPaneIndex >= 0 &&
+          targetPaneIndex < _paneSlots.length) {
+        setState(() => _focusedPaneIndex = targetPaneIndex);
+      }
       await widget.controller.createThread(
         result.cwd,
         engineId: result.engineId,
@@ -480,6 +1174,7 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
+      constraints: wideSheetConstraints(context),
       builder: (sheetCtx) {
         return ListenableBuilder(
           listenable: ctrl,
@@ -537,6 +1232,15 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                                 fontSize: AppType.uiXs,
                                 color: c.foregroundSubtle),
                           ),
+                        ),
+                      if (isWideLayout(MediaQuery.sizeOf(listCtx).width))
+                        ListTile(
+                          key: const Key('thread_action_add_split'),
+                          dense: true,
+                          leading: const Icon(Icons.vertical_split_outlined,
+                              size: 19),
+                          title: Text(s.multiPaneAddToSplitAction),
+                          onTap: () => Navigator.of(sheetCtx).pop('add_split'),
                         ),
                       if (isUnread)
                         ListTile(
@@ -605,6 +1309,11 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
       },
     );
     if (!mounted || action == null) return;
+
+    if (action == 'add_split') {
+      _addThreadToSplitPane(thread.threadId);
+      return;
+    }
 
     if (action == 'mark_read') {
       ctrl.markThreadRead(thread.threadId);
@@ -751,13 +1460,108 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
       ]),
       builder: (context, _) {
         final ctrl = widget.controller;
-        final width = MediaQuery.sizeOf(context).width;
+        final mediaSize = MediaQuery.sizeOf(context);
+        final width = mediaSize.width;
+        final dpr = MediaQuery.devicePixelRatioOf(context);
         final wide = isWideLayout(width);
+        final isTopRoute = ModalRoute.of(context)?.isCurrent ?? true;
+        // Intent-aware unfold transition (ADR 0009):
+        // Unfolding directly from an active narrow conversation auto-collapses
+        // the left sidebar so tables/code/diffs immediately receive full width;
+        // unfolding from Task Home shows dual-pane.
+        if (_lastWideLayout == false && wide) {
+          _paneCollapsed = ctrl.hasOpenConversationOrWorkspace;
+          _hasUnfoldOverride = true;
+          _draggingSidebarWidth = null;
+        } else if (!wide) {
+          _draggingSidebarWidth = null;
+        }
+        _lastWideLayout = wide;
+        final activeTidForInspector = ctrl.selectedThreadId;
+        final activeInspectables = (wide && activeTidForInspector != null)
+            ? summarizeThreadInspectables(
+                ctrl.timelineFor(activeTidForInspector))
+            : null;
+        final inspectorActive = wide &&
+            _inspector != null &&
+            activeTidForInspector != null &&
+            _inspector!.threadId == activeTidForInspector;
+        _inspectorVisibleNow = inspectorActive;
+        final multiPaneGridActive = wide &&
+            _multiPaneMode.isMultiPane &&
+            !inspectorActive &&
+            _maximizedPaneIndex == null;
+        _multiPaneVisibleNow = multiPaneGridActive;
+        if (multiPaneGridActive) {
+          _inPaneOverlayActive = false;
+        }
+        // Enforce < 1080dp mutual exclusion reactively on viewport shrink so
+        // resizing down from >= 1080dp never crushes 3 panes or multi-pane grids.
+        final shrunkBelowDesktop =
+            _lastLayoutWidth != null && _lastLayoutWidth! >= 1080.0 && width < 1080.0;
+        if (wide && width < 1080.0 && !_paneCollapsed) {
+          if (inspectorActive ||
+              (multiPaneGridActive && (shrunkBelowDesktop || width < 740.0))) {
+            _paneCollapsed = true;
+            _draggingSidebarWidth = null;
+          }
+        }
+        _lastLayoutWidth = width;
+        final canQuickOpenInspector = wide &&
+            !inspectorActive &&
+            !multiPaneGridActive &&
+            activeTidForInspector != null &&
+            (activeInspectables?.hasAny ?? false);
+        if (!wide) {
+          _draggingInspectorWidth = null;
+          _multiPaneReplyExpanded = false;
+          _multiPaneOverlaySidebarOpen = false;
+          if (!ctrl.hasOpenConversationOrWorkspace &&
+              _multiPaneMode.isMultiPane) {
+            _resetMultiPaneState();
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) {
+                unawaited(
+                    widget.controller.setPinnedPaneThreads(const <String>[]));
+              }
+            });
+          }
+        } else if (!multiPaneGridActive || width >= 1080.0) {
+          _multiPaneOverlaySidebarOpen = false;
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final stillTopRoute = ModalRoute.of(context)?.isCurrent ?? true;
+          if (wide && stillTopRoute) {
+            unawaited(
+              SystemGestureExclusionBridge.sync(
+                logicalSize: mediaSize,
+                devicePixelRatio: dpr,
+                leftEdge: _paneCollapsed,
+                rightEdge: canQuickOpenInspector,
+              ),
+            );
+          } else {
+            unawaited(SystemGestureExclusionBridge.clear());
+          }
+        });
         final inNarrowConversation =
             !wide && ctrl.hasOpenConversationOrWorkspace;
         final inHierarchyWorkspacesMode = _mode == TaskHomeMode.workspaces &&
             ctrl.workspaceHierarchySupported;
-        final paneWidth = (width * 0.34).clamp(232.0, 320.0);
+        final resolvedSidebarWidth =
+            resolveWideSidebarWidth(width, _savedSidebarWidth);
+        final maxSidebarDragWidth = math.max(
+          kiteonSidebarMinWidth,
+          math.min(kiteonSidebarMaxWidth, width - kiteonConversationMinWidth),
+        );
+        // Keep rendered sidebar width strictly >= kiteonSidebarMinWidth during
+        // live drag so the header SegmentedButton never overflows while dragging
+        // left past the snap-collapse threshold.
+        final paneWidth = (_draggingSidebarWidth ?? resolvedSidebarWidth)
+            .clamp(kiteonSidebarMinWidth, maxSidebarDragWidth);
+        // Touch isTopRoute so lint sees the reactive route dependency explicitly.
+        assert(isTopRoute || !isTopRoute);
         final hostLabel = ctrl.isDemoMode
             ? s.demoModeBadge
             : (ctrl.activeHost?.daemonName ??
@@ -772,11 +1576,41 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
         final appBarHeight = math.max(52.0, 18.0 + 34.0 * textScale);
 
         return PopScope(
-          canPop: !inNarrowConversation && !_searchOpen && !_tabDropdownOpen,
+          canPop: !inNarrowConversation &&
+              !_searchOpen &&
+              !_tabDropdownOpen &&
+              !_multiPaneOverlaySidebarOpen &&
+              !inspectorActive &&
+              !(_multiPaneReplyExpanded && multiPaneGridActive) &&
+              !(_maximizedPaneIndex != null && wide),
           onPopInvokedWithResult: (didPop, _) {
             if (didPop) return;
             if (_tabDropdownOpen) {
               setState(() => _tabDropdownOpen = false);
+              return;
+            }
+            if (_multiPaneOverlaySidebarOpen) {
+              setState(() {
+                _multiPaneOverlaySidebarOpen = false;
+                if (_searchOpen) {
+                  _searchController.clear();
+                  _searchOpen = false;
+                  _query = '';
+                }
+              });
+              return;
+            }
+            if (_multiPaneReplyExpanded && multiPaneGridActive) {
+              FocusManager.instance.primaryFocus?.unfocus();
+              setState(() => _multiPaneReplyExpanded = false);
+              return;
+            }
+            if (inspectorActive) {
+              _closeInspector();
+              return;
+            }
+            if (_maximizedPaneIndex != null && wide) {
+              setState(() => _maximizedPaneIndex = null);
               return;
             }
             if (inNarrowConversation) {
@@ -809,6 +1643,14 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                       onTap: _openHostSwitcher,
                     ),
                     actions: [
+                      if (wide)
+                        MultiPaneLayoutPickerButton(
+                          mode: _multiPaneMode,
+                          strings: s,
+                          suspendedByOverlay:
+                              inspectorActive || _maximizedPaneIndex != null,
+                          onSelected: _setMultiPaneLayout,
+                        ),
                       IconButton(
                         key: const Key('home_search_toggle_btn'),
                         tooltip: s.searchTasksTooltip,
@@ -1048,80 +1890,606 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                     ),
                   Expanded(
                     child: wide
-                        ? Row(
-                            key: const Key('wide_dual_pane_shell'),
+                        ? Stack(
                             children: [
-                              if (!_paneCollapsed) ...[
-                                SizedBox(
-                                  width: paneWidth,
-                                  child: ColoredBox(
-                                    color: c.sidebar,
-                                    child: _buildTaskHomePane(ctrl, s,
-                                        compact: true),
+                              Positioned.fill(
+                                child: Row(
+                                  key: const Key('wide_dual_pane_shell'),
+                                  children: [
+                                if (!_paneCollapsed) ...[
+                                  GestureDetector(
+                                    key: const Key('wide_sidebar_swipe_region'),
+                                    behavior: HitTestBehavior.translucent,
+                                    onHorizontalDragStart: (_) {
+                                      _sidebarDragAccumDx = 0.0;
+                                    },
+                                    onHorizontalDragUpdate: (d) {
+                                      _sidebarDragAccumDx += d.delta.dx;
+                                    },
+                                    onHorizontalDragEnd: (d) {
+                                      final vx = d.primaryVelocity ?? 0.0;
+                                      if (vx < -360.0 ||
+                                          _sidebarDragAccumDx < -64.0) {
+                                        unawaited(HapticFeedback.selectionClick()
+                                            .catchError((Object _) {}));
+                                        _setPaneCollapsed(true);
+                                      }
+                                      _sidebarDragAccumDx = 0.0;
+                                    },
+                                    onHorizontalDragCancel: () {
+                                      _sidebarDragAccumDx = 0.0;
+                                    },
+                                    child: SizedBox(
+                                      width: paneWidth,
+                                      child: ColoredBox(
+                                        color: c.sidebar,
+                                        child: _buildTaskHomePane(ctrl, s,
+                                            compact: true),
+                                      ),
+                                    ),
                                   ),
-                                ),
-                                VerticalDivider(
-                                    width: 1, thickness: 1, color: c.border),
-                              ] else
-                                _CollapsedSidebarHandle(
-                                  tooltip: s.expandSidebarTooltip,
-                                  onExpand: _togglePaneCollapsed,
-                                ),
-                              Expanded(
-                                child: !ctrl.hasOpenConversationOrWorkspace
-                                    ? _DualPaneEmptyView(
-                                        strings: s,
-                                        collapsed: _paneCollapsed,
-                                        canCreate:
-                                            ctrl.isConnected && !ctrl.isBusy,
-                                        onExpand: _paneCollapsed
-                                            ? _togglePaneCollapsed
-                                            : null,
-                                        onCreateThread: _showCreateThreadDialog,
-                                      )
-                                    : ConversationPane(
-                                        key: _conversationPaneKey,
-                                        controller: ctrl,
-                                        promptController: _promptController,
-                                        strings: s,
-                                        showBackButton: false,
-                                        hostLabel: hostLabel,
-                                        codeHighlightEnabled:
-                                            widget.codeHighlightEnabled,
-                                        followStreamingOutput:
-                                            widget.followStreamingOutput,
-                                        toolDetailsDisplayMode:
-                                            widget.toolDetailsDisplayMode,
-                                        groupConsecutiveTools:
-                                            widget.groupConsecutiveTools,
-                                        groupFailedTools:
-                                            widget.groupFailedTools,
-                                        autoDrainQueue: widget.autoDrainQueue,
-                                        onToggleAutoDrain:
-                                            widget.onToggleAutoDrain,
-                                        onPickImage: widget.onPickImage,
-                                        onRenameThread: (t) =>
-                                            _renameThreadById(ctrl, t, s),
-                                        onDeleteThread: (t) =>
-                                            _deleteThreadById(ctrl, t, s),
-                                        onCreateTabInWorkspace: (ws) =>
-                                            unawaited(_showCreateThreadDialog(
-                                                lockedWorkspace: ws)),
-                                        onRenameWorkspace: (ws) => unawaited(
-                                            _renameWorkspace(ctrl, ws, s)),
-                                        onArchiveWorkspace: (ws) => unawaited(
-                                            _archiveWorkspace(ctrl, ws, s)),
-                                        tabDropdownOpen: _tabDropdownOpen,
-                                        onTabDropdownOpenChanged: (open) {
-                                          if (_tabDropdownOpen != open &&
-                                              mounted) {
-                                            setState(
-                                                () => _tabDropdownOpen = open);
+                                  _DraggableSidebarDivider(
+                                    tooltip: s.resizeSidebarTooltip,
+                                    dragging: _draggingSidebarWidth != null,
+                                    onDragStart: () {
+                                      setState(() {
+                                        _draggingSidebarWidth =
+                                            resolvedSidebarWidth;
+                                      });
+                                    },
+                                    onDragUpdate: (deltaDx) {
+                                      setState(() {
+                                        final base = _draggingSidebarWidth ??
+                                            resolvedSidebarWidth;
+                                        _draggingSidebarWidth = (base + deltaDx)
+                                            .clamp(120.0, maxSidebarDragWidth);
+                                      });
+                                    },
+                                    onDragEnd: (velocityX) {
+                                      final current = _draggingSidebarWidth ??
+                                          resolvedSidebarWidth;
+                                      if (velocityX < -450.0 ||
+                                          current <
+                                              kiteonSidebarSnapCollapseThreshold) {
+                                        unawaited(HapticFeedback.lightImpact()
+                                            .catchError((Object _) {}));
+                                        _setPaneCollapsed(true);
+                                        return;
+                                      }
+                                      final clamped = current.clamp(
+                                        kiteonSidebarMinWidth,
+                                        maxSidebarDragWidth,
+                                      );
+                                      setState(() {
+                                        _savedSidebarWidth = clamped;
+                                        _draggingSidebarWidth = null;
+                                      });
+                                      unawaited(widget.uiPrefs
+                                          ?.setDualPaneSidebarWidth(clamped));
+                                    },
+                                    onDragCancel: () {
+                                      if (_draggingSidebarWidth != null) {
+                                        setState(() =>
+                                            _draggingSidebarWidth = null);
+                                      }
+                                    },
+                                    onDoubleTapReset: () {
+                                      unawaited(HapticFeedback.selectionClick()
+                                          .catchError((Object _) {}));
+                                      setState(() {
+                                        _savedSidebarWidth = null;
+                                        _draggingSidebarWidth = null;
+                                      });
+                                      unawaited(widget.uiPrefs
+                                          ?.setDualPaneSidebarWidth(null));
+                                    },
+                                  ),
+                                ] else
+                                  _CollapsedSidebarHandle(
+                                    tooltip: s.swipeExpandSidebarTooltip,
+                                    onExpand: _togglePaneCollapsed,
+                                  ),
+                                Expanded(
+                                  child: Builder(
+                                    builder: (context) {
+                                      final leftUsedWidth = _paneCollapsed
+                                          ? 30.0
+                                          : (paneWidth + 12.0);
+                                      if (multiPaneGridActive) {
+                                        return MultiPaneCockpitWorkspace(
+                                          controller: ctrl,
+                                          promptController: _promptController,
+                                          strings: s,
+                                          mode: _multiPaneMode,
+                                          paneSlots: _paneSlots,
+                                          focusedPaneIndex: _focusedPaneIndex,
+                                          replyExpanded:
+                                              _multiPaneReplyExpanded,
+                                          onReplyExpandedChanged: (expanded) {
+                                            if (_multiPaneReplyExpanded !=
+                                                    expanded &&
+                                                mounted) {
+                                              setState(() =>
+                                                  _multiPaneReplyExpanded =
+                                                      expanded);
+                                            }
+                                          },
+                                          leftOffsetPx: leftUsedWidth,
+                                          onFocusPane: _focusPane,
+                                          onToggleMaximize: _toggleMaximizePane,
+                                          onClosePane: _closePane,
+                                          onSwapPaneThread: (idx) =>
+                                              unawaited(_swapPaneThread(idx)),
+                                          onCreateThreadForPane: (idx) =>
+                                              unawaited(_showCreateThreadDialog(
+                                                  targetPaneIndex: idx)),
+                                          onInspectDiff: (tid, diffs,
+                                              {initialPath}) {
+                                            _inspectFromMultiPane(
+                                              tid,
+                                              CompanionInspectorState(
+                                                threadId: tid,
+                                                tab: CompanionInspectorTab.diff,
+                                                selectedDiffPath: initialPath,
+                                              ),
+                                            );
+                                          },
+                                          onInspectSubagent: (tid, entry) {
+                                            _inspectFromMultiPane(
+                                              tid,
+                                              CompanionInspectorState(
+                                                threadId: tid,
+                                                tab: CompanionInspectorTab
+                                                    .subagent,
+                                                selectedSubagentEntryId:
+                                                    entry.id,
+                                              ),
+                                            );
+                                          },
+                                          onInspectPlan:
+                                              (tid, title, markdown) {
+                                            _inspectFromMultiPane(
+                                              tid,
+                                              CompanionInspectorState(
+                                                threadId: tid,
+                                                tab: CompanionInspectorTab.plan,
+                                                planTitle: title,
+                                                planMarkdown: markdown,
+                                              ),
+                                            );
+                                          },
+                                          hostLabel: hostLabel,
+                                          codeHighlightEnabled:
+                                              widget.codeHighlightEnabled,
+                                          followStreamingOutput:
+                                              widget.followStreamingOutput,
+                                          toolDetailsDisplayMode:
+                                              widget.toolDetailsDisplayMode,
+                                          groupConsecutiveTools:
+                                              widget.groupConsecutiveTools,
+                                          groupFailedTools:
+                                              widget.groupFailedTools,
+                                          autoDrainQueue: widget.autoDrainQueue,
+                                          onToggleAutoDrain:
+                                              widget.onToggleAutoDrain,
+                                          onPickImage: widget.onPickImage,
+                                          onRenameThread: (t) =>
+                                              _renameThreadById(ctrl, t, s),
+                                          onDeleteThread: (t) =>
+                                              _deleteThreadById(ctrl, t, s),
+                                          now: widget.homeNow,
+                                        );
+                                      }
+                                      final mainAreaWidth =
+                                          math.max(320.0, width - leftUsedWidth);
+                                      final hinge =
+                                          resolveVerticalHinge(context);
+                                      final useHingeSnap = inspectorActive &&
+                                          hinge != null &&
+                                          _paneCollapsed &&
+                                          _draggingInspectorWidth == null &&
+                                          _inspectorFraction == null &&
+                                          (hinge.leftPaneWidth -
+                                                  leftUsedWidth) >=
+                                              260.0 &&
+                                          (width - hinge.rightPaneStart) >=
+                                              260.0;
+                                      final maxInspectorW = math.max(
+                                        240.0,
+                                        math.min(
+                                            mainAreaWidth - 280.0 - 12.0,
+                                            540.0),
+                                      );
+                                      final defaultInspectorW =
+                                          (mainAreaWidth *
+                                                  (_inspectorFraction ?? 0.48))
+                                              .clamp(240.0, maxInspectorW);
+                                      final effectiveInspectorW =
+                                          (_draggingInspectorWidth ??
+                                                  defaultInspectorW)
+                                              .clamp(240.0, maxInspectorW);
+
+                                      final convWidget = GestureDetector(
+                                        key: const Key(
+                                            'wide_conversation_swipe_region'),
+                                        behavior: HitTestBehavior.translucent,
+                                        onHorizontalDragEnd: (d) {
+                                          final vx = d.primaryVelocity ?? 0.0;
+                                          if (_paneCollapsed &&
+                                              !_tabDropdownOpen &&
+                                              vx > 380.0) {
+                                            unawaited(HapticFeedback
+                                                    .selectionClick()
+                                                .catchError((Object _) {}));
+                                            _setPaneCollapsed(false);
+                                          } else if (canQuickOpenInspector &&
+                                              !_tabDropdownOpen &&
+                                              vx < -380.0) {
+                                            unawaited(HapticFeedback
+                                                    .selectionClick()
+                                                .catchError((Object _) {}));
+                                            _openInspector(
+                                              CompanionInspectorState(
+                                                threadId: activeTidForInspector,
+                                                tab: activeInspectables!
+                                                    .defaultTab,
+                                              ),
+                                            );
                                           }
                                         },
-                                        now: widget.homeNow,
+                                        child: !ctrl
+                                                .hasOpenConversationOrWorkspace
+                                            ? _DualPaneEmptyView(
+                                                strings: s,
+                                                collapsed: _paneCollapsed,
+                                                canCreate: ctrl.isConnected &&
+                                                    !ctrl.isBusy,
+                                                onExpand: _paneCollapsed
+                                                    ? _togglePaneCollapsed
+                                                    : null,
+                                                onCreateThread:
+                                                    _showCreateThreadDialog,
+                                              )
+                                            : ConversationPane(
+                                                key: _conversationPaneKey,
+                                                controller: ctrl,
+                                                promptController:
+                                                    _promptController,
+                                                strings: s,
+                                                showBackButton: false,
+                                                hostLabel: hostLabel,
+                                                codeHighlightEnabled: widget
+                                                    .codeHighlightEnabled,
+                                                followStreamingOutput: widget
+                                                    .followStreamingOutput,
+                                                toolDetailsDisplayMode: widget
+                                                    .toolDetailsDisplayMode,
+                                                groupConsecutiveTools: widget
+                                                    .groupConsecutiveTools,
+                                                groupFailedTools:
+                                                    widget.groupFailedTools,
+                                                autoDrainQueue:
+                                                    widget.autoDrainQueue,
+                                                onToggleAutoDrain:
+                                                    widget.onToggleAutoDrain,
+                                                onPickImage: widget.onPickImage,
+                                                onRenameThread: (t) =>
+                                                    _renameThreadById(
+                                                        ctrl, t, s),
+                                                onDeleteThread: (t) =>
+                                                    _deleteThreadById(
+                                                        ctrl, t, s),
+                                                onCreateTabInWorkspace: (ws) =>
+                                                    unawaited(
+                                                        _showCreateThreadDialog(
+                                                            lockedWorkspace:
+                                                                ws)),
+                                                onRenameWorkspace: (ws) =>
+                                                    unawaited(_renameWorkspace(
+                                                        ctrl, ws, s)),
+                                                onArchiveWorkspace: (ws) =>
+                                                    unawaited(_archiveWorkspace(
+                                                        ctrl, ws, s)),
+                                                tabDropdownOpen:
+                                                    _tabDropdownOpen,
+                                                onTabDropdownOpenChanged:
+                                                    (open) {
+                                                  if (_tabDropdownOpen !=
+                                                          open &&
+                                                      mounted) {
+                                                    setState(() =>
+                                                        _tabDropdownOpen =
+                                                            open);
+                                                  }
+                                                },
+                                                onInspectDiff:
+                                                    (diffs, {initialPath}) {
+                                                  final tid =
+                                                      ctrl.selectedThreadId;
+                                                  if (tid == null) return;
+                                                  _openInspector(
+                                                    CompanionInspectorState(
+                                                      threadId: tid,
+                                                      tab: CompanionInspectorTab
+                                                          .diff,
+                                                      selectedDiffPath:
+                                                          initialPath,
+                                                    ),
+                                                  );
+                                                },
+                                                onInspectSubagent: (entry) {
+                                                  final tid =
+                                                      ctrl.selectedThreadId;
+                                                  if (tid == null) return;
+                                                  _openInspector(
+                                                    CompanionInspectorState(
+                                                      threadId: tid,
+                                                      tab: CompanionInspectorTab
+                                                          .subagent,
+                                                      selectedSubagentEntryId:
+                                                          entry.id,
+                                                    ),
+                                                  );
+                                                },
+                                                onInspectPlan:
+                                                    (title, markdown) {
+                                                  final tid =
+                                                      ctrl.selectedThreadId;
+                                                  if (tid == null) return;
+                                                  _openInspector(
+                                                    CompanionInspectorState(
+                                                      threadId: tid,
+                                                      tab: CompanionInspectorTab
+                                                          .plan,
+                                                      planTitle: title,
+                                                      planMarkdown: markdown,
+                                                    ),
+                                                  );
+                                                },
+                                                onInPaneOverlayChanged:
+                                                    (active) {
+                                                  _inPaneOverlayActive = active;
+                                                },
+                                                showRestoreGridButton:
+                                                    _multiPaneMode
+                                                            .isMultiPane &&
+                                                        _maximizedPaneIndex !=
+                                                            null,
+                                                onToggleMaximize:
+                                                    (_multiPaneMode
+                                                                .isMultiPane &&
+                                                            _maximizedPaneIndex !=
+                                                                null)
+                                                        ? () => setState(() =>
+                                                            _maximizedPaneIndex =
+                                                                null)
+                                                        : null,
+                                                now: widget.homeNow,
+                                              ),
+                                      );
+
+                                      if (!inspectorActive) {
+                                        if (!canQuickOpenInspector) {
+                                          return convWidget;
+                                        }
+                                        return Stack(
+                                          children: [
+                                            Positioned.fill(child: convWidget),
+                                            Align(
+                                              alignment:
+                                                  const Alignment(1.0, 0.22),
+                                              child: _CollapsedInspectorHandle(
+                                                tooltip: s.inspectorOpenTooltip,
+                                                onOpen: () => _openInspector(
+                                                  CompanionInspectorState(
+                                                    threadId:
+                                                        activeTidForInspector,
+                                                    tab: activeInspectables!
+                                                        .defaultTab,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                      }
+
+                                      final inspectorWidget =
+                                          CompanionInspectorPane(
+                                        controller: ctrl,
+                                        state: _inspector!,
+                                        strings: s,
+                                        codeHighlightEnabled:
+                                            widget.codeHighlightEnabled,
+                                        onStateChanged: (next) =>
+                                            setState(() => _inspector = next),
+                                        onClose: _closeInspector,
+                                      );
+
+                                      final hingeDividerW = useHingeSnap
+                                          ? math.max(12.0, hinge.gapWidth)
+                                          : 12.0;
+                                      final hingeLeftConvW = useHingeSnap
+                                          ? math.max(
+                                              260.0,
+                                              hinge.leftPaneWidth -
+                                                  leftUsedWidth,
+                                            )
+                                          : 0.0;
+                                      final actualHingeInspectorW = useHingeSnap
+                                          ? math.max(
+                                              240.0,
+                                              mainAreaWidth -
+                                                  hingeLeftConvW -
+                                                  hingeDividerW,
+                                            )
+                                          : effectiveInspectorW;
+
+                                      final dividerWidget =
+                                          _DraggableInspectorDivider(
+                                        key: useHingeSnap
+                                            ? const Key(
+                                                'hinge_aligned_inspector_divider')
+                                            : const Key(
+                                                'wide_inspector_resize_divider'),
+                                        tooltip: s.resizeInspectorTooltip,
+                                        width: hingeDividerW,
+                                        dragging:
+                                            _draggingInspectorWidth != null,
+                                        onDragStart: () {
+                                          setState(() {
+                                            _draggingInspectorWidth =
+                                                actualHingeInspectorW;
+                                          });
+                                        },
+                                        onDragUpdate: (deltaDx) {
+                                          setState(() {
+                                            final base =
+                                                _draggingInspectorWidth ??
+                                                    effectiveInspectorW;
+                                            _draggingInspectorWidth =
+                                                (base - deltaDx)
+                                                    .clamp(120.0, maxInspectorW);
+                                          });
+                                        },
+                                        onDragEnd: (velocityX) {
+                                          final current =
+                                              _draggingInspectorWidth ??
+                                                  effectiveInspectorW;
+                                          if (velocityX > 450.0 ||
+                                              current < 190.0) {
+                                            unawaited(
+                                                HapticFeedback.lightImpact()
+                                                    .catchError((Object _) {}));
+                                            _closeInspector();
+                                            return;
+                                          }
+                                          final clamped = current.clamp(
+                                              240.0, maxInspectorW);
+                                          setState(() {
+                                            _inspectorFraction =
+                                                (clamped / mainAreaWidth)
+                                                    .clamp(0.32, 0.64);
+                                            _draggingInspectorWidth = null;
+                                          });
+                                        },
+                                        onDragCancel: () {
+                                          if (_draggingInspectorWidth != null) {
+                                            setState(() =>
+                                                _draggingInspectorWidth = null);
+                                          }
+                                        },
+                                        onDoubleTapReset: () {
+                                          unawaited(
+                                              HapticFeedback.selectionClick()
+                                                  .catchError((Object _) {}));
+                                          setState(() {
+                                            _inspectorFraction = null;
+                                            _draggingInspectorWidth = null;
+                                          });
+                                        },
+                                      );
+
+                                      if (useHingeSnap) {
+                                        return Row(
+                                          key: const Key(
+                                              'hinge_aligned_inspector_split'),
+                                          children: [
+                                            SizedBox(
+                                                width: hingeLeftConvW,
+                                                child: convWidget),
+                                            dividerWidget,
+                                            Expanded(child: inspectorWidget),
+                                          ],
+                                        );
+                                      }
+
+                                      return Row(
+                                        key: const Key(
+                                            'wide_inspector_split'),
+                                        children: [
+                                          Expanded(child: convWidget),
+                                          dividerWidget,
+                                          SizedBox(
+                                            width: effectiveInspectorW,
+                                            child: inspectorWidget,
+                                          ),
+                                        ],
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                              if (_multiPaneOverlaySidebarOpen &&
+                                  multiPaneGridActive &&
+                                  width < 1080.0) ...[
+                                Positioned.fill(
+                                  child: ExcludeSemantics(
+                                    child: GestureDetector(
+                                      key: const Key(
+                                          'multi_pane_sidebar_overlay_scrim'),
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () {
+                                        setState(() {
+                                          _multiPaneOverlaySidebarOpen = false;
+                                          if (_searchOpen) {
+                                            _searchController.clear();
+                                            _searchOpen = false;
+                                            _query = '';
+                                          }
+                                        });
+                                      },
+                                      child: ColoredBox(
+                                        color:
+                                            Colors.black.withValues(alpha: 0.24),
                                       ),
-                              ),
+                                    ),
+                                  ),
+                                ),
+                                Positioned(
+                                  left: 0,
+                                  top: 0,
+                                  bottom: 0,
+                                  width: math.min(
+                                    280.0,
+                                    math.max(220.0, width * 0.72),
+                                  ),
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.translucent,
+                                    onHorizontalDragStart: (_) {
+                                      _sidebarDragAccumDx = 0.0;
+                                    },
+                                    onHorizontalDragUpdate: (d) {
+                                      _sidebarDragAccumDx += d.delta.dx;
+                                    },
+                                    onHorizontalDragEnd: (d) {
+                                      final vx = d.primaryVelocity ?? 0.0;
+                                      if (vx < -320.0 ||
+                                          _sidebarDragAccumDx < -56.0) {
+                                        setState(() =>
+                                            _multiPaneOverlaySidebarOpen =
+                                                false);
+                                      }
+                                      _sidebarDragAccumDx = 0.0;
+                                    },
+                                    onHorizontalDragCancel: () {
+                                      _sidebarDragAccumDx = 0.0;
+                                    },
+                                    child: Material(
+                                      key: const Key(
+                                          'multi_pane_sidebar_overlay_drawer'),
+                                      elevation: 10,
+                                      color: c.sidebar,
+                                      shape: Border(
+                                          right: BorderSide(color: c.border)),
+                                      child: _buildTaskHomePane(ctrl, s,
+                                          compact: true),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                           )
                         : !ctrl.hasOpenConversationOrWorkspace
@@ -1549,6 +2917,14 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                                             item.thread!.threadId),
                                         selected: item.thread!.threadId ==
                                             ctrl.selectedThreadId,
+                                        paneBadgeNumber: _multiPaneMode
+                                                .isMultiPane
+                                            ? (() {
+                                                final i = _paneSlots.indexOf(
+                                                    item.thread!.threadId);
+                                                return i >= 0 ? i + 1 : null;
+                                              })()
+                                            : null,
                                         strings: s,
                                         now: widget.homeNow,
                                         searchQuery: _query,
@@ -1558,11 +2934,8 @@ class _TaskHomeShellState extends State<TaskHomeShell> {
                                                     ctrl.activeHostKey!,
                                                     item.thread!.threadId) ??
                                                 false),
-                                        onTap: () {
-                                          _closeSearch();
-                                          ctrl.selectThread(
-                                              item.thread!.threadId);
-                                        },
+                                        onTap: () => _onSelectThreadFromList(
+                                            item.thread!.threadId),
                                         onLongPress: () => unawaited(
                                             _showThreadActionsSheet(
                                                 ctrl, item.thread!, s)),
@@ -1738,6 +3111,7 @@ class _HomeHeaderTitle extends StatelessWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 320),
         child: Semantics(
+          container: true,
           button: true,
           label: '$semanticsLabel: $label',
           child: InkWell(
@@ -1831,7 +3205,232 @@ class _HomeHeaderTitle extends StatelessWidget {
   }
 }
 
-class _CollapsedSidebarHandle extends StatelessWidget {
+class _DraggableSidebarDivider extends StatelessWidget {
+  const _DraggableSidebarDivider({
+    required this.tooltip,
+    required this.dragging,
+    required this.onDragStart,
+    required this.onDragUpdate,
+    required this.onDragEnd,
+    required this.onDragCancel,
+    required this.onDoubleTapReset,
+  });
+
+  final String tooltip;
+  final bool dragging;
+  final VoidCallback onDragStart;
+  final ValueChanged<double> onDragUpdate;
+  final ValueChanged<double> onDragEnd;
+  final VoidCallback onDragCancel;
+  final VoidCallback onDoubleTapReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      child: Tooltip(
+        message: tooltip,
+        child: Semantics(
+          slider: true,
+          label: tooltip,
+          child: GestureDetector(
+            key: const Key('wide_sidebar_resize_divider'),
+            behavior: HitTestBehavior.opaque,
+            onHorizontalDragStart: (_) => onDragStart(),
+            onHorizontalDragUpdate: (d) => onDragUpdate(d.delta.dx),
+            onHorizontalDragEnd: (d) => onDragEnd(d.primaryVelocity ?? 0.0),
+            onHorizontalDragCancel: onDragCancel,
+            onDoubleTap: onDoubleTapReset,
+            child: SizedBox(
+              width: 12,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  VerticalDivider(
+                    width: 1,
+                    thickness: dragging ? 2 : 1,
+                    color: dragging ? c.brandAccent : c.border,
+                  ),
+                  Container(
+                    width: 3,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: dragging
+                          ? c.brandAccent
+                          : c.foregroundSubtlest.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DraggableInspectorDivider extends StatelessWidget {
+  const _DraggableInspectorDivider({
+    super.key,
+    required this.tooltip,
+    required this.width,
+    required this.dragging,
+    required this.onDragStart,
+    required this.onDragUpdate,
+    required this.onDragEnd,
+    required this.onDragCancel,
+    required this.onDoubleTapReset,
+  });
+
+  final String tooltip;
+  final double width;
+  final bool dragging;
+  final VoidCallback onDragStart;
+  final ValueChanged<double> onDragUpdate;
+  final ValueChanged<double> onDragEnd;
+  final VoidCallback onDragCancel;
+  final VoidCallback onDoubleTapReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      child: Tooltip(
+        message: tooltip,
+        child: Semantics(
+          slider: true,
+          label: tooltip,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onHorizontalDragStart: (_) => onDragStart(),
+            onHorizontalDragUpdate: (d) => onDragUpdate(d.delta.dx),
+            onHorizontalDragEnd: (d) => onDragEnd(d.primaryVelocity ?? 0.0),
+            onHorizontalDragCancel: onDragCancel,
+            onDoubleTap: onDoubleTapReset,
+            child: SizedBox(
+              width: width,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  VerticalDivider(
+                    width: 1,
+                    thickness: dragging ? 2 : 1,
+                    color: dragging ? c.brandAccent : c.border,
+                  ),
+                  Container(
+                    width: 3,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: dragging
+                          ? c.brandAccent
+                          : c.foregroundSubtlest.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CollapsedInspectorHandle extends StatefulWidget {
+  const _CollapsedInspectorHandle({
+    required this.tooltip,
+    required this.onOpen,
+  });
+
+  final String tooltip;
+  final VoidCallback onOpen;
+
+  @override
+  State<_CollapsedInspectorHandle> createState() =>
+      _CollapsedInspectorHandleState();
+}
+
+class _CollapsedInspectorHandleState extends State<_CollapsedInspectorHandle> {
+  double _dragDx = 0.0;
+  bool _triggered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return SizedBox(
+      width: 14,
+      height: 112,
+      child: Material(
+        color: Colors.transparent,
+        child: Tooltip(
+          message: widget.tooltip,
+          child: Semantics(
+            button: true,
+            label: widget.tooltip,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragStart: (_) {
+                _dragDx = 0.0;
+                _triggered = false;
+              },
+              onHorizontalDragUpdate: (d) {
+                if (_triggered) return;
+                _dragDx += d.delta.dx;
+                if (_dragDx <= -20.0) {
+                  _triggered = true;
+                  unawaited(HapticFeedback.selectionClick()
+                      .catchError((Object _) {}));
+                  widget.onOpen();
+                }
+              },
+              onHorizontalDragEnd: (d) {
+                if (!_triggered && (d.primaryVelocity ?? 0.0) < -260.0) {
+                  _triggered = true;
+                  unawaited(HapticFeedback.selectionClick()
+                      .catchError((Object _) {}));
+                  widget.onOpen();
+                }
+                _dragDx = 0.0;
+              },
+              onHorizontalDragCancel: () {
+                _dragDx = 0.0;
+                _triggered = false;
+              },
+              child: InkWell(
+                key: const Key('open_inspector_edge_handle'),
+                borderRadius: const BorderRadius.horizontal(
+                  left: Radius.circular(8),
+                ),
+                onTap: widget.onOpen,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 2),
+                    child: Container(
+                      width: 4,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: c.brandAccent.withValues(alpha: 0.48),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CollapsedSidebarHandle extends StatefulWidget {
   const _CollapsedSidebarHandle({
     required this.tooltip,
     required this.onExpand,
@@ -1841,27 +3440,94 @@ class _CollapsedSidebarHandle extends StatelessWidget {
   final VoidCallback onExpand;
 
   @override
+  State<_CollapsedSidebarHandle> createState() =>
+      _CollapsedSidebarHandleState();
+}
+
+class _CollapsedSidebarHandleState extends State<_CollapsedSidebarHandle> {
+  double _dragDx = 0.0;
+  bool _triggered = false;
+
+  @override
   Widget build(BuildContext context) {
     final c = context.colors;
     return SizedBox(
-      width: 36,
+      width: 30,
       child: Material(
         color: Colors.transparent,
         child: Tooltip(
-          message: tooltip,
+          message: widget.tooltip,
           child: Semantics(
             button: true,
-            label: tooltip,
-            child: InkWell(
-              key: const Key('toggle_pane_expanded_btn'),
-              onTap: onExpand,
-              child: Container(
-                decoration: BoxDecoration(
-                  border: Border(right: BorderSide(color: c.border)),
+            label: widget.tooltip,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragStart: (_) {
+                _dragDx = 0.0;
+                _triggered = false;
+              },
+              onHorizontalDragUpdate: (d) {
+                if (_triggered) return;
+                _dragDx += d.delta.dx;
+                if (_dragDx >= 24.0) {
+                  _triggered = true;
+                  unawaited(HapticFeedback.selectionClick()
+                      .catchError((Object _) {}));
+                  widget.onExpand();
+                }
+              },
+              onHorizontalDragEnd: (d) {
+                if (!_triggered && (d.primaryVelocity ?? 0.0) > 280.0) {
+                  _triggered = true;
+                  unawaited(HapticFeedback.selectionClick()
+                      .catchError((Object _) {}));
+                  widget.onExpand();
+                }
+                _dragDx = 0.0;
+              },
+              onHorizontalDragCancel: () {
+                _dragDx = 0.0;
+                _triggered = false;
+              },
+              child: InkWell(
+                key: const Key('toggle_pane_expanded_btn'),
+                onTap: widget.onExpand,
+                child: Container(
+                  decoration: BoxDecoration(
+                    border: Border(right: BorderSide(color: c.borderFaint)),
+                  ),
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        top: 14,
+                        left: 0,
+                        right: 0,
+                        child: Center(
+                          child: Icon(Icons.keyboard_double_arrow_right,
+                              size: 16, color: c.foregroundSubtle),
+                        ),
+                      ),
+                      // Thumb-zone pill aligned with Android gesture exclusion zone
+                      // and matching the exact 112dp vertical anchor of the right handle.
+                      Align(
+                        alignment: const Alignment(0, 0.22),
+                        child: SizedBox(
+                          height: 112,
+                          child: Center(
+                            child: Container(
+                              width: 4,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: c.foregroundSubtlest.withValues(alpha: 0.45),
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                alignment: Alignment.center,
-                child: Icon(Icons.keyboard_double_arrow_right,
-                    size: 18, color: c.foregroundSubtle),
               ),
             ),
           ),
@@ -2936,6 +4602,7 @@ class _CompactThreadRow extends StatelessWidget {
     this.now,
     this.searchQuery = '',
     this.hasDraft = false,
+    this.paneBadgeNumber,
     this.onLongPress,
   });
 
@@ -2948,6 +4615,7 @@ class _CompactThreadRow extends StatelessWidget {
   final DateTime? now;
   final String searchQuery;
   final bool hasDraft;
+  final int? paneBadgeNumber;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
@@ -3057,7 +4725,9 @@ class _CompactThreadRow extends StatelessWidget {
                           thread.connectorName?.isNotEmpty == true)) ...[
                     const SizedBox(width: 6),
                     ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 68),
+                      constraints: BoxConstraints(
+                        maxWidth: paneBadgeNumber != null ? 44 : 68,
+                      ),
                       child: Container(
                         key: Key(
                             'compact_thread_connector_tag_${thread.threadId}'),
@@ -3072,11 +4742,36 @@ class _CompactThreadRow extends StatelessWidget {
                           thread.connectorId ?? thread.connectorName!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
+                          textScaler: MediaQuery.textScalerOf(context)
+                              .clamp(maxScaleFactor: 1.3),
                           style: TextStyle(
                             fontSize: 10,
                             fontFamily: 'monospace',
                             color: c.foregroundSubtle,
                           ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (paneBadgeNumber != null) ...[
+                    const SizedBox(width: 5),
+                    Container(
+                      key: Key('compact_thread_pane_badge_${thread.threadId}'),
+                      width: 16,
+                      height: 16,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: selected ? c.brandAccent : c.surface,
+                        borderRadius: BorderRadius.circular(4),
+                        border: selected ? null : Border.all(color: c.border),
+                      ),
+                      child: Text(
+                        '$paneBadgeNumber',
+                        textScaler: const TextScaler.linear(1.0),
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: selected ? c.onBrandAccent : c.foregroundSubtle,
                         ),
                       ),
                     ),
@@ -3088,6 +4783,8 @@ class _CompactThreadRow extends StatelessWidget {
                       key: Key('thread_time_${thread.threadId}'),
                       maxLines: 1,
                       softWrap: false,
+                      textScaler: MediaQuery.textScalerOf(context)
+                          .clamp(maxScaleFactor: 1.3),
                       style: TextStyle(
                           fontSize: AppType.uiXs, color: c.foregroundSubtlest),
                     ),

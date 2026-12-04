@@ -4,6 +4,7 @@ import 'package:kiteon_client/kiteon_client.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
+import 'wide_layout_widgets.dart';
 
 /// Deterministic signature used to show the one-time onboarding/switch banner
 /// once per `(host, backend mode)` and automatically resurface it when a host
@@ -198,6 +199,7 @@ Future<void> showBackendCapabilitiesSheet({
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
+    constraints: wideSheetConstraints(context),
     builder: (sheetCtx) {
       return ListenableBuilder(
         listenable: controller,
@@ -219,7 +221,7 @@ Future<void> showBackendCapabilitiesSheet({
               widthFactor: 1.0,
               child: ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: 560,
+                  maxWidth: 760,
                   maxHeight: MediaQuery.sizeOf(ctx).height * 0.84,
                 ),
                 child: ListView(
@@ -510,79 +512,84 @@ class _MountedConnectorsSection extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 6),
-        for (var i = 0; i < connectors.length; i++) ...[
-          if (i > 0) const SizedBox(height: 6),
-          Container(
-            key: Key('mounted_connector_${connectors[i].connectorId}'),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: c.surface,
-              borderRadius: BorderRadius.circular(AppRadius.sm),
-              border: Border.all(color: c.borderFaint),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+        WideTwoColumnGrid(
+          key: const Key('mounted_connectors_grid'),
+          minTwoColumnWidth: 520.0,
+          rowSpacing: 8,
+          children: [
+            for (final conn in connectors)
+              Container(
+                key: Key('mounted_connector_${conn.connectorId}'),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                  border: Border.all(color: c.borderFaint),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          conn.displayName,
+                          style: const TextStyle(
+                            fontSize: AppType.uiSm,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        _MetaPill(
+                          icon: conn.isOnline
+                              ? Icons.check_circle_outline
+                              : Icons.cloud_off_outlined,
+                          label: conn.isOnline
+                              ? strings.connectorOnline
+                              : strings.connectorOffline,
+                          color: conn.isOnline ? c.success : c.destructive,
+                          bg: (conn.isOnline ? c.success : c.destructive)
+                              .withValues(alpha: AppAlpha.light),
+                        ),
+                        _MetaPill(
+                          label: conn.isLiveDesktop
+                              ? strings.continuityLiveDesktop
+                              : strings.continuityHeadlessLocal,
+                          color: conn.isLiveDesktop
+                              ? c.brandAccentBright
+                              : c.foregroundSubtle,
+                          bg: conn.isLiveDesktop
+                              ? c.brandAccent.withValues(alpha: AppAlpha.light)
+                              : c.card,
+                        ),
+                        if (conn.verificationTier != null)
+                          _verificationTierPill(
+                            key: Key(
+                                'mounted_connector_tier_${conn.connectorId}'),
+                            tier: conn.verificationTier!,
+                            strings: strings,
+                            c: c,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
                     Text(
-                      connectors[i].displayName,
-                      style: const TextStyle(
-                        fontSize: AppType.uiSm,
-                        fontWeight: FontWeight.w600,
+                      conn.error != null && conn.error!.isNotEmpty
+                          ? '${conn.protocolSummary} — ${conn.error}'
+                          : conn.protocolSummary,
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        color: conn.isOnline
+                            ? c.foregroundSubtle
+                            : c.destructive,
                       ),
                     ),
-                    _MetaPill(
-                      icon: connectors[i].isOnline
-                          ? Icons.check_circle_outline
-                          : Icons.cloud_off_outlined,
-                      label: connectors[i].isOnline
-                          ? strings.connectorOnline
-                          : strings.connectorOffline,
-                      color: connectors[i].isOnline ? c.success : c.destructive,
-                      bg: (connectors[i].isOnline ? c.success : c.destructive)
-                          .withValues(alpha: AppAlpha.light),
-                    ),
-                    _MetaPill(
-                      label: connectors[i].isLiveDesktop
-                          ? strings.continuityLiveDesktop
-                          : strings.continuityHeadlessLocal,
-                      color: connectors[i].isLiveDesktop
-                          ? c.brandAccentBright
-                          : c.foregroundSubtle,
-                      bg: connectors[i].isLiveDesktop
-                          ? c.brandAccent.withValues(alpha: AppAlpha.light)
-                          : c.card,
-                    ),
-                    if (connectors[i].verificationTier != null)
-                      _verificationTierPill(
-                        key: Key(
-                            'mounted_connector_tier_${connectors[i].connectorId}'),
-                        tier: connectors[i].verificationTier!,
-                        strings: strings,
-                        c: c,
-                      ),
                   ],
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  connectors[i].error != null && connectors[i].error!.isNotEmpty
-                      ? '${connectors[i].protocolSummary} — ${connectors[i].error}'
-                      : connectors[i].protocolSummary,
-                  style: TextStyle(
-                    fontSize: AppType.uiXs,
-                    color: connectors[i].isOnline
-                        ? c.foregroundSubtle
-                        : c.destructive,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+              ),
+          ],
+        ),
       ],
     );
   }
@@ -622,10 +629,40 @@ class _TierSection extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 6),
-        for (var i = 0; i < rows.length; i++) ...[
-          if (i > 0) Divider(height: 12, color: c.borderFaint),
-          _CapabilityRow(row: rows[i], strings: strings),
-        ],
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final useTwoCols = constraints.maxWidth >= 520.0 && rows.length >= 2;
+            if (!useTwoCols) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (var i = 0; i < rows.length; i++) ...[
+                    if (i > 0) Divider(height: 12, color: c.borderFaint),
+                    _CapabilityRow(row: rows[i], strings: strings),
+                  ],
+                ],
+              );
+            }
+            return WideTwoColumnGrid(
+              minTwoColumnWidth: 520.0,
+              columnSpacing: 14,
+              rowSpacing: 8,
+              children: [
+                for (final row in rows)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: c.surface,
+                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                      border: Border.all(color: c.borderFaint),
+                    ),
+                    child: _CapabilityRow(row: row, strings: strings),
+                  ),
+              ],
+            );
+          },
+        ),
       ],
     );
   }

@@ -106,6 +106,8 @@ class SessionController extends ChangeNotifier {
   bool _streamNotifyPending = false;
   final Set<String> _drainingThreads = {};
   final Set<String> _subscribedThreads = {};
+  final Set<String> _pinnedPaneThreadIds = {};
+  final Map<String, int> _pinEpochByThread = {};
   final Map<String, Object> _loadingOlderHistoryTokens = {};
   final Map<String, Set<Object>> _loadingThreadTokens = {};
   final StreamController<ThreadCompletionAlert> _completionAlertsCtrl =
@@ -315,6 +317,9 @@ class SessionController extends ChangeNotifier {
   UsageReportSnapshot? get usageSnapshot => _usageSnapshot;
   bool get isLoadingUsage => _loadingUsage;
   String? get selectedThreadId => _selectedThreadId;
+  Set<String> get pinnedPaneThreadIds => Set.unmodifiable(_pinnedPaneThreadIds);
+  bool isThreadSubscribed(String threadId) =>
+      _subscribedThreads.contains(threadId);
   bool isThreadLoading(String threadId) =>
       _loadingThreadTokens[threadId]?.isNotEmpty ?? false;
   bool isLoadingOlderHistory(String threadId) =>
@@ -386,6 +391,15 @@ class SessionController extends ChangeNotifier {
 
   ThreadTimelineState? get activeTimeline =>
       _selectedThreadId != null ? _timelines[_selectedThreadId!] : null;
+
+  ThreadTimelineState? timelineFor(String threadId) => _timelines[threadId];
+
+  ThreadSummary? threadById(String threadId) {
+    for (final t in _threads) {
+      if (t.threadId == threadId) return t;
+    }
+    return null;
+  }
 
   ThreadSummary? get activeThread {
     final id = _selectedThreadId;
@@ -929,6 +943,7 @@ class SessionController extends ChangeNotifier {
       for (final candidate in _timelineLru) {
         if (candidate != _selectedThreadId &&
             !_subscribedThreads.contains(candidate) &&
+            !_pinnedPaneThreadIds.contains(candidate) &&
             !_loadingThreadTokens.containsKey(candidate)) {
           evictId = candidate;
           break;
@@ -1203,12 +1218,40 @@ class SessionController extends ChangeNotifier {
       if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return false;
       }
+      if (_pinnedPaneThreadIds.isNotEmpty) {
+        final liveIds = {for (final t in _threads) t.threadId};
+        final toResubscribe = _pinnedPaneThreadIds
+            .where((tid) =>
+                liveIds.contains(tid) &&
+                tid != _selectedThreadId &&
+                !_subscribedThreads.contains(tid))
+            .toList(growable: false);
+        if (toResubscribe.isNotEmpty) {
+          await Future.wait(
+            toResubscribe.map(
+              (tid) => _subscribePinnedThread(
+                tid,
+                connectEpoch: epoch,
+                pinEpoch: _pinEpochByThread[tid] ?? 0,
+              ),
+            ),
+          );
+        }
+      }
+      if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
+        return false;
+      }
       _busy = false;
       _scheduleCacheSave();
       _safeNotify();
       final activeTid = _selectedThreadId;
       if (activeTid != null) {
         unawaited(_maybeDrainQueue(activeTid));
+      }
+      for (final pinnedTid in List<String>.of(_pinnedPaneThreadIds)) {
+        if (pinnedTid != activeTid) {
+          unawaited(_maybeDrainQueue(pinnedTid));
+        }
       }
       return true;
     } catch (err) {
@@ -1410,6 +1453,7 @@ class SessionController extends ChangeNotifier {
             previousWsIds.contains(selectedWsId)) {
           _selectEpoch += 1;
           _selectedThreadId = null;
+          _pinnedPaneThreadIds.remove(activeTid);
           _subscribedThreads.remove(activeTid);
           final client = _client;
           if (client != null && client.isConnected) {
@@ -1436,6 +1480,8 @@ class SessionController extends ChangeNotifier {
     _defaultEngineId = null;
     _switchingEngine = false;
     _selectedThreadId = null;
+    _pinnedPaneThreadIds.clear();
+    _pinEpochByThread.clear();
     _subscribedThreads.clear();
     _loadingOlderHistoryTokens.clear();
     _loadingThreadTokens.clear();
@@ -2098,6 +2144,11 @@ class SessionController extends ChangeNotifier {
       if (activeTid != null) {
         unawaited(_maybeDrainQueue(activeTid));
       }
+      for (final pinnedTid in List<String>.of(_pinnedPaneThreadIds)) {
+        if (pinnedTid != activeTid) {
+          unawaited(_maybeDrainQueue(pinnedTid));
+        }
+      }
       _flushPendingNetworkChange();
       return true;
     } catch (err) {
@@ -2289,31 +2340,63 @@ class SessionController extends ChangeNotifier {
       return;
     }
     final selected = _selectedThreadId;
-    if (selected == null) return;
-    if (_threads.any((t) => t.threadId == selected)) {
-      final matched = activeThread;
-      final wsId = matched?.workspaceId?.trim();
-      if (wsId != null && wsId.isNotEmpty) {
-        _selectedWorkspaceId = wsId;
-      }
-      if (alreadySubscribedThreadId != selected) {
-        await _subscribeCurrentThread(selected, selectEpoch: _selectEpoch);
-      }
-      return;
-    }
-    _cleanupDeletedThreadState(selected);
-    final wsId = _selectedWorkspaceId;
-    if (wsId != null) {
-      if (_workspaces.any((w) => w.workspaceId == wsId)) {
-        final siblings = threadsForWorkspace(wsId);
-        if (siblings.isNotEmpty) {
-          final nextId = siblings.first.threadId;
-          final nextEpoch = ++_selectEpoch;
-          _selectedThreadId = nextId;
-          await _subscribeCurrentThread(nextId, selectEpoch: nextEpoch);
+    if (selected != null) {
+      if (_threads.any((t) => t.threadId == selected)) {
+        final matched = activeThread;
+        final wsId = matched?.workspaceId?.trim();
+        if (wsId != null && wsId.isNotEmpty) {
+          _selectedWorkspaceId = wsId;
+        }
+        if (alreadySubscribedThreadId != selected) {
+          await _subscribeCurrentThread(selected, selectEpoch: _selectEpoch);
         }
       } else {
-        _selectedWorkspaceId = null;
+        _cleanupDeletedThreadState(selected);
+        final wsId = _selectedWorkspaceId;
+        if (wsId != null) {
+          if (_workspaces.any((w) => w.workspaceId == wsId)) {
+            final siblings = threadsForWorkspace(wsId);
+            if (siblings.isNotEmpty) {
+              final nextId = siblings.first.threadId;
+              final nextEpoch = ++_selectEpoch;
+              _selectedThreadId = nextId;
+              await _subscribeCurrentThread(nextId, selectEpoch: nextEpoch);
+            }
+          } else {
+            _selectedWorkspaceId = null;
+          }
+        }
+      }
+    }
+    if (_disposed ||
+        connectEpoch != _connectEpoch ||
+        !identical(_client, client)) {
+      return;
+    }
+    if (_pinnedPaneThreadIds.isNotEmpty) {
+      final liveIds = {for (final t in _threads) t.threadId};
+      final stalePinned = _pinnedPaneThreadIds
+          .where((tid) => !liveIds.contains(tid))
+          .toList(growable: false);
+      for (final tid in stalePinned) {
+        _cleanupDeletedThreadState(tid);
+      }
+      final toResubscribe = _pinnedPaneThreadIds
+          .where((tid) =>
+              tid != _selectedThreadId &&
+              tid != alreadySubscribedThreadId &&
+              !_subscribedThreads.contains(tid))
+          .toList(growable: false);
+      if (toResubscribe.isNotEmpty) {
+        await Future.wait(
+          toResubscribe.map(
+            (tid) => _subscribePinnedThread(
+              tid,
+              connectEpoch: connectEpoch,
+              pinEpoch: _pinEpochByThread[tid] ?? 0,
+            ),
+          ),
+        );
       }
     }
   }
@@ -2367,6 +2450,8 @@ class SessionController extends ChangeNotifier {
       _workspaces = const [];
       _selectedWorkspaceId = null;
       _selectedThreadId = null;
+      _pinnedPaneThreadIds.clear();
+      _pinEpochByThread.clear();
       _usageSnapshot = null;
       _loadingUsage = false;
       _usageEpoch += 1;
@@ -2500,7 +2585,9 @@ class SessionController extends ChangeNotifier {
       _selectedThreadId = created.threadId;
       // Transition UI to the new conversation immediately instead of waiting for subscribe_thread.
       _safeNotify();
-      if (previous != null && previous != created.threadId) {
+      if (previous != null &&
+          previous != created.threadId &&
+          !_pinnedPaneThreadIds.contains(previous)) {
         _subscribedThreads.remove(previous);
         unawaited(client.unsubscribeThread(previous).catchError((Object _) {}));
       }
@@ -2633,7 +2720,7 @@ class SessionController extends ChangeNotifier {
         _selectEpoch += 1;
         _selectedWorkspaceId = null;
         _selectedThreadId = null;
-        if (danglingTid != null) {
+        if (danglingTid != null && !_pinnedPaneThreadIds.contains(danglingTid)) {
           _subscribedThreads.remove(danglingTid);
           unawaited(
               client.unsubscribeThread(danglingTid).catchError((Object _) {}));
@@ -2780,12 +2867,14 @@ class SessionController extends ChangeNotifier {
     _safeNotify();
 
     // Unsubscribe previous thread synchronously BEFORE any async disk cache read so
-    // rapid tab switches (A -> B(disk) -> C) never leak thread A's subscription.
+    // rapid tab switches (A -> B(disk) -> C) never leak thread A's subscription,
+    // unless that thread remains pinned in another open multi-pane slot.
     final clientBeforeHydrate = _client;
     if (clientBeforeHydrate != null &&
         clientBeforeHydrate.isConnected &&
         previous != null &&
-        previous != threadId) {
+        previous != threadId &&
+        !_pinnedPaneThreadIds.contains(previous)) {
       _subscribedThreads.remove(previous);
       unawaited(clientBeforeHydrate
           .unsubscribeThread(previous)
@@ -2806,6 +2895,16 @@ class SessionController extends ChangeNotifier {
     if (client == null || !client.isConnected) return;
 
     if (threadId != null) {
+      // Multi-pane fast path: if this thread is already live-subscribed via a
+      // pinned cockpit slot, skip redundant subscribe_thread RPC round-trips.
+      final existingTimeline = _timelines[threadId];
+      if (_pinnedPaneThreadIds.contains(threadId) &&
+          _subscribedThreads.contains(threadId) &&
+          existingTimeline != null &&
+          !existingTimeline.isCachedPreview) {
+        unawaited(_maybeDrainQueue(threadId));
+        return;
+      }
       try {
         await _subscribeCurrentThread(threadId, selectEpoch: epoch);
       } catch (err) {
@@ -2859,9 +2958,195 @@ class SessionController extends ChangeNotifier {
     _safeNotify();
 
     final client = _client;
-    if (client != null && client.isConnected && previous != null) {
+    if (client != null &&
+        client.isConnected &&
+        previous != null &&
+        !_pinnedPaneThreadIds.contains(previous)) {
       _subscribedThreads.remove(previous);
       unawaited(client.unsubscribeThread(previous).catchError((Object _) {}));
+    }
+  }
+
+  /// Synchronizes the set of concurrently pinned multi-pane cockpit threads
+  /// (ADR 0009). Pinned threads stay subscribed alongside [selectedThreadId],
+  /// survive focus switches without redundant unsubscribe/re-subscribe churn,
+  /// are protected from timeline LRU eviction, and automatically re-subscribe
+  /// after reconnects.
+  Future<void> setPinnedPaneThreads(Iterable<String> threadIds) async {
+    if (_disposed) return;
+    final nextSet = <String>{
+      for (final raw in threadIds)
+        if (raw.trim().isNotEmpty) raw.trim(),
+    };
+    final added = nextSet.difference(_pinnedPaneThreadIds);
+    final removed = _pinnedPaneThreadIds.difference(nextSet);
+    if (added.isEmpty && removed.isEmpty) return;
+
+    _pinnedPaneThreadIds
+      ..clear()
+      ..addAll(nextSet);
+
+    final client = _client;
+    for (final tid in removed) {
+      _pinEpochByThread[tid] = (_pinEpochByThread[tid] ?? 0) + 1;
+      if (tid != _selectedThreadId) {
+        _subscribedThreads.remove(tid);
+        if (client != null && client.isConnected) {
+          unawaited(client.unsubscribeThread(tid).catchError((Object _) {}));
+        }
+      }
+    }
+    for (final tid in added) {
+      _pinEpochByThread[tid] = (_pinEpochByThread[tid] ?? 0) + 1;
+      if (_timelines.containsKey(tid)) {
+        _touchTimelineLru(tid);
+      }
+    }
+    _safeNotify();
+
+    if (added.isEmpty) return;
+    final epoch = _connectEpoch;
+    final pending = <Future<void>>[];
+    for (final tid in added) {
+      final pinEpoch = _pinEpochByThread[tid] ?? 0;
+      if (client == null || !client.isConnected) {
+        if (_shouldLoadThreadFromCache(tid)) {
+          pending.add(
+            _ensureThreadHydratedFromDisk(tid).then((hydrated) {
+              if (!_disposed && hydrated != null) {
+                _safeNotify();
+              }
+            }),
+          );
+        }
+      } else if (!_subscribedThreads.contains(tid)) {
+        pending.add(_subscribePinnedThread(
+          tid,
+          connectEpoch: epoch,
+          pinEpoch: pinEpoch,
+        ));
+      }
+    }
+    if (pending.isNotEmpty) {
+      await Future.wait(pending);
+    }
+  }
+
+  Future<void> _subscribePinnedThread(
+    String threadId, {
+    required int connectEpoch,
+    required int pinEpoch,
+  }) async {
+    final client = _client;
+    bool isStillValid() =>
+        !_disposed &&
+        identical(_client, client) &&
+        connectEpoch == _connectEpoch &&
+        _pinnedPaneThreadIds.contains(threadId) &&
+        (_pinEpochByThread[threadId] ?? 0) == pinEpoch;
+
+    if (client == null || !client.isConnected || !isStillValid()) {
+      return;
+    }
+    if (_shouldLoadThreadFromCache(threadId)) {
+      final hydrated = await _ensureThreadHydratedFromDisk(threadId);
+      if (!isStillValid()) {
+        return;
+      }
+      if (hydrated != null) {
+        _safeNotify();
+      }
+    }
+    final state = _timelines.putIfAbsent(
+        threadId, () => ThreadTimelineState(threadId: threadId));
+    _touchTimelineLru(threadId);
+    final canUseCachedSeq = state.isCachedPreview &&
+        state.canResumeIncremental &&
+        state.lastSeq > 0 &&
+        state.syncEpoch != null;
+    final afterSeq =
+        (!state.isCachedPreview || canUseCachedSeq) ? state.lastSeq : 0;
+    final syncEpoch = afterSeq > 0 ? state.syncEpoch : null;
+
+    final loadToken = Object();
+    final tokens = _loadingThreadTokens.putIfAbsent(threadId, () => <Object>{});
+    final becameLoading = tokens.isEmpty;
+    tokens.add(loadToken);
+    var clearedLoading = false;
+    void finishLoading({required bool notifyIfRemoved}) {
+      if (clearedLoading) return;
+      clearedLoading = true;
+      final activeTokens = _loadingThreadTokens[threadId];
+      if (activeTokens == null || !activeTokens.remove(loadToken)) return;
+      if (activeTokens.isEmpty) {
+        _loadingThreadTokens.remove(threadId);
+        if (notifyIfRemoved) {
+          _safeNotify();
+        }
+      }
+    }
+
+    if (becameLoading) {
+      _safeNotify();
+    }
+    try {
+      SyncBatch batch;
+      var attempt = 0;
+      while (true) {
+        batch = await client.subscribeThread(
+          threadId,
+          afterSeq: afterSeq,
+          syncEpoch: syncEpoch,
+        );
+        if (batch.historyError == null) break;
+        if (attempt > 0 || !isStillValid()) {
+          break;
+        }
+        attempt += 1;
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      if (_disposed ||
+          !identical(_client, client) ||
+          connectEpoch != _connectEpoch) {
+        finishLoading(notifyIfRemoved: true);
+        return;
+      }
+      if (!isStillValid()) {
+        if (!_pinnedPaneThreadIds.contains(threadId) &&
+            _selectedThreadId != threadId) {
+          _subscribedThreads.remove(threadId);
+          unawaited(
+              client.unsubscribeThread(threadId).catchError((Object _) {}));
+        }
+        finishLoading(notifyIfRemoved: true);
+        return;
+      }
+      if (batch.historyError != null) {
+        _subscribedThreads.remove(threadId);
+        unawaited(client.unsubscribeThread(threadId).catchError((Object _) {}));
+        _applySyncBatchOnce(batch);
+        return;
+      }
+      _subscribedThreads.add(threadId);
+      final alreadyApplied = identical(_lastAppliedBatch, batch);
+      finishLoading(notifyIfRemoved: alreadyApplied);
+      _applySyncBatchOnce(batch);
+      if (alreadyApplied &&
+          batch.thread.status == 'idle' &&
+          (batch.threadId == _selectedThreadId ||
+              _pinnedPaneThreadIds.contains(batch.threadId))) {
+        unawaited(_maybeDrainQueue(batch.threadId));
+      }
+    } catch (err) {
+      if (_disposed ||
+          !identical(_client, client) ||
+          connectEpoch != _connectEpoch) {
+        return;
+      }
+      _lastError = err.toString();
+      _safeNotify();
+    } finally {
+      finishLoading(notifyIfRemoved: true);
     }
   }
 
@@ -3004,7 +3289,8 @@ class SessionController extends ChangeNotifier {
       // Always re-evaluate queue drain once subscription is confirmed active.
       if (alreadyApplied &&
           batch.thread.status == 'idle' &&
-          batch.threadId == _selectedThreadId) {
+          (batch.threadId == _selectedThreadId ||
+              _pinnedPaneThreadIds.contains(batch.threadId))) {
         unawaited(_maybeDrainQueue(batch.threadId));
       }
     } finally {
@@ -3088,7 +3374,8 @@ class SessionController extends ChangeNotifier {
     _scheduleCacheSave(dirtyThreadId: timelineMutated ? batch.threadId : null);
     _safeNotify();
     if (batch.thread.status == 'idle' &&
-        batch.threadId == _selectedThreadId &&
+        (batch.threadId == _selectedThreadId ||
+            _pinnedPaneThreadIds.contains(batch.threadId)) &&
         _subscribedThreads.contains(batch.threadId)) {
       unawaited(_maybeDrainQueue(batch.threadId));
     }
@@ -3154,6 +3441,12 @@ class SessionController extends ChangeNotifier {
           // Timeline epoch shifted while paging: resync cleanly from current tail.
           if (_selectedThreadId == tid) {
             unawaited(_subscribeCurrentThread(tid, selectEpoch: _selectEpoch));
+          } else if (_pinnedPaneThreadIds.contains(tid)) {
+            unawaited(_subscribePinnedThread(
+              tid,
+              connectEpoch: _connectEpoch,
+              pinEpoch: _pinEpochByThread[tid] ?? 0,
+            ));
           }
           return false;
         }
@@ -3184,6 +3477,12 @@ class SessionController extends ChangeNotifier {
       if (err is KiteonClientException && err.code == 'SYNC_EPOCH_CHANGED') {
         if (_selectedThreadId == tid) {
           unawaited(_subscribeCurrentThread(tid, selectEpoch: _selectEpoch));
+        } else if (_pinnedPaneThreadIds.contains(tid)) {
+          unawaited(_subscribePinnedThread(
+            tid,
+            connectEpoch: _connectEpoch,
+            pinEpoch: _pinEpochByThread[tid] ?? 0,
+          ));
         }
         return false;
       }
@@ -3202,12 +3501,13 @@ class SessionController extends ChangeNotifier {
   Future<bool> sendPrompt(
     String text, {
     List<PromptImageAttachment> attachments = const [],
+    String? threadId,
   }) async {
     final client = _client;
-    final threadId = _selectedThreadId;
+    final targetThreadId = threadId ?? _selectedThreadId;
     final trimmed = text.trim();
     if (_disposed ||
-        threadId == null ||
+        targetThreadId == null ||
         (trimmed.isEmpty && attachments.isEmpty)) {
       return false;
     }
@@ -3216,16 +3516,21 @@ class SessionController extends ChangeNotifier {
       _safeNotify();
       return false;
     }
-    if (!supportsImageAttachments && attachments.isNotEmpty) {
+    final targetThread = threadById(targetThreadId);
+    final canAttach = targetThread != null
+        ? supportsImageAttachmentsFor(targetThread)
+        : supportsImageAttachments;
+    if (!canAttach && attachments.isNotEmpty) {
       _lastError = 'Image attachments are not supported by this backend';
       _safeNotify();
       return false;
     }
     _lastError = null;
-    _clearTurnTrackingForActiveRun(threadId, clearCancel: true);
+    _clearTurnTrackingForActiveRun(targetThreadId, clearCancel: true);
     _safeNotify();
     try {
-      await client.sendPrompt(threadId, trimmed, attachments: attachments);
+      await client.sendPrompt(targetThreadId, trimmed,
+          attachments: attachments);
       return true;
     } catch (err) {
       if (_disposed || !identical(_client, client)) return false;
@@ -3238,18 +3543,22 @@ class SessionController extends ChangeNotifier {
   Future<QueuedPrompt?> enqueuePrompt(
     String text, {
     List<PromptImageAttachment> attachments = const [],
+    String? threadId,
   }) async {
     final queue = _sendQueueStore;
     final hostKey = activeHostKey;
-    final threadId = _selectedThreadId;
+    final targetThreadId = threadId ?? _selectedThreadId;
     final trimmed = text.trim();
-    if (_disposed || queue == null || hostKey == null || threadId == null) {
+    if (_disposed ||
+        queue == null ||
+        hostKey == null ||
+        targetThreadId == null) {
       return null;
     }
     if (trimmed.isEmpty && attachments.isEmpty) return null;
     return queue.enqueue(
       hostKey: hostKey,
-      threadId: threadId,
+      threadId: targetThreadId,
       text: trimmed,
       attachments: attachments,
     );
@@ -3378,29 +3687,31 @@ class SessionController extends ChangeNotifier {
     }
   }
 
-  Future<void> cancelTurn() async {
+  Future<void> cancelTurn([String? threadId]) async {
     final client = _client;
-    final threadId = _selectedThreadId;
-    if (_disposed || threadId == null) return;
+    final targetThreadId = threadId ?? _selectedThreadId;
+    if (_disposed || targetThreadId == null) return;
     if (client == null || !client.isConnected) {
       _lastError = 'Not connected to host';
       _safeNotify();
       return;
     }
-    final curSeq =
-        _threads.where((t) => t.threadId == threadId).firstOrNull?.latestSeq ??
-            _timelines[threadId]?.lastSeq ??
-            0;
+    final curSeq = _threads
+            .where((t) => t.threadId == targetThreadId)
+            .firstOrNull
+            ?.latestSeq ??
+        _timelines[targetThreadId]?.lastSeq ??
+        0;
     final cancelRecord = (
       atMs: DateTime.now().millisecondsSinceEpoch,
       seq: curSeq,
     );
-    _recentCancelByThread[threadId] = cancelRecord;
+    _recentCancelByThread[targetThreadId] = cancelRecord;
     try {
-      await client.cancelTurn(threadId);
+      await client.cancelTurn(targetThreadId);
     } catch (err) {
-      if (_recentCancelByThread[threadId] == cancelRecord) {
-        _recentCancelByThread.remove(threadId);
+      if (_recentCancelByThread[targetThreadId] == cancelRecord) {
+        _recentCancelByThread.remove(targetThreadId);
       }
       if (_disposed || !identical(_client, client)) return;
       _lastError = err.toString();
@@ -3415,10 +3726,11 @@ class SessionController extends ChangeNotifier {
     Map<String, Object?>? answers,
     Map<String, Object?>? updatedInput,
     String? message,
+    String? threadId,
   }) async {
     final client = _client;
-    final threadId = _selectedThreadId;
-    if (_disposed || threadId == null) return false;
+    final targetThreadId = threadId ?? _selectedThreadId;
+    if (_disposed || targetThreadId == null) return false;
     if (client == null || !client.isConnected) {
       _lastError = 'Not connected to host';
       _safeNotify();
@@ -3426,7 +3738,7 @@ class SessionController extends ChangeNotifier {
     }
     try {
       await client.replyPermission(
-        threadId: threadId,
+        threadId: targetThreadId,
         requestId: requestId,
         outcome: outcome,
         optionId: optionId,
@@ -3440,24 +3752,33 @@ class SessionController extends ChangeNotifier {
       final msg = err.toString();
       _lastError = msg;
       _safeNotify();
-      if (msg.contains('ALREADY_RESOLVED') && _selectedThreadId == threadId) {
-        unawaited(_subscribeCurrentThread(threadId, selectEpoch: _selectEpoch));
+      if (msg.contains('ALREADY_RESOLVED')) {
+        if (_selectedThreadId == targetThreadId) {
+          unawaited(_subscribeCurrentThread(targetThreadId,
+              selectEpoch: _selectEpoch));
+        } else if (_pinnedPaneThreadIds.contains(targetThreadId)) {
+          unawaited(_subscribePinnedThread(
+            targetThreadId,
+            connectEpoch: _connectEpoch,
+            pinEpoch: _pinEpochByThread[targetThreadId] ?? 0,
+          ));
+        }
       }
       return false;
     }
   }
 
-  Future<void> setMode(String modeId) async {
+  Future<void> setMode(String modeId, {String? threadId}) async {
     final client = _client;
-    final threadId = _selectedThreadId;
-    if (_disposed || threadId == null) return;
+    final targetThreadId = threadId ?? _selectedThreadId;
+    if (_disposed || targetThreadId == null) return;
     if (client == null || !client.isConnected) {
       _lastError = 'Not connected to host';
       _safeNotify();
       return;
     }
     try {
-      await client.setMode(threadId, modeId);
+      await client.setMode(targetThreadId, modeId);
     } catch (err) {
       if (_disposed || !identical(_client, client)) return;
       _lastError = err.toString();
@@ -3465,17 +3786,21 @@ class SessionController extends ChangeNotifier {
     }
   }
 
-  Future<void> setConfigOption(String configId, String value) async {
+  Future<void> setConfigOption(
+    String configId,
+    String value, {
+    String? threadId,
+  }) async {
     final client = _client;
-    final threadId = _selectedThreadId;
-    if (_disposed || threadId == null) return;
+    final targetThreadId = threadId ?? _selectedThreadId;
+    if (_disposed || targetThreadId == null) return;
     if (client == null || !client.isConnected) {
       _lastError = 'Not connected to host';
       _safeNotify();
       return;
     }
     try {
-      await client.setConfigOption(threadId, configId, value);
+      await client.setConfigOption(targetThreadId, configId, value);
     } catch (err) {
       if (_disposed || !identical(_client, client)) return;
       _lastError = err.toString();
@@ -3487,6 +3812,7 @@ class SessionController extends ChangeNotifier {
     final existing = _timelines[event.threadId];
     final isTracked = existing != null ||
         _subscribedThreads.contains(event.threadId) ||
+        _pinnedPaneThreadIds.contains(event.threadId) ||
         event.threadId == _selectedThreadId;
     if (!isTracked) {
       final hostKey = _activeHost?.daemonIdentityPub;
@@ -3513,7 +3839,8 @@ class SessionController extends ChangeNotifier {
         streaming: isStreamChunk,
       );
       if (isStreamChunk) {
-        if (event.threadId == _selectedThreadId) {
+        if (event.threadId == _selectedThreadId ||
+            _pinnedPaneThreadIds.contains(event.threadId)) {
           _scheduleStreamNotify();
         } else if (!hadEntriesBefore && state.entryCount > 0) {
           _safeNotify();
@@ -3774,7 +4101,9 @@ class SessionController extends ChangeNotifier {
     );
 
     final hostKey = _effectiveReadHostKey;
-    final isActiveVisible = isContentVisible && _selectedThreadId == threadId;
+    final isActiveVisible = isContentVisible &&
+        (_selectedThreadId == threadId ||
+            _pinnedPaneThreadIds.contains(threadId));
     if (hostKey != null && hostKey.isNotEmpty) {
       if (isActiveVisible) {
         _readStateStore.markCompletedRead(hostKey, threadId);
@@ -3814,6 +4143,8 @@ class SessionController extends ChangeNotifier {
 
   bool _cleanupDeletedThreadState(String threadId) {
     _threadDeleteEpoch += 1;
+    _pinnedPaneThreadIds.remove(threadId);
+    _pinEpochByThread[threadId] = (_pinEpochByThread[threadId] ?? 0) + 1;
     _subscribedThreads.remove(threadId);
     _loadingOlderHistoryTokens.remove(threadId);
     _loadingThreadTokens.remove(threadId);

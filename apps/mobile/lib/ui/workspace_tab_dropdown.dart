@@ -7,6 +7,7 @@ import '../core/l10n.dart';
 import '../core/theme.dart';
 import 'motion.dart';
 import 'task_home_model.dart';
+import 'wide_layout_widgets.dart';
 
 /// Compact, default-collapsed header trigger rendered inside [ConversationPane]'s
 /// existing 52dp top bar when the active conversation belongs to a workspace.
@@ -621,8 +622,11 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
                           else
                             Padding(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
+                              child: WideTwoColumnGrid(
+                                key: const Key('workspace_dropdown_tabs_grid'),
+                                minTwoColumnWidth: 520.0,
+                                rowSpacing: 4,
+                                columnSpacing: 8,
                                 children: [for (final t in tabs) buildTabRow(t)],
                               ),
                             ),
@@ -650,17 +654,337 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
                           )
                         else
                           Flexible(
-                            child: ListView.builder(
-                              shrinkWrap: true,
+                            child: SingleChildScrollView(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                              itemCount: tabs.length,
-                              itemBuilder: (context, idx) => buildTabRow(tabs[idx]),
+                              child: WideTwoColumnGrid(
+                                key: const Key('workspace_dropdown_tabs_grid'),
+                                minTwoColumnWidth: 520.0,
+                                rowSpacing: 4,
+                                columnSpacing: 8,
+                                children: [for (final t in tabs) buildTabRow(t)],
+                              ),
                             ),
                           ),
                         Divider(height: 1, thickness: 1, color: c.borderFaint),
                         buildNewTabFooter(),
                       ],
                     ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Desktop-style inline horizontal Workspace Tab bar rendered on Row 2 of
+/// [ConversationPane] when the header has generous wide-screen room (`>= 520dp`).
+///
+/// Retains the [Key('workspace_tab_dropdown_trigger')] workspace pill on the
+/// left so full workspace management & overflow listing stay 1 tap away while
+/// exposing direct 1-tap switching between sibling tabs.
+class WorkspaceInlineTabBar extends StatelessWidget {
+  const WorkspaceInlineTabBar({
+    super.key,
+    required this.workspace,
+    required this.tabs,
+    required this.activeThreadId,
+    required this.expanded,
+    required this.isCachedPreview,
+    required this.canMutate,
+    required this.strings,
+    required this.onToggleDropdown,
+    required this.onSelectTab,
+    this.onCreateTab,
+    this.unreadThreadIds = const {},
+  });
+
+  final WorkspaceDescriptor workspace;
+  final List<ThreadSummary> tabs;
+  final String? activeThreadId;
+  final bool expanded;
+  final bool isCachedPreview;
+  final bool canMutate;
+  final KiteonStrings strings;
+  final VoidCallback onToggleDropdown;
+  final ValueChanged<String> onSelectTab;
+  final VoidCallback? onCreateTab;
+  final Set<String> unreadThreadIds;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final textScale =
+        MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0);
+    final stripHeight = math.max(34.0, 14.0 + 18.0 * textScale);
+    final chipVerticalPad = textScale > 1.35 ? 4.0 : 6.0;
+    final siblingWaiting = tabs.any(
+      (t) => t.threadId != activeThreadId && t.status == 'waiting_permission',
+    );
+    final siblingRunning = !siblingWaiting &&
+        tabs.any((t) => t.threadId != activeThreadId && t.status == 'running');
+    final siblingUnread = !siblingWaiting &&
+        !siblingRunning &&
+        tabs.any(
+          (t) =>
+              t.threadId != activeThreadId &&
+              t.status == 'idle' &&
+              unreadThreadIds.contains(t.threadId),
+        );
+
+    return Row(
+      key: const Key('workspace_inline_tab_bar'),
+      children: [
+        Semantics(
+          button: true,
+          expanded: expanded,
+          label: '${strings.toggleTabSwitcherTooltip}: ${workspace.title}',
+          child: Material(
+            color: expanded
+                ? c.brandAccent.withValues(alpha: AppAlpha.light)
+                : c.surface,
+            borderRadius: BorderRadius.circular(AppRadius.sm),
+            child: InkWell(
+              key: const Key('workspace_tab_dropdown_trigger'),
+              borderRadius: BorderRadius.circular(AppRadius.sm),
+              onTap: onToggleDropdown,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                  border: Border.all(
+                    color: expanded
+                        ? c.brandAccent.withValues(alpha: AppAlpha.mid)
+                        : c.border,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      workspace.isWorktree
+                          ? Icons.account_tree_outlined
+                          : Icons.folder_outlined,
+                      size: 13,
+                      color: expanded ? c.brandAccentBright : c.foregroundSubtle,
+                    ),
+                    const SizedBox(width: 5),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 112),
+                      child: Text(
+                        workspace.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: AppType.uiXs,
+                          fontWeight: FontWeight.w600,
+                          color: expanded ? c.brandAccentBright : c.foreground,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Container(
+                      key: const Key('workspace_tab_count_pill'),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: c.card,
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                        border: Border.all(color: c.borderFaint),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (siblingWaiting) ...[
+                            Icon(
+                              Icons.front_hand_outlined,
+                              key: const Key('sibling_tab_waiting_indicator'),
+                              size: 10,
+                              color: c.interactionAskForeground,
+                            ),
+                            const SizedBox(width: 2),
+                          ] else if (siblingRunning) ...[
+                            Container(
+                              key: const Key('sibling_tab_running_indicator'),
+                              width: 5,
+                              height: 5,
+                              decoration: BoxDecoration(
+                                color: c.running,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                          ] else if (siblingUnread) ...[
+                            Container(
+                              key: const Key('sibling_tab_unread_indicator'),
+                              width: 5,
+                              height: 5,
+                              decoration: BoxDecoration(
+                                color: c.success,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                          ],
+                          Text(
+                            '${tabs.length}',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: c.foregroundSubtle,
+                            ),
+                          ),
+                          Icon(
+                            expanded ? Icons.expand_less : Icons.expand_more,
+                            size: 12,
+                            color: c.foregroundSubtle,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: SizedBox(
+            height: stripHeight,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              physics: const AlwaysScrollableScrollPhysics(
+                parent: ClampingScrollPhysics(),
+              ),
+              itemCount: tabs.length + (onCreateTab != null ? 1 : 0),
+              separatorBuilder: (_, __) => const SizedBox(width: 5),
+              itemBuilder: (context, idx) {
+                if (idx == tabs.length) {
+                  return Tooltip(
+                    message: strings.newTabAction,
+                    child: Material(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                      child: InkWell(
+                        key: const Key('inline_new_workspace_tab_btn'),
+                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                        onTap: canMutate ? onCreateTab : null,
+                        child: Container(
+                          width: 30,
+                          height: stripHeight,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(AppRadius.sm),
+                            border: Border.all(color: c.borderFaint),
+                          ),
+                          child: Icon(
+                            Icons.add,
+                            size: 16,
+                            color: canMutate
+                                ? c.foregroundSubtle
+                                : c.foregroundSubtlest,
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }
+                final tab = tabs[idx];
+                final isActive = tab.threadId == activeThreadId;
+                final isTabRunning = tab.status == 'running';
+                final isTabWaiting = tab.status == 'waiting_permission';
+                final isTabUnread =
+                    tab.status == 'idle' && unreadThreadIds.contains(tab.threadId);
+                final tabTitle =
+                    threadDisplayTitle(tab, fallback: strings.otherWorkspace);
+                return Semantics(
+                  selected: isActive,
+                  button: true,
+                  label: tabTitle,
+                  child: Material(
+                    color: isActive ? c.card : c.surface.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                    child: InkWell(
+                      key: Key('inline_workspace_tab_${tab.threadId}'),
+                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                      onTap: () => onSelectTab(tab.threadId),
+                      child: Container(
+                        constraints:
+                            const BoxConstraints(minWidth: 72, maxWidth: 168),
+                        padding: EdgeInsets.symmetric(
+                            horizontal: 9, vertical: chipVerticalPad),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(AppRadius.sm),
+                          border: Border.all(
+                            color: isActive
+                                ? c.brandAccent
+                                : c.borderFaint,
+                            width: isActive ? 1.2 : 1.0,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (isTabRunning) ...[
+                              RunningPulseDot(
+                                key: isActive
+                                    ? const Key('header_running_pulse')
+                                    : null,
+                                color: c.running,
+                                size: 7,
+                              ),
+                              const SizedBox(width: 5),
+                            ] else if (isTabWaiting) ...[
+                              Icon(
+                                Icons.front_hand_outlined,
+                                size: 11,
+                                color: c.interactionAskForeground,
+                              ),
+                              const SizedBox(width: 4),
+                            ] else if (isTabUnread) ...[
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: c.success,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                            ],
+                            Flexible(
+                              child: Text(
+                                tabTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: AppType.uiXs,
+                                  fontWeight: (isActive || isTabUnread)
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: isActive
+                                      ? c.foreground
+                                      : c.foregroundSubtle,
+                                ),
+                              ),
+                            ),
+                            if (isActive && isCachedPreview) ...[
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.history,
+                                key: const Key('cached_preview_badge'),
+                                size: 11,
+                                color: c.foregroundSubtlest,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         ),

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../core/app_lock.dart';
 import '../core/l10n.dart';
+import '../core/system_gestures.dart';
 import '../core/theme.dart';
 
 /// Full-screen PIN lock gate placed in [MaterialApp.builder] so it covers the
@@ -45,6 +46,8 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.appLock.addListener(_onLockChanged);
+    unawaited(
+        SystemGestureExclusionBridge.setObscured(widget.appLock.shouldObscureContent));
     if (widget.appLock.isInCooldown) {
       _ensureCooldownTicker();
     }
@@ -80,6 +83,8 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
 
   void _onLockChanged() {
     if (!mounted) return;
+    unawaited(
+        SystemGestureExclusionBridge.setObscured(widget.appLock.shouldObscureContent));
     if (widget.appLock.isInCooldown && _cooldownTick == null) {
       _ensureCooldownTicker();
     } else if (!widget.appLock.isLocked) {

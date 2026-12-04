@@ -8,6 +8,7 @@ import '../state/session_controller.dart';
 import 'backend_capability_card.dart';
 import 'pairing_page.dart';
 import 'qr_scan_page.dart';
+import 'wide_layout_widgets.dart';
 
 /// Bottom sheet opened from the Task Home top bar to switch hosts, pair a new
 /// host via QR/URI, remove saved hosts, or toggle offline Demo Mode.
@@ -22,6 +23,7 @@ Future<void> showHostSwitcherSheet({
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
+    constraints: wideSheetConstraints(context),
     builder: (sheetCtx) {
       return ListenableBuilder(
         listenable: controller,
@@ -172,130 +174,134 @@ Future<void> showHostSwitcherSheet({
                       ),
                     )
                   else
-                    for (final host in hosts)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Card(
-                          child: ListTile(
-                            key: Key('saved_host_tile_${host.daemonId}'),
-                            dense: true,
-                            leading: Icon(
-                              Icons.computer_outlined,
-                              size: 20,
-                              color: (!controller.isDemoMode &&
-                                      controller.activeHost?.daemonIdentityPub == host.daemonIdentityPub &&
-                                      controller.isConnected)
-                                  ? c.success
-                                  : c.foregroundSubtle,
-                            ),
-                            title: Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 220),
-                                  child: Text(
-                                    host.daemonName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiBase),
-                                  ),
-                                ),
-                                if (!controller.isDemoMode &&
-                                    controller.activeHost?.daemonIdentityPub == host.daemonIdentityPub)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                                    decoration: BoxDecoration(
-                                      color: c.brandAccent.withValues(alpha: AppAlpha.light),
-                                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                                    ),
+                    WideTwoColumnGrid(
+                      key: const Key('host_switcher_grid'),
+                      rowSpacing: 8,
+                      children: [
+                        for (final host in hosts)
+                          Card(
+                            margin: EdgeInsets.zero,
+                            child: ListTile(
+                              key: Key('saved_host_tile_${host.daemonId}'),
+                              dense: true,
+                              leading: Icon(
+                                Icons.computer_outlined,
+                                size: 20,
+                                color: (!controller.isDemoMode &&
+                                        controller.activeHost?.daemonIdentityPub == host.daemonIdentityPub &&
+                                        controller.isConnected)
+                                    ? c.success
+                                    : c.foregroundSubtle,
+                              ),
+                              title: Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(maxWidth: 220),
                                     child: Text(
-                                      strings.activeHostBadge,
-                                      style: TextStyle(
-                                        fontSize: AppType.uiXs,
-                                        color: c.brandAccentBright,
-                                        fontWeight: FontWeight.w600,
+                                      host.daemonName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: AppType.uiBase),
+                                    ),
+                                  ),
+                                  if (!controller.isDemoMode &&
+                                      controller.activeHost?.daemonIdentityPub == host.daemonIdentityPub)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: c.brandAccent.withValues(alpha: AppAlpha.light),
+                                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                                      ),
+                                      child: Text(
+                                        strings.activeHostBadge,
+                                        style: TextStyle(
+                                          fontSize: AppType.uiXs,
+                                          color: c.brandAccentBright,
+                                          fontWeight: FontWeight.w600,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                if (host.relayUrl != null && host.relayUrl!.isNotEmpty)
-                                  Container(
-                                    key: Key('host_relay_badge_${host.daemonId}'),
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                                    decoration: BoxDecoration(
-                                      color: c.accent,
-                                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                                    ),
-                                    child: Text(
-                                      strings.transportRelay,
-                                      style: TextStyle(
-                                        fontSize: AppType.uiXs,
-                                        color: c.foregroundSubtle,
-                                        fontWeight: FontWeight.w600,
+                                  if (host.relayUrl != null && host.relayUrl!.isNotEmpty)
+                                    Container(
+                                      key: Key('host_relay_badge_${host.daemonId}'),
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: c.accent,
+                                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                                      ),
+                                      child: Text(
+                                        strings.transportRelay,
+                                        style: TextStyle(
+                                          fontSize: AppType.uiXs,
+                                          color: c.foregroundSubtle,
+                                          fontWeight: FontWeight.w600,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                              ],
-                            ),
-                            subtitle: Text(
-                              host.relayUrl != null && host.relayUrl!.isNotEmpty
-                                  ? '${host.url}\n${strings.transportRelay}: ${host.relayUrl}'
-                                  : host.url,
-                              maxLines: host.relayUrl != null ? 2 : 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
-                            ),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  key: Key('edit_host_btn_${host.daemonId}'),
-                                  visualDensity: VisualDensity.compact,
-                                  tooltip: strings.editHostTooltip,
-                                  icon: Icon(Icons.edit_outlined, size: 17, color: c.foregroundSubtle),
-                                  onPressed: controller.isBusy
-                                      ? null
-                                      : () async {
-                                          final edited = await showDialog<({String name, String url, String relayUrl})>(
-                                            context: listCtx,
-                                            builder: (_) => _EditHostDialog(host: host, strings: strings),
-                                          );
-                                          if (edited != null) {
-                                            await controller.updateSavedHost(
-                                              daemonIdentityPub: host.daemonIdentityPub,
-                                              daemonName: edited.name,
-                                              url: edited.url,
-                                              relayUrl: edited.relayUrl,
+                                ],
+                              ),
+                              subtitle: Text(
+                                host.relayUrl != null && host.relayUrl!.isNotEmpty
+                                    ? '${host.url}\n${strings.transportRelay}: ${host.relayUrl}'
+                                    : host.url,
+                                maxLines: host.relayUrl != null ? 2 : 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+                              ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    key: Key('edit_host_btn_${host.daemonId}'),
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: strings.editHostTooltip,
+                                    icon: Icon(Icons.edit_outlined, size: 17, color: c.foregroundSubtle),
+                                    onPressed: controller.isBusy
+                                        ? null
+                                        : () async {
+                                            final edited = await showDialog<({String name, String url, String relayUrl})>(
+                                              context: listCtx,
+                                              builder: (_) => _EditHostDialog(host: host, strings: strings),
                                             );
-                                          }
-                                        },
-                                ),
-                                IconButton(
-                                  key: Key('remove_host_btn_${host.daemonId}'),
-                                  visualDensity: VisualDensity.compact,
-                                  tooltip: strings.removeHostTooltip,
-                                  icon: Icon(Icons.delete_outline, size: 18, color: c.foregroundSubtle),
-                                  onPressed: controller.isBusy
-                                      ? null
-                                      : () async {
-                                          await controller.removeSavedHost(host.daemonIdentityPub);
-                                          if (!controller.shouldShowTaskHome && sheetCtx.mounted) {
-                                            Navigator.of(sheetCtx).pop();
-                                          }
-                                        },
-                                ),
-                              ],
+                                            if (edited != null) {
+                                              await controller.updateSavedHost(
+                                                daemonIdentityPub: host.daemonIdentityPub,
+                                                daemonName: edited.name,
+                                                url: edited.url,
+                                                relayUrl: edited.relayUrl,
+                                              );
+                                            }
+                                          },
+                                  ),
+                                  IconButton(
+                                    key: Key('remove_host_btn_${host.daemonId}'),
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: strings.removeHostTooltip,
+                                    icon: Icon(Icons.delete_outline, size: 18, color: c.foregroundSubtle),
+                                    onPressed: controller.isBusy
+                                        ? null
+                                        : () async {
+                                            await controller.removeSavedHost(host.daemonIdentityPub);
+                                            if (!controller.shouldShowTaskHome && sheetCtx.mounted) {
+                                              Navigator.of(sheetCtx).pop();
+                                            }
+                                          },
+                                  ),
+                                ],
+                              ),
+                              onTap: controller.isBusy
+                                  ? null
+                                  : () {
+                                      Navigator.of(sheetCtx).pop();
+                                      controller.connectSavedHost(host);
+                                    },
                             ),
-                            onTap: controller.isBusy
-                                ? null
-                                : () {
-                                    Navigator.of(sheetCtx).pop();
-                                    controller.connectSavedHost(host);
-                                  },
                           ),
-                        ),
-                      ),
+                      ],
+                    ),
                   const Divider(height: 20),
                   ListTile(
                     key: const Key('sheet_add_host_btn'),

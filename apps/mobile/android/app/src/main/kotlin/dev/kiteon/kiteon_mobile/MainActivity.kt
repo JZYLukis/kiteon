@@ -3,6 +3,7 @@ package dev.kiteon.kiteon_mobile
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -19,7 +20,10 @@ class MainActivity : FlutterActivity() {
         private const val NETWORK_CHANNEL = "dev.kiteon/network"
         private const val NETWORK_STATE_CHANNEL = "dev.kiteon/network_state"
         private const val QR_SCANNER_CHANNEL = "dev.kiteon/qr_scanner"
+        private const val GESTURE_EXCLUSION_CHANNEL = "dev.kiteon/gesture_exclusion"
         private const val REQ_SCAN_QR = 4102
+        private const val MAX_EXCLUSION_RECTS = 8
+        private const val MAX_EXCLUSION_EDGE_DP = 200f
     }
 
     private val networkLock = Any()
@@ -90,6 +94,69 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, GESTURE_EXCLUSION_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "setExclusionRects" -> {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        val rawObj = call.argument<Any>("rects")
+                        val rawRects = rawObj as? List<*>
+                        val metrics = resources.displayMetrics
+                        val density = metrics.density.coerceAtLeast(1f)
+                        val maxEdgePx = (MAX_EXCLUSION_EDGE_DP * density).toInt()
+                        val screenMidX = (metrics.widthPixels / 2).coerceAtLeast(1)
+                        var leftEdgeUsedPx = 0
+                        var rightEdgeUsedPx = 0
+                        val parsed = ArrayList<Rect>()
+                        if (rawRects != null) {
+                            for (entry in rawRects.take(MAX_EXCLUSION_RECTS)) {
+                                val item = entry as? Map<*, *> ?: continue
+                                val left = (item["left"] as? Number)?.toInt() ?: continue
+                                val top = (item["top"] as? Number)?.toInt() ?: continue
+                                val right = (item["right"] as? Number)?.toInt() ?: continue
+                                val bottom = (item["bottom"] as? Number)?.toInt() ?: continue
+                                val safeLeft = left.coerceAtLeast(0)
+                                val safeTop = top.coerceAtLeast(0)
+                                val safeRight = right.coerceAtLeast(safeLeft)
+                                val isLeftEdge = safeLeft < screenMidX
+                                val remainingEdgePx = if (isLeftEdge) {
+                                    (maxEdgePx - leftEdgeUsedPx).coerceAtLeast(0)
+                                } else {
+                                    (maxEdgePx - rightEdgeUsedPx).coerceAtLeast(0)
+                                }
+                                if (remainingEdgePx <= 0) continue
+                                val maxBottomLong = safeTop.toLong() + remainingEdgePx.toLong()
+                                val clampedBottom = minOf(bottom.toLong(), maxBottomLong)
+                                    .coerceAtLeast(safeTop.toLong())
+                                    .coerceAtMost(Int.MAX_VALUE.toLong())
+                                    .toInt()
+                                if (safeRight > safeLeft && clampedBottom > safeTop) {
+                                    val heightPx = clampedBottom - safeTop
+                                    if (isLeftEdge) {
+                                        leftEdgeUsedPx += heightPx
+                                    } else {
+                                        rightEdgeUsedPx += heightPx
+                                    }
+                                    parsed.add(Rect(safeLeft, safeTop, safeRight, clampedBottom))
+                                }
+                            }
+                        }
+                        runOnUiThread {
+                            try {
+                                window?.decorView?.systemGestureExclusionRects = parsed
+                            } catch (_: Throwable) {
+                                // Ignore if window/decorView is detached.
+                            }
+                        }
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, NETWORK_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -134,6 +201,13 @@ class MainActivity : FlutterActivity() {
             // Engine messenger may already be detached during activity teardown.
         }
         pendingQrResult = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                window?.decorView?.systemGestureExclusionRects = emptyList()
+            } catch (_: Throwable) {
+                // Best-effort cleanup on activity teardown.
+            }
+        }
         unregisterNetworkCallback()
         networkEventSink = null
         super.onDestroy()

@@ -9,6 +9,7 @@ import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
 import 'task_home_model.dart';
+import 'wide_layout_widgets.dart';
 
 final RegExp _controlCharsRe = RegExp(r'[\x00-\x1f\x7f]');
 final RegExp _invalidGitRefCharsRe = RegExp(r'[\x00-\x1f\x7f\s~^:?*\[\\]');
@@ -144,6 +145,7 @@ Future<String?> showWorkspaceActionsSheet(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
+    constraints: wideSheetConstraints(context),
     builder: (sheetCtx) {
       return ListenableBuilder(
         listenable: controller,

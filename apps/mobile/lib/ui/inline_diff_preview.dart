@@ -17,7 +17,9 @@ typedef _PreparedDiffBlock = ({
   List<DiffLineView> views,
 });
 
-bool _diffsStructurallyEqual(List<DiffContent> a, List<DiffContent> b) {
+/// Structural equality check for [DiffContent] lists so streaming rebuilds
+/// never re-run LCS diffing or syntax tokenization when diffs are unchanged.
+bool diffsStructurallyEqual(List<DiffContent> a, List<DiffContent> b) {
   if (identical(a, b)) return true;
   if (a.length != b.length) return false;
   for (var i = 0; i < a.length; i++) {
@@ -76,7 +78,7 @@ class _InlineDiffPreviewState extends State<InlineDiffPreview> {
   @override
   void didUpdateWidget(covariant InlineDiffPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_diffsStructurallyEqual(oldWidget.diffs, widget.diffs) ||
+    if (!diffsStructurallyEqual(oldWidget.diffs, widget.diffs) ||
         oldWidget.codeHighlightEnabled != widget.codeHighlightEnabled) {
       _recompute(_cachedBrightness ?? Theme.of(context).brightness);
     }
@@ -200,15 +202,27 @@ class _InlineDiffPreviewState extends State<InlineDiffPreview> {
                             color: c.foregroundSubtle,
                           ),
                         );
-                        final statsWidget = Text(
-                          '+${block.additions}/-${block.deletions}',
+                        final statsWidget = Text.rich(
+                          TextSpan(
+                            style: const TextStyle(
+                              fontSize: AppType.uiXs,
+                              fontFamily: 'monospace',
+                              fontWeight: FontWeight.w600,
+                            ),
+                            children: [
+                              TextSpan(
+                                text: '+${block.additions}',
+                                style: TextStyle(color: c.diffAdded),
+                              ),
+                              const TextSpan(text: ' '),
+                              TextSpan(
+                                text: '-${block.deletions}',
+                                style: TextStyle(color: c.diffRemoved),
+                              ),
+                            ],
+                          ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: AppType.uiXs,
-                            fontFamily: 'monospace',
-                            color: c.foregroundSubtlest,
-                          ),
                         );
                         final fullDiffWidget = widget.onOpenFullDiff != null
                             ? InkWell(

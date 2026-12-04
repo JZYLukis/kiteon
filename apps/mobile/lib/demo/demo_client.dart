@@ -15,7 +15,7 @@ class DemoKiteonClient extends KiteonClient {
 
   bool _connected = false;
   bool _disposed = false;
-  int _threadCounter = 3;
+  int _threadCounter = 4;
   int _segmentCounter = 10;
 
   static const List<ConfigOptionValue> _agyDemoModels = [
@@ -282,6 +282,124 @@ class DemoKiteonClient extends KiteonClient {
         segmentId: 'seg_demo_3',
         kind: 'message_chunk',
         payload: const {'text': 'All cross-language HKDF and AES-256-GCM test vectors verified byte-for-byte.'},
+      ),
+    ];
+
+    // Thread 4: Subagent audit + Plan approval card (populates 2x2 grid & Plan/Subagent inspector tabs)
+    const t4Id = 'demo_thr_plan';
+    const demoPlanMarkdown = '## Multi-Pane Cockpit Rollout\n\n'
+        '1. **Adaptive Foundation** — 600dp/1080dp width tiers & edge gesture exclusion.\n'
+        '2. **Companion Inspector** — Docked Diff / Subagent / Plan workbench.\n'
+        '3. **Concurrent Grid** — 1 / 2 / 3 / 4 panes with focus-aware reply dock.\n\n'
+        '- Preserves narrow single-pane ergonomics\n'
+        '- Aligns split dividers with vertical display folds';
+    _threads[t4Id] = ThreadSummary(
+      threadId: t4Id,
+      title: 'Plan multi-pane cockpit rollout',
+      cwd: '/workspace/kiteon-mobile',
+      activeSegmentId: 'seg_demo_4',
+      activeEngineId: 'zcode',
+      status: 'waiting_permission',
+      latestSeq: 4,
+      createdAt: now - 1100000,
+      updatedAt: now - 520000,
+    );
+    _configs[t4Id] = _defaultConfigForEngine('zcode', modeId: 'plan', contextUsed: 12600);
+    const demoPlanPerm = PendingPermission(
+      requestId: 'demo_perm_plan',
+      threadId: t4Id,
+      segmentId: 'seg_demo_4',
+      title: 'Implementation Plan: Multi-Pane Cockpit',
+      kind: 'plan',
+      interactionType: 'plan',
+      description: demoPlanMarkdown,
+      options: [
+        PermissionOption(optionId: 'allow_plan', name: 'Approve Plan', kind: 'allow_once'),
+        PermissionOption(optionId: 'reject_plan', name: 'Request Changes', kind: 'reject_once'),
+      ],
+      createdAt: 2,
+    );
+    _pendingPermissions[t4Id] = [demoPlanPerm];
+    _journals[t4Id] = [
+      EventRecord(
+        seq: 1,
+        ts: now - 1100000,
+        threadId: t4Id,
+        segmentId: 'seg_demo_4',
+        kind: 'segment_started',
+        payload: const {'engineId': 'zcode'},
+      ),
+      EventRecord(
+        seq: 2,
+        ts: now - 1090000,
+        threadId: t4Id,
+        segmentId: 'seg_demo_4',
+        kind: 'user_message',
+        payload: const {'text': 'Audit wide-screen breakpoints and draft an incremental rollout plan.'},
+      ),
+      EventRecord(
+        seq: 3,
+        ts: now - 1060000,
+        threadId: t4Id,
+        segmentId: 'seg_demo_4',
+        kind: 'tool_call',
+        payload: {
+          'toolCallId': 'tc_demo_subagent_audit',
+          'title': 'Subagent: Layout Breakpoint Audit',
+          'kind': 'subagent',
+          'status': 'completed',
+          'subagent': {
+            'id': 'sub_layout_audit',
+            'agentType': 'research',
+            'title': 'Layout Breakpoint Audit',
+            'description': 'Verify 600dp / 760dp / 1080dp tiers and 2.0x textScale safety',
+            'prompt': 'Scan TaskHomeShell and ConversationPane for width breakpoints and modal sheet constraints.',
+            'status': 'completed',
+            'stepCount': 2,
+            'steps': [
+              {
+                'id': 'step_1',
+                'kind': 'tool',
+                'title': 'Inspect wide_layout_widgets.dart breakpoints',
+                'toolKind': 'read',
+                'status': 'completed',
+                'ts': now - 1080000,
+              },
+              {
+                'id': 'step_2',
+                'kind': 'message',
+                'title': 'Summarized modal width tiers and hinge alignment rules',
+                'status': 'completed',
+                'text': 'Confirmed 600dp wide threshold, 1080dp desktop threshold, and hinge snap margins.',
+                'ts': now - 1065000,
+              },
+            ],
+            'result': 'Verified 600dp/760dp/1080dp tiers, two-column sheet layout, and vertical hinge snapping.',
+            'startedAt': now - 1085000,
+            'updatedAt': now - 1060000,
+          },
+        },
+      ),
+      EventRecord(
+        seq: 4,
+        ts: now - 520000,
+        threadId: t4Id,
+        segmentId: 'seg_demo_4',
+        kind: 'permission_request',
+        payload: const {
+          'requestId': 'demo_perm_plan',
+          'threadId': t4Id,
+          'segmentId': 'seg_demo_4',
+          'title': 'Implementation Plan: Multi-Pane Cockpit',
+          'kind': 'plan',
+          'interactionType': 'plan',
+          'description': demoPlanMarkdown,
+          'options': [
+            {'optionId': 'allow_plan', 'name': 'Approve Plan', 'kind': 'allow_once'},
+            {'optionId': 'reject_plan', 'name': 'Request Changes', 'kind': 'reject_once'},
+          ],
+          'createdAt': 2,
+        },
       ),
     ];
   }
@@ -759,7 +877,14 @@ class DemoKiteonClient extends KiteonClient {
   }) async {
     _requireConnected();
     final perms = _pendingPermissions[threadId];
+    PendingPermission? matchedPerm;
     if (perms != null) {
+      for (final p in perms) {
+        if (p.requestId == requestId) {
+          matchedPerm = p;
+          break;
+        }
+      }
       perms.removeWhere((p) => p.requestId == requestId);
     }
     _append(
@@ -769,6 +894,21 @@ class DemoKiteonClient extends KiteonClient {
       status: 'running',
     );
     final approved = outcome == 'selected' && (optionId?.startsWith('allow') ?? true);
+    if (matchedPerm?.isPlan == true) {
+      _append(
+        threadId,
+        'message_chunk',
+        {
+          'text': approved
+              ? 'Plan approved. Ready to proceed with the multi-pane rollout phases.'
+              : 'Noted — waiting for your requested plan revisions before implementing.',
+        },
+        status: 'running',
+      );
+      _pendingPermissions[threadId]?.clear();
+      _append(threadId, 'turn_completed', {'stopReason': 'end_turn'}, status: 'idle');
+      return;
+    }
     if (approved) {
       _append(
         threadId,

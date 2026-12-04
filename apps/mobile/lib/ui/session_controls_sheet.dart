@@ -6,6 +6,7 @@ import '../core/theme.dart';
 import '../state/session_controller.dart';
 import 'brand_logo.dart';
 import 'task_home_model.dart';
+import 'wide_layout_widgets.dart';
 
 const Set<String> _modelTierParenTokens = {
   'low',
@@ -154,14 +155,17 @@ Future<void> showModePickerSheet({
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
+    constraints: wideSheetConstraints(context),
     builder: (sheetCtx) {
       return ListenableBuilder(
         listenable: controller,
         builder: (ctx, _) {
           final c = ctx.colors;
-          final stillSameThread =
-              controller.activeHostKey == origHostKey && controller.selectedThreadId == origThreadId;
-          final timeline = stillSameThread ? controller.activeTimeline : null;
+          final stillSameThread = controller.activeHostKey == origHostKey &&
+              (controller.selectedThreadId == origThreadId ||
+                  controller.pinnedPaneThreadIds.contains(origThreadId));
+          final timeline =
+              stillSameThread ? controller.timelineFor(origThreadId) : null;
           final config = timeline?.config ?? const SessionConfigSnapshot();
           final canMutate = controller.isConnected && stillSameThread;
 
@@ -191,71 +195,77 @@ Future<void> showModePickerSheet({
                       style: const TextStyle(fontSize: AppType.uiLg, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 8),
-                    for (final choice in modeChoices)
-                      Builder(
-                        builder: (_) {
-                          final selected = config.currentModeId == choice.id;
-                          final lower = choice.id.toLowerCase();
-                          final isYolo =
-                              lower == 'yolo' || lower == 'full_access' || lower == 'bypasspermissions';
-                          final desc = strings.localizeModeDescription(choice.id);
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 4),
-                            child: Material(
-                              color: selected ? c.selected : Colors.transparent,
-                              borderRadius: BorderRadius.circular(AppRadius.sm),
-                              child: InkWell(
-                                key: Key('mode_choice_${choice.id}'),
+                    WideTwoColumnGrid(
+                      key: const Key('mode_picker_grid'),
+                      rowSpacing: 6,
+                      children: [
+                        for (final choice in modeChoices)
+                          Builder(
+                            builder: (_) {
+                              final selected = config.currentModeId == choice.id;
+                              final lower = choice.id.toLowerCase();
+                              final isYolo =
+                                  lower == 'yolo' || lower == 'full_access' || lower == 'bypasspermissions';
+                              final desc = strings.localizeModeDescription(choice.id);
+                              return Material(
+                                color: selected ? c.selected : Colors.transparent,
                                 borderRadius: BorderRadius.circular(AppRadius.sm),
-                                onTap: !canMutate
-                                    ? null
-                                    : () {
-                                        Navigator.of(sheetCtx).pop();
-                                        controller.setMode(choice.id);
-                                      },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              choice.label,
-                                              style: TextStyle(
-                                                fontSize: AppType.uiBase,
-                                                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                                                color: isYolo ? c.warning : c.foreground,
-                                              ),
-                                            ),
-                                            if (desc.isNotEmpty) ...[
-                                              const SizedBox(height: 2),
+                                child: InkWell(
+                                  key: Key('mode_choice_${choice.id}'),
+                                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                                  onTap: !canMutate
+                                      ? null
+                                      : () {
+                                          Navigator.of(sheetCtx).pop();
+                                          controller.setMode(
+                                            choice.id,
+                                            threadId: origThreadId,
+                                          );
+                                        },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
                                               Text(
-                                                desc,
+                                                choice.label,
                                                 style: TextStyle(
-                                                  fontSize: AppType.uiSm,
-                                                  color: c.foregroundSubtle,
+                                                  fontSize: AppType.uiBase,
+                                                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                                                  color: isYolo ? c.warning : c.foreground,
                                                 ),
                                               ),
+                                              if (desc.isNotEmpty) ...[
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  desc,
+                                                  style: TextStyle(
+                                                    fontSize: AppType.uiSm,
+                                                    color: c.foregroundSubtle,
+                                                  ),
+                                                ),
+                                              ],
                                             ],
-                                          ],
+                                          ),
                                         ),
-                                      ),
-                                      if (selected)
-                                        Icon(
-                                          Icons.check,
-                                          size: 18,
-                                          color: isYolo ? c.warning : c.foregroundSubtle,
-                                        ),
-                                    ],
+                                        if (selected)
+                                          Icon(
+                                            Icons.check,
+                                            size: 18,
+                                            color: isYolo ? c.warning : c.foregroundSubtle,
+                                          ),
+                                      ],
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
+                              );
+                            },
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -291,15 +301,20 @@ Future<void> showSessionControlsSheet({
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
+    constraints: wideSheetConstraints(context),
     builder: (sheetCtx) {
       return ListenableBuilder(
         listenable: controller,
         builder: (ctx, _) {
           final c = ctx.colors;
-          final stillSameThread =
-              controller.activeHostKey == origHostKey && controller.selectedThreadId == origThreadId;
-          final liveThread = stillSameThread ? (controller.activeThread ?? thread) : thread;
-          final timeline = stillSameThread ? controller.activeTimeline : null;
+          final stillSameThread = controller.activeHostKey == origHostKey &&
+              (controller.selectedThreadId == origThreadId ||
+                  controller.pinnedPaneThreadIds.contains(origThreadId));
+          final liveThread = stillSameThread
+              ? (controller.threadById(origThreadId) ?? thread)
+              : thread;
+          final timeline =
+              stillSameThread ? controller.timelineFor(origThreadId) : null;
           final config = timeline?.config ?? const SessionConfigSnapshot();
           final effectiveStatus =
               (timeline != null && !timeline.isCachedPreview) ? timeline.status : liveThread.status;
@@ -367,7 +382,11 @@ Future<void> showSessionControlsSheet({
                           canMutate: canMutate,
                           onSelect: (val) {
                             Navigator.of(sheetCtx).pop();
-                            controller.setConfigOption(modelOpt.id, val);
+                            controller.setConfigOption(
+                              modelOpt.id,
+                              val,
+                              threadId: origThreadId,
+                            );
                           },
                         ),
                       ],
@@ -386,7 +405,11 @@ Future<void> showSessionControlsSheet({
                           currentValue: thoughtOpt.currentValue,
                           enabled: canMutate,
                           onChanged: (val) {
-                            controller.setConfigOption(thoughtOpt.id, val);
+                            controller.setConfigOption(
+                              thoughtOpt.id,
+                              val,
+                              threadId: origThreadId,
+                            );
                           },
                         ),
                       ],
@@ -420,7 +443,10 @@ Future<void> showSessionControlsSheet({
                                     ? null
                                     : (_) {
                                         Navigator.of(sheetCtx).pop();
-                                        controller.setMode(choice.id);
+                                        controller.setMode(
+                                          choice.id,
+                                          threadId: origThreadId,
+                                        );
                                       },
                               ),
                           ],
@@ -456,7 +482,11 @@ Future<void> showSessionControlsSheet({
                                     ? null
                                     : (_) {
                                         Navigator.of(sheetCtx).pop();
-                                        controller.setConfigOption(opt.id, val.value);
+                                        controller.setConfigOption(
+                                          opt.id,
+                                          val.value,
+                                          threadId: origThreadId,
+                                        );
                                       },
                               ),
                           ],
@@ -491,7 +521,8 @@ Future<void> showSessionControlsSheet({
                                     ),
                                   ),
                                   const SizedBox(width: 8),
-                                  Flexible(
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(maxWidth: 190),
                                     child: FittedBox(
                                       fit: BoxFit.scaleDown,
                                       alignment: Alignment.centerRight,
@@ -777,7 +808,14 @@ class _GroupedModelListState extends State<_GroupedModelList> {
             ),
           )
         else if (!useGroups)
-          for (final val in filtered) _buildModelRow(context, val, opt.currentValue == val.value)
+          WideTwoColumnGrid(
+            rowSpacing: 4,
+            columnSpacing: 10,
+            children: [
+              for (final val in filtered)
+                _buildModelRow(context, val, opt.currentValue == val.value),
+            ],
+          )
         else
           for (final entry in groups.entries) ...[
             InkWell(
@@ -818,8 +856,14 @@ class _GroupedModelListState extends State<_GroupedModelList> {
               ),
             ),
             if (!isGroupCollapsed(entry.key))
-              for (final val in entry.value)
-                _buildModelRow(context, val, opt.currentValue == val.value),
+              WideTwoColumnGrid(
+                rowSpacing: 4,
+                columnSpacing: 10,
+                children: [
+                  for (final val in entry.value)
+                    _buildModelRow(context, val, opt.currentValue == val.value),
+                ],
+              ),
           ],
       ],
     );

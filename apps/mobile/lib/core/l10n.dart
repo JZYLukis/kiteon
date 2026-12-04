@@ -606,7 +606,7 @@ class KiteonStrings {
       : (isZh
           ? '连接状态 · 上下文 $pct% · 点按看详情'
           : 'Connection · context $pct% · tap for details');
-  String get contextCapacityTitle => isZh ? '上下文容量' : 'Context Capacity';
+  String get contextCapacityTitle => isZh ? '上下文占用' : 'Context Window';
   String get expandDetailsTooltip => isZh ? '展开明细' : 'Show details';
   String get collapseDetailsTooltip => isZh ? '收起明细' : 'Hide details';
   String get minimizeBannerTooltip => isZh ? '暂时收起' : 'Minimize';
@@ -937,4 +937,68 @@ class KiteonStrings {
           isZh ? '自定义 / 未实测预设' : 'Custom / Unverified',
       };
   String get engineTextOnlyTag => isZh ? '仅文本' : 'Text-only';
+
+  // Phase 6 (ADR 0009): Large-screen & foldable adaptive cockpit
+  String get resizeSidebarTooltip => isZh
+      ? '拖动调节侧栏宽度（双击重置）'
+      : 'Drag to resize sidebar (double-tap to reset)';
+  String get swipeExpandSidebarTooltip =>
+      isZh ? '点击或向右滑动展开任务列表' : 'Tap or swipe right to open thread list';
+  String get inlineWorkspaceTabsTooltip =>
+      isZh ? '工作区标签页' : 'Workspace tabs';
+  String get diffViewUnified => isZh ? '统一' : 'Unified';
+  String get diffViewSplit => isZh ? '并排' : 'Split';
+  String get diffFilesHeading => isZh ? '变更文件' : 'Changed Files';
+  String get diffOldSideLabel => isZh ? '修改前' : 'Before';
+  String get diffNewSideLabel => isZh ? '修改后' : 'After';
+  String get inspectorTabDiff => 'Diff';
+  String get inspectorTabSubagent => isZh ? '子代理' : 'Subagent';
+  String get inspectorTabPlan => isZh ? '计划' : 'Plan';
+  String get inspectorExpandTooltip => isZh ? '全屏展开查看' : 'Expand full screen';
+  String get inspectorCloseTooltip => isZh ? '关闭检视面板' : 'Close inspector';
+  String get inspectorOpenTooltip =>
+      isZh ? '点击或向左滑动打开检视面板' : 'Tap or swipe left to open inspector';
+  String get inspectorNoSubagents =>
+      isZh ? '当前会话暂无子代理记录' : 'No subagent activity in this thread yet';
+  String get inspectorNoPlan =>
+      isZh ? '当前会话暂无计划文档' : 'No active plan document in this thread';
+  String get inspectorPlanApprovalHint => isZh
+      ? '可在左侧对话中直接批准或提出修改意见'
+      : 'Approve or request changes directly from the conversation on the left';
+  String get resizeInspectorTooltip => isZh
+      ? '拖动调节检视面板宽度（双击重置）'
+      : 'Drag to resize inspector (double-tap to reset)';
+  String get multiPaneLayoutTooltip =>
+      isZh ? '多窗格布局' : 'Multi-pane layout';
+  String get multiPaneLayoutSingle => isZh ? '单窗格 (1)' : '1 Pane';
+  String get multiPaneLayoutSplit2 => isZh ? '左右双窗格 (2)' : '2 Panes';
+  String get multiPaneLayoutSplit3TopTwo =>
+      isZh ? '三窗格 (上2下1)' : '3 Panes (2+1)';
+  String get multiPaneLayoutSplit3BottomTwo =>
+      isZh ? '三窗格 (上1下2)' : '3 Panes (1+2)';
+  String get multiPaneLayoutGrid4 => isZh ? '四窗格 (2×2)' : '4 Panes (2×2)';
+  String get multiPaneReplyHint =>
+      isZh ? '轻点回复当前聚焦会话…' : 'Tap to reply to focused thread…';
+  String multiPaneReplyingTo(String title) =>
+      isZh ? '回复：$title' : 'Replying to $title';
+  String get multiPaneCollapseReplyTooltip =>
+      isZh ? '收起输入框' : 'Collapse composer';
+  String get multiPaneSwapThreadTooltip =>
+      isZh ? '切换此窗格会话' : 'Switch thread in pane';
+  String get multiPaneChooseThreadTitle =>
+      isZh ? '选择窗格会话' : 'Choose thread for pane';
+  String get multiPaneEmptySlotHint =>
+      isZh ? '此窗格尚未绑定会话' : 'No thread assigned to this pane';
+  String get multiPaneChooseThreadAction =>
+      isZh ? '选择已有会话' : 'Choose thread';
+  String get multiPaneMaximizeTooltip =>
+      isZh ? '临时全屏放大此窗格' : 'Maximize pane temporarily';
+  String get multiPaneRestoreGridAction =>
+      isZh ? '恢复多窗格' : 'Restore grid';
+  String get multiPaneClosePaneTooltip =>
+      isZh ? '关闭此窗格' : 'Close pane';
+  String get multiPaneAddToSplitAction =>
+      isZh ? '在分屏中打开' : 'Open in split pane';
+  String multiPaneSlotBadge(int index) =>
+      isZh ? '窗格 $index' : 'Pane $index';
 }
