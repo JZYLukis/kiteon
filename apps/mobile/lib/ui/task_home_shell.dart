@@ -1864,38 +1864,17 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                         ],
                       ),
                     ),
-                  if (_activeCompletionAlert != null)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 520),
-                          child: _CompletionAlertBanner(
-                            alert: _activeCompletionAlert!,
-                            strings: s,
-                            onDismiss: _dismissCompletionAlert,
-                            onOpen: _activeCompletionAlert!.isActiveThread
-                                ? null
-                                : () {
-                                    final tid =
-                                        _activeCompletionAlert!.threadId;
-                                    _dismissCompletionAlert();
-                                    _closeSearch();
-                                    unawaited(ctrl.selectThread(tid));
-                                  },
-                          ),
-                        ),
-                      ),
-                    ),
                   Expanded(
-                    child: wide
-                        ? Stack(
-                            children: [
-                              Positioned.fill(
-                                child: Row(
-                                  key: const Key('wide_dual_pane_shell'),
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: wide
+                              ? Stack(
                                   children: [
+                                    Positioned.fill(
+                                      child: Row(
+                                        key: const Key('wide_dual_pane_shell'),
+                                        children: [
                                 if (!_paneCollapsed) ...[
                                   GestureDetector(
                                     key: const Key('wide_sidebar_swipe_region'),
@@ -2539,6 +2518,38 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                                   now: widget.homeNow,
                                 ),
                               ),
+                        ),
+                        if (_activeCompletionAlert != null)
+                          Positioned(
+                            top: inNarrowConversation
+                                ? (46.0 + 14.0 * textScale)
+                                : 8.0,
+                            left: 10,
+                            right: 10,
+                            child: Align(
+                              alignment: Alignment.topCenter,
+                              child: ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 480),
+                                child: _CompletionAlertBanner(
+                                  alert: _activeCompletionAlert!,
+                                  strings: s,
+                                  onDismiss: _dismissCompletionAlert,
+                                  onOpen: _activeCompletionAlert!.isActiveThread
+                                      ? null
+                                      : () {
+                                          final tid =
+                                              _activeCompletionAlert!.threadId;
+                                          _dismissCompletionAlert();
+                                          _closeSearch();
+                                          unawaited(ctrl.selectThread(tid));
+                                        },
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -5101,111 +5112,118 @@ class _CompletionAlertBanner extends StatelessWidget {
     return Semantics(
       liveRegion: true,
       label: primaryText,
-      child: Container(
-        key: const Key('completion_alert_banner'),
-        decoration: BoxDecoration(
-          color: c.card,
-          borderRadius: BorderRadius.circular(AppRadius.card),
-          border: Border.all(color: c.success.withValues(alpha: AppAlpha.mid)),
-          boxShadow: context.shadows.md,
-        ),
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(AppRadius.card),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onOpen,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
-              child: Row(
-                children: [
-                  Container(
-                    width: 26,
-                    height: 26,
-                    decoration: BoxDecoration(
-                      color: c.success.withValues(alpha: AppAlpha.light),
-                      shape: BoxShape.circle,
+      child: GestureDetector(
+        onVerticalDragEnd: (d) {
+          if ((d.primaryVelocity ?? 0.0) < -180.0) {
+            onDismiss();
+          }
+        },
+        child: Container(
+          key: const Key('completion_alert_banner'),
+          decoration: BoxDecoration(
+            color: c.card,
+            borderRadius: BorderRadius.circular(AppRadius.card),
+            border: Border.all(color: c.success.withValues(alpha: AppAlpha.mid)),
+            boxShadow: context.shadows.md,
+          ),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(AppRadius.card),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onOpen,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 26,
+                      height: 26,
+                      decoration: BoxDecoration(
+                        color: c.success.withValues(alpha: AppAlpha.light),
+                        shape: BoxShape.circle,
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.check_circle_outline,
+                        size: 16,
+                        color: c.success,
+                      ),
                     ),
-                    alignment: Alignment.center,
-                    child: Icon(
-                      Icons.check_circle_outline,
-                      size: 16,
-                      color: c.success,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          primaryText,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: AppType.uiSm,
-                            fontWeight: FontWeight.w600,
-                            color: c.foreground,
-                          ),
-                        ),
-                        if (subtitleText != null &&
-                            subtitleText.isNotEmpty) ...[
-                          const SizedBox(height: 1),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
                           Text(
-                            subtitleText,
+                            primaryText,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: AppType.uiXs,
-                              color: c.foregroundSubtle,
+                              fontSize: AppType.uiSm,
+                              fontWeight: FontWeight.w600,
+                              color: c.foreground,
                             ),
                           ),
+                          if (subtitleText != null &&
+                              subtitleText.isNotEmpty) ...[
+                            const SizedBox(height: 1),
+                            Text(
+                              subtitleText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                color: c.foregroundSubtle,
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
-                  ),
-                  if (onOpen != null) ...[
-                    const SizedBox(width: 6),
-                    TextButton(
-                      key: const Key('completion_alert_open_btn'),
-                      style: TextButton.styleFrom(
-                        foregroundColor: c.success,
-                        backgroundColor:
-                            c.success.withValues(alpha: AppAlpha.faint),
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
-                        minimumSize: const Size(0, 30),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                    if (onOpen != null) ...[
+                      const SizedBox(width: 6),
+                      TextButton(
+                        key: const Key('completion_alert_open_btn'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: c.success,
+                          backgroundColor:
+                              c.success.withValues(alpha: AppAlpha.faint),
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
+                          minimumSize: const Size(0, 30),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                          ),
+                        ),
+                        onPressed: onOpen,
+                        child: Text(
+                          strings.completionAlertOpenAction,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: const TextStyle(
+                            fontSize: AppType.uiXs,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
-                      onPressed: onOpen,
-                      child: Text(
-                        strings.completionAlertOpenAction,
-                        maxLines: 1,
-                        softWrap: false,
-                        style: const TextStyle(
-                          fontSize: AppType.uiXs,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+                    ],
+                    IconButton(
+                      key: const Key('completion_alert_dismiss_btn'),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 28, minHeight: 28),
+                      tooltip: strings.close,
+                      icon: Icon(Icons.close,
+                          size: 16, color: c.foregroundSubtle),
+                      onPressed: onDismiss,
                     ),
                   ],
-                  IconButton(
-                    key: const Key('completion_alert_dismiss_btn'),
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints(minWidth: 28, minHeight: 28),
-                    tooltip: strings.close,
-                    icon: Icon(Icons.close,
-                        size: 16, color: c.foregroundSubtle),
-                    onPressed: onDismiss,
-                  ),
-                ],
+                ),
               ),
             ),
           ),

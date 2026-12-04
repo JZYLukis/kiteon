@@ -1486,5 +1486,145 @@ void main() {
       controller.dispose();
       readStore.dispose();
     });
+
+    testWidgets(
+      'completion alert banner floats over workspace with zero vertical layout shift and supports swipe-up dismiss',
+      (tester) async {
+        final kv = InMemoryKeyValueStore();
+        final hostStore = HostStore(kv);
+        await hostStore.saveHost(_testHost());
+        final readStore =
+            ThreadReadStore(InMemoryBlobStore(), debounce: Duration.zero);
+
+        final now = DateTime(2026, 12, 4, 15, 0);
+        final nowMs = now.millisecondsSinceEpoch;
+        late _ControllableClient client;
+        final controller = SessionController(
+          hostStore: hostStore,
+          readStateStore: readStore,
+          clientFactory: (opts) {
+            client = _ControllableClient(
+              opts,
+              initialThreads: [
+                _makeThread(
+                  id: 't_active',
+                  title: 'Active Thread',
+                  status: 'idle',
+                  latestSeq: 3,
+                  createdAt: nowMs - 60000,
+                  updatedAt: nowMs - 20000,
+                ),
+                _makeThread(
+                  id: 't_bg',
+                  title: 'Background Build',
+                  status: 'running',
+                  latestSeq: 2,
+                  createdAt: nowMs - 50000,
+                  updatedAt: nowMs - 10000,
+                ),
+              ],
+            );
+            return client;
+          },
+        );
+        await controller.initialize(autoConnect: false);
+        await controller.connectSavedHost(_testHost());
+        await controller.selectThread('t_active');
+
+        // 1. Wide dual-pane (760x800): banner floats without shifting wide_dual_pane_shell downward
+        tester.view.physicalSize = const Size(760, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: KiteonTheme.light(),
+            home: TaskHomeShell(
+              controller: controller,
+              strings: const KiteonStrings(true),
+              homeNow: now,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final wideTopBefore =
+            tester.getTopLeft(find.byKey(const Key('wide_dual_pane_shell'))).dy;
+
+        client.emitThreadUpdate(
+          _makeThread(
+            id: 't_bg',
+            title: 'Background Build',
+            status: 'idle',
+            latestSeq: 4,
+            createdAt: nowMs - 50000,
+            updatedAt: nowMs + 1000,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(find.byKey(const Key('completion_alert_banner')), findsOneWidget);
+        final wideTopAfter =
+            tester.getTopLeft(find.byKey(const Key('wide_dual_pane_shell'))).dy;
+        expect(wideTopAfter, equals(wideTopBefore));
+
+        // Swipe up on the floating toast dismisses it cleanly
+        await tester.fling(
+          find.byKey(const Key('completion_alert_banner')),
+          const Offset(0, -120),
+          600,
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.byKey(const Key('completion_alert_banner')), findsNothing);
+
+        // 2. Narrow conversation (390x844): banner floats below the conversation header without pushing it down
+        tester.view.physicalSize = const Size(390, 844);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final narrowTopBefore = tester
+            .getTopLeft(find.byKey(const Key('narrow_conversation_pane')))
+            .dy;
+        client.emitThreadUpdate(
+          _makeThread(
+            id: 't_bg',
+            title: 'Background Build',
+            status: 'running',
+            latestSeq: 5,
+            createdAt: nowMs - 50000,
+            updatedAt: nowMs + 2000,
+          ),
+        );
+        client.emitThreadUpdate(
+          _makeThread(
+            id: 't_bg',
+            title: 'Background Build',
+            status: 'idle',
+            latestSeq: 6,
+            createdAt: nowMs - 50000,
+            updatedAt: nowMs + 3000,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(find.byKey(const Key('completion_alert_banner')), findsOneWidget);
+        final narrowTopAfter = tester
+            .getTopLeft(find.byKey(const Key('narrow_conversation_pane')))
+            .dy;
+        expect(narrowTopAfter, equals(narrowTopBefore));
+        // Floating banner stays clear of the narrow conversation header back button
+        final bannerTop =
+            tester.getTopLeft(find.byKey(const Key('completion_alert_banner'))).dy;
+        expect(bannerTop, greaterThanOrEqualTo(narrowTopBefore + 52.0));
+
+        await tester.pump(const Duration(seconds: 5));
+        controller.dispose();
+        readStore.dispose();
+      },
+    );
   });
 }
