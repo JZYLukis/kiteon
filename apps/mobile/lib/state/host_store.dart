@@ -233,35 +233,71 @@ class HostStore {
     return DeviceIdentityRecord(clientId: clientId, keyPair: kp);
   }
 
-  /// Loads saved host profiles. Throws [HostStoreException] instead of silently returning empty
-  /// when stored data is corrupted, preventing subsequent writes from wiping saved hosts.
-  Future<List<HostProfile>> loadHosts() async {
+  Future<({List<HostProfile> hosts, List<Object?> unparsedRaw})>
+      _loadHostsWithPreservedRaw() async {
     final raw = await _kv.read(_hostsKey);
-    if (raw == null || raw.isEmpty) return const [];
+    if (raw == null || raw.isEmpty) {
+      return (hosts: const <HostProfile>[], unparsedRaw: const <Object?>[]);
+    }
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! List) {
         throw HostStoreException('Stored paired hosts entry is not a JSON list');
       }
-      return decoded
-          .whereType<Map<Object?, Object?>>()
-          .map((m) => HostProfile.fromJson(m.map((k, v) => MapEntry(k.toString(), v))))
-          .where((h) => h.daemonId.isNotEmpty && h.url.isNotEmpty && h.daemonIdentityPub.isNotEmpty)
-          .toList(growable: false);
+      final hosts = <HostProfile>[];
+      final unparsedRaw = <Object?>[];
+      for (final item in decoded) {
+        if (item is! Map<Object?, Object?>) {
+          unparsedRaw.add(item);
+          continue;
+        }
+        final map = item.map((k, v) => MapEntry(k.toString(), v));
+        final profile = HostProfile.fromJson(map);
+        if (profile.daemonId.isNotEmpty &&
+            profile.url.isNotEmpty &&
+            profile.daemonIdentityPub.isNotEmpty) {
+          hosts.add(profile);
+        } else {
+          unparsedRaw.add(map);
+        }
+      }
+      return (
+        hosts: List<HostProfile>.unmodifiable(hosts),
+        unparsedRaw: List<Object?>.unmodifiable(unparsedRaw),
+      );
     } catch (err) {
       if (err is HostStoreException) rethrow;
       throw HostStoreException('Stored paired hosts list is corrupted and was not overwritten: $err');
     }
   }
 
+  static bool _matchesRawHostPub(Object? raw, String daemonIdentityPub) {
+    return raw is Map && raw['daemonIdentityPub'] == daemonIdentityPub;
+  }
+
+  /// Loads saved host profiles. Throws [HostStoreException] instead of silently returning empty
+  /// when stored data is corrupted, preventing subsequent writes from wiping saved hosts.
+  Future<List<HostProfile>> loadHosts() async {
+    final loaded = await _loadHostsWithPreservedRaw();
+    return loaded.hosts;
+  }
+
   Future<List<HostProfile>> saveHost(HostProfile profile) {
     return _serializedHostsOp(() async {
-      final existing = await loadHosts();
+      final loaded = await _loadHostsWithPreservedRaw();
       final updated = <HostProfile>[
         profile,
-        ...existing.where((h) => h.daemonIdentityPub != profile.daemonIdentityPub),
+        ...loaded.hosts.where((h) => h.daemonIdentityPub != profile.daemonIdentityPub),
       ];
-      await _kv.write(_hostsKey, jsonEncode(updated.map((h) => h.toJson()).toList()));
+      final preservedUnparsed = loaded.unparsedRaw
+          .where((item) => !_matchesRawHostPub(item, profile.daemonIdentityPub));
+      await _kv.write(
+        _hostsKey,
+        jsonEncode([
+          ...updated.map((h) => h.toJson()),
+          ...preservedUnparsed,
+        ]),
+      );
       return updated;
     });
   }
@@ -289,9 +325,9 @@ class HostStore {
       if (trimmedRelay != null && trimmedRelay.isNotEmpty && !isValidWebSocketUrl(trimmedRelay)) {
         throw HostStoreException('Invalid Relay WebSocket URL (must use ws:// or wss://)');
       }
-      final existing = await loadHosts();
+      final loaded = await _loadHostsWithPreservedRaw();
       var found = false;
-      final updated = existing.map((h) {
+      final updated = loaded.hosts.map((h) {
         if (h.daemonIdentityPub != daemonIdentityPub) return h;
         found = true;
         final nextRelay = trimmedRelay == null ? h.relayUrl : (trimmedRelay.isEmpty ? null : trimmedRelay);
@@ -307,16 +343,32 @@ class HostStore {
       if (!found) {
         throw HostStoreException('Paired host not found');
       }
-      await _kv.write(_hostsKey, jsonEncode(updated.map((h) => h.toJson()).toList()));
+      await _kv.write(
+        _hostsKey,
+        jsonEncode([
+          ...updated.map((h) => h.toJson()),
+          ...loaded.unparsedRaw,
+        ]),
+      );
       return updated;
     });
   }
 
   Future<List<HostProfile>> removeHost(String daemonIdentityPub) {
     return _serializedHostsOp(() async {
-      final existing = await loadHosts();
-      final updated = existing.where((h) => h.daemonIdentityPub != daemonIdentityPub).toList(growable: false);
-      await _kv.write(_hostsKey, jsonEncode(updated.map((h) => h.toJson()).toList()));
+      final loaded = await _loadHostsWithPreservedRaw();
+      final updated = loaded.hosts
+          .where((h) => h.daemonIdentityPub != daemonIdentityPub)
+          .toList(growable: false);
+      final preservedUnparsed = loaded.unparsedRaw
+          .where((item) => !_matchesRawHostPub(item, daemonIdentityPub));
+      await _kv.write(
+        _hostsKey,
+        jsonEncode([
+          ...updated.map((h) => h.toJson()),
+          ...preservedUnparsed,
+        ]),
+      );
       return updated;
     });
   }

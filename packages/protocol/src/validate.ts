@@ -254,6 +254,8 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+const MAX_ENTITY_ID_CHARS = 256;
+
 function isNonEmptyString(v: unknown, maxLen = 65536): v is string {
   return typeof v === "string" && v.length > 0 && v.length <= maxLen;
 }
@@ -267,13 +269,20 @@ export function parseClientHello(raw: unknown): ClientHelloFrame {
   }
   if (
     !isNonEmptyString(raw.clientId, 128) ||
+    raw.clientId.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(raw.clientId) ||
     !isNonEmptyString(raw.clientIdentityPub, 128) ||
     !isNonEmptyString(raw.clientEphPub, 128) ||
     !isNonEmptyString(raw.clientNonce, 128)
   ) {
     throw new Error("Invalid client_hello fields");
   }
-  if (raw.clientLabel !== undefined && !isNonEmptyString(raw.clientLabel, 128)) {
+  if (
+    raw.clientLabel !== undefined &&
+    (!isNonEmptyString(raw.clientLabel, 128) ||
+      raw.clientLabel.trim().length === 0 ||
+      CONTROL_CHARS_RE.test(raw.clientLabel))
+  ) {
     throw new Error("Invalid clientLabel");
   }
   if (raw.pairingTokenId !== undefined && !isNonEmptyString(raw.pairingTokenId, 128)) {
@@ -396,7 +405,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       let engineId: string | undefined;
       if (raw.engineId !== undefined) {
         if (
-          !isNonEmptyString(raw.engineId, 128) ||
+          !isNonEmptyString(raw.engineId, MAX_ENTITY_ID_CHARS) ||
           raw.engineId.trim().length === 0 ||
           CONTROL_CHARS_RE.test(raw.engineId)
         ) {
@@ -450,11 +459,13 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       if (raw.workspaceId !== undefined) {
         if (
           typeof raw.workspaceId !== "string" ||
-          raw.workspaceId.length > 128 ||
+          raw.workspaceId.length > MAX_ENTITY_ID_CHARS ||
           raw.workspaceId.trim().length === 0 ||
           CONTROL_CHARS_RE.test(raw.workspaceId)
         ) {
-          throw new Error("create_thread workspaceId must be a non-empty string <= 128 chars without control characters");
+          throw new Error(
+            `create_thread workspaceId must be a non-empty string <= ${MAX_ENTITY_ID_CHARS} chars without control characters`,
+          );
         }
         workspaceId = raw.workspaceId.trim();
       }
@@ -462,7 +473,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         type: "create_thread",
         reqId: raw.reqId,
         cwd: raw.cwd,
-        ...(isNonEmptyString(raw.engineId, 128) ? { engineId: raw.engineId } : {}),
+        ...(isNonEmptyString(raw.engineId, MAX_ENTITY_ID_CHARS) ? { engineId: raw.engineId } : {}),
         ...(modelId !== undefined ? { modelId } : {}),
         ...(title !== undefined ? { title } : {}),
         ...(workspaceId !== undefined ? { workspaceId } : {}),
@@ -500,8 +511,14 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       }
       let projectId: string | undefined;
       if (raw.projectId !== undefined) {
-        if (typeof raw.projectId !== "string" || raw.projectId.length > 128 || CONTROL_CHARS_RE.test(raw.projectId)) {
-          throw new Error("create_workspace projectId must be a string <= 128 chars without control characters");
+        if (
+          typeof raw.projectId !== "string" ||
+          raw.projectId.length > MAX_ENTITY_ID_CHARS ||
+          CONTROL_CHARS_RE.test(raw.projectId)
+        ) {
+          throw new Error(
+            `create_workspace projectId must be a string <= ${MAX_ENTITY_ID_CHARS} chars without control characters`,
+          );
         }
         const trimmedProj = raw.projectId.trim();
         if (trimmedProj.length > 0) {
@@ -550,7 +567,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         !isNonEmptyString(raw.reqId, 128) ||
         raw.reqId.trim() !== raw.reqId ||
         CONTROL_CHARS_RE.test(raw.reqId) ||
-        !isNonEmptyString(raw.workspaceId, 128) ||
+        !isNonEmptyString(raw.workspaceId, MAX_ENTITY_ID_CHARS) ||
         raw.workspaceId.trim().length === 0 ||
         CONTROL_CHARS_RE.test(raw.workspaceId) ||
         typeof raw.title !== "string" ||
@@ -572,7 +589,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         !isNonEmptyString(raw.reqId, 128) ||
         raw.reqId.trim() !== raw.reqId ||
         CONTROL_CHARS_RE.test(raw.reqId) ||
-        !isNonEmptyString(raw.workspaceId, 128) ||
+        !isNonEmptyString(raw.workspaceId, MAX_ENTITY_ID_CHARS) ||
         raw.workspaceId.trim().length === 0 ||
         CONTROL_CHARS_RE.test(raw.workspaceId)
       ) {
@@ -587,7 +604,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
     case "rename_thread": {
       if (
         !isNonEmptyString(raw.reqId, 128) ||
-        !isNonEmptyString(raw.threadId, 128) ||
+        !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS) ||
         typeof raw.title !== "string" ||
         raw.title.trim().length === 0 ||
         raw.title.length > 160 ||
@@ -603,7 +620,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       };
     }
     case "delete_thread":
-      if (!isNonEmptyString(raw.reqId, 128) || !isNonEmptyString(raw.threadId, 128)) {
+      if (!isNonEmptyString(raw.reqId, 128) || !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS)) {
         throw new Error("delete_thread requires reqId and threadId");
       }
       return {
@@ -614,8 +631,8 @@ export function parseClientMessage(raw: unknown): ClientMessage {
     case "switch_engine": {
       if (
         !isNonEmptyString(raw.reqId, 128) ||
-        !isNonEmptyString(raw.threadId, 128) ||
-        !isNonEmptyString(raw.engineId, 128) ||
+        !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS) ||
+        !isNonEmptyString(raw.engineId, MAX_ENTITY_ID_CHARS) ||
         raw.engineId.trim().length === 0 ||
         CONTROL_CHARS_RE.test(raw.engineId)
       ) {
@@ -657,7 +674,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
     case "subscribe_thread": {
       if (
         !isNonEmptyString(raw.reqId, 128) ||
-        !isNonEmptyString(raw.threadId, 128) ||
+        !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS) ||
         typeof raw.afterSeq !== "number" ||
         !Number.isSafeInteger(raw.afterSeq) ||
         raw.afterSeq < 0
@@ -668,11 +685,13 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       if (raw.syncEpoch !== undefined) {
         if (
           typeof raw.syncEpoch !== "string" ||
-          raw.syncEpoch.length > 128 ||
+          raw.syncEpoch.length > MAX_ENTITY_ID_CHARS ||
           raw.syncEpoch.trim().length === 0 ||
           CONTROL_CHARS_RE.test(raw.syncEpoch)
         ) {
-          throw new Error("subscribe_thread syncEpoch must be a non-empty string <= 128 chars without control characters");
+          throw new Error(
+            `subscribe_thread syncEpoch must be a non-empty string <= ${MAX_ENTITY_ID_CHARS} chars without control characters`,
+          );
         }
         syncEpoch = raw.syncEpoch.trim();
       }
@@ -687,7 +706,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
     case "get_thread_history": {
       if (
         !isNonEmptyString(raw.reqId, 128) ||
-        !isNonEmptyString(raw.threadId, 128) ||
+        !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS) ||
         !isNonEmptyString(raw.cursor, 2048) ||
         CONTROL_CHARS_RE.test(raw.cursor)
       ) {
@@ -697,11 +716,13 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       if (raw.syncEpoch !== undefined) {
         if (
           typeof raw.syncEpoch !== "string" ||
-          raw.syncEpoch.length > 128 ||
+          raw.syncEpoch.length > MAX_ENTITY_ID_CHARS ||
           raw.syncEpoch.trim().length === 0 ||
           CONTROL_CHARS_RE.test(raw.syncEpoch)
         ) {
-          throw new Error("get_thread_history syncEpoch must be a non-empty string <= 128 chars without control characters");
+          throw new Error(
+            `get_thread_history syncEpoch must be a non-empty string <= ${MAX_ENTITY_ID_CHARS} chars without control characters`,
+          );
         }
         syncEpoch = raw.syncEpoch.trim();
       }
@@ -714,14 +735,14 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       };
     }
     case "unsubscribe_thread":
-      if (!isNonEmptyString(raw.reqId, 128) || !isNonEmptyString(raw.threadId, 128)) {
+      if (!isNonEmptyString(raw.reqId, 128) || !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS)) {
         throw new Error("unsubscribe_thread requires reqId and threadId");
       }
       return { type: "unsubscribe_thread", reqId: raw.reqId, threadId: raw.threadId };
     case "send_prompt": {
       if (
         !isNonEmptyString(raw.reqId, 128) ||
-        !isNonEmptyString(raw.threadId, 128) ||
+        !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS) ||
         typeof raw.text !== "string" ||
         Buffer.byteLength(raw.text, "utf8") > 512 * 1024
       ) {
@@ -741,14 +762,14 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       };
     }
     case "cancel_turn":
-      if (!isNonEmptyString(raw.reqId, 128) || !isNonEmptyString(raw.threadId, 128)) {
+      if (!isNonEmptyString(raw.reqId, 128) || !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS)) {
         throw new Error("cancel_turn requires reqId and threadId");
       }
       return { type: "cancel_turn", reqId: raw.reqId, threadId: raw.threadId };
     case "reply_permission": {
       if (
         !isNonEmptyString(raw.reqId, 128) ||
-        !isNonEmptyString(raw.threadId, 128) ||
+        !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS) ||
         !isNonEmptyString(raw.requestId, 128) ||
         (raw.outcome !== "selected" && raw.outcome !== "cancelled")
       ) {
@@ -794,7 +815,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
     case "set_mode":
       if (
         !isNonEmptyString(raw.reqId, 128) ||
-        !isNonEmptyString(raw.threadId, 128) ||
+        !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS) ||
         !isNonEmptyString(raw.modeId, 128)
       ) {
         throw new Error("set_mode requires reqId, threadId, modeId");
@@ -803,7 +824,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
     case "set_config_option":
       if (
         !isNonEmptyString(raw.reqId, 128) ||
-        !isNonEmptyString(raw.threadId, 128) ||
+        !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS) ||
         !isNonEmptyString(raw.configId, 128) ||
         !isNonEmptyString(raw.value, 256)
       ) {

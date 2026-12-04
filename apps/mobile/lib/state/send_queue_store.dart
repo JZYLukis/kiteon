@@ -20,7 +20,8 @@ class QueuedPrompt {
     required this.text,
     required this.createdAt,
     this.attachments = const [],
-  });
+    String? clientMessageId,
+  }) : _clientMessageId = clientMessageId;
 
   final String id;
   final String hostKey;
@@ -28,6 +29,12 @@ class QueuedPrompt {
   final String text;
   final List<PromptImageAttachment> attachments;
   final int createdAt;
+  final String? _clientMessageId;
+
+  String get clientMessageId =>
+      (_clientMessageId != null && _clientMessageId.isNotEmpty)
+          ? _clientMessageId
+          : id;
 
   QueuedPrompt copyWith({
     String? text,
@@ -40,6 +47,7 @@ class QueuedPrompt {
       text: text ?? this.text,
       attachments: attachments ?? this.attachments,
       createdAt: createdAt,
+      clientMessageId: clientMessageId,
     );
   }
 
@@ -49,6 +57,7 @@ class QueuedPrompt {
         'threadId': threadId,
         'text': text,
         'createdAt': createdAt,
+        'clientMessageId': clientMessageId,
         if (attachments.isNotEmpty)
           'attachments': attachments.map((a) => a.toJson()).toList(growable: false),
       };
@@ -59,6 +68,7 @@ class QueuedPrompt {
     final threadId = raw['threadId'];
     final text = raw['text'];
     final createdAt = raw['createdAt'];
+    final clientMessageId = raw['clientMessageId'];
     if (id is! String ||
         id.isEmpty ||
         hostKey is! String ||
@@ -101,6 +111,8 @@ class QueuedPrompt {
       text: text,
       attachments: List.unmodifiable(attachments),
       createdAt: createdAt,
+      clientMessageId:
+          clientMessageId is String && clientMessageId.isNotEmpty ? clientMessageId : null,
     );
   }
 }
@@ -177,6 +189,16 @@ class SendQueueStore extends ChangeNotifier {
         .toList(growable: false);
   }
 
+  QueuedPrompt? peekFirst(String hostKey, String threadId) {
+    if (hostKey.isEmpty || threadId.isEmpty) return null;
+    for (final item in _items) {
+      if (item.hostKey == hostKey && item.threadId == threadId) {
+        return item;
+      }
+    }
+    return null;
+  }
+
   Future<QueuedPrompt?> enqueue({
     required String hostKey,
     required String threadId,
@@ -185,18 +207,32 @@ class SendQueueStore extends ChangeNotifier {
   }) async {
     if (_disposed || hostKey.isEmpty || threadId.isEmpty) return null;
     if (text.trim().isEmpty && attachments.isEmpty) return null;
+    if (attachments.length > maxPromptAttachments) return null;
+    var totalAttachmentsChars = 0;
+    for (final att in attachments) {
+      if (att.data.isEmpty || att.data.length > maxAttachmentBase64Chars) {
+        return null;
+      }
+      totalAttachmentsChars += att.data.length;
+      if (totalAttachmentsChars > maxTotalAttachmentsBase64Chars) {
+        return null;
+      }
+    }
     final threadCount = _items.where((i) => i.hostKey == hostKey && i.threadId == threadId).length;
     if (threadCount >= _kMaxQueuedPerThread || _items.length >= _kMaxQueuedTotal) {
       return null;
     }
     final now = DateTime.now().millisecondsSinceEpoch;
+    final suffix = toBase64Url(randomBytes(4));
+    final id = 'q_${now}_${_nextCounter++}_$suffix';
     final item = QueuedPrompt(
-      id: 'q_${now}_${_nextCounter++}',
+      id: id,
       hostKey: hostKey,
       threadId: threadId,
       text: text,
       attachments: List.unmodifiable(attachments),
       createdAt: now,
+      clientMessageId: id,
     );
     if (_totalStoredChars() + _estimatedChars(item) > _kMaxTotalQueueChars) {
       return null;

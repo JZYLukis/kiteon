@@ -298,12 +298,16 @@ export function deriveTransportKeys(sharedSecret: Uint8Array, transcriptHash: Ui
   const okm = new Uint8Array(
     crypto.hkdfSync("sha256", Buffer.from(sharedSecret), Buffer.from(transcriptHash), HKDF_INFO, 72),
   );
-  return {
-    c2dKey: okm.slice(0, 32),
-    d2cKey: okm.slice(32, 64),
-    c2dNoncePrefix: okm.slice(64, 68),
-    d2cNoncePrefix: okm.slice(68, 72),
-  };
+  try {
+    return {
+      c2dKey: okm.slice(0, 32),
+      d2cKey: okm.slice(32, 64),
+      c2dNoncePrefix: okm.slice(64, 68),
+      d2cNoncePrefix: okm.slice(68, 72),
+    };
+  } finally {
+    okm.fill(0);
+  }
 }
 
 function buildGcmNonce(prefix: Uint8Array, counter: number): Buffer {
@@ -383,6 +387,7 @@ export class EncryptedChannel {
   private readonly recvDir: Direction;
   private sendCounter = 0;
   private expectedRecvCounter = 1;
+  private disposed = false;
 
   constructor(role: "client" | "daemon", keys: TransportKeys) {
     if (role === "client") {
@@ -402,7 +407,19 @@ export class EncryptedChannel {
     }
   }
 
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.sendKey.fill(0);
+    this.recvKey.fill(0);
+    this.sendPrefix.fill(0);
+    this.recvPrefix.fill(0);
+  }
+
   encryptJson(payload: unknown): EncryptedEnvelopeFrame {
+    if (this.disposed) {
+      throw new Error("EncryptedChannel has been disposed");
+    }
     if (this.sendCounter >= MAX_FRAME_COUNTER) {
       throw new Error("Frame counter exhausted; rekey required");
     }
@@ -418,6 +435,9 @@ export class EncryptedChannel {
   }
 
   decryptJson<T = unknown>(envelope: EncryptedEnvelopeFrame): T {
+    if (this.disposed) {
+      throw new Error("EncryptedChannel has been disposed");
+    }
     const plain = decryptRecord(
       this.recvKey,
       this.recvPrefix,
@@ -425,8 +445,10 @@ export class EncryptedChannel {
       this.expectedRecvCounter,
       envelope,
     );
+    const parsed = JSON.parse(plain) as T;
+    // Advance receive counter only after JSON decoding succeeds (Dart parity).
     this.expectedRecvCounter += 1;
-    return JSON.parse(plain) as T;
+    return parsed;
   }
 }
 
@@ -519,6 +541,9 @@ export function assertStrictWebSocketUrl(raw: string, label: string): URL {
   const afterScheme = trimmed.slice(schemeSep + 3);
   const authorityEnd = afterScheme.search(/[/?#]/);
   const rawAuthority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  if (rawAuthority.length === 0) {
+    throw new Error(`Invalid ${label}: empty host authority is not allowed`);
+  }
   if (rawAuthority.includes("@")) {
     throw new Error(`Invalid ${label}: credentials or '@' in authority are not allowed`);
   }
@@ -587,6 +612,9 @@ function sanitizeDaemonName(raw: string | undefined): string | undefined {
 }
 
 export function buildPairingUri(data: PairingUriData): string {
+  if (data.v !== PROTOCOL_VERSION) {
+    throw new Error(`Unsupported pairing URI version: ${String(data.v)}`);
+  }
   assertStrictWebSocketUrl(data.url, "pairing WebSocket URL");
   if (data.relayUrl !== undefined && data.relayUrl.trim().length > 0) {
     assertStrictWebSocketUrl(data.relayUrl, "pairing relay URL");
@@ -617,7 +645,15 @@ export function parsePairingUri(uri: string): PairingUriData {
   } catch {
     throw new Error("Invalid pairing URI syntax");
   }
-  if (parsed.protocol !== "kiteon:" || parsed.hostname !== "pair") {
+  if (
+    parsed.protocol !== "kiteon:" ||
+    parsed.hostname !== "pair" ||
+    (parsed.pathname !== "" && parsed.pathname !== "/") ||
+    parsed.username.length > 0 ||
+    parsed.password.length > 0 ||
+    parsed.port.length > 0 ||
+    parsed.hash.length > 0
+  ) {
     throw new Error("Pairing URI must start with kiteon://pair");
   }
   for (const key of ["v", "url", "dpk", "tok", "name", "relay"]) {
@@ -625,9 +661,9 @@ export function parsePairingUri(uri: string): PairingUriData {
       throw new Error(`Duplicate query parameter "${key}" in pairing URI`);
     }
   }
-  const v = Number(parsed.searchParams.get("v"));
-  if (v !== PROTOCOL_VERSION) {
-    throw new Error(`Unsupported pairing URI version: ${v}`);
+  const rawV = parsed.searchParams.get("v");
+  if (rawV !== String(PROTOCOL_VERSION)) {
+    throw new Error(`Unsupported pairing URI version: ${String(rawV)}`);
   }
   const url = parsed.searchParams.get("url") ?? "";
   assertStrictWebSocketUrl(url, "pairing WebSocket URL");

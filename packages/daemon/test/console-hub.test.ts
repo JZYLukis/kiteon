@@ -55,6 +55,19 @@ function mkTmpDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+async function waitUntil(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 4_000,
+  intervalMs = 15,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise<void>((r) => setTimeout(r, intervalMs));
+  }
+  assert.equal(await predicate(), true, `Timed out waiting after ${timeoutMs}ms`);
+}
+
 interface HttpResult {
   statusCode: number;
   headers: http.IncomingHttpHeaders;
@@ -121,6 +134,9 @@ test("Console security guards enforce strict loopback Host, Origin, and secret r
   assert.equal(isValidLoopbackHostHeader("127.0.0.1:8766", 8766), true);
   assert.equal(isValidLoopbackHostHeader("localhost:8766", 8766), true);
   assert.equal(isValidLoopbackHostHeader("LOCALHOST:8766", 8766), true);
+  assert.equal(isValidLoopbackHostHeader("127.0.0.1", 80), true);
+  assert.equal(isValidLoopbackHostHeader("localhost", 80), true);
+  assert.equal(isValidLoopbackHostHeader("127.0.0.1", 8766), false);
   assert.equal(isValidLoopbackHostHeader("127.0.0.1:8765", 8766), false);
   assert.equal(isValidLoopbackHostHeader("evil.example:8766", 8766), false);
   assert.equal(isValidLoopbackHostHeader("127.0.0.1.evil.test:8766", 8766), false);
@@ -128,6 +144,9 @@ test("Console security guards enforce strict loopback Host, Origin, and secret r
 
   assert.equal(isValidLoopbackOriginHeader("http://127.0.0.1:8766", 8766), true);
   assert.equal(isValidLoopbackOriginHeader("http://localhost:8766", 8766), true);
+  assert.equal(isValidLoopbackOriginHeader("http://127.0.0.1", 80), true);
+  assert.equal(isValidLoopbackOriginHeader("http://localhost", 80), true);
+  assert.equal(isValidLoopbackOriginHeader("http://127.0.0.1", 8766), false);
   assert.equal(isValidLoopbackOriginHeader("http://127.0.0.1:3000", 8766), false);
   assert.equal(isValidLoopbackOriginHeader("http://localhost:8765", 8766), false);
   assert.equal(isValidLoopbackOriginHeader("https://127.0.0.1:8766", 8766), false);
@@ -138,10 +157,12 @@ test("Console security guards enforce strict loopback Host, Origin, and secret r
   hub.setRedactedSecrets(["super-secret-relay-token-999", "paseo-bridge-secret-xyz"]);
   const e1 = hub.info(
     "relay",
-    "Failed with super-secret-relay-token-999 and uri kiteon://pair?v=1&url=ws://x&token=RAW_PAIR_TOK&pub=abc",
+    "Failed with super-secret-relay-token-999 and uri kiteon://pair?v=1&url=ws://x&token=RAW_PAIR_TOK&tok=RAW_TOK_2&pub=abc and https://user1:pass123@proxy.example.com/path",
   );
   assert.ok(!e1.message.includes("super-secret-relay-token-999"));
   assert.ok(!e1.message.includes("RAW_PAIR_TOK"));
+  assert.ok(!e1.message.includes("RAW_TOK_2"));
+  assert.ok(!e1.message.includes("pass123"));
   assert.ok(e1.message.includes("[REDACTED]"));
 
   const scrubbed = redactSensitiveText(
@@ -752,7 +773,7 @@ test("Zero-binary OS tray availability, loopback URL validation, and action disp
   assert.equal(tray.start(), true);
   tray.updateStatus("Kiteon (Paseo · Relay: connected)");
   fakeStdout.write("ACTION:open_console\nACTION:open_pairing\nACTION:quit\n");
-  await new Promise((r) => setTimeout(r, 20));
+  await waitUntil(() => actions.length === 3);
   assert.deepEqual(actions, ["open_console", "open_pairing", "quit"]);
   tray.stop();
   assert.ok(writtenLines.join("").includes("STATUS:Kiteon (Paseo · Relay: connected)"));
@@ -910,8 +931,12 @@ test("Adversarial review regressions: pinned log redaction, recycled-PID lock re
     assert.equal(badTrayRes.statusCode, 400);
 
     // Trigger backend swap, then shut down hub BEFORE slow backend resolves -> must clean up leaked backend
+    let slowSwapStarted = false;
     const swapPromise = hub.applyConfigAndReload({ backend: "paseo" });
-    await new Promise((r) => setTimeout(r, 20));
+    await waitUntil(() => {
+      slowSwapStarted = hub.listLogs().some((l) => l.message.includes("Switching active connectors"));
+      return slowSwapStarted;
+    });
     const shutPromise = hub.shutdown();
     const dummyLateBackend = {
       shutdown: async () => {
@@ -1408,7 +1433,7 @@ test("Windows tray non-blocking WinForms pump, stderr draining, and resilient br
   fakeStdout.write("TRAY:READY\n");
   fakeStderr.write("#< CLIXML\r\n<Objs Version=\"1.1.0.1\"></Objs>\n");
   fakeStderr.write("Unexpected tray warning line\n");
-  await new Promise((r) => setTimeout(r, 20));
+  await waitUntil(() => tray.isReady && logs.some((l) => l.message.includes("Unexpected tray warning line")));
   assert.equal(tray.isReady, true);
   assert.ok(logs.some((l) => l.level === "warn" && l.message.includes("Unexpected tray warning line")));
   assert.ok(!logs.some((l) => l.message.includes("CLIXML")));
@@ -1476,7 +1501,7 @@ test("Windows tray non-blocking WinForms pump, stderr draining, and resilient br
       fallbackNotified += 1;
     },
   });
-  await new Promise((r) => setTimeout(r, 140));
+  await waitUntil(() => callsPending.length === 2);
   assert.equal(callsPending.length, 2);
   assert.equal(callsPending[0]?.mode, "default_only");
   assert.equal(callsPending[1]?.mode, "fallback_only");
@@ -1484,6 +1509,7 @@ test("Windows tray non-blocking WinForms pump, stderr draining, and resilient br
   assert.equal(fallbackNotified, 1);
 
   const callsConsumed: Array<{ url: string; fallbackOnly?: boolean }> = [];
+  let consumedSettled = false;
   openConsoleUrlWithFallback({
     url: "http://127.0.0.1:8766/auth?token=consumedTok",
     token: "consumedTok",
@@ -1494,11 +1520,15 @@ test("Windows tray non-blocking WinForms pump, stderr draining, and resilient br
       callsConsumed.push({ url, fallbackOnly: opts?.fallbackOnly });
       return true;
     },
+    onSettled: () => {
+      consumedSettled = true;
+    },
   });
-  await new Promise((r) => setTimeout(r, 140));
+  await waitUntil(() => consumedSettled);
   assert.equal(callsConsumed.length, 1);
 
   const callsCancelled: Array<{ url: string; fallbackOnly?: boolean }> = [];
+  let cancelSettled = false;
   const cancelHandle = openConsoleUrlWithFallback({
     url: "http://127.0.0.1:8766/auth?token=cancelTok",
     token: "cancelTok",
@@ -1509,9 +1539,12 @@ test("Windows tray non-blocking WinForms pump, stderr draining, and resilient br
       callsCancelled.push({ url, fallbackOnly: opts?.fallbackOnly });
       return true;
     },
+    onSettled: () => {
+      cancelSettled = true;
+    },
   });
   cancelHandle.cancelFallback();
-  await new Promise((r) => setTimeout(r, 140));
+  await waitUntil(() => cancelSettled);
   assert.equal(callsCancelled.length, 1);
 
   // 5. Real Windows live regression: WinForms message pump MUST emit TRAY:READY with stdin left open & silent
@@ -1861,5 +1894,143 @@ test("Desktop shortcuts: ICO generator, launch target resolution, isolated Windo
     await consoleServer.close();
     await hub.shutdown();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Console cookie-tossing resilience, error redaction, session TTL expiry, KITEON_LOCAL_ONLY=1 bind, and CLI silent-launch & corrupt config.json resilience", async () => {
+  const dir = mkTmpDir("kiteon-console-p2-");
+  const dataDir = path.join(dir, "data");
+  const cfg = createDefaultHostConfig("SecTest");
+  cfg.relay.accessToken = "secret-relay-token-abc123";
+  const hub = new DaemonHub({
+    dataDir,
+    wsHost: "127.0.0.1",
+    wsPort: 0,
+    initialConfig: cfg,
+    backendFactory: async ({ identityHost }) =>
+      new DaemonCore({ dataDir, daemonName: "SecTest", identityHost, engines: [] }),
+  });
+  const consoleSrv = new KiteonConsoleServer({
+    hub,
+    port: 0,
+    sessionIdleTtlMs: 90,
+    sessionMaxTtlMs: 180,
+    setShortcuts: async () => {
+      throw new Error(`Failed with https://bob:superPass99@host/path and ${cfg.relay.accessToken}`);
+    },
+  });
+
+  await hub.start();
+  await consoleSrv.start();
+  try {
+    const base = consoleSrv.baseUrl;
+    const { token } = consoleSrv.issueLaunchToken();
+    const authRes = await fetch(`${base}/auth?token=${encodeURIComponent(token)}`, { redirect: "manual" });
+    const realCookie = authRes.headers.get("set-cookie")?.split(";")[0] ?? "";
+    assert.ok(realCookie);
+
+    // 1. Cookie-tossing resilience: decoy cookies before OR after real cookie still authenticate
+    const tossedBefore = await fetch(`${base}/api/status`, {
+      headers: { Cookie: `kiteon_console=evil_decoy; ${realCookie}` },
+    });
+    assert.equal(tossedBefore.status, 200);
+    const tossedAfter = await fetch(`${base}/api/status`, {
+      headers: { Cookie: `${realCookie}; kiteon_console=evil_decoy_2` },
+    });
+    assert.equal(tossedAfter.status, 200);
+
+    // 2. Console error responses redact secrets and scheme://user:pass@ URLs
+    const errRes = await fetch(`${base}/api/shortcuts`, {
+      method: "POST",
+      headers: { Cookie: realCookie, Origin: base, "Content-Type": "application/json" },
+      body: JSON.stringify({ desktopShortcut: true }),
+    });
+    assert.equal(errRes.status, 400);
+    const errJson = (await errRes.json()) as { error: string };
+    assert.equal(errJson.error.includes("superPass99"), false);
+    assert.equal(errJson.error.includes("secret-relay-token-abc123"), false);
+    assert.ok(errJson.error.includes("[REDACTED]"));
+
+    // 3. Session TTL expiry rejects cookie after idle/max TTL elapses
+    await waitUntil(async () => {
+      const probe = await fetch(`${base}/api/status`, { headers: { Cookie: realCookie } });
+      return probe.status === 401;
+    }, 2_000, 30);
+  } finally {
+    await consoleSrv.close();
+    await hub.shutdown();
+  }
+
+  // 4. Real KITEON_LOCAL_ONLY=1 loopback bind check
+  const localOpts = parseDaemonCliArgs([], { KITEON_LOCAL_ONLY: "1" });
+  assert.equal(localOpts.host, "127.0.0.1");
+  const localHub = new DaemonHub({
+    dataDir: path.join(dir, "local-data"),
+    wsHost: localOpts.host,
+    wsPort: 0,
+    initialConfig: createDefaultHostConfig("LocalOnlyHost"),
+    backendFactory: async ({ identityHost }) =>
+      new DaemonCore({ dataDir: path.join(dir, "local-data"), daemonName: "LocalOnlyHost", identityHost, engines: [] }),
+  });
+  try {
+    const addr = await localHub.start();
+    assert.equal(addr.host, "127.0.0.1");
+    const endpoints = localHub.getLanEndpoints();
+    assert.equal(endpoints.length, 1);
+    assert.match(endpoints[0]!.url, /^ws:\/\/127\.0\.0\.1:\d+\/ws$/);
+  } finally {
+    await localHub.shutdown();
+  }
+
+  // 5. Real CLI KITEON_SILENT_LAUNCH=1 stdout redaction + corrupt config.json fallback without overwriting disk
+  const cliDataDir = path.join(dir, "cli-silent-data");
+  fs.mkdirSync(cliDataDir, { recursive: true });
+  const corruptCfgPath = configFilePath(cliDataDir);
+  const corruptPayload = "{ invalid json from external edit";
+  fs.writeFileSync(corruptCfgPath, corruptPayload, "utf8");
+  const cliEntry = path.resolve(import.meta.dirname, "../src/cli.js");
+  const cliProc = nodeSpawn(
+    process.execPath,
+    [
+      cliEntry,
+      "--data-dir",
+      cliDataDir,
+      "--port",
+      "0",
+      "--console-port",
+      "0",
+      "--no-open",
+      "--no-tray",
+      "--no-qr",
+    ],
+    {
+      env: { ...process.env, KITEON_SILENT_LAUNCH: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    },
+  );
+  try {
+    let cliStdout = "";
+    let cliStderr = "";
+    cliProc.stdout?.on("data", (d) => (cliStdout += String(d)));
+    cliProc.stderr?.on("data", (d) => (cliStderr += String(d)));
+    await waitUntil(() => cliStdout.includes("Primary URI:"), 6_000, 30);
+    // Neither raw pairing tok= nor raw one-time console token= may appear in stdout!
+    assert.equal(/[?&]tok=[A-Za-z0-9_-]{8,}/.test(cliStdout), false, `Raw pairing tok leaked in stdout: ${cliStdout}`);
+    assert.equal(/[?&]token=[A-Za-z0-9_-]{8,}/.test(cliStdout), false, `Raw console token leaked in stdout: ${cliStdout}`);
+    assert.ok(cliStdout.includes("[REDACTED]") || cliStdout.includes("suppressed in silent launch"));
+    assert.match(cliStderr, /Failed to load config\.json/i);
+    // Corrupt config.json on disk must NOT be overwritten
+    assert.equal(fs.readFileSync(corruptCfgPath, "utf8"), corruptPayload);
+  } finally {
+    cliProc.kill("SIGTERM");
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, 1500);
+      cliProc.once("close", () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -229,6 +229,22 @@ def classify_license_text(text: str) -> str:
     lower = norm.lower()
     header = lower[:400]
 
+    # Reject restrictive / non-commercial / source-available riders before any
+    # permissive classification, while preserving Unlicense's "commercial or non-commercial".
+    scrubbed = re.sub(
+        r"commercial\s*(?:,|/|\bor\b|\band\b)\s*non-?commercial",
+        "",
+        lower,
+    )
+    if (
+        "commons clause" in scrubbed
+        or "source available" in scrubbed
+        or "source-available" in scrubbed
+        or "non-commercial" in scrubbed
+        or "noncommercial" in scrubbed
+    ):
+        return "NON_PERMISSIVE_RIDER"
+
     # Check explicit license headers first so MPL-2.0's "Secondary License"
     # clause (which mentions GPL/LGPL/AGPL by name) is never misclassified.
     if "mozilla public license" in header:
@@ -419,13 +435,23 @@ def audit_node_lockfile(repo_root: Path) -> List[AuditItem]:
         scope = "dev" if meta.get("dev") else "prod"
 
         lic = meta.get("license")
+        pkg_dir = repo_root / rel_key
         if not isinstance(lic, str) or not lic.strip():
-            pkg_dir = repo_root / rel_key
             lic = _extract_package_json_license(pkg_dir / "package.json")
             if not lic:
                 lic_file = _find_license_file_in_dir(pkg_dir)
                 if lic_file:
                     lic = classify_license_text(lic_file.read_text(encoding="utf-8", errors="replace"))
+        elif pkg_dir.is_dir():
+            lic_file = _find_license_file_in_dir(pkg_dir)
+            if lic_file:
+                file_lic = classify_license_text(lic_file.read_text(encoding="utf-8", errors="replace"))
+                if file_lic == "NON_PERMISSIVE_RIDER":
+                    lic = file_lic
+                elif file_lic != "UNKNOWN" and "OR" not in lic.upper():
+                    file_ok, _ = evaluate_spdx_expression(file_lic)
+                    if not file_ok:
+                        lic = file_lic
         lic_str = lic.strip() if isinstance(lic, str) and lic.strip() else "UNKNOWN"
         dedup_key = (pkg_name, version, scope, lic_str)
         if dedup_key in seen:
@@ -576,7 +602,7 @@ def audit_dart_project(project_dir: Path, label: str, repo_root: Optional[Path] 
                     pass
             if source == "path":
                 continue
-        if source == "sdk" or pkg_name in FLUTTER_SDK_PACKAGES:
+        if source == "sdk" and pkg_name in FLUTTER_SDK_PACKAGES:
             # Official Flutter / Dart SDK packages are BSD-3-Clause
             items.append(
                 AuditItem(

@@ -24,6 +24,47 @@ const STREAMING_NO_INDEX_FLUSH_KINDS = new Set<ThreadEventKind>([
   "usage_update",
 ]);
 
+const COALESCED_INDEX_FLUSH_KINDS = new Set<ThreadEventKind>([
+  "tool_call",
+  "tool_call_update",
+]);
+
+const DURABLE_FSYNC_KINDS = new Set<ThreadEventKind>([
+  "user_message",
+  "turn_completed",
+  "error",
+  "permission_request",
+  "permission_resolved",
+  "segment_started",
+]);
+
+const DEFERRED_INDEX_FLUSH_MS = 250;
+
+function removeFileWithRetry(filePath: string): void {
+  const maxAttempts = 6;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      fs.rmSync(filePath, { force: true });
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (attempt < maxAttempts && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+        const waitUntil = Date.now() + attempt * 15;
+        while (Date.now() < waitUntil) {
+          // brief synchronous backoff for transient Windows file locks
+        }
+        continue;
+      }
+      return;
+    }
+  }
+}
+
+function pathLeaf(canonicalPath: string): string {
+  const parts = canonicalPath.replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1]! : "Workspace";
+}
+
 function assertValidThreadId(threadId: string): void {
   if (!THREAD_ID_RE.test(threadId)) {
     throw new Error(`Invalid threadId: ${threadId}`);
@@ -107,6 +148,8 @@ export class EventJournal {
   private readonly engineCatalogs = new Map<string, StoredEngineCatalog>();
   // Per-thread in-memory seq -> byteOffset index for O(delta) tail reads on reconnect
   private readonly seqOffsets = new Map<string, Map<number, number>>();
+  private indexDirty = false;
+  private deferredFlushTimer: NodeJS.Timeout | null = null;
 
   constructor(dataDir: string) {
     this.dataDir = dataDir;
@@ -122,14 +165,200 @@ export class EventJournal {
     return path.join(this.threadsDir, `${threadId}.events.jsonl`);
   }
 
+  private quarantineCorruptIndex(): void {
+    const quarantinePath = `${this.indexPath}.corrupt.${Date.now()}`;
+    try {
+      fs.renameSync(this.indexPath, quarantinePath);
+    } catch {
+      try {
+        fs.copyFileSync(this.indexPath, quarantinePath);
+        removeFileWithRetry(this.indexPath);
+      } catch {
+        // ignore if file disappeared
+      }
+    }
+  }
+
+  private rebuildThreadsFromJsonlLogs(): void {
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(this.threadsDir);
+    } catch {
+      return;
+    }
+
+    for (const fileName of entries) {
+      if (!fileName.endsWith(".events.jsonl")) continue;
+      const threadId = fileName.slice(0, -".events.jsonl".length);
+      if (!THREAD_ID_RE.test(threadId)) continue;
+
+      this.repairAndReadTailMetadata(threadId);
+      const filePath = this.eventsFilePath(threadId);
+      let raw: string;
+      try {
+        raw = fs.readFileSync(filePath, "utf8");
+      } catch {
+        continue;
+      }
+
+      const events: EventRecord[] = [];
+      for (const line of raw.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const ev = JSON.parse(trimmed) as Partial<EventRecord>;
+          if (typeof ev.seq === "number" && Number.isFinite(ev.seq) && ev.seq > 0) {
+            events.push({
+              seq: ev.seq,
+              ts: typeof ev.ts === "number" && Number.isFinite(ev.ts) ? ev.ts : 0,
+              threadId,
+              segmentId: typeof ev.segmentId === "string" && ev.segmentId ? ev.segmentId : "seg_recovered",
+              kind: (typeof ev.kind === "string" ? ev.kind : "message_chunk") as ThreadEventKind,
+              payload:
+                ev.payload && typeof ev.payload === "object" && !Array.isArray(ev.payload)
+                  ? (ev.payload as Record<string, unknown>)
+                  : {},
+            });
+          }
+        } catch {
+          // ignore malformed line
+        }
+      }
+      if (events.length === 0) continue;
+
+      events.sort((a, b) => a.seq - b.seq);
+      const segments: EngineSegment[] = [];
+      let config: SessionConfigSnapshot = { configOptions: [], availableCommands: [] };
+      let title: string | undefined;
+
+      for (const ev of events) {
+        if (ev.kind === "segment_started") {
+          const prev = segments[segments.length - 1];
+          if (prev && !prev.endedAt) {
+            prev.endedAt = ev.ts;
+          }
+          segments.push({
+            segmentId: ev.segmentId,
+            engineId: typeof ev.payload.engineId === "string" && ev.payload.engineId ? ev.payload.engineId : "acp",
+            engineSessionId:
+              typeof ev.payload.engineSessionId === "string" ? ev.payload.engineSessionId : "",
+            cwd: typeof ev.payload.cwd === "string" && ev.payload.cwd ? ev.payload.cwd : ".",
+            startedAt: ev.ts,
+            ...(typeof ev.payload.modelId === "string" ? { modelId: ev.payload.modelId } : {}),
+            ...(typeof ev.payload.modeId === "string" ? { modeId: ev.payload.modeId } : {}),
+            ...(typeof ev.payload.previousEngineId === "string"
+              ? { handoffFromEngineId: ev.payload.previousEngineId }
+              : {}),
+          });
+        } else if (ev.kind === "session_info" && typeof ev.payload.title === "string" && ev.payload.title.trim()) {
+          title = ev.payload.title.trim();
+        } else if (ev.kind === "config_update") {
+          config = {
+            ...(typeof ev.payload.currentModelId === "string" ? { currentModelId: ev.payload.currentModelId } : {}),
+            ...(typeof ev.payload.currentModeId === "string" ? { currentModeId: ev.payload.currentModeId } : {}),
+            configOptions: Array.isArray(ev.payload.configOptions)
+              ? (ev.payload.configOptions as SessionConfigSnapshot["configOptions"])
+              : config.configOptions,
+            availableCommands: Array.isArray(ev.payload.availableCommands)
+              ? (ev.payload.availableCommands as SessionConfigSnapshot["availableCommands"])
+              : config.availableCommands,
+          };
+        } else if (ev.kind === "commands_update" && Array.isArray(ev.payload.commands)) {
+          config = {
+            ...config,
+            availableCommands: ev.payload.commands as SessionConfigSnapshot["availableCommands"],
+          };
+        }
+      }
+
+      const firstEv = events[0]!;
+      const lastEv = events[events.length - 1]!;
+      if (segments.length === 0) {
+        segments.push({
+          segmentId: firstEv.segmentId,
+          engineId: "acp",
+          engineSessionId: "",
+          cwd: ".",
+          startedAt: firstEv.ts,
+        });
+      }
+      const activeSeg = segments[segments.length - 1]!;
+      const resolvedTitle = title || (activeSeg.cwd !== "." ? pathLeaf(activeSeg.cwd) : threadId);
+
+      this.records.set(threadId, {
+        summary: {
+          threadId,
+          title: resolvedTitle,
+          cwd: activeSeg.cwd,
+          activeSegmentId: activeSeg.segmentId,
+          activeEngineId: activeSeg.engineId,
+          status: "idle",
+          latestSeq: lastEv.seq,
+          createdAt: firstEv.ts,
+          updatedAt: lastEv.ts,
+        },
+        segments,
+        config,
+      });
+    }
+
+    this.flush();
+  }
+
+  private cleanupOrphanEventLogs(): void {
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(this.threadsDir);
+    } catch {
+      return;
+    }
+    for (const fileName of entries) {
+      if (!fileName.endsWith(".events.jsonl")) continue;
+      const threadId = fileName.slice(0, -".events.jsonl".length);
+      if (!THREAD_ID_RE.test(threadId)) continue;
+      if (!this.records.has(threadId)) {
+        removeFileWithRetry(path.join(this.threadsDir, fileName));
+      }
+    }
+  }
+
   private loadFromDisk(): void {
     if (!fs.existsSync(this.indexPath)) return;
-    const raw = fs.readFileSync(this.indexPath, "utf8");
-    const parsed = JSON.parse(raw) as ThreadsIndexFile;
-    if (!parsed || typeof parsed.threads !== "object") return;
+
+    let parsed: ThreadsIndexFile;
+    try {
+      const raw = fs.readFileSync(this.indexPath, "utf8");
+      const candidate = JSON.parse(raw) as unknown;
+      if (
+        !candidate ||
+        typeof candidate !== "object" ||
+        Array.isArray(candidate) ||
+        !(candidate as ThreadsIndexFile).threads ||
+        typeof (candidate as ThreadsIndexFile).threads !== "object" ||
+        Array.isArray((candidate as ThreadsIndexFile).threads)
+      ) {
+        throw new Error("Invalid threads.json schema");
+      }
+      parsed = candidate as ThreadsIndexFile;
+    } catch {
+      this.records.clear();
+      this.quarantineCorruptIndex();
+      this.rebuildThreadsFromJsonlLogs();
+      return;
+    }
 
     for (const [threadId, rec] of Object.entries(parsed.threads)) {
       if (!THREAD_ID_RE.test(threadId)) continue;
+      if (
+        !rec ||
+        typeof rec !== "object" ||
+        !rec.summary ||
+        typeof rec.summary !== "object" ||
+        typeof rec.summary.latestSeq !== "number" ||
+        !Array.isArray(rec.segments)
+      ) {
+        continue;
+      }
       // Repair any partial/unterminated trailing JSONL line left by a crash
       // and reconcile latestSeq & updatedAt with the actual JSONL file.
       const tailMeta = this.repairAndReadTailMetadata(threadId);
@@ -144,6 +373,9 @@ export class EventJournal {
       }
       this.records.set(threadId, rec);
     }
+
+    // Only GC orphan JSONL files when threads.json loaded cleanly (never during corrupt-index recovery).
+    this.cleanupOrphanEventLogs();
 
     if (parsed.engineCatalogs && typeof parsed.engineCatalogs === "object") {
       for (const [engineId, rawCat] of Object.entries(parsed.engineCatalogs)) {
@@ -307,7 +539,24 @@ export class EventJournal {
     }
   }
 
+  private scheduleDeferredFlush(): void {
+    this.indexDirty = true;
+    if (this.deferredFlushTimer) return;
+    this.deferredFlushTimer = setTimeout(() => {
+      this.deferredFlushTimer = null;
+      if (this.indexDirty) {
+        this.flush();
+      }
+    }, DEFERRED_INDEX_FLUSH_MS);
+    this.deferredFlushTimer.unref?.();
+  }
+
   flush(): void {
+    if (this.deferredFlushTimer) {
+      clearTimeout(this.deferredFlushTimer);
+      this.deferredFlushTimer = null;
+    }
+    this.indexDirty = false;
     const out: ThreadsIndexFile = {
       version: 1,
       threads: Object.fromEntries(this.records.entries()),
@@ -316,6 +565,12 @@ export class EventJournal {
         : {}),
     };
     writeJsonAtomic(this.indexPath, out, 0o600);
+  }
+
+  close(): void {
+    if (this.deferredFlushTimer || this.indexDirty) {
+      this.flush();
+    }
   }
 
   getEngineCatalog(engineId: string): StoredEngineCatalog | undefined {
@@ -540,11 +795,7 @@ export class EventJournal {
     if (!existed) return false;
     this.flush();
     const filePath = this.eventsFilePath(threadId);
-    try {
-      fs.rmSync(filePath, { force: true });
-    } catch {
-      // Ignore best-effort JSONL file removal failure on transient FS locks
-    }
+    removeFileWithRetry(filePath);
     return true;
   }
 
@@ -612,8 +863,17 @@ export class EventJournal {
 
     const filePath = this.eventsFilePath(threadId);
     const encodedLine = `${JSON.stringify(event)}\n`;
-    const byteOffset = fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
-    fs.appendFileSync(filePath, encodedLine, { encoding: "utf8", mode: 0o600 });
+    const fd = fs.openSync(filePath, "a", 0o600);
+    let byteOffset = 0;
+    try {
+      byteOffset = fs.fstatSync(fd).size;
+      fs.writeSync(fd, encodedLine, null, "utf8");
+      if (DURABLE_FSYNC_KINDS.has(kind)) {
+        fs.fsyncSync(fd);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
     let offsetMap = this.seqOffsets.get(threadId);
     if (!offsetMap) {
       offsetMap = new Map();
@@ -627,9 +887,11 @@ export class EventJournal {
 
     rec.summary.latestSeq = nextSeq;
     rec.summary.updatedAt = event.ts;
-    // Skip expensive full threads.json rewrites on high-frequency streaming deltas;
-    // loadFromDisk() reconciles latestSeq from the append-only JSONL log on restart.
-    if (!STREAMING_NO_INDEX_FLUSH_KINDS.has(kind)) {
+    // Skip expensive full threads.json rewrites on high-frequency streaming deltas,
+    // coalesce during tool_call bursts, and flush synchronously for structural/durable events.
+    if (COALESCED_INDEX_FLUSH_KINDS.has(kind)) {
+      this.scheduleDeferredFlush();
+    } else if (!STREAMING_NO_INDEX_FLUSH_KINDS.has(kind)) {
       this.flush();
     }
 
@@ -799,16 +1061,69 @@ interface IdentityStoreFile {
   pairedClients: Record<string, PairedClientRecord>; // keyed by canonical clientIdentityPub
 }
 
+function validateIdentityStoreFile(raw: unknown): IdentityStoreFile {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Identity store root must be a JSON object");
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.version !== 1) {
+    throw new Error(`Unsupported identity store version: ${String(obj.version)}`);
+  }
+  if (typeof obj.daemonId !== "string" || obj.daemonId.trim().length === 0) {
+    throw new Error("Missing or invalid daemonId");
+  }
+  if (typeof obj.daemonName !== "string" || obj.daemonName.trim().length === 0) {
+    throw new Error("Missing or invalid daemonName");
+  }
+  if (typeof obj.identityPublicKey !== "string" || typeof obj.identityPrivateKey !== "string") {
+    throw new Error("Missing identity keys");
+  }
+  const canonicalPub = toBase64Url(fromBase64Url(obj.identityPublicKey, KEY_BYTES));
+  const canonicalPriv = toBase64Url(fromBase64Url(obj.identityPrivateKey, KEY_BYTES));
+  if (!obj.pairedClients || typeof obj.pairedClients !== "object" || Array.isArray(obj.pairedClients)) {
+    throw new Error("Invalid pairedClients map");
+  }
+  const pairedClients: Record<string, PairedClientRecord> = {};
+  for (const [k, v] of Object.entries(obj.pairedClients as Record<string, unknown>)) {
+    if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+    const rec = v as Record<string, unknown>;
+    if (typeof rec.clientId !== "string" || typeof rec.clientIdentityPub !== "string") continue;
+    try {
+      const canon = toBase64Url(fromBase64Url(rec.clientIdentityPub, KEY_BYTES));
+      pairedClients[canon] = {
+        clientId: rec.clientId,
+        clientIdentityPub: canon,
+        label: typeof rec.label === "string" ? rec.label : rec.clientId,
+        pairedAt: typeof rec.pairedAt === "number" && Number.isFinite(rec.pairedAt) ? rec.pairedAt : 0,
+      };
+    } catch {
+      // ignore invalid paired client entry, key check still covers k
+      void k;
+    }
+  }
+  return {
+    version: 1,
+    daemonId: obj.daemonId,
+    daemonName: obj.daemonName,
+    identityPublicKey: canonicalPub,
+    identityPrivateKey: canonicalPriv,
+    pairedClients,
+  };
+}
+
 export class IdentityAndTrustStore {
   private readonly filePath: string;
+  private readonly bakPath: string;
   private state: IdentityStoreFile;
 
   constructor(dataDir: string, defaultDaemonName = "Kiteon Host") {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     this.filePath = path.join(dataDir, "identity.json");
-    if (fs.existsSync(this.filePath)) {
-      this.state = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as IdentityStoreFile;
-    } else {
+    this.bakPath = path.join(dataDir, "identity.json.bak");
+    const primaryExists = fs.existsSync(this.filePath);
+    const bakExists = fs.existsSync(this.bakPath);
+
+    if (!primaryExists && !bakExists) {
       const kp = generateIdentityKeyPair();
       this.state = {
         version: 1,
@@ -819,11 +1134,43 @@ export class IdentityAndTrustStore {
         pairedClients: {},
       };
       this.flush();
+      return;
     }
+
+    let primaryErr: unknown;
+    if (primaryExists) {
+      try {
+        this.state = validateIdentityStoreFile(JSON.parse(fs.readFileSync(this.filePath, "utf8")));
+        if (!bakExists) {
+          writeJsonAtomic(this.bakPath, this.state, 0o600);
+        }
+        return;
+      } catch (err) {
+        primaryErr = err;
+      }
+    }
+
+    if (bakExists) {
+      try {
+        this.state = validateIdentityStoreFile(JSON.parse(fs.readFileSync(this.bakPath, "utf8")));
+        writeJsonAtomic(this.filePath, this.state, 0o600);
+        return;
+      } catch (bakErr) {
+        const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr ?? "missing");
+        const bakMsg = bakErr instanceof Error ? bakErr.message : String(bakErr);
+        throw new Error(
+          `Failed to load daemon identity from ${this.filePath} (${primaryMsg}) and backup ${this.bakPath} (${bakMsg})`,
+        );
+      }
+    }
+
+    const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr ?? "corrupt");
+    throw new Error(`Failed to load daemon identity from ${this.filePath} (${primaryMsg})`);
   }
 
   private flush(): void {
     writeJsonAtomic(this.filePath, this.state, 0o600);
+    writeJsonAtomic(this.bakPath, this.state, 0o600);
   }
 
   get daemonId(): string {
@@ -883,9 +1230,10 @@ export class IdentityAndTrustStore {
     return Object.values(this.state.pairedClients).map((c) => ({ ...c }));
   }
 
-  revokePairedClient(canonicalClientIdentityPub: string): boolean {
-    if (!this.isClientPaired(canonicalClientIdentityPub)) return false;
-    delete this.state.pairedClients[canonicalClientIdentityPub];
+  revokePairedClient(clientIdentityPub: string): boolean {
+    const canonicalPub = toBase64Url(fromBase64Url(clientIdentityPub.trim(), KEY_BYTES));
+    if (!this.isClientPaired(canonicalPub)) return false;
+    delete this.state.pairedClients[canonicalPub];
     this.flush();
     return true;
   }

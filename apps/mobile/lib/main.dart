@@ -1,3 +1,4 @@
+import 'package:cryptography_flutter/cryptography_flutter.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -44,6 +45,11 @@ void _registerNativeOpenSourceLicenses() {
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb) {
+    // Freeze native platform crypto (BoringSSL / CryptoKit) when available.
+    // ignore: deprecated_member_use
+    FlutterCryptography.enable();
+  }
   _registerNativeOpenSourceLicenses();
   final secureStore = FlutterSecureKeyValueStore();
   final blobStore = DirectoryBlobStore();

@@ -120,6 +120,29 @@ class LicenseTextClassificationTests(unittest.TestCase):
         self.assertFalse(ok_and)
         self.assertNotIn("MIT", reason_and)
 
+    def test_p2_riders_and_unlicense_commercial_or_noncommercial(self) -> None:
+        mit_base = (
+            "Permission is hereby granted, free of charge, to any person obtaining a copy "
+            "to deal in the Software without restriction, including without limitation the rights\n"
+        )
+        self.assertEqual(
+            license_audit.classify_license_text(mit_base + "Commons Clause License Condition v1.0"),
+            "NON_PERMISSIVE_RIDER",
+        )
+        self.assertEqual(
+            license_audit.classify_license_text(mit_base + "This is a Source Available license."),
+            "NON_PERMISSIVE_RIDER",
+        )
+        self.assertEqual(
+            license_audit.classify_license_text(mit_base + "Licensed for Non-Commercial use only."),
+            "NON_PERMISSIVE_RIDER",
+        )
+        unlicense_text = (
+            "This is free and unencumbered software released into the public domain.\n"
+            "Anyone is free to use this software, commercial or non-commercial, and by any means."
+        )
+        self.assertEqual(license_audit.classify_license_text(unlicense_text), "Unlicense")
+
 
 class EcosystemAuditTests(unittest.TestCase):
     def test_node_lockfile_rejects_gpl_and_skips_workspace_links(self) -> None:
@@ -297,6 +320,51 @@ class EcosystemAuditTests(unittest.TestCase):
             self.assertFalse(report["ok"])
             self.assertFalse(report["rootLicenseOk"])
             self.assertIn("verbatim Apache-2.0", report["rootLicenseError"])
+
+    def test_p2_node_lockfile_inspects_disk_license_file_and_dart_sdk_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pkg_dir = root / "node_modules" / "mit-with-commons"
+            pkg_dir.mkdir(parents=True)
+            (pkg_dir / "LICENSE").write_text(
+                "Permission is hereby granted, free of charge, to any person obtaining a copy "
+                "to deal in the Software without restriction, including without limitation the rights.\n"
+                "The Software may not be sold under the Commons Clause.\n",
+                encoding="utf-8",
+            )
+            lock = {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "demo"},
+                    "node_modules/mit-with-commons": {"version": "1.0.0", "license": "MIT"},
+                },
+            }
+            (root / "package-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+            items = license_audit.audit_node_lockfile(root)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].status, "fail")
+            self.assertEqual(items[0].license, "NON_PERMISSIVE_RIDER")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            proj = root / "app"
+            (proj / ".dart_tool").mkdir(parents=True)
+            (proj / "pubspec.lock").write_text(
+                "packages:\n"
+                "  custom_sdk_pkg:\n"
+                "    dependency: \"direct main\"\n"
+                "    source: sdk\n"
+                "    version: \"1.0.0\"\n",
+                encoding="utf-8",
+            )
+            (proj / ".dart_tool" / "package_config.json").write_text(
+                json.dumps({"configVersion": 2, "packages": []}),
+                encoding="utf-8",
+            )
+            items = license_audit.audit_dart_project(proj, "app")
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].status, "fail")
+            self.assertEqual(items[0].license, "UNRESOLVED")
 
 
 if __name__ == "__main__":

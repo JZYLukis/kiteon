@@ -74,6 +74,94 @@ class ImageAnnotatorPage extends StatefulWidget {
   State<ImageAnnotatorPage> createState() => _ImageAnnotatorPageState();
 }
 
+class AnnotationRepaintNotifier extends ChangeNotifier {
+  final List<AnnotationStroke> committedStrokes = [];
+  AnnotationTool? activeTool;
+  Color? activeColor;
+  double activeStrokeWidth = 3.5;
+  final List<Offset> activePoints = [];
+
+  bool get hasActiveStroke => activeTool != null && activePoints.isNotEmpty;
+  bool get hasCommittedStrokes => committedStrokes.isNotEmpty;
+
+  void startStroke(
+    AnnotationTool tool,
+    Color color,
+    double width,
+    Offset normalizedPoint,
+  ) {
+    activeTool = tool;
+    activeColor = color;
+    activeStrokeWidth = width;
+    activePoints
+      ..clear()
+      ..add(Offset(
+        normalizedPoint.dx.clamp(0.0, 1.0),
+        normalizedPoint.dy.clamp(0.0, 1.0),
+      ));
+    notifyListeners();
+  }
+
+  void appendPoint(Offset normalizedPoint) {
+    final tool = activeTool;
+    if (tool == null) return;
+    final clamped = Offset(
+      normalizedPoint.dx.clamp(0.0, 1.0),
+      normalizedPoint.dy.clamp(0.0, 1.0),
+    );
+    if (tool == AnnotationTool.pen) {
+      activePoints.add(clamped);
+    } else if (activePoints.isEmpty) {
+      activePoints.add(clamped);
+    } else if (activePoints.length == 1) {
+      activePoints.add(clamped);
+    } else {
+      activePoints[1] = clamped;
+    }
+    notifyListeners();
+  }
+
+  bool commitStroke() {
+    final tool = activeTool;
+    final color = activeColor;
+    if (tool == null || color == null || activePoints.isEmpty) {
+      activeTool = null;
+      activeColor = null;
+      activePoints.clear();
+      notifyListeners();
+      return false;
+    }
+    committedStrokes.add(AnnotationStroke(
+      tool: tool,
+      color: color,
+      strokeWidth: activeStrokeWidth,
+      points: List<Offset>.unmodifiable(activePoints),
+    ));
+    activeTool = null;
+    activeColor = null;
+    activePoints.clear();
+    notifyListeners();
+    return true;
+  }
+
+  bool undo() {
+    if (committedStrokes.isEmpty) return false;
+    committedStrokes.removeLast();
+    notifyListeners();
+    return true;
+  }
+
+  bool clear() {
+    if (committedStrokes.isEmpty && activePoints.isEmpty) return false;
+    committedStrokes.clear();
+    activeTool = null;
+    activeColor = null;
+    activePoints.clear();
+    notifyListeners();
+    return true;
+  }
+}
+
 class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
   static const List<({Color color, String nameEn, String nameZh})> _palette = [
     (color: Color(0xFFE53935), nameEn: 'Red', nameZh: '红色'),
@@ -83,8 +171,8 @@ class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
   ];
 
   final GlobalKey _repaintKey = GlobalKey();
-  final List<AnnotationStroke> _strokes = [];
-  AnnotationStroke? _activeStroke;
+  final AnnotationRepaintNotifier _strokeNotifier =
+      AnnotationRepaintNotifier();
   AnnotationTool _tool = AnnotationTool.pen;
   Color _color = _palette.first.color;
   bool _exporting = false;
@@ -94,6 +182,12 @@ class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
   void initState() {
     super.initState();
     unawaited(_probeImageAspectRatio());
+  }
+
+  @override
+  void dispose() {
+    _strokeNotifier.dispose();
+    super.dispose();
   }
 
   Future<void> _probeImageAspectRatio() async {
@@ -128,39 +222,43 @@ class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
 
   void _onPanStart(DragStartDetails details, Size canvasSize) {
     final norm = _normalize(details.localPosition, canvasSize);
-    setState(() {
-      _activeStroke = AnnotationStroke(
-        tool: _tool,
-        color: _color,
-        strokeWidth: _tool == AnnotationTool.pen ? 3.5 : 3.0,
-        points: [norm],
-      );
-    });
+    _strokeNotifier.startStroke(
+      _tool,
+      _color,
+      _tool == AnnotationTool.pen ? 3.5 : 3.0,
+      norm,
+    );
   }
 
   void _onPanUpdate(DragUpdateDetails details, Size canvasSize) {
-    final cur = _activeStroke;
-    if (cur == null) return;
-    setState(() {
-      _activeStroke = cur.appendPoint(_normalize(details.localPosition, canvasSize));
-    });
+    if (!_strokeNotifier.hasActiveStroke) return;
+    _strokeNotifier.appendPoint(_normalize(details.localPosition, canvasSize));
   }
 
   void _onPanEnd(DragEndDetails _) {
-    final cur = _activeStroke;
-    if (cur == null) return;
-    setState(() {
-      if (cur.points.isNotEmpty) {
-        _strokes.add(cur);
-      }
-      _activeStroke = null;
-    });
+    final wasEmpty = !_strokeNotifier.hasCommittedStrokes;
+    if (_strokeNotifier.commitStroke() && wasEmpty && mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<Uint8List?> _renderPngAtRatio(
+    RenderRepaintBoundary boundary,
+    double pixelRatio,
+  ) async {
+    final image = await boundary.toImage(pixelRatio: pixelRatio);
+    try {
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      return byteData?.buffer.asUint8List();
+    } finally {
+      image.dispose();
+    }
   }
 
   Future<void> _exportAndReturn() async {
     if (_exporting) return;
     // Fast path: if user made zero annotations, return original bytes untouched.
-    if (_strokes.isEmpty) {
+    if (!_strokeNotifier.hasCommittedStrokes) {
       if (mounted) Navigator.of(context).pop<Uint8List>(widget.imageBytes);
       return;
     }
@@ -174,28 +272,16 @@ class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
       final size = boundary.size;
       final longest = math.max(size.width, size.height);
       final initialRatio = longest > 0 ? (1280.0 / longest).clamp(0.75, 2.0) : 1.25;
-      final candidateRatios = <double>[
-        initialRatio,
-        math.max(0.5, initialRatio * 0.72),
-        math.max(0.4, initialRatio * 0.5),
-        0.35,
-      ];
-
-      Uint8List? exported;
-      for (final ratio in candidateRatios) {
-        final image = await boundary.toImage(pixelRatio: ratio);
-        ByteData? byteData;
-        try {
-          byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-        } finally {
-          image.dispose();
-        }
-        if (byteData == null) continue;
-        final bytes = byteData.buffer.asUint8List();
-        exported = bytes;
-        final b64Len = ((bytes.length + 2) ~/ 3) * 4;
-        if (b64Len <= maxAttachmentBase64Chars) {
-          break;
+      var exported = await _renderPngAtRatio(boundary, initialRatio);
+      if (exported != null) {
+        final b64Len = ((exported.length + 2) ~/ 3) * 4;
+        if (b64Len > maxAttachmentBase64Chars) {
+          final maxRawBytes = (maxAttachmentBase64Chars * 3) ~/ 4;
+          final fallbackRatio = (initialRatio *
+                  math.sqrt(maxRawBytes / exported.length) *
+                  0.85)
+              .clamp(0.35, initialRatio * 0.75);
+          exported = await _renderPngAtRatio(boundary, fallbackRatio) ?? exported;
         }
       }
       if (!mounted) return;
@@ -213,10 +299,7 @@ class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
   Widget build(BuildContext context) {
     final c = context.colors;
     final s = widget.strings;
-    final allStrokes = [
-      ..._strokes,
-      if (_activeStroke != null) _activeStroke!,
-    ];
+    final hasStrokes = _strokeNotifier.hasCommittedStrokes;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -227,13 +310,21 @@ class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
           IconButton(
             key: const Key('annotator_undo_btn'),
             tooltip: s.annotatorUndo,
-            onPressed: _strokes.isEmpty ? null : () => setState(() => _strokes.removeLast()),
+            onPressed: !hasStrokes
+                ? null
+                : () {
+                    if (_strokeNotifier.undo()) setState(() {});
+                  },
             icon: const Icon(Icons.undo, size: 20),
           ),
           IconButton(
             key: const Key('annotator_clear_btn'),
             tooltip: s.annotatorClear,
-            onPressed: _strokes.isEmpty ? null : () => setState(() => _strokes.clear()),
+            onPressed: !hasStrokes
+                ? null
+                : () {
+                    if (_strokeNotifier.clear()) setState(() {});
+                  },
             icon: const Icon(Icons.delete_sweep_outlined, size: 20),
           ),
           Padding(
@@ -282,7 +373,10 @@ class _ImageAnnotatorPageState extends State<ImageAnnotatorPage> {
                                   ),
                                 ),
                                 CustomPaint(
-                                  painter: AnnotationCanvasPainter(allStrokes),
+                                  painter: AnnotationCanvasPainter(
+                                    _strokeNotifier.committedStrokes,
+                                    notifier: _strokeNotifier,
+                                  ),
                                 ),
                               ],
                             ),
@@ -427,78 +521,115 @@ class _ToolButton extends StatelessWidget {
 }
 
 class AnnotationCanvasPainter extends CustomPainter {
-  const AnnotationCanvasPainter(this.strokes);
+  AnnotationCanvasPainter(
+    this.strokes, {
+    AnnotationRepaintNotifier? notifier,
+  })  : _notifier = notifier,
+        super(repaint: notifier);
 
   final List<AnnotationStroke> strokes;
+  final AnnotationRepaintNotifier? _notifier;
 
   Offset _denormalize(Offset norm, Size size) => Offset(norm.dx * size.width, norm.dy * size.height);
+
+  void _paintStroke(
+    Canvas canvas,
+    Size size, {
+    required AnnotationTool tool,
+    required Color color,
+    required double strokeWidth,
+    required List<Offset> points,
+  }) {
+    if (points.isEmpty) return;
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = strokeWidth
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    switch (tool) {
+      case AnnotationTool.pen:
+        if (points.length == 1) {
+          canvas.drawCircle(
+            _denormalize(points.first, size),
+            strokeWidth * 0.5,
+            paint..style = PaintingStyle.fill,
+          );
+        } else {
+          final first = _denormalize(points.first, size);
+          final path = Path()..moveTo(first.dx, first.dy);
+          for (var i = 1; i < points.length; i++) {
+            final pt = _denormalize(points[i], size);
+            path.lineTo(pt.dx, pt.dy);
+          }
+          canvas.drawPath(path, paint);
+        }
+        break;
+
+      case AnnotationTool.rect:
+        if (points.length >= 2) {
+          final rect = Rect.fromPoints(
+            _denormalize(points.first, size),
+            _denormalize(points.last, size),
+          );
+          canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(4)), paint);
+        }
+        break;
+
+      case AnnotationTool.arrow:
+        if (points.length >= 2) {
+          final start = _denormalize(points.first, size);
+          final end = _denormalize(points.last, size);
+          canvas.drawLine(start, end, paint);
+          final angle = math.atan2(end.dy - start.dy, end.dx - start.dx);
+          const headLen = 14.0;
+          const headAngle = 0.48;
+          final p1 = Offset(
+            end.dx - headLen * math.cos(angle - headAngle),
+            end.dy - headLen * math.sin(angle - headAngle),
+          );
+          final p2 = Offset(
+            end.dx - headLen * math.cos(angle + headAngle),
+            end.dy - headLen * math.sin(angle + headAngle),
+          );
+          canvas.drawLine(end, p1, paint);
+          canvas.drawLine(end, p2, paint);
+        }
+        break;
+    }
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width <= 0 || size.height <= 0) return;
-    for (final stroke in strokes) {
-      if (stroke.points.isEmpty) continue;
-      final paint = Paint()
-        ..color = stroke.color
-        ..strokeWidth = stroke.strokeWidth
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round;
-
-      switch (stroke.tool) {
-        case AnnotationTool.pen:
-          if (stroke.points.length == 1) {
-            canvas.drawCircle(
-              _denormalize(stroke.points.first, size),
-              stroke.strokeWidth * 0.5,
-              paint..style = PaintingStyle.fill,
-            );
-          } else {
-            final first = _denormalize(stroke.points.first, size);
-            final path = Path()..moveTo(first.dx, first.dy);
-            for (var i = 1; i < stroke.points.length; i++) {
-              final pt = _denormalize(stroke.points[i], size);
-              path.lineTo(pt.dx, pt.dy);
-            }
-            canvas.drawPath(path, paint);
-          }
-          break;
-
-        case AnnotationTool.rect:
-          if (stroke.points.length >= 2) {
-            final rect = Rect.fromPoints(
-              _denormalize(stroke.points.first, size),
-              _denormalize(stroke.points.last, size),
-            );
-            canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(4)), paint);
-          }
-          break;
-
-        case AnnotationTool.arrow:
-          if (stroke.points.length >= 2) {
-            final start = _denormalize(stroke.points.first, size);
-            final end = _denormalize(stroke.points.last, size);
-            canvas.drawLine(start, end, paint);
-            final angle = math.atan2(end.dy - start.dy, end.dx - start.dx);
-            const headLen = 14.0;
-            const headAngle = 0.48;
-            final p1 = Offset(
-              end.dx - headLen * math.cos(angle - headAngle),
-              end.dy - headLen * math.sin(angle - headAngle),
-            );
-            final p2 = Offset(
-              end.dx - headLen * math.cos(angle + headAngle),
-              end.dy - headLen * math.sin(angle + headAngle),
-            );
-            canvas.drawLine(end, p1, paint);
-            canvas.drawLine(end, p2, paint);
-          }
-          break;
-      }
+    final list = _notifier?.committedStrokes ?? strokes;
+    for (final stroke in list) {
+      _paintStroke(
+        canvas,
+        size,
+        tool: stroke.tool,
+        color: stroke.color,
+        strokeWidth: stroke.strokeWidth,
+        points: stroke.points,
+      );
+    }
+    final active = _notifier;
+    if (active != null && active.hasActiveStroke) {
+      _paintStroke(
+        canvas,
+        size,
+        tool: active.activeTool!,
+        color: active.activeColor ?? Colors.red,
+        strokeWidth: active.activeStrokeWidth,
+        points: active.activePoints,
+      );
     }
   }
 
   @override
   bool shouldRepaint(covariant AnnotationCanvasPainter oldDelegate) =>
-      oldDelegate.strokes.length != strokes.length || oldDelegate.strokes != strokes;
+      oldDelegate._notifier != _notifier ||
+      oldDelegate.strokes.length != strokes.length ||
+      oldDelegate.strokes != strokes;
 }

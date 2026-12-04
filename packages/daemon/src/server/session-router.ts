@@ -97,6 +97,10 @@ export class KiteonSessionRouter {
   private pendingRelayHandshakeCount = 0;
   private readonly pendingHandshakesByIp = new Map<string, number>();
   private readonly handshakeAttemptsByIp = new Map<string, number[]>();
+  private handshakeSweepTick = 0;
+  // Ordered FIFO of unauthenticated relay sockets still in `await_hello`, so silent
+  // `/c/` connections can be evicted oldest-first instead of starving real mobile clients.
+  private readonly pendingRelayPreHello: Array<{ sock: KiteonTransportSocket; evict: () => void }> = [];
 
   constructor(core: KiteonSessionBackend, options: KiteonSessionRouterOptions = {}) {
     this.core = core;
@@ -148,28 +152,61 @@ export class KiteonSessionRouter {
     this.pendingRelayHandshakeCount = 0;
     this.pendingHandshakesByIp.clear();
     this.handshakeAttemptsByIp.clear();
+    this.pendingRelayPreHello.length = 0;
     for (const sock of sockets) {
       this.closeWithTerminateFallback(sock, code, reason, 500);
     }
   }
 
-  private allowHandshakeFromKey(remoteKey: string, maxPerMinute: number): boolean {
+  private pruneHandshakeAttempts(cutoff: number): void {
+    for (const [k, v] of this.handshakeAttemptsByIp.entries()) {
+      if (v.length === 0 || v[v.length - 1]! <= cutoff) {
+        this.handshakeAttemptsByIp.delete(k);
+      }
+    }
+    // Hard cap oldest keys if an attacker sprays distinct source keys within 60s.
+    while (this.handshakeAttemptsByIp.size > 1024) {
+      const oldestKey = this.handshakeAttemptsByIp.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.handshakeAttemptsByIp.delete(oldestKey);
+    }
+  }
+
+  private allowHandshakeFromKey(remoteKey: string, maxPerMinute: number): number | null {
     const now = Date.now();
     const cutoff = now - 60_000;
     const recent = (this.handshakeAttemptsByIp.get(remoteKey) ?? []).filter((t) => t > cutoff);
     if (recent.length >= maxPerMinute) {
       this.handshakeAttemptsByIp.set(remoteKey, recent);
-      return false;
+      return null;
     }
     recent.push(now);
     this.handshakeAttemptsByIp.set(remoteKey, recent);
-    if (this.handshakeAttemptsByIp.size > 512) {
-      for (const [k, v] of this.handshakeAttemptsByIp.entries()) {
-        if (v.length === 0 || v[v.length - 1]! <= cutoff) {
-          this.handshakeAttemptsByIp.delete(k);
-        }
+    this.handshakeSweepTick += 1;
+    if (this.handshakeSweepTick >= 32 || this.handshakeAttemptsByIp.size > 128) {
+      this.handshakeSweepTick = 0;
+      this.pruneHandshakeAttempts(cutoff);
+    }
+    return now;
+  }
+
+  private refundHandshakeAttempt(remoteKey: string, recordedAt: number | null): void {
+    if (recordedAt === null) return;
+    const list = this.handshakeAttemptsByIp.get(remoteKey);
+    if (!list || list.length === 0) return;
+    const idx = list.lastIndexOf(recordedAt);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+      if (list.length === 0) {
+        this.handshakeAttemptsByIp.delete(remoteKey);
       }
     }
+  }
+
+  private evictOldestSilentRelaySocket(): boolean {
+    const entry = this.pendingRelayPreHello.shift();
+    if (!entry) return false;
+    entry.evict();
     return true;
   }
 
@@ -232,16 +269,28 @@ export class KiteonSessionRouter {
 
     const isRelay = opts.isRelay === true;
     const rateLimit = isRelay ? this.maxRelayHandshakesPerMinute : this.maxHandshakesPerMinutePerIp;
+
+    // If relay handshake slots (or total pending slots) are saturated by silent unauthenticated
+    // `/c/` sockets still in `await_hello`, evict the oldest silent relay socket first so a
+    // legitimate mobile client is never locked out by unauthenticated probes.
+    while (
+      isRelay &&
+      (this.pendingRelayHandshakeCount >= this.maxPendingRelayHandshakes ||
+        this.pendingHandshakeCount >= this.maxPendingHandshakes)
+    ) {
+      if (!this.evictOldestSilentRelaySocket()) break;
+    }
+
     const ipPending = isRelay ? 0 : (this.pendingHandshakesByIp.get(remoteKey) ?? 0);
     const pendingLimitExceeded = isRelay
       ? this.pendingRelayHandshakeCount >= this.maxPendingRelayHandshakes
       : ipPending >= this.maxPendingHandshakesPerIp;
 
-    if (
-      this.pendingHandshakeCount >= this.maxPendingHandshakes ||
-      pendingLimitExceeded ||
-      !this.allowHandshakeFromKey(remoteKey, rateLimit)
-    ) {
+    // For LAN connections enforce per-IP rate limit up front; for relay connections defer rate-limit
+    // accounting until `client_hello` so silent unauthenticated `/c/` opens cannot burn the shared
+    // `"relay"` budget.
+    let recordedAttemptAt: number | null = null;
+    if (this.pendingHandshakeCount >= this.maxPendingHandshakes || pendingLimitExceeded) {
       const frame: HandshakeErrorFrame = {
         type: "handshake_error",
         v: PROTOCOL_VERSION,
@@ -251,6 +300,20 @@ export class KiteonSessionRouter {
       this.sendJsonSafe(sock, frame, true);
       this.closeWithTerminateFallback(sock, 1013, "Rate limited", 250);
       return;
+    }
+    if (!isRelay) {
+      recordedAttemptAt = this.allowHandshakeFromKey(remoteKey, rateLimit);
+      if (recordedAttemptAt === null) {
+        const frame: HandshakeErrorFrame = {
+          type: "handshake_error",
+          v: PROTOCOL_VERSION,
+          code: "UNAUTHORIZED",
+          message: "Too many concurrent or frequent handshakes",
+        };
+        this.sendJsonSafe(sock, frame, true);
+        this.closeWithTerminateFallback(sock, 1013, "Rate limited", 250);
+        return;
+      }
     }
 
     const connGeneration = this.resetGeneration;
@@ -295,13 +358,24 @@ export class KiteonSessionRouter {
 
     let handshakeTimer: NodeJS.Timeout;
 
+    const removeRelayPreHello = () => {
+      if (!isRelay) return;
+      const idx = this.pendingRelayPreHello.findIndex((item) => item.sock === sock);
+      if (idx >= 0) {
+        this.pendingRelayPreHello.splice(idx, 1);
+      }
+    };
+
     const cleanupState = () => {
       phase = "closed";
       clearTimeout(handshakeTimer);
+      removeRelayPreHello();
       releasePending();
       this.activeSockets.delete(sock);
       this.establishedClients.delete(sock);
+      pendingHandshake?.channel.dispose();
       pendingHandshake = null;
+      channel?.dispose();
       channel = null;
       for (const tokens of queuedPromptsByThread.values()) {
         for (const token of tokens) {
@@ -335,6 +409,17 @@ export class KiteonSessionRouter {
       }
     }, this.preHelloTimeoutMs);
 
+    if (isRelay) {
+      this.pendingRelayPreHello.push({
+        sock,
+        evict: () => {
+          if (phase === "await_hello") {
+            failAndClose("HANDSHAKE_TIMEOUT", "Evicted idle unauthenticated relay handshake");
+          }
+        },
+      });
+    }
+
     sock.onClose(cleanupState);
     sock.onError(cleanupState);
 
@@ -351,6 +436,22 @@ export class KiteonSessionRouter {
       }
 
       if (phase === "await_hello") {
+        removeRelayPreHello();
+        if (isRelay) {
+          recordedAttemptAt = this.allowHandshakeFromKey(remoteKey, rateLimit);
+          if (recordedAttemptAt === null) {
+            const frame: HandshakeErrorFrame = {
+              type: "handshake_error",
+              v: PROTOCOL_VERSION,
+              code: "UNAUTHORIZED",
+              message: "Too many concurrent or frequent handshakes",
+            };
+            this.sendJsonSafe(sock, frame, true);
+            cleanupState();
+            this.closeWithTerminateFallback(sock, 1013, "Rate limited", 250);
+            return;
+          }
+        }
         try {
           const hello = parseClientHello(parsed);
           const clientIdentityPub = fromBase64Url(hello.clientIdentityPub, KEY_BYTES);
@@ -380,19 +481,29 @@ export class KiteonSessionRouter {
           const daemonEph = generateEphemeralKeyPair();
           const daemonNonce = randomBytes(NONCE_BYTES);
 
-          const sharedSecret = computeSharedSecret(daemonEph.privateKey, clientEphPub);
-          const transcriptHash = computeHandshakeTranscript({
-            clientIdentityPub,
-            daemonIdentityPub: daemonIdentity.publicKey,
-            clientEphPub,
-            daemonEphPub: daemonEph.publicKey,
-            clientNonce,
-            daemonNonce,
-            clientId: hello.clientId,
-            clientLabel: hello.clientLabel ?? "",
-          });
-          const serverSig = signHandshake("server", transcriptHash, daemonIdentity.privateKey);
-          const keys = deriveTransportKeys(sharedSecret, transcriptHash);
+          let sharedSecret: Uint8Array | null = null;
+          let transcriptHash: Uint8Array;
+          let serverSig: Uint8Array;
+          let keys: ReturnType<typeof deriveTransportKeys>;
+          try {
+            sharedSecret = computeSharedSecret(daemonEph.privateKey, clientEphPub);
+            transcriptHash = computeHandshakeTranscript({
+              clientIdentityPub,
+              daemonIdentityPub: daemonIdentity.publicKey,
+              clientEphPub,
+              daemonEphPub: daemonEph.publicKey,
+              clientNonce,
+              daemonNonce,
+              clientId: hello.clientId,
+              clientLabel: hello.clientLabel ?? "",
+            });
+            serverSig = signHandshake("server", transcriptHash, daemonIdentity.privateKey);
+            keys = deriveTransportKeys(sharedSecret, transcriptHash);
+          } finally {
+            sharedSecret?.fill(0);
+            daemonEph.privateKey.fill(0);
+            daemonIdentity.privateKey.fill(0);
+          }
 
           pendingHandshake = {
             clientId: pairedRecord ? pairedRecord.clientId : hello.clientId,
@@ -471,6 +582,8 @@ export class KiteonSessionRouter {
           }
 
           clearTimeout(handshakeTimer);
+          this.refundHandshakeAttempt(remoteKey, recordedAttemptAt);
+          recordedAttemptAt = null;
           releasePending();
           const establishedIdentityPub = pendingHandshake.clientIdentityPubCanonical;
           const establishedLabel = existingPaired ? existingPaired.label : pendingHandshake.clientLabel;
@@ -929,6 +1042,7 @@ export class KiteonSessionRouter {
           return;
         }
         case "get_capabilities": {
+          const undeclaredReason = "Capability not explicitly declared by backend";
           const capabilities: BackendCapabilitiesSnapshot = this.core.getCapabilities
             ? await this.core.getCapabilities()
             : {
@@ -939,21 +1053,27 @@ export class KiteonSessionRouter {
                 protocolSummary: "Custom KiteonSessionBackend",
                 deleteSemantics: "delete",
                 capabilities: {
-                  compliantAccess: { level: "native" },
-                  sessionCrud: { level: "native" },
-                  turnStreaming: { level: "native" },
-                  losslessSync: { level: "native" },
-                  liveDesktopContinuity: { level: "unsupported" },
-                  processTransparency: { level: "native" },
-                  structuredDiff: { level: "native" },
-                  permissionApproval: { level: "native" },
-                  runtimeControls: { level: "native" },
-                  imageAttachments: { level: "unsupported" },
-                  historyPagination: { level: "unsupported" },
-                  commandsAndContext: { level: "unsupported" },
-                  workspaceHierarchy: { level: this.core.listWorkspaces ? "native" : "unsupported" },
-                  crossEngineHandoff: { level: "unsupported" },
-                  providerUsage: { level: this.core.getUsage ? "partial" : "unsupported" },
+                  compliantAccess: { level: "partial", reason: undeclaredReason },
+                  sessionCrud: { level: "partial", reason: undeclaredReason },
+                  turnStreaming: { level: "partial", reason: undeclaredReason },
+                  losslessSync: { level: "partial", reason: undeclaredReason },
+                  liveDesktopContinuity: { level: "unsupported", reason: undeclaredReason },
+                  processTransparency: { level: "partial", reason: undeclaredReason },
+                  structuredDiff: { level: "partial", reason: undeclaredReason },
+                  permissionApproval: { level: "partial", reason: undeclaredReason },
+                  runtimeControls: { level: "partial", reason: undeclaredReason },
+                  imageAttachments: { level: "partial", reason: undeclaredReason },
+                  historyPagination: { level: "partial", reason: undeclaredReason },
+                  commandsAndContext: { level: "partial", reason: undeclaredReason },
+                  workspaceHierarchy: {
+                    level: this.core.listWorkspaces ? "partial" : "unsupported",
+                    reason: undeclaredReason,
+                  },
+                  crossEngineHandoff: { level: "partial", reason: undeclaredReason },
+                  providerUsage: {
+                    level: this.core.getUsage ? "partial" : "unsupported",
+                    reason: undeclaredReason,
+                  },
                 },
               };
           sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { capabilities } });

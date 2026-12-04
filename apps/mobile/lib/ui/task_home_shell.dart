@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:kiteon_client/kiteon_client.dart';
@@ -88,7 +89,13 @@ class _TaskHomeShellState extends State<TaskHomeShell>
   double? _lastLayoutWidth;
   double? _savedSidebarWidth;
   double? _draggingSidebarWidth;
-  double _sidebarDragAccumDx = 0.0;
+  double? _dividerDragOriginX;
+  double? _dividerDragOriginWidth;
+  double? _sidebarDragDownX;
+  double _sidebarDragLastX = 0.0;
+  double? _convDragDownX;
+  double _convDragLastX = 0.0;
+  final Map<int, Offset> _sidebarPointerDown = {};
   CompanionInspectorState? _inspector;
   bool _inspectorVisibleNow = false;
   bool _inPaneOverlayActive = false;
@@ -112,6 +119,25 @@ class _TaskHomeShellState extends State<TaskHomeShell>
   StreamSubscription<ThreadCompletionAlert>? _completionSub;
   ThreadCompletionAlert? _activeCompletionAlert;
   Timer? _completionAlertTimer;
+
+  ThreadTimelineState? _cachedInspectablesTimeline;
+  int _cachedInspectablesRev = -1;
+  ThreadInspectableSummary? _cachedInspectablesSummary;
+
+  List<ThreadSummary>? _cachedHomeThreads;
+  List<ProjectDescriptor>? _cachedHomeProjects;
+  List<WorkspaceDescriptor>? _cachedHomeWorkspaces;
+  TaskHomeMode? _cachedHomeMode;
+  bool _cachedHomeHierarchy = false;
+  String _cachedHomeQuery = '';
+  Set<String> _cachedHomeCollapsed = const {};
+  Map<String, int> _cachedHomeVisibleCounts = const {};
+  Set<String> _cachedHomeFullyExpanded = const {};
+  Set<String> _cachedHomeUnread = const {};
+  DateTime? _cachedHomeNow;
+  int _cachedHomeDayStamp = -1;
+  bool _cachedHomeIsZh = false;
+  List<TaskHomeItem> _cachedHomeItems = const [];
 
   @override
   void initState() {
@@ -277,6 +303,15 @@ class _TaskHomeShellState extends State<TaskHomeShell>
             _maximizedPaneIndex = _focusedPaneIndex;
           }
           _syncPinnedPaneThreadsToController();
+          needsRebuild = true;
+        }
+      } else if (_multiPaneMode.isMultiPane &&
+          nextThread == null &&
+          nextWs != null) {
+        if (_multiPaneOverlaySidebarOpen || _multiPaneReplyExpanded) {
+          _multiPaneOverlaySidebarOpen = false;
+          _multiPaneReplyExpanded = false;
+          _clearSearchState();
           needsRebuild = true;
         }
       } else if (_multiPaneMode.isMultiPane &&
@@ -477,8 +512,24 @@ class _TaskHomeShellState extends State<TaskHomeShell>
     }
   }
 
+  void _clearSearchState({bool deferControllerClear = false}) {
+    final hadControllerText = _searchController.text.isNotEmpty;
+    _searchOpen = false;
+    _query = '';
+    if (!hadControllerText) return;
+    if (deferControllerClear) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_searchOpen && _searchController.text.isNotEmpty) {
+          _searchController.clear();
+        }
+      });
+    } else {
+      _searchController.clear();
+    }
+  }
+
   void _closeSearch() {
-    if (!_searchOpen && _query.isEmpty) return;
+    if (!_searchOpen && _query.isEmpty && _searchController.text.isEmpty) return;
     _searchController.clear();
     setState(() {
       _searchOpen = false;
@@ -520,7 +571,7 @@ class _TaskHomeShellState extends State<TaskHomeShell>
 
   void _togglePaneCollapsed() {
     final w = MediaQuery.maybeSizeOf(context)?.width ?? 0;
-    if (_multiPaneVisibleNow && w > 0 && w < 1080.0) {
+    if (_multiPaneVisibleNow && w > 0 && w < 1080.0 && _paneCollapsed) {
       setState(() {
         _multiPaneOverlaySidebarOpen = !_multiPaneOverlaySidebarOpen;
         if (!_multiPaneOverlaySidebarOpen && _searchOpen) {
@@ -541,10 +592,14 @@ class _TaskHomeShellState extends State<TaskHomeShell>
       _draggingInspectorWidth = null;
       _maximizedPaneIndex = null;
       _tabDropdownOpen = false;
-      _multiPaneOverlaySidebarOpen = false;
+      if (_multiPaneOverlaySidebarOpen) {
+        _multiPaneOverlaySidebarOpen = false;
+        _clearSearchState();
+      }
       if (screenW < 1080.0) {
         _paneCollapsed = true;
         _hasUnfoldOverride = true;
+        _clearSearchState();
       }
     });
   }
@@ -618,7 +673,10 @@ class _TaskHomeShellState extends State<TaskHomeShell>
         _focusedPaneIndex = 0;
         _maximizedPaneIndex = null;
         _multiPaneReplyExpanded = false;
-        _multiPaneOverlaySidebarOpen = false;
+        if (_multiPaneOverlaySidebarOpen) {
+          _multiPaneOverlaySidebarOpen = false;
+          _clearSearchState();
+        }
         _tabDropdownOpen = false;
       });
       unawaited(ctrl.setPinnedPaneThreads(const <String>[]));
@@ -664,7 +722,10 @@ class _TaskHomeShellState extends State<TaskHomeShell>
       _focusedPaneIndex = nextFocused;
       _maximizedPaneIndex = null;
       _multiPaneReplyExpanded = false;
-      _multiPaneOverlaySidebarOpen = false;
+      if (_multiPaneOverlaySidebarOpen) {
+        _multiPaneOverlaySidebarOpen = false;
+        _clearSearchState();
+      }
       _tabDropdownOpen = false;
       _inPaneOverlayActive = false;
       _inspector = null;
@@ -673,6 +734,7 @@ class _TaskHomeShellState extends State<TaskHomeShell>
         _paneCollapsed = true;
         _hasUnfoldOverride = true;
         _draggingSidebarWidth = null;
+        _clearSearchState();
       }
     });
     _syncPinnedPaneThreadsToController();
@@ -1002,12 +1064,22 @@ class _TaskHomeShellState extends State<TaskHomeShell>
           targetPaneIndex < _paneSlots.length) {
         setState(() => _focusedPaneIndex = targetPaneIndex);
       }
-      await widget.controller.createThread(
+      final ok = await widget.controller.createThread(
         result.cwd,
         engineId: result.engineId,
         modelId: result.modelId,
         workspaceId: result.workspaceId,
       );
+      if (ok && mounted) {
+        ScaffoldMessenger.maybeOf(context)?.removeCurrentSnackBar();
+      } else if (!ok && mounted) {
+        final err = widget.controller.lastError?.trim();
+        _showNotice(
+          (err != null && err.isNotEmpty)
+              ? formatUserFriendlyError(err, widget.strings)
+              : widget.strings.createThreadFailedError,
+        );
+      }
     }
   }
 
@@ -1447,6 +1519,15 @@ class _TaskHomeShellState extends State<TaskHomeShell>
 
   @override
   Widget build(BuildContext context) {
+    final content = _buildShell(context);
+    final prefs = widget.uiPrefs;
+    if (prefs != null && !identical(KiteonUiPrefsScope.readOf(context), prefs)) {
+      return KiteonUiPrefsScope(notifier: prefs, child: content);
+    }
+    return content;
+  }
+
+  Widget _buildShell(BuildContext context) {
     final s = widget.strings;
     final c = context.colors;
 
@@ -1469,28 +1550,41 @@ class _TaskHomeShellState extends State<TaskHomeShell>
         // Unfolding directly from an active narrow conversation auto-collapses
         // the left sidebar so tables/code/diffs immediately receive full width;
         // unfolding from Task Home shows dual-pane.
-        if (_lastWideLayout == false && wide) {
+        final wasWide = _lastWideLayout;
+        if (wasWide == false && wide) {
           _paneCollapsed = ctrl.hasOpenConversationOrWorkspace;
           _hasUnfoldOverride = true;
           _draggingSidebarWidth = null;
+          if (_searchOpen || _query.isNotEmpty) {
+            _clearSearchState(deferControllerClear: true);
+          }
         } else if (!wide) {
           _draggingSidebarWidth = null;
         }
         _lastWideLayout = wide;
         final activeTidForInspector = ctrl.selectedThreadId;
+        final activeTimelineForInspector = activeTidForInspector != null
+            ? ctrl.timelineFor(activeTidForInspector)
+            : null;
         final activeInspectables = (wide && activeTidForInspector != null)
-            ? summarizeThreadInspectables(
-                ctrl.timelineFor(activeTidForInspector))
+            ? _memoizedInspectables(activeTimelineForInspector)
             : null;
         final inspectorActive = wide &&
             _inspector != null &&
             activeTidForInspector != null &&
             _inspector!.threadId == activeTidForInspector;
         _inspectorVisibleNow = inspectorActive;
+        final viewingEmptyWorkspace =
+            ctrl.selectedThreadId == null && ctrl.selectedWorkspaceId != null;
         final multiPaneGridActive = wide &&
             _multiPaneMode.isMultiPane &&
             !inspectorActive &&
-            _maximizedPaneIndex == null;
+            _maximizedPaneIndex == null &&
+            !viewingEmptyWorkspace;
+        final multiPaneImeBottomInset =
+            (multiPaneGridActive && _multiPaneReplyExpanded)
+                ? MediaQuery.viewInsetsOf(context).bottom
+                : 0.0;
         _multiPaneVisibleNow = multiPaneGridActive;
         if (multiPaneGridActive) {
           _inPaneOverlayActive = false;
@@ -1504,6 +1598,9 @@ class _TaskHomeShellState extends State<TaskHomeShell>
               (multiPaneGridActive && (shrunkBelowDesktop || width < 740.0))) {
             _paneCollapsed = true;
             _draggingSidebarWidth = null;
+            if (_searchOpen || _query.isNotEmpty) {
+              _clearSearchState(deferControllerClear: true);
+            }
           }
         }
         _lastLayoutWidth = width;
@@ -1515,6 +1612,10 @@ class _TaskHomeShellState extends State<TaskHomeShell>
         if (!wide) {
           _draggingInspectorWidth = null;
           _multiPaneReplyExpanded = false;
+          if (_multiPaneOverlaySidebarOpen ||
+              (wasWide == true && (_searchOpen || _query.isNotEmpty))) {
+            _clearSearchState(deferControllerClear: true);
+          }
           _multiPaneOverlaySidebarOpen = false;
           if (!ctrl.hasOpenConversationOrWorkspace &&
               _multiPaneMode.isMultiPane) {
@@ -1527,7 +1628,12 @@ class _TaskHomeShellState extends State<TaskHomeShell>
             });
           }
         } else if (!multiPaneGridActive || width >= 1080.0) {
-          _multiPaneOverlaySidebarOpen = false;
+          if (_multiPaneOverlaySidebarOpen) {
+            _multiPaneOverlaySidebarOpen = false;
+            if (_searchOpen || _query.isNotEmpty) {
+              _clearSearchState(deferControllerClear: true);
+            }
+          }
         }
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
@@ -1647,8 +1753,9 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                         MultiPaneLayoutPickerButton(
                           mode: _multiPaneMode,
                           strings: s,
-                          suspendedByOverlay:
-                              inspectorActive || _maximizedPaneIndex != null,
+                          suspendedByOverlay: inspectorActive ||
+                              _maximizedPaneIndex != null ||
+                              viewingEmptyWorkspace,
                           onSelected: _setMultiPaneLayout,
                         ),
                       IconButton(
@@ -1876,58 +1983,119 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                                         key: const Key('wide_dual_pane_shell'),
                                         children: [
                                 if (!_paneCollapsed) ...[
-                                  GestureDetector(
-                                    key: const Key('wide_sidebar_swipe_region'),
+                                  Listener(
                                     behavior: HitTestBehavior.translucent,
-                                    onHorizontalDragStart: (_) {
-                                      _sidebarDragAccumDx = 0.0;
+                                    onPointerDown: (ev) {
+                                      _sidebarPointerDown[ev.pointer] =
+                                          ev.position;
                                     },
-                                    onHorizontalDragUpdate: (d) {
-                                      _sidebarDragAccumDx += d.delta.dx;
-                                    },
-                                    onHorizontalDragEnd: (d) {
-                                      final vx = d.primaryVelocity ?? 0.0;
-                                      if (vx < -360.0 ||
-                                          _sidebarDragAccumDx < -64.0) {
+                                    onPointerUp: (ev) {
+                                      final start =
+                                          _sidebarPointerDown.remove(ev.pointer);
+                                      if (start == null || _paneCollapsed) {
+                                        return;
+                                      }
+                                      final dx = ev.position.dx - start.dx;
+                                      final dy = ev.position.dy - start.dy;
+                                      if (dx < -56.0 &&
+                                          dx.abs() > dy.abs() * 1.4) {
                                         unawaited(HapticFeedback.selectionClick()
                                             .catchError((Object _) {}));
                                         _setPaneCollapsed(true);
                                       }
-                                      _sidebarDragAccumDx = 0.0;
                                     },
-                                    onHorizontalDragCancel: () {
-                                      _sidebarDragAccumDx = 0.0;
+                                    onPointerCancel: (ev) {
+                                      _sidebarPointerDown.remove(ev.pointer);
                                     },
-                                    child: SizedBox(
-                                      width: paneWidth,
-                                      child: ColoredBox(
-                                        color: c.sidebar,
-                                        child: _buildTaskHomePane(ctrl, s,
-                                            compact: true),
+                                    child: GestureDetector(
+                                      key:
+                                          const Key('wide_sidebar_swipe_region'),
+                                      behavior: HitTestBehavior.translucent,
+                                      onHorizontalDragDown: (d) {
+                                        _sidebarDragDownX = d.globalPosition.dx;
+                                        _sidebarDragLastX = d.globalPosition.dx;
+                                      },
+                                      onHorizontalDragStart: (d) {
+                                        _sidebarDragDownX ??=
+                                            d.globalPosition.dx;
+                                        _sidebarDragLastX = d.globalPosition.dx;
+                                      },
+                                      onHorizontalDragUpdate: (d) {
+                                        _sidebarDragLastX = d.globalPosition.dx;
+                                      },
+                                      onHorizontalDragEnd: (d) {
+                                        final vx = d.primaryVelocity ?? 0.0;
+                                        final totalDx =
+                                            _sidebarDragDownX != null
+                                                ? (_sidebarDragLastX -
+                                                    _sidebarDragDownX!)
+                                                : 0.0;
+                                        if (!_paneCollapsed &&
+                                            (vx < -220.0 || totalDx < -52.0)) {
+                                          unawaited(HapticFeedback
+                                                  .selectionClick()
+                                              .catchError((Object _) {}));
+                                          _setPaneCollapsed(true);
+                                        }
+                                        _sidebarDragDownX = null;
+                                        _sidebarDragLastX = 0.0;
+                                      },
+                                      onHorizontalDragCancel: () {
+                                        _sidebarDragDownX = null;
+                                        _sidebarDragLastX = 0.0;
+                                      },
+                                      child: SizedBox(
+                                        width: paneWidth,
+                                        child: ColoredBox(
+                                          color: c.sidebar,
+                                          child: _buildTaskHomePane(ctrl, s,
+                                              compact: true),
+                                        ),
                                       ),
                                     ),
                                   ),
                                   _DraggableSidebarDivider(
                                     tooltip: s.resizeSidebarTooltip,
                                     dragging: _draggingSidebarWidth != null,
-                                    onDragStart: () {
+                                    onDragDown: (globalX) {
+                                      _dividerDragOriginX = globalX;
+                                      _dividerDragOriginWidth =
+                                          resolvedSidebarWidth;
+                                    },
+                                    onDragStart: (globalX) {
                                       setState(() {
+                                        final originX =
+                                            _dividerDragOriginX ?? globalX;
+                                        final originW =
+                                            _dividerDragOriginWidth ??
+                                                resolvedSidebarWidth;
+                                        _dividerDragOriginX = originX;
+                                        _dividerDragOriginWidth = originW;
                                         _draggingSidebarWidth =
-                                            resolvedSidebarWidth;
+                                            (originW + (globalX - originX))
+                                                .clamp(
+                                                    120.0, maxSidebarDragWidth);
                                       });
                                     },
-                                    onDragUpdate: (deltaDx) {
+                                    onDragUpdate: (globalX) {
                                       setState(() {
-                                        final base = _draggingSidebarWidth ??
-                                            resolvedSidebarWidth;
-                                        _draggingSidebarWidth = (base + deltaDx)
-                                            .clamp(120.0, maxSidebarDragWidth);
+                                        final originX =
+                                            _dividerDragOriginX ?? globalX;
+                                        final originW =
+                                            _dividerDragOriginWidth ??
+                                                resolvedSidebarWidth;
+                                        _draggingSidebarWidth =
+                                            (originW + (globalX - originX))
+                                                .clamp(
+                                                    120.0, maxSidebarDragWidth);
                                       });
                                     },
                                     onDragEnd: (velocityX) {
                                       final current = _draggingSidebarWidth ??
                                           resolvedSidebarWidth;
-                                      if (velocityX < -450.0 ||
+                                      _dividerDragOriginX = null;
+                                      _dividerDragOriginWidth = null;
+                                      if (velocityX < -280.0 ||
                                           current <
                                               kiteonSidebarSnapCollapseThreshold) {
                                         unawaited(HapticFeedback.lightImpact()
@@ -1947,6 +2115,8 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                                           ?.setDualPaneSidebarWidth(clamped));
                                     },
                                     onDragCancel: () {
+                                      _dividerDragOriginX = null;
+                                      _dividerDragOriginWidth = null;
                                       if (_draggingSidebarWidth != null) {
                                         setState(() =>
                                             _draggingSidebarWidth = null);
@@ -1973,7 +2143,7 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                                     builder: (context) {
                                       final leftUsedWidth = _paneCollapsed
                                           ? 30.0
-                                          : (paneWidth + 12.0);
+                                          : (paneWidth + 16.0);
                                       if (multiPaneGridActive) {
                                         return MultiPaneCockpitWorkspace(
                                           controller: ctrl,
@@ -1984,6 +2154,8 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                                           focusedPaneIndex: _focusedPaneIndex,
                                           replyExpanded:
                                               _multiPaneReplyExpanded,
+                                          imeBottomInset:
+                                              multiPaneImeBottomInset,
                                           onReplyExpandedChanged: (expanded) {
                                             if (_multiPaneReplyExpanded !=
                                                     expanded &&
@@ -2092,18 +2264,35 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                                         key: const Key(
                                             'wide_conversation_swipe_region'),
                                         behavior: HitTestBehavior.translucent,
+                                        onHorizontalDragDown: (d) {
+                                          _convDragDownX = d.globalPosition.dx;
+                                          _convDragLastX = d.globalPosition.dx;
+                                        },
+                                        onHorizontalDragStart: (d) {
+                                          _convDragDownX ??=
+                                              d.globalPosition.dx;
+                                          _convDragLastX = d.globalPosition.dx;
+                                        },
+                                        onHorizontalDragUpdate: (d) {
+                                          _convDragLastX = d.globalPosition.dx;
+                                        },
                                         onHorizontalDragEnd: (d) {
                                           final vx = d.primaryVelocity ?? 0.0;
+                                          final totalDx = _convDragDownX != null
+                                              ? (_convDragLastX -
+                                                  _convDragDownX!)
+                                              : 0.0;
                                           if (_paneCollapsed &&
                                               !_tabDropdownOpen &&
-                                              vx > 380.0) {
+                                              (vx > 240.0 || totalDx > 60.0)) {
                                             unawaited(HapticFeedback
                                                     .selectionClick()
                                                 .catchError((Object _) {}));
                                             _setPaneCollapsed(false);
                                           } else if (canQuickOpenInspector &&
                                               !_tabDropdownOpen &&
-                                              vx < -380.0) {
+                                              (vx < -240.0 ||
+                                                  totalDx < -60.0)) {
                                             unawaited(HapticFeedback
                                                     .selectionClick()
                                                 .catchError((Object _) {}));
@@ -2115,6 +2304,12 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                                               ),
                                             );
                                           }
+                                          _convDragDownX = null;
+                                          _convDragLastX = 0.0;
+                                        },
+                                        onHorizontalDragCancel: () {
+                                          _convDragDownX = null;
+                                          _convDragLastX = 0.0;
                                         },
                                         child: !ctrl
                                                 .hasOpenConversationOrWorkspace
@@ -2435,36 +2630,78 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                                     280.0,
                                     math.max(220.0, width * 0.72),
                                   ),
-                                  child: GestureDetector(
+                                  child: Listener(
                                     behavior: HitTestBehavior.translucent,
-                                    onHorizontalDragStart: (_) {
-                                      _sidebarDragAccumDx = 0.0;
+                                    onPointerDown: (ev) {
+                                      _sidebarPointerDown[ev.pointer] =
+                                          ev.position;
                                     },
-                                    onHorizontalDragUpdate: (d) {
-                                      _sidebarDragAccumDx += d.delta.dx;
-                                    },
-                                    onHorizontalDragEnd: (d) {
-                                      final vx = d.primaryVelocity ?? 0.0;
-                                      if (vx < -320.0 ||
-                                          _sidebarDragAccumDx < -56.0) {
-                                        setState(() =>
-                                            _multiPaneOverlaySidebarOpen =
-                                                false);
+                                    onPointerUp: (ev) {
+                                      final start =
+                                          _sidebarPointerDown.remove(ev.pointer);
+                                      if (start == null ||
+                                          !_multiPaneOverlaySidebarOpen) {
+                                        return;
                                       }
-                                      _sidebarDragAccumDx = 0.0;
+                                      final dx = ev.position.dx - start.dx;
+                                      final dy = ev.position.dy - start.dy;
+                                      if (dx < -56.0 &&
+                                          dx.abs() > dy.abs() * 1.4) {
+                                        setState(() {
+                                          _multiPaneOverlaySidebarOpen = false;
+                                          _clearSearchState();
+                                        });
+                                      }
                                     },
-                                    onHorizontalDragCancel: () {
-                                      _sidebarDragAccumDx = 0.0;
+                                    onPointerCancel: (ev) {
+                                      _sidebarPointerDown.remove(ev.pointer);
                                     },
-                                    child: Material(
-                                      key: const Key(
-                                          'multi_pane_sidebar_overlay_drawer'),
-                                      elevation: 10,
-                                      color: c.sidebar,
-                                      shape: Border(
-                                          right: BorderSide(color: c.border)),
-                                      child: _buildTaskHomePane(ctrl, s,
-                                          compact: true),
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.translucent,
+                                      onHorizontalDragDown: (d) {
+                                        _sidebarDragDownX = d.globalPosition.dx;
+                                        _sidebarDragLastX = d.globalPosition.dx;
+                                      },
+                                      onHorizontalDragStart: (d) {
+                                        _sidebarDragDownX ??=
+                                            d.globalPosition.dx;
+                                        _sidebarDragLastX = d.globalPosition.dx;
+                                      },
+                                      onHorizontalDragUpdate: (d) {
+                                        _sidebarDragLastX = d.globalPosition.dx;
+                                      },
+                                      onHorizontalDragEnd: (d) {
+                                        final vx = d.primaryVelocity ?? 0.0;
+                                        final totalDx =
+                                            _sidebarDragDownX != null
+                                                ? (_sidebarDragLastX -
+                                                    _sidebarDragDownX!)
+                                                : 0.0;
+                                        if (_multiPaneOverlaySidebarOpen &&
+                                            (vx < -220.0 || totalDx < -52.0)) {
+                                          setState(() {
+                                            _multiPaneOverlaySidebarOpen =
+                                                false;
+                                            _clearSearchState();
+                                          });
+                                        }
+                                        _sidebarDragDownX = null;
+                                        _sidebarDragLastX = 0.0;
+                                      },
+                                      onHorizontalDragCancel: () {
+                                        _sidebarDragDownX = null;
+                                        _sidebarDragLastX = 0.0;
+                                      },
+                                      child: Material(
+                                        key: const Key(
+                                            'multi_pane_sidebar_overlay_drawer'),
+                                        elevation: 10,
+                                        color: c.sidebar,
+                                        shape: Border(
+                                            right: BorderSide(color: c.border)),
+                                        child: _buildTaskHomePane(ctrl, s,
+                                            compact: true),
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -2560,6 +2797,88 @@ class _TaskHomeShellState extends State<TaskHomeShell>
     );
   }
 
+  ThreadInspectableSummary _memoizedInspectables(
+    ThreadTimelineState? timeline,
+  ) {
+    final rev = timeline?.revision ?? -1;
+    if (_cachedInspectablesSummary != null &&
+        identical(_cachedInspectablesTimeline, timeline) &&
+        _cachedInspectablesRev == rev) {
+      return _cachedInspectablesSummary!;
+    }
+    final summary = summarizeThreadInspectables(timeline);
+    _cachedInspectablesTimeline = timeline;
+    _cachedInspectablesRev = rev;
+    _cachedInspectablesSummary = summary;
+    return summary;
+  }
+
+  List<TaskHomeItem> _memoizedBuildTaskHomeItems(
+    SessionController ctrl,
+    KiteonStrings s,
+  ) {
+    final threads = ctrl.threads;
+    final projects = ctrl.projects;
+    final workspaces = ctrl.workspaces;
+    final hierarchy = ctrl.workspaceHierarchySupported;
+    final unread = ctrl.unreadThreadIds;
+    final now = widget.homeNow;
+    final ref = (now ?? DateTime.now()).toLocal();
+    final dayStamp = ref.year * 10000 + ref.month * 100 + ref.day;
+
+    if (identical(_cachedHomeThreads, threads) &&
+        identical(_cachedHomeProjects, projects) &&
+        identical(_cachedHomeWorkspaces, workspaces) &&
+        _cachedHomeMode == _mode &&
+        _cachedHomeHierarchy == hierarchy &&
+        _cachedHomeQuery == _query &&
+        _cachedHomeNow == now &&
+        _cachedHomeDayStamp == dayStamp &&
+        _cachedHomeIsZh == s.isZh &&
+        setEquals(_cachedHomeCollapsed, _collapsedGroups) &&
+        mapEquals(_cachedHomeVisibleCounts, _groupVisibleCounts) &&
+        setEquals(_cachedHomeFullyExpanded, _fullyExpandedGroups) &&
+        setEquals(_cachedHomeUnread, unread)) {
+      return _cachedHomeItems;
+    }
+
+    final items = buildTaskHomeItems(
+      threads: threads,
+      mode: _mode,
+      otherWorkspaceLabel: s.otherWorkspace,
+      todayLabel: s.bucketToday,
+      yesterdayLabel: s.bucketYesterday,
+      thisWeekLabel: s.bucketThisWeek,
+      earlierLabel: s.bucketEarlier,
+      workspaceHierarchySupported: hierarchy,
+      projects: projects,
+      workspaces: workspaces,
+      otherProjectLabel: s.otherProject,
+      unassignedWorkspaceLabel: s.unassignedWorkspaceGroup,
+      collapsedGroups: _collapsedGroups,
+      groupVisibleCounts: _groupVisibleCounts,
+      fullyExpandedGroups: _fullyExpandedGroups,
+      unreadThreadIds: unread,
+      query: _query,
+      now: now,
+    );
+    _cachedHomeThreads = threads;
+    _cachedHomeProjects = projects;
+    _cachedHomeWorkspaces = workspaces;
+    _cachedHomeMode = _mode;
+    _cachedHomeHierarchy = hierarchy;
+    _cachedHomeQuery = _query;
+    _cachedHomeCollapsed = Set<String>.of(_collapsedGroups);
+    _cachedHomeVisibleCounts = Map<String, int>.of(_groupVisibleCounts);
+    _cachedHomeFullyExpanded = Set<String>.of(_fullyExpandedGroups);
+    _cachedHomeUnread = Set<String>.of(unread);
+    _cachedHomeNow = now;
+    _cachedHomeDayStamp = dayStamp;
+    _cachedHomeIsZh = s.isZh;
+    _cachedHomeItems = items;
+    return items;
+  }
+
   Widget _buildTaskHomePane(
     SessionController ctrl,
     KiteonStrings s, {
@@ -2568,26 +2887,7 @@ class _TaskHomeShellState extends State<TaskHomeShell>
     final c = context.colors;
     final inHierarchyWorkspacesMode =
         _mode == TaskHomeMode.workspaces && ctrl.workspaceHierarchySupported;
-    final items = buildTaskHomeItems(
-      threads: ctrl.threads,
-      mode: _mode,
-      otherWorkspaceLabel: s.otherWorkspace,
-      todayLabel: s.bucketToday,
-      yesterdayLabel: s.bucketYesterday,
-      thisWeekLabel: s.bucketThisWeek,
-      earlierLabel: s.bucketEarlier,
-      workspaceHierarchySupported: ctrl.workspaceHierarchySupported,
-      projects: ctrl.projects,
-      workspaces: ctrl.workspaces,
-      otherProjectLabel: s.otherProject,
-      unassignedWorkspaceLabel: s.unassignedWorkspaceGroup,
-      collapsedGroups: _collapsedGroups,
-      groupVisibleCounts: _groupVisibleCounts,
-      fullyExpandedGroups: _fullyExpandedGroups,
-      unreadThreadIds: ctrl.unreadThreadIds,
-      query: _query,
-      now: widget.homeNow,
-    );
+    final items = _memoizedBuildTaskHomeItems(ctrl, s);
     final hasAnyData = ctrl.threads.isNotEmpty ||
         (inHierarchyWorkspacesMode &&
             (ctrl.workspaces.isNotEmpty || ctrl.projects.isNotEmpty));
@@ -2596,7 +2896,7 @@ class _TaskHomeShellState extends State<TaskHomeShell>
     final fabScale =
         MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0);
     final bottomInset = compact
-        ? 24.0
+        ? (24.0 + MediaQuery.viewPaddingOf(context).bottom)
         : ((88.0 * fabScale) + MediaQuery.viewPaddingOf(context).bottom);
 
     return GestureDetector(
@@ -3220,6 +3520,7 @@ class _DraggableSidebarDivider extends StatelessWidget {
   const _DraggableSidebarDivider({
     required this.tooltip,
     required this.dragging,
+    required this.onDragDown,
     required this.onDragStart,
     required this.onDragUpdate,
     required this.onDragEnd,
@@ -3229,7 +3530,8 @@ class _DraggableSidebarDivider extends StatelessWidget {
 
   final String tooltip;
   final bool dragging;
-  final VoidCallback onDragStart;
+  final ValueChanged<double> onDragDown;
+  final ValueChanged<double> onDragStart;
   final ValueChanged<double> onDragUpdate;
   final ValueChanged<double> onDragEnd;
   final VoidCallback onDragCancel;
@@ -3248,13 +3550,14 @@ class _DraggableSidebarDivider extends StatelessWidget {
           child: GestureDetector(
             key: const Key('wide_sidebar_resize_divider'),
             behavior: HitTestBehavior.opaque,
-            onHorizontalDragStart: (_) => onDragStart(),
-            onHorizontalDragUpdate: (d) => onDragUpdate(d.delta.dx),
+            onHorizontalDragDown: (d) => onDragDown(d.globalPosition.dx),
+            onHorizontalDragStart: (d) => onDragStart(d.globalPosition.dx),
+            onHorizontalDragUpdate: (d) => onDragUpdate(d.globalPosition.dx),
             onHorizontalDragEnd: (d) => onDragEnd(d.primaryVelocity ?? 0.0),
             onHorizontalDragCancel: onDragCancel,
             onDoubleTap: onDoubleTapReset,
             child: SizedBox(
-              width: 12,
+              width: 16,
               child: Stack(
                 alignment: Alignment.center,
                 children: [
@@ -3367,8 +3670,16 @@ class _CollapsedInspectorHandle extends StatefulWidget {
 }
 
 class _CollapsedInspectorHandleState extends State<_CollapsedInspectorHandle> {
-  double _dragDx = 0.0;
+  double? _dragDownX;
+  double _lastDragX = 0.0;
   bool _triggered = false;
+
+  void _triggerOpen() {
+    if (_triggered) return;
+    _triggered = true;
+    unawaited(HapticFeedback.selectionClick().catchError((Object _) {}));
+    widget.onOpen();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -3385,31 +3696,38 @@ class _CollapsedInspectorHandleState extends State<_CollapsedInspectorHandle> {
             label: widget.tooltip,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onHorizontalDragStart: (_) {
-                _dragDx = 0.0;
+              onHorizontalDragDown: (d) {
+                _dragDownX = d.globalPosition.dx;
+                _lastDragX = d.globalPosition.dx;
                 _triggered = false;
               },
+              onHorizontalDragStart: (d) {
+                _dragDownX ??= d.globalPosition.dx;
+                _lastDragX = d.globalPosition.dx;
+                if (_lastDragX - _dragDownX! <= -20.0) {
+                  _triggerOpen();
+                }
+              },
               onHorizontalDragUpdate: (d) {
-                if (_triggered) return;
-                _dragDx += d.delta.dx;
-                if (_dragDx <= -20.0) {
-                  _triggered = true;
-                  unawaited(HapticFeedback.selectionClick()
-                      .catchError((Object _) {}));
-                  widget.onOpen();
+                _lastDragX = d.globalPosition.dx;
+                if (_dragDownX != null && _lastDragX - _dragDownX! <= -20.0) {
+                  _triggerOpen();
                 }
               },
               onHorizontalDragEnd: (d) {
-                if (!_triggered && (d.primaryVelocity ?? 0.0) < -260.0) {
-                  _triggered = true;
-                  unawaited(HapticFeedback.selectionClick()
-                      .catchError((Object _) {}));
-                  widget.onOpen();
+                final vx = d.primaryVelocity ?? 0.0;
+                final totalDx =
+                    _dragDownX != null ? (_lastDragX - _dragDownX!) : 0.0;
+                if (!_triggered && (totalDx < 0.0 || vx < -120.0)) {
+                  _triggerOpen();
                 }
-                _dragDx = 0.0;
+                _dragDownX = null;
+                _lastDragX = 0.0;
+                _triggered = false;
               },
               onHorizontalDragCancel: () {
-                _dragDx = 0.0;
+                _dragDownX = null;
+                _lastDragX = 0.0;
                 _triggered = false;
               },
               child: InkWell(
@@ -3456,8 +3774,16 @@ class _CollapsedSidebarHandle extends StatefulWidget {
 }
 
 class _CollapsedSidebarHandleState extends State<_CollapsedSidebarHandle> {
-  double _dragDx = 0.0;
+  double? _dragDownX;
+  double _lastDragX = 0.0;
   bool _triggered = false;
+
+  void _triggerExpand() {
+    if (_triggered) return;
+    _triggered = true;
+    unawaited(HapticFeedback.selectionClick().catchError((Object _) {}));
+    widget.onExpand();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -3473,31 +3799,38 @@ class _CollapsedSidebarHandleState extends State<_CollapsedSidebarHandle> {
             label: widget.tooltip,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onHorizontalDragStart: (_) {
-                _dragDx = 0.0;
+              onHorizontalDragDown: (d) {
+                _dragDownX = d.globalPosition.dx;
+                _lastDragX = d.globalPosition.dx;
                 _triggered = false;
               },
+              onHorizontalDragStart: (d) {
+                _dragDownX ??= d.globalPosition.dx;
+                _lastDragX = d.globalPosition.dx;
+                if (_lastDragX - _dragDownX! >= 20.0) {
+                  _triggerExpand();
+                }
+              },
               onHorizontalDragUpdate: (d) {
-                if (_triggered) return;
-                _dragDx += d.delta.dx;
-                if (_dragDx >= 24.0) {
-                  _triggered = true;
-                  unawaited(HapticFeedback.selectionClick()
-                      .catchError((Object _) {}));
-                  widget.onExpand();
+                _lastDragX = d.globalPosition.dx;
+                if (_dragDownX != null && _lastDragX - _dragDownX! >= 20.0) {
+                  _triggerExpand();
                 }
               },
               onHorizontalDragEnd: (d) {
-                if (!_triggered && (d.primaryVelocity ?? 0.0) > 280.0) {
-                  _triggered = true;
-                  unawaited(HapticFeedback.selectionClick()
-                      .catchError((Object _) {}));
-                  widget.onExpand();
+                final vx = d.primaryVelocity ?? 0.0;
+                final totalDx =
+                    _dragDownX != null ? (_lastDragX - _dragDownX!) : 0.0;
+                if (!_triggered && (totalDx > 0.0 || vx > 120.0)) {
+                  _triggerExpand();
                 }
-                _dragDx = 0.0;
+                _dragDownX = null;
+                _lastDragX = 0.0;
+                _triggered = false;
               },
               onHorizontalDragCancel: () {
-                _dragDx = 0.0;
+                _dragDownX = null;
+                _lastDragX = 0.0;
                 _triggered = false;
               },
               child: InkWell(
@@ -4650,9 +4983,13 @@ class _CompactThreadRow extends StatelessWidget {
     final spans =
         _buildQueryHighlightSpans(context, title, searchQuery, baseStyle);
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-      child: Material(
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: showUnread ? '$title · ${strings.unreadBadgeLabel}' : title,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        child: Material(
         color: selected ? c.selected : Colors.transparent,
         borderRadius: BorderRadius.circular(AppRadius.sm),
         child: InkWell(
@@ -4789,15 +5126,22 @@ class _CompactThreadRow extends StatelessWidget {
                   ],
                   if (relTime.isNotEmpty) ...[
                     const SizedBox(width: 8),
-                    Text(
-                      relTime,
-                      key: Key('thread_time_${thread.threadId}'),
-                      maxLines: 1,
-                      softWrap: false,
-                      textScaler: MediaQuery.textScalerOf(context)
-                          .clamp(maxScaleFactor: 1.3),
-                      style: TextStyle(
-                          fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                    Flexible(
+                      flex: 0,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 88),
+                        child: Text(
+                          relTime,
+                          key: Key('thread_time_${thread.threadId}'),
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          textScaler: MediaQuery.textScalerOf(context)
+                              .clamp(maxScaleFactor: 1.3),
+                          style: TextStyle(
+                              fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+                        ),
+                      ),
                     ),
                   ],
                 ],
@@ -4805,6 +5149,7 @@ class _CompactThreadRow extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -4870,8 +5215,12 @@ class _ThreadRowCard extends StatelessWidget {
     final spans =
         _buildQueryHighlightSpans(context, title, searchQuery, titleStyle);
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: showUnread ? '$title · ${strings.unreadBadgeLabel}' : title,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
         color: selected ? c.selected : c.card,
         borderRadius: BorderRadius.circular(AppRadius.sm),
@@ -4958,24 +5307,31 @@ class _ThreadRowCard extends StatelessWidget {
                           if (showConnectorTag &&
                               (thread.connectorName?.isNotEmpty == true ||
                                   thread.connectorId?.isNotEmpty == true)) ...[
-                            Container(
-                              key: Key('thread_connector_tag_${thread.threadId}'),
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 5, vertical: 1),
-                              decoration: BoxDecoration(
-                                color: c.surface,
-                                borderRadius:
-                                    BorderRadius.circular(AppRadius.pill),
-                                border: Border.all(color: c.borderFaint),
-                              ),
-                              child: Text(
-                                thread.connectorName ?? thread.connectorId!,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: AppType.uiXs,
-                                  color: c.foregroundSubtle,
-                                  fontWeight: FontWeight.w500,
+                            Flexible(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 112),
+                                child: Container(
+                                  key: Key('thread_connector_tag_${thread.threadId}'),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 5, vertical: 1),
+                                  decoration: BoxDecoration(
+                                    color: c.surface,
+                                    borderRadius:
+                                        BorderRadius.circular(AppRadius.pill),
+                                    border: Border.all(color: c.borderFaint),
+                                  ),
+                                  child: Text(
+                                    thread.connectorName ?? thread.connectorId!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textScaler: MediaQuery.textScalerOf(context)
+                                        .clamp(maxScaleFactor: 1.3),
+                                    style: TextStyle(
+                                      fontSize: AppType.uiXs,
+                                      color: c.foregroundSubtle,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -4998,14 +5354,23 @@ class _ThreadRowCard extends StatelessWidget {
                     ),
                     if (relTime.isNotEmpty) ...[
                       const SizedBox(width: 8),
-                      Text(
-                        relTime,
-                        key: Key('thread_time_${thread.threadId}'),
-                        maxLines: 1,
-                        softWrap: false,
-                        style: TextStyle(
-                            fontSize: AppType.uiXs,
-                            color: c.foregroundSubtlest),
+                      Flexible(
+                        flex: 0,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 96),
+                          child: Text(
+                            relTime,
+                            key: Key('thread_time_${thread.threadId}'),
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            textScaler: MediaQuery.textScalerOf(context)
+                                .clamp(maxScaleFactor: 1.3),
+                            style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                color: c.foregroundSubtlest),
+                          ),
+                        ),
                       ),
                     ],
                   ],
@@ -5082,6 +5447,7 @@ class _ThreadRowCard extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -5329,6 +5695,7 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
   String? _selectedEngineId;
   final Map<String, String?> _selectedModelByEngine = {};
   bool _refreshingModels = false;
+  String? _validationError;
 
   @override
   void initState() {
@@ -5411,7 +5778,17 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
   }
 
   void _submit() {
+    final s = widget.strings;
+    if (widget.controller.isBusy) {
+      setState(() => _validationError = s.operationInProgressError);
+      return;
+    }
     final locked = widget.lockedWorkspace;
+    final cwd = locked != null ? locked.cwd.trim() : _cwdController.text.trim();
+    if (cwd.isEmpty) {
+      setState(() => _validationError = s.emptyWorkspacePathError);
+      return;
+    }
     final allEngines = widget.controller.availableEngines;
     final lockedConnectorId = locked?.connectorId;
     final engines = (lockedConnectorId != null && lockedConnectorId.isNotEmpty)
@@ -5424,7 +5801,7 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
         ({String cwd, String? engineId, String? modelId, String? workspaceId})>(
       context,
       (
-        cwd: locked != null ? locked.cwd : _cwdController.text.trim(),
+        cwd: cwd,
         engineId: activeEng?.id ?? _selectedEngineId,
         modelId: _effectiveModelFor(activeEng),
         workspaceId: locked?.workspaceId,
@@ -5539,8 +5916,14 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
                       decoration: InputDecoration(
                         labelText: s.workspacePathLabel,
                         hintText: s.workspacePathHint,
+                        errorText: _validationError,
                       ),
                       autofocus: false,
+                      onChanged: (_) {
+                        if (_validationError != null) {
+                          setState(() => _validationError = null);
+                        }
+                      },
                       onSubmitted: (_) => _submit(),
                     ),
                     if (widget.recentWorkspaces.isNotEmpty) ...[
@@ -5584,6 +5967,9 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
                                 ),
                                 onPressed: () {
                                   final ws = widget.recentWorkspaces[i];
+                                  if (_validationError != null) {
+                                    setState(() => _validationError = null);
+                                  }
                                   _cwdController.value = TextEditingValue(
                                     text: ws,
                                     selection: TextSelection.collapsed(
@@ -5595,6 +5981,17 @@ class _CreateThreadDialogState extends State<_CreateThreadDialog> {
                         ],
                       ),
                     ],
+                  ],
+                  if (locked != null && _validationError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      _validationError!,
+                      key: const Key('new_thread_validation_error'),
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        color: c.destructive,
+                      ),
+                    ),
                   ],
                   if (engines.length >= 2) ...[
                     const SizedBox(height: 14),

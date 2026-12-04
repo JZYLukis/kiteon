@@ -4,8 +4,9 @@ import { DaemonCliOptions, isLoopbackBindHost, parseDaemonCliArgs } from "./cli-
 import { KiteonConsoleServer } from "./console/console-server.js";
 import { DaemonHub } from "./runtime/daemon-hub.js";
 import { updateDesktopShortcuts } from "./runtime/desktop-shortcuts.js";
-import { DaemonHostConfig, loadHostConfig } from "./runtime/host-config.js";
-import { acquireInstanceLock } from "./runtime/instance-lock.js";
+import { createDefaultHostConfig, DaemonHostConfig, loadHostConfig } from "./runtime/host-config.js";
+import { acquireInstanceLock, InstanceLockHandle } from "./runtime/instance-lock.js";
+import { redactSensitiveText } from "./runtime/log-hub.js";
 import { openConsoleUrlWithFallback, SystemTrayController } from "./runtime/system-tray.js";
 import { renderPairingQr } from "./server/lan-network.js";
 
@@ -145,12 +146,35 @@ async function main(): Promise<void> {
     );
   }
   const lockHandle = lockRes.handle;
+  const isSilentLaunch = process.env.KITEON_SILENT_LAUNCH === "1";
 
   let shuttingDown = false;
+  let fatalHandling = false;
   let tray: SystemTrayController | null = null;
   let consoleServer: KiteonConsoleServer | null = null;
   let hub: DaemonHub | null = null;
   let rl: readline.Interface | null = null;
+
+  const handleFatalProcessError = (kind: string, err: unknown): void => {
+    if (fatalHandling) return;
+    fatalHandling = true;
+    const rawMsg = err instanceof Error ? err.stack ?? err.message : String(err);
+    const safeMsg = hub ? hub.logHub.redactText(rawMsg) : redactSensitiveText(rawMsg);
+    console.error(`[kiteon-daemon] Fatal ${kind}: ${safeMsg}`);
+    try {
+      tray?.stop();
+    } catch {
+      // ignore
+    }
+    try {
+      lockHandle.release();
+    } catch {
+      // ignore
+    }
+    process.exit(1);
+  };
+  process.on("unhandledRejection", (reason) => handleFatalProcessError("unhandledRejection", reason));
+  process.on("uncaughtException", (err) => handleFatalProcessError("uncaughtException", err));
 
   const formatTraySummary = (): string => {
     if (!hub) return "Kiteon Daemon";
@@ -241,7 +265,17 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => void shutdown());
 
   try {
-    const savedConfig = loadHostConfig(opts.dataDir, opts.daemonName);
+    let savedConfig: DaemonHostConfig;
+    let corruptConfigMessage: string | undefined;
+    try {
+      savedConfig = loadHostConfig(opts.dataDir, opts.daemonName);
+    } catch (cfgErr) {
+      corruptConfigMessage = redactSensitiveText(cfgErr instanceof Error ? cfgErr.message : String(cfgErr));
+      console.error(
+        `[kiteon-daemon] Warning: Failed to load config.json (${corruptConfigMessage}); starting with in-memory defaults without overwriting config.json.`,
+      );
+      savedConfig = createDefaultHostConfig(opts.daemonName);
+    }
     const effectiveConfig = mergeCliIntoHostConfig(savedConfig, opts);
 
     const cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string; qwenToken?: string } = {
@@ -325,6 +359,12 @@ async function main(): Promise<void> {
       }
     }
     lockHandle.updateEndpoints({ wsPort: addr.port });
+    if (corruptConfigMessage) {
+      hub.logHub.warn(
+        "daemon",
+        `Corrupt config.json on startup (${corruptConfigMessage}); running with in-memory defaults without overwriting file.`,
+      );
+    }
 
     if (opts.enableConsole) {
       consoleServer = new KiteonConsoleServer({
@@ -377,10 +417,14 @@ async function main(): Promise<void> {
       console.log(
         `[kiteon-daemon] Pairing code ready (single-use, valid ${offer.ttlSeconds}s, iface=${offer.interfaceName}${offer.relayUrl ? ", +relay" : ""}):`,
       );
-      if (opts.showQr) {
-        console.log(renderPairingQr(offer.uri, { invert: opts.invertQr }));
+      if (isSilentLaunch) {
+        console.log(`  Primary URI: ${redactSensitiveText(offer.uri)}`);
+      } else {
+        if (opts.showQr) {
+          console.log(renderPairingQr(offer.uri, { invert: opts.invertQr }));
+        }
+        console.log(`  Primary URI: ${offer.uri}`);
       }
-      console.log(`  Primary URI: ${offer.uri}`);
       if (offer.relayUrl) {
         console.log(`  Relay URL:   ${offer.relayUrl}`);
       }
@@ -438,9 +482,11 @@ async function main(): Promise<void> {
       const isHeadlessEnv = Boolean(process.env.CI || process.env.SSH_CONNECTION || process.env.SSH_TTY);
       if (opts.openBrowser && !isHeadlessEnv) {
         openConsole();
-      } else {
+      } else if (!isSilentLaunch) {
         const oneTimeUrl = consoleServer.buildOneTimeLaunchUrl();
         console.log(`[kiteon-daemon] Console one-time login URL: ${oneTimeUrl}`);
+      } else {
+        console.log("[kiteon-daemon] Console one-time login URL suppressed in silent launch mode.");
       }
     }
 
@@ -472,8 +518,10 @@ async function main(): Promise<void> {
           if (consoleServer) {
             if (opts.openBrowser) {
               openConsole();
-            } else {
+            } else if (!isSilentLaunch) {
               console.log(`[kiteon-daemon] Console one-time login URL: ${consoleServer.buildOneTimeLaunchUrl()}`);
+            } else {
+              console.log("[kiteon-daemon] Console one-time login URL suppressed in silent launch mode.");
             }
           }
         } else if (cmd === "q" || cmd === "quit" || cmd === "exit") {

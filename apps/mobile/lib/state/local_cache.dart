@@ -167,6 +167,14 @@ class LocalCache {
   ///
   /// Pass [maxPreloadTimelines] to bound cold-launch disk I/O while keeping all
   /// other indexed timelines lazily loadable via [loadThreadTimeline].
+  Future<String?> _readBlobStrict(String key) {
+    final store = _store;
+    if (store is DirectoryBlobStore) {
+      return store.readStrict(key);
+    }
+    return store.read(key);
+  }
+
   Future<CachedHostSnapshot?> loadHostSnapshot(
     String hostKey, {
     bool loadTimelines = true,
@@ -174,10 +182,19 @@ class LocalCache {
   }) async {
     if (hostKey.trim().isEmpty) return null;
     return _serializedHostOp(hostKey, () async {
-      final raw = await _store.read(_blobKey(hostKey));
-      if (raw == null || raw.isEmpty) {
+      final String? raw;
+      try {
+        raw = await _readBlobStrict(_blobKey(hostKey));
+      } catch (_) {
+        // Transient I/O failure: do NOT mark host as indexed with an empty index.
+        return null;
+      }
+      if (raw == null) {
         _indexedHosts.add(hostKey);
         _indexByHost.putIfAbsent(hostKey, () => <String, _ThreadIndexEntry>{});
+        return null;
+      }
+      if (raw.isEmpty) {
         return null;
       }
       try {
@@ -320,6 +337,14 @@ class LocalCache {
   /// Pass [dirtyThreadIds] to rewrite only modified per-thread blobs (pass an
   /// empty set when only directory metadata changed; omit / `null` to persist
   /// all provided non-empty timelines).
+  static String? _extractConnectorIdFromThreadId(String threadId) {
+    if (!threadId.startsWith('kconn::')) return null;
+    final rest = threadId.substring('kconn::'.length);
+    final sep = rest.indexOf('::');
+    if (sep <= 0) return null;
+    return rest.substring(0, sep);
+  }
+
   void scheduleSave({
     required String hostKey,
     required List<ThreadSummary> threads,
@@ -328,6 +353,8 @@ class LocalCache {
     List<ProjectDescriptor> projects = const [],
     List<WorkspaceDescriptor> workspaces = const [],
     Set<String>? dirtyThreadIds,
+    Set<String> preserveOfflineConnectorIds = const <String>{},
+    bool allowPrune = true,
     Duration? debounceOverride,
   }) {
     if (_disposed || hostKey.trim().isEmpty) return;
@@ -349,6 +376,8 @@ class LocalCache {
       projects: List<ProjectDescriptor>.of(projects),
       workspaces: List<WorkspaceDescriptor>.of(workspaces),
       dirtyThreadIds: mergedDirty,
+      preserveOfflineConnectorIds: Set<String>.of(preserveOfflineConnectorIds),
+      allowPrune: allowPrune,
     );
     final effectiveDebounce = debounceOverride ?? _debounce;
     final existingTimer = _pendingTimers[hostKey];
@@ -385,6 +414,8 @@ class LocalCache {
       projects: pending.projects,
       workspaces: pending.workspaces,
       dirtyThreadIds: pending.dirtyThreadIds,
+      preserveOfflineConnectorIds: pending.preserveOfflineConnectorIds,
+      allowPrune: pending.allowPrune,
     );
   }
 
@@ -411,6 +442,8 @@ class LocalCache {
     List<ProjectDescriptor> projects = const [],
     List<WorkspaceDescriptor> workspaces = const [],
     Set<String>? dirtyThreadIds,
+    Set<String> preserveOfflineConnectorIds = const <String>{},
+    bool allowPrune = true,
   }) {
     if (hostKey.trim().isEmpty) return Future<void>.value();
     _pendingTimers.remove(hostKey)?.cancel();
@@ -428,7 +461,14 @@ class LocalCache {
       }
     }
     return _serializedHostOp(hostKey, () async {
-      final index = await _ensureIndexLoaded(hostKey);
+      final Map<String, _ThreadIndexEntry> index;
+      try {
+        index = await _ensureIndexLoaded(hostKey);
+      } on _TransientCacheReadException {
+        // Transient I/O or JSON read error on swr_host_*: abort index write
+        // so we never overwrite an existing host index with an empty one.
+        return;
+      }
       final now = DateTime.now().millisecondsSinceEpoch;
 
       final sortedThreads = List<ThreadSummary>.of(threads)
@@ -443,12 +483,21 @@ class LocalCache {
           ? workspaces.sublist(0, _kMaxCachedWorkspacesPerHost)
           : workspaces;
 
-      // Prune blobs for threads explicitly removed from a non-empty host thread list.
-      if (threads.isNotEmpty) {
+      // Prune blobs only when the host list is authoritative, skipping threads
+      // owned by currently offline connectors so partial multi-backend lists
+      // never wipe offline timelines or lastSeq/syncEpoch checkpoints (P0-01).
+      if (allowPrune && threads.isNotEmpty) {
         final liveIds = threads.map((t) => t.threadId).toSet();
-        final staleIds = index.keys
-            .where((tid) => !liveIds.contains(tid))
-            .toList(growable: false);
+        final staleIds = index.keys.where((tid) {
+          if (liveIds.contains(tid)) return false;
+          if (preserveOfflineConnectorIds.isNotEmpty) {
+            final cid = _extractConnectorIdFromThreadId(tid);
+            if (cid != null && preserveOfflineConnectorIds.contains(cid)) {
+              return false;
+            }
+          }
+          return true;
+        }).toList(growable: false);
         for (final staleId in staleIds) {
           index.remove(staleId);
           await _store.delete(_threadBlobKey(hostKey, staleId));
@@ -546,8 +595,12 @@ class LocalCache {
       pending.threads.removeWhere((t) => t.threadId == threadId);
     }
     return _serializedHostOp(hostKey, () async {
-      final index = await _ensureIndexLoaded(hostKey);
-      index.remove(threadId);
+      try {
+        final index = await _ensureIndexLoaded(hostKey);
+        index.remove(threadId);
+      } on _TransientCacheReadException {
+        // Still delete the thread blob even if host index could not be read.
+      }
       await _store.delete(_threadBlobKey(hostKey, threadId));
     });
   }
@@ -557,8 +610,13 @@ class LocalCache {
     _pendingSaves.remove(hostKey);
     if (hostKey.trim().isEmpty) return Future<void>.value();
     return _serializedHostOp(hostKey, () async {
-      final index = await _ensureIndexLoaded(hostKey);
-      final tids = index.keys.toList(growable: false);
+      var tids = const <String>[];
+      try {
+        final index = await _ensureIndexLoaded(hostKey);
+        tids = index.keys.toList(growable: false);
+      } on _TransientCacheReadException {
+        // Proceed with removing host index blob cleanly.
+      }
       _indexByHost.remove(hostKey);
       _indexedHosts.remove(hostKey);
       for (final tid in tids) {
@@ -584,16 +642,28 @@ class LocalCache {
           hostKey, () => <String, _ThreadIndexEntry>{});
     }
     final index = <String, _ThreadIndexEntry>{};
-    final raw = await _store.read(_blobKey(hostKey));
-    if (raw != null && raw.isNotEmpty) {
+    final String? raw;
+    try {
+      raw = await _readBlobStrict(_blobKey(hostKey));
+    } catch (err) {
+      throw _TransientCacheReadException('Failed to read host cache index: $err');
+    }
+    if (raw != null) {
+      if (raw.isEmpty) {
+        throw const _TransientCacheReadException('Host cache index read returned empty content');
+      }
       try {
         final decoded = jsonDecode(raw);
-        if (decoded is Map<Object?, Object?> &&
-            decoded['v'] == _kCacheSchemaVersion) {
+        if (decoded is! Map<Object?, Object?>) {
+          throw const _TransientCacheReadException('Host cache index is not a JSON object');
+        }
+        if (decoded['v'] == _kCacheSchemaVersion) {
           index.addAll(_parseTimelineIndex(decoded['timelineIndex']));
         }
-      } catch (_) {
-        // Corrupted index starts clean safely
+      } on _TransientCacheReadException {
+        rethrow;
+      } catch (err) {
+        throw _TransientCacheReadException('Failed to decode host cache index: $err');
       }
     }
     _indexByHost[hostKey] = index;
@@ -859,6 +929,14 @@ class LocalCache {
   }
 }
 
+class _TransientCacheReadException implements Exception {
+  const _TransientCacheReadException(this.message);
+  final String message;
+
+  @override
+  String toString() => 'TransientCacheReadException: $message';
+}
+
 class _ThreadIndexEntry {
   const _ThreadIndexEntry({
     required this.savedAt,
@@ -888,6 +966,8 @@ class _PendingSave {
     required this.projects,
     required this.workspaces,
     this.dirtyThreadIds,
+    this.preserveOfflineConnectorIds = const <String>{},
+    this.allowPrune = true,
   });
 
   final List<ThreadSummary> threads;
@@ -896,4 +976,6 @@ class _PendingSave {
   final List<ProjectDescriptor> projects;
   final List<WorkspaceDescriptor> workspaces;
   final Set<String>? dirtyThreadIds;
+  final Set<String> preserveOfflineConnectorIds;
+  final bool allowPrune;
 }

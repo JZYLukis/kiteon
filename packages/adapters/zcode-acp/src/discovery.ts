@@ -367,10 +367,10 @@ function resolveIfRelativePath(p: string): string {
   return path.resolve(p);
 }
 
-function resolveZCodeDataDir(
-  options: ZCodeDiscoveryOptions,
-  platform: NodeJS.Platform,
-  env: NodeJS.ProcessEnv,
+export function resolveZCodeDataDir(
+  options: ZCodeDiscoveryOptions = {},
+  platform: NodeJS.Platform = options.platform ?? process.platform,
+  env: NodeJS.ProcessEnv = options.env ?? process.env,
 ): string | undefined {
   const explicit = options.zcodeDataDir?.trim() || getEnvVar(env, "ZCODE_DATA_DIR", platform)?.trim();
   if (explicit) return resolveIfRelativePath(explicit);

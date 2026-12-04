@@ -280,6 +280,23 @@ class SettingsPage extends StatelessWidget {
                                 ? prefs.setGroupFailedTools
                                 : null,
                           ),
+                          const Divider(height: 1),
+                          SwitchListTile.adaptive(
+                            key: const Key(
+                                'settings_auto_load_remote_images_switch'),
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(s.autoLoadRemoteImagesSettingLabel,
+                                style: const TextStyle(
+                                    fontSize: AppType.uiCaption,
+                                    fontWeight: FontWeight.w600)),
+                            subtitle: Text(
+                                s.autoLoadRemoteImagesSettingSubtitle,
+                                style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    color: c.foregroundSubtle)),
+                            value: prefs.autoLoadRemoteImages,
+                            onChanged: prefs.setAutoLoadRemoteImages,
+                          ),
                         ],
                       ),
                     ),

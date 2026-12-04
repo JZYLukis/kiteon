@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+import '../core/breakpoints.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import 'motion.dart';
@@ -569,15 +570,18 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
     return Stack(
       children: [
         Positioned.fill(
-          child: Semantics(
-            button: true,
-            label: strings.close,
-            child: GestureDetector(
-              key: const Key('workspace_tab_dropdown_scrim'),
-              behavior: HitTestBehavior.opaque,
-              onTap: onDismiss,
-              child: ColoredBox(
-                color: Colors.black.withValues(alpha: 0.24),
+          child: BlockSemantics(
+            blocking: true,
+            child: Semantics(
+              button: true,
+              label: strings.close,
+              child: GestureDetector(
+                key: const Key('workspace_tab_dropdown_scrim'),
+                behavior: HitTestBehavior.opaque,
+                onTap: onDismiss,
+                child: ColoredBox(
+                  color: Colors.black.withValues(alpha: 0.24),
+                ),
               ),
             ),
           ),
@@ -586,7 +590,9 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
           top: 0,
           left: 0,
           right: 0,
-          child: Material(
+          child: FocusScope(
+            autofocus: true,
+            child: Material(
             key: const Key('workspace_tab_dropdown_panel'),
             color: c.card,
             elevation: 6,
@@ -624,7 +630,7 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                               child: WideTwoColumnGrid(
                                 key: const Key('workspace_dropdown_tabs_grid'),
-                                minTwoColumnWidth: 520.0,
+                                minTwoColumnWidth: kiteonTwoColumnSheetBreakpoint,
                                 rowSpacing: 4,
                                 columnSpacing: 8,
                                 children: [for (final t in tabs) buildTabRow(t)],
@@ -658,7 +664,7 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                               child: WideTwoColumnGrid(
                                 key: const Key('workspace_dropdown_tabs_grid'),
-                                minTwoColumnWidth: 520.0,
+                                minTwoColumnWidth: kiteonTwoColumnSheetBreakpoint,
                                 rowSpacing: 4,
                                 columnSpacing: 8,
                                 children: [for (final t in tabs) buildTabRow(t)],
@@ -671,6 +677,7 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
                     ),
             ),
           ),
+        ),
         ),
       ],
     );

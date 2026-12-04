@@ -290,6 +290,7 @@ export function buildDataDirHiddenLauncherScript(): string {
     "$dataDir = [string]$cfg.dataDir",
     "if (-not (Test-Path -LiteralPath $nodeExe -PathType Leaf)) { exit 1 }",
     "if (-not (Test-Path -LiteralPath $entryScript -PathType Leaf)) { exit 1 }",
+    "if (-not (Test-Path -LiteralPath $workDir -PathType Container)) { $workDir = $PSScriptRoot }",
     "function Show-KiteonError([string]$msg) {",
     "  try {",
     "    if ([Environment]::UserInteractive -and (-not $env:KITEON_NO_DIALOG) -and (-not $env:CI)) {",
@@ -390,20 +391,42 @@ function buildWindowsShortcutManageScript(): string {
   ].join("\n");
 }
 
+function writeSafeLauncherFile(filePath: string, data: string | Buffer, encoding?: BufferEncoding): void {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`Refusing to overwrite non-regular launcher file: ${filePath}`);
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== "ENOENT") {
+      throw err;
+    }
+  }
+  if (typeof data === "string") {
+    fs.writeFileSync(filePath, data, { encoding: encoding ?? "utf8", mode: 0o600 });
+  } else {
+    fs.writeFileSync(filePath, data, { mode: 0o600 });
+  }
+  if (process.platform !== "win32") {
+    fs.chmodSync(filePath, 0o600);
+  }
+}
+
 function ensureIconAndLauncherHelper(
   dataDir: string,
   target: ResolvedLaunchTarget,
 ): { iconPath: string; psScriptPath: string; isBundleHelper: boolean } {
-  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const iconPath = path.join(dataDir, "kiteon.ico");
-  fs.writeFileSync(iconPath, buildKiteonIcoBuffer());
+  writeSafeLauncherFile(iconPath, buildKiteonIcoBuffer());
 
   if (target.hiddenScriptPath && fs.existsSync(target.hiddenScriptPath)) {
     return { iconPath, psScriptPath: target.hiddenScriptPath, isBundleHelper: true };
   }
 
   const targetJsonPath = path.join(dataDir, "launch-target.json");
-  fs.writeFileSync(
+  writeSafeLauncherFile(
     targetJsonPath,
     JSON.stringify(
       {
@@ -415,11 +438,11 @@ function ensureIconAndLauncherHelper(
       null,
       2,
     ),
-    { encoding: "utf8", mode: 0o600 },
+    "utf8",
   );
   const psScriptPath = path.join(dataDir, "launch-kiteon.ps1");
   // UTF-8 BOM ensures Windows PowerShell 5.1 parses bilingual strings as UTF-8 on non-UTF8 ANSI locales (e.g. GBK/CP936).
-  fs.writeFileSync(psScriptPath, `\ufeff${buildDataDirHiddenLauncherScript()}`, { encoding: "utf8" });
+  writeSafeLauncherFile(psScriptPath, `\ufeff${buildDataDirHiddenLauncherScript()}`, "utf8");
   return { iconPath, psScriptPath, isBundleHelper: false };
 }
 

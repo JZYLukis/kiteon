@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { AcpClient } from "../src/acp/acp-client.js";
 import { DaemonCore, probeAcpEngineConfig } from "../src/core/daemon-core.js";
 import { SandboxFsError, WorkspaceFsSandbox } from "../src/acp/fs-sandbox.js";
 import { discoverLocalHostsAndEngines, resolveCommandOnPath } from "../src/runtime/discovery.js";
@@ -52,6 +53,9 @@ rl.on("line", async (line) => {
 
   if (msg.method === "initialize") {
     lastClientCaps = msg.params?.clientCapabilities ?? null;
+    if (process.env.MOCK_CAPS_FILE) {
+      require("node:fs").writeFileSync(process.env.MOCK_CAPS_FILE, JSON.stringify(lastClientCaps), "utf8");
+    }
     send({
       jsonrpc: "2.0",
       id: msg.id,
@@ -316,6 +320,12 @@ test("WorkspaceFsSandbox enforces workspace jail, symlink escape defense, sensit
     assert.throws(() => winSandbox.resolveWritePath(`${path.join(workspace, "notes.txt")}:secret`), SandboxFsError);
     assert.throws(() => winSandbox.resolveWritePath(path.join(workspace, ".git", "config.")), SandboxFsError);
 
+    // Unconditional directory-junction / dir-symlink escape test (works without Windows Developer Mode)
+    const dirJunction = path.join(workspace, "escape-junction");
+    fs.symlinkSync(outer, dirJunction, process.platform === "win32" ? "junction" : "dir");
+    assert.throws(() => sandbox.readTextFile(path.join(dirJunction, "secret.txt")), SandboxFsError);
+    assert.throws(() => sandbox.resolveWritePath(path.join(dirJunction, "secret.txt")), SandboxFsError);
+
     // Symlink escape defense (best-effort on Windows if developer mode/privilege permits symlink creation)
     const linkPath = path.join(workspace, "escape-link.txt");
     let symlinkCreated = false;
@@ -329,6 +339,20 @@ test("WorkspaceFsSandbox enforces workspace jail, symlink escape defense, sensit
       assert.throws(() => sandbox.readTextFile(linkPath), SandboxFsError);
       assert.throws(() => sandbox.resolveWritePath(linkPath), SandboxFsError);
     }
+
+    // CAS pre-write verification rejects stale writes if target file changed while awaiting approval
+    const casTarget = path.join(workspace, "cas.txt");
+    fs.writeFileSync(casTarget, "v1\n", "utf8");
+    const preApproval = sandbox.readExistingForDiff(casTarget);
+    fs.writeFileSync(casTarget, "v2-modified\n", "utf8");
+    assert.throws(
+      () =>
+        sandbox.commitWriteTextFile(casTarget, "v3-approved\n", {
+          expectedExisted: preApproval.existed,
+          expectedSha256: preApproval.sha256,
+        }),
+      (err: unknown) => err instanceof SandboxFsError && err.code === -32000 && /changed while awaiting approval/i.test(err.message),
+    );
 
     // Atomic write inside workspace succeeds
     const created = path.join(workspace, "sub", "created.txt");
@@ -374,8 +398,15 @@ test("DaemonCore wires ACP fs/read_text_file, permission-gated fs/write_text_fil
 
   try {
     // 1. Probe handshake checks capabilities, authMethods, and verifies fs capabilities stay false during probe
+    const probeCapsFile = path.join(outer, "probe-caps.json");
     const probeOk = await probeAcpEngineConfig(
-      { id: "custom-cli", name: "Mock CLI", command: launchCmd, args: launchArgs },
+      {
+        id: "custom-cli",
+        name: "Mock CLI",
+        command: launchCmd,
+        args: launchArgs,
+        env: { MOCK_CAPS_FILE: probeCapsFile },
+      },
       path.join(dataDir, "probe"),
     );
     assert.equal(probeOk.ok, true);
@@ -384,6 +415,10 @@ test("DaemonCore wires ACP fs/read_text_file, permission-gated fs/write_text_fil
     assert.equal(probeOk.capabilities?.supportsLoadSession, true);
     assert.deepEqual(probeOk.authMethods, ["CLI Login"]);
     assert.equal(probeOk.modelsCount, 1);
+    const probedClientCaps = JSON.parse(fs.readFileSync(probeCapsFile, "utf8")) as {
+      fs: { readTextFile: boolean; writeTextFile: boolean };
+    };
+    assert.deepEqual(probedClientCaps.fs, { readTextFile: false, writeTextFile: false });
 
     const probeAuthFail = await probeAcpEngineConfig(
       {
@@ -579,5 +614,273 @@ test("DSH ACP preset, lossless managed config migration, and OpenCode/Qwen CLI d
     assert.equal(dshDisc?.verification, "unverified_custom");
   } finally {
     fs.rmSync(binDir, { recursive: true, force: true });
+  }
+});
+
+test("ACP client & DaemonCore hardening: protocolVersion validation, CAS write conflict, truncated diff label, plan update, title sanitization, workspaceId guard, permission cap/timeout, and cancelTurn grace timer", async () => {
+  const outer = makeTempDir("kiteon-acp-p2-");
+  const dataDir = path.join(outer, "data");
+  const workspace = path.join(outer, "ws");
+  fs.mkdirSync(workspace, { recursive: true });
+
+  const badVerScript = path.join(outer, "bad-ver.cjs");
+  fs.writeFileSync(
+    badVerScript,
+    `
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 2 } }) + "\\n");
+  }
+});
+`,
+    "utf8",
+  );
+
+  // 1. AcpClient rejects non-1 protocolVersion and terminates child cleanly
+  const badClient = new AcpClient({ id: "bad", command: process.execPath, args: [badVerScript] }, workspace);
+  await assert.rejects(() => badClient.initialize(), /Unsupported ACP protocolVersion/i);
+  assert.equal(badClient.isAlive, false);
+
+  // 2. Comprehensive DaemonCore ACP hardening tests
+  const hardScript = path.join(outer, "hard-agent.cjs");
+  fs.writeFileSync(
+    hardScript,
+    `
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let nextReqId = 500;
+const pendingClient = new Map();
+function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+function callClient(method, params) {
+  const id = nextReqId++;
+  return new Promise((resolve, reject) => {
+    pendingClient.set(id, { resolve, reject });
+    send({ jsonrpc: "2.0", id, method, params });
+  });
+}
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined && !msg.method) {
+    const p = pendingClient.get(msg.id);
+    if (!p) return;
+    pendingClient.delete(msg.id);
+    if (msg.error) p.reject(msg.error);
+    else p.resolve(msg.result);
+    return;
+  }
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false } } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_hard_2" } });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const text = String(msg.params?.prompt?.[0]?.text ?? "");
+    const [cmd, arg1] = text.split("|");
+    if (cmd === "PLAN_AND_TITLE") {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: msg.params.sessionId,
+          update: { sessionUpdate: "session_info_update", title: "Hello\\x00World\\n" + "x".repeat(200) },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: msg.params.sessionId,
+          update: {
+            sessionUpdate: "plan",
+            entries: [
+              { content: "Step one", priority: "high", status: "completed" },
+              { content: "Step two", priority: "medium", status: "in_progress" },
+            ],
+          },
+        },
+      });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+    if (cmd === "BIG_WRITE") {
+      try {
+        await callClient("fs/write_text_file", {
+          sessionId: msg.params.sessionId,
+          path: arg1,
+          content: "A".repeat(20000),
+        });
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "BIG_OK" } } } });
+      } catch (e) {
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ERR:" + String(e?.code) + ":" + String(e?.message) } } } });
+      }
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+    if (cmd === "CAS_WRITE") {
+      try {
+        await callClient("fs/write_text_file", {
+          sessionId: msg.params.sessionId,
+          path: arg1,
+          content: "approved-write\\n",
+        });
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "CAS_UNEXPECTED_OK" } } } });
+      } catch (e) {
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "CAS_ERR:" + String(e?.code) + ":" + String(e?.message) } } } });
+      }
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+    if (cmd === "FLOOD_PERMS") {
+      const results = [];
+      for (let i = 0; i < 17; i++) {
+        callClient("session/request_permission", {
+          sessionId: msg.params.sessionId,
+          toolCall: { toolCallId: "tc_" + i, title: "Perm " + i },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        }).then(
+          (r) => results.push("ok:" + i),
+          (e) => results.push("err:" + String(e?.code)),
+        );
+      }
+      setTimeout(() => {
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: results.join(",") } } } });
+        send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      }, 220);
+      return;
+    }
+    if (cmd === "IGNORE_CANCEL") {
+      // Intentionally ignore session/cancel and never settle prompt
+      return;
+    }
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+    "utf8",
+  );
+
+  const core = new DaemonCore({
+    dataDir,
+    engines: [{ id: "hard", name: "Hard Agent", command: process.execPath, args: [hardScript] }],
+    defaultEngineId: "hard",
+    cancelGraceTimeoutMs: 120,
+    pendingPermissionTimeoutMs: 120,
+  });
+
+  try {
+    // Reject non-empty workspaceId on native ACP
+    await assert.rejects(
+      () => core.createThread(workspace, "hard", "Title", undefined, "ws_123"),
+      (err: unknown) => (err as { code?: string })?.code === "UNSUPPORTED_BY_BACKEND",
+    );
+
+    // Title sanitized & truncated to 160 chars on createThread & session_info_update
+    const thread = await core.createThread(workspace, "hard", "Init\x00Title\n" + "z".repeat(200));
+    assert.equal(thread.title.length, 160);
+    assert.equal(/[\x00-\x1f\x7f]/.test(thread.title), false);
+
+    const events: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+    const sub = {
+      clientId: "hard_client",
+      send: (msg: { type: string; event?: { kind: string; payload: Record<string, unknown> } }) => {
+        if (msg.type === "event" && msg.event) {
+          events.push(msg.event);
+        }
+      },
+    };
+    core.subscribeThread(thread.threadId, 0, sub);
+
+    const runTurn = async (prompt: string) => {
+      events.length = 0;
+      await core.sendPrompt(thread.threadId, prompt);
+      const deadline = Date.now() + 4000;
+      while (!events.some((e) => e.kind === "turn_completed") && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      return [...events];
+    };
+
+    // Plan update + session_info_update title sanitization
+    const planEvents = await runTurn("PLAN_AND_TITLE");
+    const updatedAfterPlan = core.journal.getThread(thread.threadId)!;
+    assert.equal(updatedAfterPlan.title.length, 160);
+    assert.equal(/[\x00-\x1f\x7f]/.test(updatedAfterPlan.title), false);
+    assert.ok(updatedAfterPlan.title.startsWith("Hello World"));
+    const planCard = planEvents.find((e) => e.kind === "tool_call" && e.payload.kind === "plan");
+    assert.ok(planCard, "Expected structured plan tool_call event");
+    assert.match(String(planCard.payload.title), /Plan \(1\/2\)/);
+    assert.match(String(planCard.payload.rawOutput), /\[x\] Step one/);
+
+    // Truncated approval preview annotation & CAS conflict during approval
+    const bigFile = path.join(workspace, "big.txt");
+    const casFile = path.join(workspace, "cas_live.txt");
+    fs.writeFileSync(casFile, "original\n", "utf8");
+
+    // Test BIG_WRITE approval title annotation
+    let seenBigTitle = "";
+    const bigSub = {
+      clientId: "reviewer",
+      send: (msg: { type: string; event?: { kind: string; payload: Record<string, unknown> } }) => {
+        if (msg.type === "event" && msg.event?.kind === "permission_request") {
+          seenBigTitle = String(msg.event.payload.title ?? "");
+          core.replyPermission(thread.threadId, String(msg.event.payload.requestId), "selected", "allow_once", "reviewer");
+        }
+      },
+    };
+    core.subscribeThread(thread.threadId, Number.MAX_SAFE_INTEGER, bigSub);
+    const bigEvents = await runTurn(`BIG_WRITE|${bigFile}`);
+    core.unsubscribeThread(thread.threadId, bigSub);
+    assert.ok(seenBigTitle.includes("[truncated preview]"), `Expected [truncated preview] in title: ${seenBigTitle}`);
+    assert.equal(bigEvents.find((e) => e.kind === "message_chunk")?.payload.text, "BIG_OK");
+
+    // Test CAS conflict when file changes while awaiting approval
+    const casSub = {
+      clientId: "cas_reviewer",
+      send: (msg: { type: string; event?: { kind: string; payload: Record<string, unknown> } }) => {
+        if (msg.type === "event" && msg.event?.kind === "permission_request") {
+          fs.writeFileSync(casFile, "modified-externally\n", "utf8");
+          core.replyPermission(thread.threadId, String(msg.event.payload.requestId), "selected", "allow_once", "cas_reviewer");
+        }
+      },
+    };
+    core.subscribeThread(thread.threadId, Number.MAX_SAFE_INTEGER, casSub);
+    const casEvents = await runTurn(`CAS_WRITE|${casFile}`);
+    core.unsubscribeThread(thread.threadId, casSub);
+    const casMsg = String(casEvents.find((e) => e.kind === "message_chunk")?.payload.text ?? "");
+    assert.match(casMsg, /CAS_ERR:-32000:.*changed while awaiting approval/i);
+    assert.equal(fs.readFileSync(casFile, "utf8"), "modified-externally\n");
+
+    // Test pending permission cap (17th rejected with -32000) & inactivity timeout (remaining 16 expire cleanly)
+    const floodEvents = await runTurn("FLOOD_PERMS");
+    const floodMsg = String(floodEvents.find((e) => e.kind === "message_chunk")?.payload.text ?? "");
+    assert.ok(floodMsg.includes("err:-32000"), `Expected 17th permission to be rejected with -32000, got: ${floodMsg}`);
+
+    // Test cancelTurn grace timer recycles uncooperative ACP runtime and emits turn_completed(cancelled) + idle
+    events.length = 0;
+    await core.sendPrompt(thread.threadId, "IGNORE_CANCEL");
+    const cancelRes = core.cancelTurn(thread.threadId);
+    assert.equal(cancelRes.cancelled, true);
+    const cancelDeadline = Date.now() + 3000;
+    while (!events.some((e) => e.kind === "turn_completed") && Date.now() < cancelDeadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const cancelDone = events.find((e) => e.kind === "turn_completed");
+    assert.equal(cancelDone?.payload.stopReason, "cancelled");
+    assert.equal(core.journal.getThread(thread.threadId)?.status, "idle");
+
+    // Verify recycled runtime recovers seamlessly on the next prompt
+    const recoveredEvents = await runTurn("OK");
+    assert.equal(recoveredEvents.some((e) => e.kind === "turn_completed"), true);
+  } finally {
+    await core.shutdown();
+    fs.rmSync(outer, { recursive: true, force: true });
   }
 });

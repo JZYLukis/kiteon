@@ -7,6 +7,8 @@ import {
   AcpNewSessionResult,
   AcpPermissionOutcome,
   AcpPromptResult,
+  JSONRPC_INVALID_PARAMS,
+  JSONRPC_METHOD_NOT_FOUND,
   JsonRpcNotificationMessage,
 } from "./types.js";
 
@@ -68,10 +70,16 @@ export async function runAcpConformanceSuite(options: AcpConformanceOptions): Pr
         const outcome = await options.onPermissionRequest(params ?? {});
         return { outcome };
       }
-      const opts = Array.isArray(params?.options) ? (params.options as Array<{ optionId?: string }>) : [];
-      const firstId = opts[0]?.optionId;
+      const opts = Array.isArray(params?.options)
+        ? (params.options as Array<{ optionId?: string; kind?: string }>)
+        : [];
+      const chosen =
+        opts.find((o) => o.kind === "allow_once") ??
+        opts.find((o) => o.kind === "allow_always") ??
+        opts[0];
+      const chosenId = chosen?.optionId;
       return {
-        outcome: firstId ? { outcome: "selected", optionId: firstId } : { outcome: "cancelled" },
+        outcome: chosenId ? { outcome: "selected", optionId: chosenId } : { outcome: "cancelled" },
       };
     }
     throw new Error(`Unexpected reverse request: ${method}`);
@@ -108,22 +116,53 @@ export async function runAcpConformanceSuite(options: AcpConformanceOptions): Pr
       if (code !== -32601) throw err;
     }
 
-    // 4. session/set_mode & session/set_config_option
-    if (options.testModeId) {
-      await proc.call("session/set_mode", { sessionId: created.sessionId, modeId: options.testModeId });
+    // 4. session/set_mode & session/set_config_option (explicit or auto-probed when advertised)
+    const probeModeId =
+      options.testModeId ??
+      (created.modes && created.modes.availableModes.length > 0
+        ? (created.modes.availableModes.find((m) => m.id !== created.modes?.currentModeId)?.id ??
+          created.modes.availableModes[0]?.id)
+        : undefined);
+    if (probeModeId) {
+      try {
+        await proc.call("session/set_mode", { sessionId: created.sessionId, modeId: probeModeId });
+      } catch (err) {
+        const code = (err as { code?: number }).code;
+        if (options.testModeId !== undefined || code !== JSONRPC_METHOD_NOT_FOUND) throw err;
+      }
     }
-    if (options.testConfigOption) {
-      const cfgRes = await proc.call<{ configOptions?: unknown[] }>("session/set_config_option", {
-        sessionId: created.sessionId,
-        configId: options.testConfigOption.configId,
-        value: options.testConfigOption.value,
-      });
-      if (cfgRes && cfgRes.configOptions !== undefined) {
-        assert.ok(Array.isArray(cfgRes.configOptions));
+
+    const advertisedConfigOpt = Array.isArray(created.configOptions)
+      ? created.configOptions.find((opt) => Array.isArray(opt.options) && opt.options.length > 0)
+      : undefined;
+    const probeConfig =
+      options.testConfigOption ??
+      (advertisedConfigOpt
+        ? {
+            configId: advertisedConfigOpt.id,
+            value:
+              advertisedConfigOpt.options.find((o) => o.value !== advertisedConfigOpt.currentValue)?.value ??
+              advertisedConfigOpt.options[0]!.value,
+          }
+        : undefined);
+    if (probeConfig) {
+      try {
+        const cfgRes = await proc.call<{ configOptions?: unknown[] }>("session/set_config_option", {
+          sessionId: created.sessionId,
+          configId: probeConfig.configId,
+          value: probeConfig.value,
+        });
+        if (cfgRes && cfgRes.configOptions !== undefined) {
+          assert.ok(Array.isArray(cfgRes.configOptions));
+        }
+      } catch (err) {
+        const code = (err as { code?: number }).code;
+        if (options.testConfigOption !== undefined || code !== JSONRPC_METHOD_NOT_FOUND) throw err;
       }
     }
 
     // 5. session/prompt
+    const beforePromptUpdates = updates.length;
     const promptRes = await proc.call<AcpPromptResult>(
       "session/prompt",
       {
@@ -136,8 +175,9 @@ export async function runAcpConformanceSuite(options: AcpConformanceOptions): Pr
       ["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"].includes(promptRes.stopReason),
       `Unexpected stopReason: ${String(promptRes.stopReason)}`,
     );
+    const promptUpdates = updates.slice(beforePromptUpdates);
     assert.ok(
-      updates.some((u) => u.method === "session/update"),
+      promptUpdates.some((u) => u.method === "session/update"),
       "Expected at least one session/update notification during session/prompt",
     );
 
@@ -158,6 +198,8 @@ export async function runAcpConformanceSuite(options: AcpConformanceOptions): Pr
 
     // 7. Optional cancel round-trip
     if (options.cancelPromptText) {
+      const beforeCancelUpdates = updates.length;
+      let cancelSettled = false;
       const cancelP = proc.call<AcpPromptResult>(
         "session/prompt",
         {
@@ -166,14 +208,41 @@ export async function runAcpConformanceSuite(options: AcpConformanceOptions): Pr
         },
         30_000,
       );
-      await new Promise((r) => setTimeout(r, 80));
+      void cancelP.then(
+        () => {
+          cancelSettled = true;
+        },
+        () => {
+          cancelSettled = true;
+        },
+      );
+      await new Promise<void>((resolve) => {
+        if (cancelSettled || updates.slice(beforeCancelUpdates).some((u) => u.method === "session/update")) {
+          resolve();
+          return;
+        }
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          proc.off("notification", onNotif);
+          resolve();
+        };
+        const onNotif = (msg: JsonRpcNotificationMessage) => {
+          if (msg.method === "session/update") done();
+        };
+        const timer = setTimeout(done, 2_000);
+        proc.on("notification", onNotif);
+        void cancelP.then(done, done);
+      });
       proc.notify("session/cancel", { sessionId: created.sessionId });
       const cancelled = await cancelP;
       assert.equal(cancelled.stopReason, "cancelled");
     }
 
-    // 8. Optional session/load
-    if (options.testLoadSession && init.agentCapabilities.loadSession) {
+    // 8. Optional session/load (auto-probed when advertised unless testLoadSession === false)
+    if (options.testLoadSession !== false && init.agentCapabilities.loadSession) {
       await proc.call("session/load", {
         sessionId: created.sessionId,
         cwd: options.cwd,
@@ -181,7 +250,27 @@ export async function runAcpConformanceSuite(options: AcpConformanceOptions): Pr
       });
     }
 
-    // 9. Clean EOF shutdown
+    // 9. Negative conformance assertions
+    await assert.rejects(
+      proc.call("kiteon/conformance_unknown_method", {}),
+      (err: unknown) => (err as { code?: number })?.code === JSONRPC_METHOD_NOT_FOUND,
+      "Expected -32601 Method not found for unknown JSON-RPC method",
+    );
+    await assert.rejects(
+      proc.call("session/new", { cwd: "   ", mcpServers: [] }),
+      (err: unknown) => (err as { code?: number })?.code === JSONRPC_INVALID_PARAMS,
+      "Expected -32602 Invalid params for empty cwd in session/new",
+    );
+    await assert.rejects(
+      proc.call("session/prompt", {
+        sessionId: "__conformance_unknown_session__",
+        prompt: [{ type: "text", text: "Hello" }],
+      }),
+      (err: unknown) => typeof (err as { code?: number })?.code === "number",
+      "Expected JSON-RPC error for unknown sessionId in session/prompt",
+    );
+
+    // 10. Clean EOF shutdown
     await proc.close();
     await exitPromise;
     assert.equal(exitCode, 0, `Expected clean exit code 0 on stdin EOF, got ${String(exitCode)}`);

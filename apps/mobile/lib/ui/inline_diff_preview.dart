@@ -10,6 +10,58 @@ import 'conversation_turn_model.dart';
 /// "Show all N lines" toggle (A2 restrained expansion semantics).
 const int kInlineDiffCollapseLines = 24;
 
+const int _kMaxCachedDiffEntries = 128;
+const int _kMaxCachedDiffChars = 512 * 1024;
+final Map<int, ({String? oldText, String newText, int chars, UnifiedDiffResult result})>
+    _unifiedDiffLruCache = {};
+int _unifiedDiffCacheChars = 0;
+
+/// Cached wrapper around [computeUnifiedDiff] avoiding redundant LCS work
+/// between summary badges, multi-file patch totals, and [InlineDiffPreview].
+UnifiedDiffResult computeUnifiedDiffCached(String? oldText, String newText) {
+  final totalChars = (oldText?.length ?? 0) + newText.length;
+  if (totalChars > 131072) {
+    return computeUnifiedDiff(oldText, newText);
+  }
+  final key = Object.hash(oldText, newText);
+  final hit = _unifiedDiffLruCache[key];
+  if (hit != null && hit.oldText == oldText && hit.newText == newText) {
+    _unifiedDiffLruCache.remove(key);
+    _unifiedDiffLruCache[key] = hit;
+    return hit.result;
+  }
+  final computed = computeUnifiedDiff(oldText, newText);
+  if (hit != null) {
+    _unifiedDiffCacheChars -= hit.chars;
+    _unifiedDiffLruCache.remove(key);
+  }
+  while (_unifiedDiffLruCache.isNotEmpty &&
+      (_unifiedDiffLruCache.length >= _kMaxCachedDiffEntries ||
+          _unifiedDiffCacheChars + totalChars > _kMaxCachedDiffChars)) {
+    final oldestKey = _unifiedDiffLruCache.keys.first;
+    final evicted = _unifiedDiffLruCache.remove(oldestKey);
+    if (evicted != null) {
+      _unifiedDiffCacheChars -= evicted.chars;
+    }
+  }
+  _unifiedDiffLruCache[key] = (
+    oldText: oldText,
+    newText: newText,
+    chars: totalChars,
+    result: computed,
+  );
+  _unifiedDiffCacheChars += totalChars;
+  return computed;
+}
+
+typedef _RawDiffGroup = ({
+  String path,
+  String? language,
+  int additions,
+  int deletions,
+  List<List<String>> chunks,
+});
+
 typedef _PreparedDiffBlock = ({
   String path,
   int additions,
@@ -63,7 +115,9 @@ class InlineDiffPreview extends StatefulWidget {
 class _InlineDiffPreviewState extends State<InlineDiffPreview> {
   bool _expanded = false;
   Brightness? _cachedBrightness;
+  List<_RawDiffGroup> _rawGroups = const [];
   List<_PreparedDiffBlock> _blocks = const [];
+  List<Object> _flatRows = const [];
   int _totalLines = 0;
 
   @override
@@ -71,21 +125,27 @@ class _InlineDiffPreviewState extends State<InlineDiffPreview> {
     super.didChangeDependencies();
     final brightness = Theme.of(context).brightness;
     if (_cachedBrightness != brightness) {
-      _recompute(brightness);
+      if (_rawGroups.isEmpty && widget.diffs.isNotEmpty) {
+        _recomputeDiffs(brightness);
+      } else {
+        _rebuildHighlightedViews(brightness);
+      }
     }
   }
 
   @override
   void didUpdateWidget(covariant InlineDiffPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!diffsStructurallyEqual(oldWidget.diffs, widget.diffs) ||
-        oldWidget.codeHighlightEnabled != widget.codeHighlightEnabled) {
-      _recompute(_cachedBrightness ?? Theme.of(context).brightness);
+    final diffsChanged = !diffsStructurallyEqual(oldWidget.diffs, widget.diffs);
+    if (diffsChanged) {
+      _recomputeDiffs(_cachedBrightness ?? Theme.of(context).brightness);
+    } else if (oldWidget.codeHighlightEnabled != widget.codeHighlightEnabled ||
+        oldWidget.collapsible != widget.collapsible) {
+      _rebuildHighlightedViews(_cachedBrightness ?? Theme.of(context).brightness);
     }
   }
 
-  void _recompute(Brightness brightness) {
-    _cachedBrightness = brightness;
+  void _recomputeDiffs(Brightness brightness) {
     final grouped = <String, ({String displayPath, List<DiffContent> diffs})>{};
     for (final diff in widget.diffs) {
       final norm = normalizeToolFilePath(diff.path);
@@ -101,41 +161,85 @@ class _InlineDiffPreviewState extends State<InlineDiffPreview> {
       }
     }
 
-    final next = <_PreparedDiffBlock>[];
+    final rawGroups = <_RawDiffGroup>[];
     var total = 0;
     for (final entry in grouped.values) {
-      final lang = widget.codeHighlightEnabled
-          ? languageForFilePath(entry.displayPath)
-          : null;
-      final mergedViews = <DiffLineView>[];
+      final chunks = <List<String>>[];
       var addTotal = 0;
       var delTotal = 0;
-      for (var i = 0; i < entry.diffs.length; i++) {
-        final diff = entry.diffs[i];
-        final unified = computeUnifiedDiff(diff.oldText, diff.newText);
-        final views =
-            highlightDiffLines(unified.lines, lang, brightness: brightness);
-        if (views.isEmpty) continue;
-        if (mergedViews.isNotEmpty) {
-          mergedViews
-              .add(DiffLineView(DiffLineKind.hunk, '@@ edit #${i + 1} @@', null));
+      for (final diff in entry.diffs) {
+        final unified = computeUnifiedDiffCached(diff.oldText, diff.newText);
+        if (unified.lines.isEmpty) continue;
+        if (chunks.isNotEmpty) {
+          total += 1;
         }
         addTotal += unified.additions;
         delTotal += unified.deletions;
+        chunks.add(unified.lines);
+        total += unified.lines.length;
+      }
+      if (chunks.isNotEmpty) {
+        rawGroups.add((
+          path: entry.displayPath,
+          language: languageForFilePath(entry.displayPath),
+          additions: addTotal,
+          deletions: delTotal,
+          chunks: chunks,
+        ));
+      }
+    }
+    _rawGroups = rawGroups;
+    _totalLines = total;
+    _rebuildHighlightedViews(brightness);
+  }
+
+  void _rebuildHighlightedViews(Brightness brightness) {
+    _cachedBrightness = brightness;
+    final collapsed = widget.collapsible && !_expanded && _totalLines > kInlineDiffCollapseLines;
+    var budget = collapsed ? kInlineDiffCollapseLines : _totalLines;
+    final next = <_PreparedDiffBlock>[];
+
+    for (final group in _rawGroups) {
+      if (collapsed && budget <= 0) break;
+      final lang = widget.codeHighlightEnabled ? group.language : null;
+      final mergedViews = <DiffLineView>[];
+      for (var i = 0; i < group.chunks.length; i++) {
+        if (collapsed && budget <= 0) break;
+        if (mergedViews.isNotEmpty) {
+          mergedViews.add(DiffLineView(DiffLineKind.hunk, '@@ edit #${i + 1} @@', null));
+          budget--;
+          if (collapsed && budget <= 0) break;
+        }
+        final rawLines = group.chunks[i];
+        final slice = collapsed && rawLines.length > budget
+            ? rawLines.sublist(0, budget)
+            : rawLines;
+        final views = highlightDiffLines(slice, lang, brightness: brightness);
         mergedViews.addAll(views);
+        budget -= slice.length;
       }
       if (mergedViews.isNotEmpty) {
         next.add((
-          path: entry.displayPath,
-          additions: addTotal,
-          deletions: delTotal,
+          path: group.path,
+          additions: group.additions,
+          deletions: group.deletions,
           views: mergedViews,
         ));
-        total += mergedViews.length;
       }
     }
     _blocks = next;
-    _totalLines = total;
+    final flat = <Object>[];
+    var emitted = 0;
+    for (final block in next) {
+      if (collapsed && emitted >= kInlineDiffCollapseLines) break;
+      flat.add(block);
+      for (final v in block.views) {
+        if (collapsed && emitted >= kInlineDiffCollapseLines) break;
+        flat.add(v);
+        emitted++;
+      }
+    }
+    _flatRows = flat;
   }
 
   @override
@@ -144,17 +248,7 @@ class _InlineDiffPreviewState extends State<InlineDiffPreview> {
     final c = context.colors;
 
     final shouldCollapse = widget.collapsible && !_expanded && _totalLines > kInlineDiffCollapseLines;
-    final flatRows = <Object>[];
-    var emitted = 0;
-    for (final block in _blocks) {
-      if (shouldCollapse && emitted >= kInlineDiffCollapseLines) break;
-      flatRows.add(block);
-      for (final v in block.views) {
-        if (shouldCollapse && emitted >= kInlineDiffCollapseLines) break;
-        flatRows.add(v);
-        emitted++;
-      }
-    }
+    final flatRows = _flatRows;
 
     return Padding(
       padding: const EdgeInsets.only(top: 6),
@@ -292,7 +386,12 @@ class _InlineDiffPreviewState extends State<InlineDiffPreview> {
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
                   key: const Key('inline_diff_expand_all'),
-                  onPressed: () => setState(() => _expanded = true),
+                  onPressed: () => setState(() {
+                    _expanded = true;
+                    _rebuildHighlightedViews(
+                      _cachedBrightness ?? Theme.of(context).brightness,
+                    );
+                  }),
                   icon: const Icon(Icons.unfold_more, size: 15),
                   label: Text(
                     widget.strings.showAllDiffLines(_totalLines),

@@ -1,6 +1,7 @@
 import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { AcpRpcError, JsonRpcId, JsonRpcNotificationMessage, JsonRpcRequestMessage } from "./types.js";
+import { resolveSpawnTarget } from "./win-spawn.js";
 
 export interface LineJsonRpcSubprocessOptions {
   command: string;
@@ -88,14 +89,24 @@ export class LineJsonRpcSubprocess extends EventEmitter {
       }
     }
 
-    const proc = spawn(this.opts.command, this.opts.args, {
-      cwd: this.opts.cwd,
-      env: mergedEnv,
-      stdio: ["pipe", "pipe", "pipe"],
-      shell: false,
-      windowsHide: true,
-      detached: process.platform !== "win32",
-    });
+    let proc: ChildProcessWithoutNullStreams;
+    try {
+      const target = resolveSpawnTarget(this.opts.command, this.opts.args, { env: mergedEnv });
+      proc = spawn(target.command, target.args, {
+        cwd: this.opts.cwd,
+        env: mergedEnv,
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: false,
+        windowsHide: true,
+        ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        detached: process.platform !== "win32",
+      });
+    } catch (caught) {
+      const err = caught instanceof Error ? caught : new Error(String(caught));
+      this.failAllPending(new Error(`Subprocess error (${this.opts.command}): ${err.message}`));
+      this.emitExitOnce({ code: null, signal: null, error: err.message });
+      return;
+    }
     this.proc = proc;
 
     proc.stdin.on("error", (err) => {

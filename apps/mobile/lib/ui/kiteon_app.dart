@@ -52,6 +52,7 @@ class KiteonApp extends StatefulWidget {
     this.networkMonitor,
     this.onPickImage,
     this.backgroundDisconnectGrace = const Duration(seconds: 180),
+    this.bootstrapStorageTimeout = const Duration(seconds: 6),
   });
 
   final SessionController controller;
@@ -70,6 +71,7 @@ class KiteonApp extends StatefulWidget {
   final NetworkMonitor? networkMonitor;
   final ImagePickerCallback? onPickImage;
   final Duration backgroundDisconnectGrace;
+  final Duration bootstrapStorageTimeout;
 
   @override
   State<KiteonApp> createState() => _KiteonAppState();
@@ -90,6 +92,7 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
   late final NotificationService _notifications;
   late final MobileLifecycleManager _lifecycle;
   NotificationTarget? _pendingNotificationTarget;
+  int _notificationApplyEpoch = 0;
   late bool _rootInitialized;
   late bool _rootLockLoaded;
   late bool _rootShowTaskHome;
@@ -150,11 +153,21 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
   }
 
   Future<void> _bootstrap() async {
+    final timeout = widget.bootstrapStorageTimeout;
     // Load external quota keys in the background so OS secure storage reads for
     // the optional Usage sheet never block cold boot or initial reconnect.
-    unawaited(_externalQuotaStore.load().catchError((Object _) {}));
+    unawaited(
+      _externalQuotaStore
+          .load()
+          .timeout(timeout, onTimeout: () {})
+          .catchError((Object _) {}),
+    );
 
-    final prefsFuture = _prefs.load().catchError((Object _) {}).then((_) {
+    final prefsFuture = _prefs
+        .load()
+        .timeout(timeout, onTimeout: () {})
+        .catchError((Object _) {})
+        .then((_) {
       try {
         _notifications.setEnabled(_prefs.notificationsEnabled);
         _notifications.setIsZh(_prefs.locale.languageCode.toLowerCase() == 'zh');
@@ -167,11 +180,38 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
         // Non-fatal notification init failure
       }
     });
-    final lockFuture = _appLock.load().catchError((Object _) {});
-    final controllerFuture =
-        widget.controller.initialize(autoConnect: widget.autoConnectOnStart);
+    final launchPayloadFuture = _notifications
+        .getLaunchNotificationPayload()
+        .timeout(timeout, onTimeout: () => null)
+        .catchError((Object _) => null);
+    final lockFuture = _appLock
+        .load()
+        .timeout(timeout, onTimeout: () {})
+        .catchError((Object _) {});
+    final controllerFuture = widget.controller
+        .initialize(autoConnect: widget.autoConnectOnStart)
+        .timeout(timeout, onTimeout: () {})
+        .catchError((Object _) {});
 
-    await Future.wait<void>([prefsFuture, lockFuture, controllerFuture]);
+    await Future.wait<void>([
+      prefsFuture,
+      lockFuture,
+      controllerFuture,
+      launchPayloadFuture.then<void>((_) {}),
+    ]);
+    if (!mounted) return;
+    if (!_rootInitialized || !_rootLockLoaded) {
+      setState(() {
+        _rootInitialized = true;
+        _rootLockLoaded = true;
+        _rootShowTaskHome = widget.controller.shouldShowTaskHome;
+      });
+    }
+    final launchRaw = await launchPayloadFuture;
+    final launchTarget = NotificationTarget.decode(launchRaw);
+    if (launchTarget != null && mounted) {
+      _handleNotificationTarget(launchTarget);
+    }
     if (mounted) {
       _flushPendingNotificationIfReady();
     }
@@ -184,7 +224,7 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
       _pendingNotificationTarget = target;
       return;
     }
-    _applyNotificationTarget(target);
+    unawaited(_applyNotificationTarget(target));
   }
 
   void _flushPendingNotificationIfReady() {
@@ -196,17 +236,39 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
     final target = _pendingNotificationTarget;
     if (target == null) return;
     _pendingNotificationTarget = null;
-    _applyNotificationTarget(target);
+    unawaited(_applyNotificationTarget(target));
   }
 
-  void _applyNotificationTarget(NotificationTarget target) {
-    final activeHost = widget.controller.activeHostKey;
-    if (target.hostKey != null &&
-        activeHost != null &&
-        target.hostKey != activeHost) {
-      return;
+  Future<void> _applyNotificationTarget(NotificationTarget target) async {
+    final epoch = ++_notificationApplyEpoch;
+    final targetHost = target.hostKey?.trim();
+    if (targetHost != null && targetHost.isNotEmpty) {
+      if (targetHost == 'demo') {
+        if (!widget.controller.isDemoMode) {
+          final ok = await widget.controller.enterDemoMode();
+          if (!ok || !mounted || epoch != _notificationApplyEpoch) return;
+        }
+      } else if (widget.controller.isDemoMode ||
+          widget.controller.activeHostKey != targetHost) {
+        final saved = widget.controller.savedHosts
+            .where((h) => h.daemonIdentityPub == targetHost)
+            .firstOrNull;
+        if (saved == null) return;
+        final ok = await widget.controller.connectSavedHost(saved);
+        if (!mounted ||
+            epoch != _notificationApplyEpoch ||
+            widget.controller.activeHostKey != targetHost) {
+          return;
+        }
+        if (!ok &&
+            !widget.controller.threads
+                .any((t) => t.threadId == target.threadId)) {
+          return;
+        }
+      }
     }
-    unawaited(widget.controller.selectThread(target.threadId));
+    if (!mounted || epoch != _notificationApplyEpoch) return;
+    await widget.controller.selectThread(target.threadId);
   }
 
   void _syncRootRouteState() {
@@ -309,10 +371,13 @@ class _KiteonAppState extends State<KiteonApp> with WidgetsBindingObserver {
             GlobalWidgetsLocalizations.delegate,
             GlobalCupertinoLocalizations.delegate,
           ],
-          builder: (context, child) => AppLockGate(
-            appLock: _appLock,
-            strings: strings,
-            child: child ?? const SizedBox.shrink(),
+          builder: (context, child) => KiteonUiPrefsScope(
+            notifier: _prefs,
+            child: AppLockGate(
+              appLock: _appLock,
+              strings: strings,
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
           home: Builder(
             builder: (navContext) {

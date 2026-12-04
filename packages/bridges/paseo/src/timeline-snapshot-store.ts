@@ -10,7 +10,6 @@ const SNAPSHOT_DIR_NAME = "paseo-timeline-cache";
 const INDEX_FILE_NAME = "index.json";
 const MAX_CACHED_SNAPSHOT_THREADS = 64;
 const MAX_SINGLE_SNAPSHOT_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap per thread
-const MAX_READ_SNAPSHOT_BYTES = MAX_SINGLE_SNAPSHOT_BYTES + 256 * 1024;
 const MAX_TOTAL_SNAPSHOT_BYTES = 32 * 1024 * 1024; // 32 MiB total LRU cap
 const MAX_STORED_SOURCE_KEYS = 4_000;
 const MAX_STORED_TOOL_CALL_IDS = 4_000;
@@ -400,7 +399,8 @@ export class TimelineSnapshotStore {
       try {
         const index = await this.ensureIndexLoaded();
         const stat = await fsp.stat(filePath);
-        if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_READ_SNAPSHOT_BYTES) {
+        const maxReadBytes = this.maxSingleBytes + 256 * 1024;
+        if (!stat.isFile() || stat.size <= 0 || stat.size > maxReadBytes) {
           return null;
         }
         const raw = await fsp.readFile(filePath, "utf8");
@@ -582,6 +582,13 @@ export class TimelineSnapshotStore {
         ...(c.description ? { description: c.description.slice(0, MAX_STORED_COMMAND_DESC_LEN) } : {}),
       }));
 
+    const sanitizedEvents = snapshot.events.map((ev) => {
+      if (ev.kind === "permission_request" && ev.payload && "rawInput" in ev.payload) {
+        const { rawInput: _stripped, ...restPayload } = ev.payload;
+        return { ...ev, payload: restPayload };
+      }
+      return ev;
+    });
     const baseWithoutEvents: PersistedThreadSnapshot = {
       ...snapshot,
       seenSourceSeqKeys: trimmedSourceKeys,
@@ -591,12 +598,12 @@ export class TimelineSnapshotStore {
     };
     const overhead = Buffer.byteLength(JSON.stringify(baseWithoutEvents), "utf8");
     const eventBudget = Math.max(32 * 1024, this.maxSingleBytes - overhead - 1024);
-    const boundedEvents = boundSyncBatchEvents(snapshot.events, eventBudget);
+    const boundedEvents = boundSyncBatchEvents(sanitizedEvents, eventBudget);
 
     let evictedUpToSeq = snapshot.evictedUpToSeq;
     let hasOlderUpstream = snapshot.hasOlderUpstream === true;
     let historySourceCursor = snapshot.historySourceCursor;
-    if (boundedEvents.length < snapshot.events.length && boundedEvents.length > 0) {
+    if (boundedEvents.length < sanitizedEvents.length && boundedEvents.length > 0) {
       const firstKeptSeq = boundedEvents[0]!.seq;
       hasOlderUpstream = true;
       const sourceByEventSeq = new Map(snapshot.timelineSourceSeqByEventSeq ?? []);
@@ -608,10 +615,10 @@ export class TimelineSnapshotStore {
       } else if (snapshot.timelineEpoch) {
         // Only synthetic events survived byte-budget trimming: advance cursor past
         // the highest trimmed upstream sourceSeq (or clear it to force clean rehydration).
-        const trimmedCount = snapshot.events.length - boundedEvents.length;
+        const trimmedCount = sanitizedEvents.length - boundedEvents.length;
         let maxTrimmedSourceSeq: number | undefined;
         for (let i = 0; i < trimmedCount; i += 1) {
-          const s = sourceByEventSeq.get(snapshot.events[i]!.seq);
+          const s = sourceByEventSeq.get(sanitizedEvents[i]!.seq);
           if (s !== undefined && (maxTrimmedSourceSeq === undefined || s > maxTrimmedSourceSeq)) {
             maxTrimmedSourceSeq = s;
           }

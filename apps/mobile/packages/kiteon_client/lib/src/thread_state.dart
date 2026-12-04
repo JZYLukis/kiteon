@@ -14,6 +14,8 @@ enum TimelineEntryKind {
 
 const int _maxSubagentSteps = 40;
 const int _maxToolOutputChars = 16384;
+const int _maxAssistantTextChars = 512 * 1024;
+const int _maxThoughtChars = 256 * 1024;
 const int _maxRawInputFields = 24;
 const int _maxRawInputFieldChars = 4096;
 
@@ -802,8 +804,10 @@ class ThreadTimelineState {
           final oldTurn = olderEntries.removeLast();
           final curTurn = _entries.first;
           _entries[0] = curTurn.copyWith(
-            thought: '${oldTurn.thought}${curTurn.thought}',
-            text: '${oldTurn.text}${curTurn.text}',
+            thought: _clipBounded(
+                '${oldTurn.thought}${curTurn.thought}', _maxThoughtChars),
+            text: _clipBounded(
+                '${oldTurn.text}${curTurn.text}', _maxAssistantTextChars),
             thoughtEndedAt: curTurn.thoughtEndedAt ??
                 oldTurn.thoughtEndedAt ??
                 (oldTurn.thought.isNotEmpty && curTurn.text.isNotEmpty
@@ -1152,7 +1156,11 @@ class ThreadTimelineState {
         if (chunk.isNotEmpty) {
           final idx = _ensureAssistantEntry(event.seq, ts: event.ts);
           final cur = _entries[idx];
-          _entries[idx] = cur.copyWith(thought: cur.thought + chunk);
+          if (cur.thought.length <= _maxThoughtChars) {
+            _entries[idx] = cur.copyWith(
+              thought: _clipBounded(cur.thought + chunk, _maxThoughtChars),
+            );
+          }
         }
         return true;
 
@@ -1162,8 +1170,11 @@ class ThreadTimelineState {
         if (chunk.isNotEmpty) {
           final idx = _ensureAssistantEntry(event.seq, ts: event.ts);
           final cur = _entries[idx];
+          final nextText = cur.text.length <= _maxAssistantTextChars
+              ? _clipBounded(cur.text + chunk, _maxAssistantTextChars)
+              : cur.text;
           _entries[idx] = cur.copyWith(
-            text: cur.text + chunk,
+            text: nextText,
             thoughtEndedAt:
                 (cur.thought.isNotEmpty && cur.thoughtEndedAt == null)
                     ? event.ts
@@ -1237,9 +1248,10 @@ class ThreadTimelineState {
                 toolName: effToolName,
                 title: parsedTitle ?? prev.title,
                 status: status ?? prev.status,
-                rawInput: rawInput,
+                rawInput: effRawInput,
                 rawOutput: rawOutput,
                 ts: event.ts,
+                knownSubagent: prev.subagent != null,
               );
           final mergedSubagent = prev.subagent != null && synthesized != null
               ? prev.subagent!.mergeWith(synthesized)
@@ -1610,16 +1622,31 @@ String? _parseRawOutputSafely(Object? raw) {
     return raw.trim().isEmpty ? null : _clipBounded(raw, _maxToolOutputChars);
   }
   if (raw is Map<Object?, Object?>) {
-    for (final k in const [
+    const preferredKeys = [
       'text',
       'result',
       'output',
       'message',
       'summary',
-      'preview'
-    ]) {
+      'preview',
+    ];
+    for (final k in preferredKeys) {
       final v = raw[k];
       if (v is String && v.trim().isNotEmpty) {
+        return _clipBounded(v, _maxToolOutputChars);
+      }
+    }
+    final lowerMap = <String, String>{};
+    for (final entry in raw.entries) {
+      final k = entry.key?.toString().toLowerCase();
+      final v = entry.value;
+      if (k != null && v is String && v.trim().isNotEmpty) {
+        lowerMap.putIfAbsent(k, () => v);
+      }
+    }
+    for (final k in preferredKeys) {
+      final v = lowerMap[k];
+      if (v != null && v.trim().isNotEmpty) {
         return _clipBounded(v, _maxToolOutputChars);
       }
     }
@@ -1662,6 +1689,11 @@ bool _isBareGenericToolTitle(String? title, String? toolName) {
     'agent',
     'task',
     'subagent',
+    'invokesubagent',
+    'dispatchagent',
+    'createagent',
+    'spawnagent',
+    'swarm',
     'bash',
     'shell',
     'shellbash',
@@ -1706,7 +1738,47 @@ String? _mergeToolKind(
   return incomingKind;
 }
 
-bool _looksLikeSubagentTool(String? toolKind, String? toolName) {
+String? _readRawInputStringCI(
+  Map<String, Object?>? rawInput,
+  List<String> keys,
+  int maxLen,
+) {
+  if (rawInput == null || rawInput.isEmpty) return null;
+  for (final k in keys) {
+    final v = rawInput[k];
+    if (v is String && v.trim().isNotEmpty) {
+      return _clipBounded(v.trim(), maxLen);
+    }
+  }
+  final lowerMap = <String, String>{};
+  for (final entry in rawInput.entries) {
+    final v = entry.value;
+    if (v is String && v.trim().isNotEmpty) {
+      lowerMap.putIfAbsent(entry.key.toLowerCase(), () => v.trim());
+    }
+  }
+  for (final k in keys) {
+    final found = lowerMap[k.toLowerCase()];
+    if (found != null && found.isNotEmpty) {
+      return _clipBounded(found, maxLen);
+    }
+  }
+  return null;
+}
+
+bool _isSwarmSubagentSpawn(Map<String, Object?>? rawInput) {
+  if (rawInput == null || rawInput.isEmpty) return false;
+  final action = _readRawInputStringCI(rawInput, const ['action'], 32);
+  if (action?.toLowerCase() == 'add') return true;
+  final brief = _readRawInputStringCI(rawInput, const ['brief'], 64);
+  return brief != null && brief.isNotEmpty;
+}
+
+bool _looksLikeSubagentTool(
+  String? toolKind,
+  String? toolName, {
+  Map<String, Object?>? rawInput,
+}) {
   if (toolKind?.trim().toLowerCase() == 'subagent') return true;
   final name = toolName?.trim().toLowerCase() ?? '';
   if (name.isEmpty) return false;
@@ -1717,12 +1789,16 @@ bool _looksLikeSubagentTool(String? toolKind, String? toolName) {
       token == 'taskget') {
     return false;
   }
+  if (token == 'swarm') {
+    return _isSwarmSubagentSpawn(rawInput);
+  }
   return token == 'agent' ||
       token == 'task' ||
       token == 'subagent' ||
       token == 'invokesubagent' ||
       token == 'dispatchagent' ||
       token == 'createagent' ||
+      token == 'spawnagent' ||
       name.endsWith('__create_agent') ||
       name.endsWith('.create_agent');
 }
@@ -1735,24 +1811,52 @@ SubagentInfo? _synthesizeSubagentInfo({
   required Map<String, Object?>? rawInput,
   required String? rawOutput,
   required int ts,
+  bool knownSubagent = false,
 }) {
-  if (!_looksLikeSubagentTool(toolKind, toolName)) return null;
-  String? readIn(List<String> keys, int maxLen) {
-    if (rawInput == null) return null;
-    for (final k in keys) {
-      final v = rawInput[k];
-      if (v is String && v.trim().isNotEmpty) {
-        return _clipBounded(v.trim(), maxLen);
-      }
-    }
+  if (!knownSubagent &&
+      !_looksLikeSubagentTool(toolKind, toolName, rawInput: rawInput)) {
     return null;
   }
 
-  final agentType = readIn(
-      const ['subagent_type', 'subAgentType', 'role', 'type', 'provider'], 80);
-  final prompt =
-      readIn(const ['prompt', 'initialPrompt', 'message', 'instruction'], 4000);
-  final desc = readIn(const ['description', 'title', 'task', 'goal'], 240);
+  final explicitAgentType = _readRawInputStringCI(
+    rawInput,
+    const [
+      'subagent_type',
+      'subAgentType',
+      'agent_type',
+      'agentType',
+      'typeName',
+      'type_name',
+      'type',
+      'provider',
+    ],
+    80,
+  );
+  final roleVal = _readRawInputStringCI(rawInput, const ['role', 'name'], 80);
+  final explicitDesc = _readRawInputStringCI(
+    rawInput,
+    const ['description', 'title', 'task', 'goal'],
+    240,
+  );
+  final prompt = _readRawInputStringCI(
+    rawInput,
+    const ['prompt', 'initialPrompt', 'brief', 'message', 'instruction'],
+    4000,
+  );
+  final String? agentType;
+  final String? desc;
+  if (explicitAgentType != null) {
+    agentType = explicitAgentType;
+    desc = explicitDesc ??
+        (roleVal != null &&
+                roleVal.toLowerCase() != explicitAgentType.toLowerCase()
+            ? roleVal
+            : null);
+  } else {
+    agentType = roleVal;
+    desc = explicitDesc;
+  }
+
   final cleanTitle = !_isBareGenericToolTitle(title, toolName) ? title : null;
   final result = (rawOutput != null && rawOutput.trim().isNotEmpty)
       ? _clipBounded(rawOutput, 6000)
@@ -1761,7 +1865,8 @@ SubagentInfo? _synthesizeSubagentInfo({
       prompt == null &&
       desc == null &&
       cleanTitle == null &&
-      result == null) {
+      result == null &&
+      !knownSubagent) {
     return null;
   }
   return SubagentInfo(

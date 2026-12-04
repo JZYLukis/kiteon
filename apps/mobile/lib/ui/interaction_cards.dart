@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:kiteon_client/kiteon_client.dart';
@@ -271,6 +272,7 @@ class InteractionBanner extends StatefulWidget {
     required this.onSubmitAnswers,
     required this.onCancel,
     this.onOpenFullPlan,
+    this.maxCardHeight,
     this.compactMode = false,
   });
 
@@ -279,6 +281,7 @@ class InteractionBanner extends StatefulWidget {
   final bool busy;
   final bool codeHighlightEnabled;
   final double maxDiffHeight;
+  final double? maxCardHeight;
   final void Function(String filePath) onOpenFullDiff;
   final void Function(String title, String markdown)? onOpenFullPlan;
   final void Function(String optionId) onSelect;
@@ -734,361 +737,403 @@ class _InteractionBannerState extends State<InteractionBanner> {
         ? headerPrefix
         : '$headerPrefix: ${perm.title}';
 
-    return Container(
-      key: Key('permission_banner_${perm.requestId}'),
-      width: double.infinity,
-      margin: widget.compactMode
-          ? const EdgeInsets.fromLTRB(6, 3, 6, 2)
-          : const EdgeInsets.fromLTRB(8, 4, 8, 2),
-      padding: widget.compactMode
-          ? const EdgeInsets.fromLTRB(9, 6, 9, 7)
-          : const EdgeInsets.fromLTRB(12, 10, 12, 8),
-      decoration: BoxDecoration(
-        color: c.card,
-        borderRadius: BorderRadius.circular(AppRadius.card),
-        border: Border.all(color: borderColor, width: 1.5),
-        boxShadow: context.shadows.md,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Icon(headerIcon, size: widget.compactMode ? 15 : 17, color: accentColor),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  headerText,
-                  maxLines: widget.compactMode ? 1 : 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: widget.compactMode ? AppType.uiXs : AppType.uiCaption,
-                  ),
-                ),
-              ),
-              if (widget.compactMode)
-                TextButton(
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    minimumSize: const Size(0, 24),
-                  ),
-                  onPressed: widget.busy ? null : widget.onCancel,
+    final detailsWidgets = <Widget>[
+      if (hasDetails && !_detailsExpanded && perm.diffs.isNotEmpty) ...[
+        const SizedBox(height: 4),
+        InkWell(
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          onTap: () => widget.onOpenFullDiff(perm.diffs.first.path),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(AppRadius.sm),
+              border: Border.all(color: c.borderFaint),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.difference_outlined,
+                    size: 13, color: c.foregroundSubtle),
+                const SizedBox(width: 5),
+                Expanded(
                   child: Text(
-                    s.cancel,
+                    perm.diffs.first.path,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: AppType.uiXs,
+                      fontFamily: 'monospace',
                       color: c.foregroundSubtle,
                     ),
                   ),
                 ),
-              if (hasDetails)
-                IconButton(
-                  key: Key('permission_toggle_details_${perm.requestId}'),
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                  padding: EdgeInsets.zero,
-                  tooltip: _detailsExpanded ? s.collapseDetailsTooltip : s.expandDetailsTooltip,
-                  icon: Icon(
-                    _detailsExpanded ? Icons.expand_more : Icons.chevron_right,
-                    size: 18,
-                    color: c.foregroundSubtle,
+                const SizedBox(width: 6),
+                Text(
+                  s.openFullDiff,
+                  style: TextStyle(
+                    fontSize: AppType.uiXs,
+                    fontWeight: FontWeight.w600,
+                    color: c.brandAccent,
                   ),
-                  onPressed: () => setState(() => _detailsExpanded = !_detailsExpanded),
                 ),
-              IconButton(
-                key: Key('permission_minimize_${perm.requestId}'),
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                padding: EdgeInsets.zero,
-                tooltip: s.minimizeBannerTooltip,
-                icon: Icon(Icons.remove, size: 18, color: c.foregroundSubtle),
-                onPressed: () => setState(() => _minimized = true),
-              ),
-            ],
+              ],
+            ),
           ),
-          if (hasDetails && !_detailsExpanded && perm.diffs.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            InkWell(
+        ),
+      ],
+      if (hasDetails && _detailsExpanded) ...[
+        if (hasDescription && isPlan) ...[
+          const SizedBox(height: 6),
+          Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: c.surface,
               borderRadius: BorderRadius.circular(AppRadius.sm),
-              onTap: () => widget.onOpenFullDiff(perm.diffs.first.path),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                decoration: BoxDecoration(
-                  color: c.surface,
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  border: Border.all(color: c.borderFaint),
+              border: Border.all(color: c.borderFaint),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: (widget.maxDiffHeight * 0.85).clamp(84.0, 170.0),
+                  ),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                    child: KiteonMarkdownView(
+                      data: rawDesc,
+                      strings: s,
+                      codeHighlightEnabled: widget.codeHighlightEnabled,
+                    ),
+                  ),
                 ),
-                child: Row(
-                  children: [
-                    Icon(Icons.difference_outlined,
-                        size: 13, color: c.foregroundSubtle),
-                    const SizedBox(width: 5),
-                    Expanded(
+                if (rawDesc.length > 180 || rawDesc.contains('\n'))
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      key: Key('open_full_plan_btn_${perm.requestId}'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                        minimumSize: const Size(0, 28),
+                      ),
+                      onPressed: () => _openFullPlanSheet(context, perm.title, rawDesc),
+                      icon: Icon(Icons.open_in_full, size: 13, color: accentColor),
+                      label: Text(
+                        s.planViewFullAction,
+                        style: TextStyle(fontSize: AppType.uiXs, color: accentColor),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ] else if (hasDescription) ...[
+          const SizedBox(height: 4),
+          Text(
+            rawDesc,
+            key: Key('permission_description_${perm.requestId}'),
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle, height: 1.35),
+          ),
+        ],
+        if (rawInputPreview != null) ...[
+          const SizedBox(height: 5),
+          Container(
+            key: Key('permission_raw_input_${perm.requestId}'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(AppRadius.sm),
+              border: Border.all(color: c.borderFaint),
+            ),
+            child: Text(
+              rawInputPreview,
+              maxLines: 5,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: AppType.uiXs,
+                fontFamily: 'monospace',
+                color: c.foreground,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+        if (extraLocations.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text(
+            extraLocations.join(', '),
+            key: Key('permission_locations_${perm.requestId}'),
+            style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle, fontFamily: 'monospace'),
+          ),
+        ],
+        if (perm.diffs.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          InlineDiffPreview(
+            diffs: perm.diffs,
+            strings: s,
+            collapsible: true,
+            codeHighlightEnabled: widget.codeHighlightEnabled,
+            maxHeight: widget.maxDiffHeight,
+            onOpenFullDiff: widget.onOpenFullDiff,
+          ),
+        ],
+      ],
+    ];
+
+    final seenOptKeys = <String>{};
+    Widget buildOptionButton(int idx, PermissionOption opt,
+        {required bool compact}) {
+      final isAllow = opt.kind.startsWith('allow');
+      final isReject =
+          opt.kind.startsWith('reject') || opt.kind == 'deny';
+      final isPrimaryAllow = isAllow && idx == 0;
+      final primarySurface = isPlan
+          ? c.interactionAskSurface
+          : c.interactionConfirmSurface;
+      final rowBg = isPrimaryAllow
+          ? primarySurface
+          : (isReject
+              ? c.destructive.withValues(alpha: 0.06)
+              : c.surface);
+      final rowBorder = isPrimaryAllow
+          ? accentColor.withValues(alpha: 0.40)
+          : (isReject
+              ? c.destructive.withValues(alpha: 0.35)
+              : c.borderFaint);
+      final textColor = isPrimaryAllow
+          ? accentColor
+          : (isReject ? c.destructive : c.foreground);
+      final optKeyStr = seenOptKeys.add(opt.optionId)
+          ? 'perm_opt_${opt.optionId}'
+          : 'perm_opt_${opt.optionId}#$idx';
+
+      return Material(
+        color: rowBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: rowBorder),
+        ),
+        child: InkWell(
+          key: Key(optKeyStr),
+          borderRadius: BorderRadius.circular(10),
+          onTap: widget.busy ? null : () => widget.onSelect(opt.optionId),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: compact ? 34 : 38),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 8 : 11,
+                vertical: compact ? 5 : 8,
+              ),
+              child: Row(
+                mainAxisAlignment: compact
+                    ? MainAxisAlignment.center
+                    : MainAxisAlignment.start,
+                children: [
+                  if (!compact) ...[
+                    Text(
+                      '${idx + 1}.',
+                      style: TextStyle(
+                        fontSize: AppType.uiSm,
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'monospace',
+                        color: textColor.withValues(alpha: 0.8),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Flexible(
+                    fit: compact ? FlexFit.loose : FlexFit.tight,
+                    child: Text(
+                      opt.name,
+                      maxLines: compact ? 1 : 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppType.uiSm,
+                        fontWeight: isPrimaryAllow
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: textColor,
+                      ),
+                    ),
+                  ),
+                  if (!compact) ...[
+                    if (isPrimaryAllow)
+                      Icon(Icons.check_circle_outline,
+                          size: 16, color: textColor)
+                    else if (isReject)
+                      Icon(Icons.close, size: 16, color: textColor),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final useSideBySideRow = widget.compactMode &&
+        perm.options.length == 2 &&
+        perm.options.every((o) => o.name.trim().length <= 24);
+    final optionButtons = useSideBySideRow
+        ? <Widget>[
+            Row(
+              children: [
+                Expanded(
+                    child: buildOptionButton(0, perm.options[0], compact: true)),
+                const SizedBox(width: 6),
+                Expanded(
+                    child: buildOptionButton(1, perm.options[1], compact: true)),
+              ],
+            ),
+          ]
+        : <Widget>[
+            for (final (idx, opt) in perm.options.indexed)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: buildOptionButton(idx, opt, compact: false),
+              ),
+          ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final effectiveCap = widget.maxCardHeight ??
+            (constraints.hasBoundedHeight ? constraints.maxHeight : null);
+        final pinFooterOutsideScroll =
+            widget.compactMode && effectiveCap != null;
+        final card = Container(
+          key: Key('permission_banner_${perm.requestId}'),
+          width: double.infinity,
+          margin: widget.compactMode
+              ? const EdgeInsets.fromLTRB(6, 3, 6, 2)
+              : const EdgeInsets.fromLTRB(8, 4, 8, 2),
+          padding: widget.compactMode
+              ? const EdgeInsets.fromLTRB(9, 6, 9, 7)
+              : const EdgeInsets.fromLTRB(12, 10, 12, 8),
+          decoration: BoxDecoration(
+            color: c.card,
+            borderRadius: BorderRadius.circular(AppRadius.card),
+            border: Border.all(color: borderColor, width: 1.5),
+            boxShadow: context.shadows.md,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Icon(headerIcon, size: widget.compactMode ? 15 : 17, color: accentColor),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      headerText,
+                      maxLines: widget.compactMode ? 1 : 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: widget.compactMode ? AppType.uiXs : AppType.uiCaption,
+                      ),
+                    ),
+                  ),
+                  if (widget.compactMode)
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        minimumSize: const Size(0, 24),
+                      ),
+                      onPressed: widget.busy ? null : widget.onCancel,
                       child: Text(
-                        perm.diffs.first.path,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        s.cancel,
                         style: TextStyle(
                           fontSize: AppType.uiXs,
-                          fontFamily: 'monospace',
                           color: c.foregroundSubtle,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      s.openFullDiff,
-                      style: TextStyle(
-                        fontSize: AppType.uiXs,
-                        fontWeight: FontWeight.w600,
-                        color: c.brandAccent,
+                  if (hasDetails)
+                    IconButton(
+                      key: Key('permission_toggle_details_${perm.requestId}'),
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                      padding: EdgeInsets.zero,
+                      tooltip: _detailsExpanded ? s.collapseDetailsTooltip : s.expandDetailsTooltip,
+                      icon: Icon(
+                        _detailsExpanded ? Icons.expand_more : Icons.chevron_right,
+                        size: 18,
+                        color: c.foregroundSubtle,
                       ),
+                      onPressed: () => setState(() => _detailsExpanded = !_detailsExpanded),
                     ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-          if (hasDetails && _detailsExpanded) ...[
-            if (hasDescription && isPlan) ...[
-              const SizedBox(height: 6),
-              Container(
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: c.surface,
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  border: Border.all(color: c.borderFaint),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: (widget.maxDiffHeight * 0.85).clamp(84.0, 170.0),
-                      ),
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                        child: KiteonMarkdownView(
-                          data: rawDesc,
-                          strings: s,
-                          codeHighlightEnabled: widget.codeHighlightEnabled,
-                        ),
-                      ),
-                    ),
-                    if (rawDesc.length > 180 || rawDesc.contains('\n'))
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton.icon(
-                          key: Key('open_full_plan_btn_${perm.requestId}'),
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-                            minimumSize: const Size(0, 28),
-                          ),
-                          onPressed: () => _openFullPlanSheet(context, perm.title, rawDesc),
-                          icon: Icon(Icons.open_in_full, size: 13, color: accentColor),
-                          label: Text(
-                            s.planViewFullAction,
-                            style: TextStyle(fontSize: AppType.uiXs, color: accentColor),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ] else if (hasDescription) ...[
-              const SizedBox(height: 4),
-              Text(
-                rawDesc,
-                key: Key('permission_description_${perm.requestId}'),
-                maxLines: 4,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle, height: 1.35),
-              ),
-            ],
-            if (rawInputPreview != null) ...[
-              const SizedBox(height: 5),
-              Container(
-                key: Key('permission_raw_input_${perm.requestId}'),
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-                decoration: BoxDecoration(
-                  color: c.surface,
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  border: Border.all(color: c.borderFaint),
-                ),
-                child: Text(
-                  rawInputPreview,
-                  maxLines: 5,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: AppType.uiXs,
-                    fontFamily: 'monospace',
-                    color: c.foreground,
-                    height: 1.35,
+                  IconButton(
+                    key: Key('permission_minimize_${perm.requestId}'),
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    padding: EdgeInsets.zero,
+                    tooltip: s.minimizeBannerTooltip,
+                    icon: Icon(Icons.remove, size: 18, color: c.foregroundSubtle),
+                    onPressed: () => setState(() => _minimized = true),
                   ),
-                ),
+                ],
               ),
-            ],
-            if (extraLocations.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(
-                extraLocations.join(', '),
-                key: Key('permission_locations_${perm.requestId}'),
-                style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle, fontFamily: 'monospace'),
-              ),
-            ],
-            if (perm.diffs.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              InlineDiffPreview(
-                diffs: perm.diffs,
-                strings: s,
-                collapsible: true,
-                codeHighlightEnabled: widget.codeHighlightEnabled,
-                maxHeight: widget.maxDiffHeight,
-                onOpenFullDiff: widget.onOpenFullDiff,
-              ),
-            ],
-          ],
-          SizedBox(height: widget.compactMode ? 5 : 8),
-          ...() {
-            final seenOptKeys = <String>{};
-            Widget buildOptionButton(int idx, PermissionOption opt,
-                {required bool compact}) {
-              final isAllow = opt.kind.startsWith('allow');
-              final isReject =
-                  opt.kind.startsWith('reject') || opt.kind == 'deny';
-              final isPrimaryAllow = isAllow && idx == 0;
-              final primarySurface = isPlan
-                  ? c.interactionAskSurface
-                  : c.interactionConfirmSurface;
-              final rowBg = isPrimaryAllow
-                  ? primarySurface
-                  : (isReject
-                      ? c.destructive.withValues(alpha: 0.06)
-                      : c.surface);
-              final rowBorder = isPrimaryAllow
-                  ? accentColor.withValues(alpha: 0.40)
-                  : (isReject
-                      ? c.destructive.withValues(alpha: 0.35)
-                      : c.borderFaint);
-              final textColor = isPrimaryAllow
-                  ? accentColor
-                  : (isReject ? c.destructive : c.foreground);
-              final optKeyStr = seenOptKeys.add(opt.optionId)
-                  ? 'perm_opt_${opt.optionId}'
-                  : 'perm_opt_${opt.optionId}#$idx';
-
-              return Material(
-                color: rowBg,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  side: BorderSide(color: rowBorder),
-                ),
-                child: InkWell(
-                  key: Key(optKeyStr),
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: widget.busy ? null : () => widget.onSelect(opt.optionId),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: compact ? 34 : 38),
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: compact ? 8 : 11,
-                        vertical: compact ? 5 : 8,
-                      ),
-                      child: Row(
-                        mainAxisAlignment: compact
-                            ? MainAxisAlignment.center
-                            : MainAxisAlignment.start,
-                        children: [
-                          if (!compact) ...[
-                            Text(
-                              '${idx + 1}.',
-                              style: TextStyle(
-                                fontSize: AppType.uiSm,
-                                fontWeight: FontWeight.w700,
-                                fontFamily: 'monospace',
-                                color: textColor.withValues(alpha: 0.8),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                          ],
-                          Flexible(
-                            fit: compact ? FlexFit.loose : FlexFit.tight,
-                            child: Text(
-                              opt.name,
-                              maxLines: compact ? 1 : 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: AppType.uiSm,
-                                fontWeight: isPrimaryAllow
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
-                                color: textColor,
-                              ),
-                            ),
-                          ),
-                          if (!compact) ...[
-                            if (isPrimaryAllow)
-                              Icon(Icons.check_circle_outline,
-                                  size: 16, color: textColor)
-                            else if (isReject)
-                              Icon(Icons.close, size: 16, color: textColor),
-                          ],
-                        ],
-                      ),
+              if (pinFooterOutsideScroll && detailsWidgets.isNotEmpty)
+                Flexible(
+                  fit: FlexFit.loose,
+                  child: SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: detailsWidgets,
                     ),
                   ),
+                )
+              else
+                ...detailsWidgets,
+              SizedBox(height: widget.compactMode ? 5 : 8),
+              if (pinFooterOutsideScroll && !useSideBySideRow && optionButtons.length > 2)
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: math.max(44.0, effectiveCap * 0.48),
+                  ),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: optionButtons,
+                    ),
+                  ),
+                )
+              else
+                ...optionButtons,
+              if (!widget.compactMode)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      minimumSize: const Size(0, 28),
+                    ),
+                    onPressed: widget.busy ? null : widget.onCancel,
+                    child: Text(s.cancel, style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle)),
+                  ),
                 ),
-              );
-            }
+            ],
+          ),
+        );
 
-            final useSideBySideRow = widget.compactMode &&
-                perm.options.length == 2 &&
-                perm.options.every((o) => o.name.trim().length <= 24);
-            if (useSideBySideRow) {
-              return <Widget>[
-                Row(
-                  children: [
-                    Expanded(
-                        child:
-                            buildOptionButton(0, perm.options[0], compact: true)),
-                    const SizedBox(width: 6),
-                    Expanded(
-                        child:
-                            buildOptionButton(1, perm.options[1], compact: true)),
-                  ],
-                ),
-              ];
-            }
-            return <Widget>[
-              for (final (idx, opt) in perm.options.indexed)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: buildOptionButton(idx, opt, compact: false),
-                ),
-            ];
-          }(),
-          if (!widget.compactMode)
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  minimumSize: const Size(0, 28),
-                ),
-                onPressed: widget.busy ? null : widget.onCancel,
-                child: Text(s.cancel, style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle)),
-              ),
-            ),
-        ],
-      ),
+        if (widget.compactMode && widget.maxCardHeight != null) {
+          return ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: widget.maxCardHeight!),
+            child: card,
+          );
+        }
+        return card;
+      },
     );
   }
 }

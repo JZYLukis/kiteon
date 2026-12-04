@@ -3,3 +3,4 @@ export * from "./e2ee.js";
 export * from "./paths.js";
 export * from "./validate.js";
 export * from "./diff.js";
+export * from "./subagent.js";

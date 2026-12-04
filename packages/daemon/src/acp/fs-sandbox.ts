@@ -7,6 +7,11 @@ export const MAX_SANDBOX_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
 export const MAX_READ_LINES_LIMIT = 20_000;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const WINDOWS_UNC_OR_DEVICE_RE = /^(?:[\\/]{2}|\\\?\\|\\\.\\|\\\?\?\\)/;
+// Gate 0 documented Windows local-drive forms that start with two slashes or \\?\:
+// e.g. `//C:/repo/file.ts`, `//c%3A/repo/file.ts`, `\\?\C:\repo\file.ts`
+const GATE0_DOUBLE_SLASH_DRIVE_RE = /^\/\/+[A-Za-z](?::|%3[Aa])(?:[\\/]|$)/;
+const GATE0_EXTENDED_DRIVE_RE = /^\\\\\?\\[A-Za-z]:[\\/]/;
+const REMOTE_FILE_URI_RE = /^file:\/\/(?!\/|localhost(?:\/|$))/i;
 
 export class SandboxFsError extends Error {
   readonly code: number;
@@ -57,30 +62,95 @@ function assertValidRawPath(rawPath: unknown, platform: NodeJS.Platform): string
   if (CONTROL_CHARS_RE.test(rawPath)) {
     throw new SandboxFsError(-32602, "fs path must not contain control characters");
   }
-  if (WINDOWS_UNC_OR_DEVICE_RE.test(rawPath)) {
+  if (REMOTE_FILE_URI_RE.test(rawPath)) {
     throw new SandboxFsError(-32000, "UNC and device paths are not permitted");
   }
-  if (!isAbsoluteInputPath(rawPath)) {
-    throw new SandboxFsError(-32602, "ACP fs paths must be absolute");
-  }
-  // Block NTFS Alternate Data Streams (e.g. C:\repo\.git\config::$DATA or notes.txt:stream)
-  if (platform === "win32" && rawPath.slice(2).includes(":")) {
-    throw new SandboxFsError(-32000, "Alternate data stream syntax is not permitted");
+  if (WINDOWS_UNC_OR_DEVICE_RE.test(rawPath)) {
+    const isAllowedGate0WinDrive =
+      platform === "win32" &&
+      (GATE0_DOUBLE_SLASH_DRIVE_RE.test(rawPath) || GATE0_EXTENDED_DRIVE_RE.test(rawPath));
+    if (!isAllowedGate0WinDrive) {
+      throw new SandboxFsError(-32000, "UNC and device paths are not permitted");
+    }
   }
   return rawPath;
 }
 
-function isSensitiveRelativePath(relPosix: string, platform: NodeJS.Platform): boolean {
+const BARE_REPO_SENSITIVE_WRITE_TOP = new Set([
+  "config",
+  "hooks",
+  "info",
+  "head",
+  "refs",
+  "packed-refs",
+  "index",
+  "objects",
+  "worktrees",
+  "modules",
+  "logs",
+]);
+
+const BARE_REPO_SENSITIVE_READ_TOP = new Set(["config", "hooks", "info"]);
+
+function isBareGitRepoRoot(rootReal: string): boolean {
+  try {
+    const headStat = fs.statSync(path.join(rootReal, "HEAD"));
+    const objectsStat = fs.statSync(path.join(rootReal, "objects"));
+    const refsStat = fs.statSync(path.join(rootReal, "refs"));
+    return headStat.isFile() && objectsStat.isDirectory() && refsStat.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function isSensitiveRelativePath(
+  relPosix: string,
+  platform: NodeJS.Platform,
+  mode: "read" | "write",
+  isBareRepo: boolean,
+): boolean {
   const rawSegments = relPosix.split("/").filter((s) => s.length > 0);
+  if (rawSegments.length === 0) return false;
   const segments = rawSegments.map((seg) => {
     const lower = seg.toLowerCase();
     // Win32 file APIs strip trailing dots and spaces when opening/renaming files.
     return platform === "win32" ? lower.replace(/[. ]+$/, "") : lower;
   });
+
+  if (isBareRepo) {
+    const top = segments[0]!;
+    if (mode === "write" && BARE_REPO_SENSITIVE_WRITE_TOP.has(top)) {
+      return true;
+    }
+    if (mode === "read") {
+      if (BARE_REPO_SENSITIVE_READ_TOP.has(top)) {
+        return true;
+      }
+      if ((top === "modules" || top === "worktrees") && segments.some((s, idx) => idx > 0 && (s === "config" || s === "hooks"))) {
+        return true;
+      }
+    }
+  }
+
   for (let i = 0; i < segments.length; i += 1) {
     if (segments[i] === ".git") {
-      const next = segments[i + 1];
-      if (next === "config" || next === "hooks") {
+      // Any write to `.git` (including worktree `.git` file) or anywhere under `.git/**` is forbidden.
+      if (mode === "write") {
+        return true;
+      }
+      // Reads: block `.git/config`, `.git/hooks/**`, `.git/info/**`, and any `config`/`hooks` inside `.git/modules/**` or `.git/worktrees/**`.
+      const rest = segments.slice(i + 1);
+      if (rest.length === 0) {
+        return false;
+      }
+      const next = rest[0];
+      if (next === "config" || next === "hooks" || next === "info") {
+        return true;
+      }
+      if (
+        (next === "modules" || next === "worktrees") &&
+        rest.some((s) => s === "config" || s === "hooks" || s === "info")
+      ) {
         return true;
       }
     }
@@ -121,13 +191,17 @@ function lstatIfExists(p: string): fs.Stats | null {
  *   to close TOCTOU windows while awaiting human permission approval.
  */
 export class WorkspaceFsSandbox {
+  private readonly workspaceRootLexical: string;
   private readonly workspaceRootReal: string;
+  private readonly isBareRepo: boolean;
   private readonly deniedRootsReal: string[];
   private readonly platform: NodeJS.Platform;
 
   constructor(options: WorkspaceFsSandboxOptions) {
     this.platform = options.platform ?? process.platform;
-    this.workspaceRootReal = fs.realpathSync(path.resolve(options.workspaceRootHost));
+    this.workspaceRootLexical = path.resolve(options.workspaceRootHost);
+    this.workspaceRootReal = fs.realpathSync(this.workspaceRootLexical);
+    this.isBareRepo = isBareGitRepoRoot(this.workspaceRootReal);
     this.deniedRootsReal = [];
     for (const denied of options.deniedRootsHost ?? []) {
       try {
@@ -138,37 +212,53 @@ export class WorkspaceFsSandbox {
     }
   }
 
-  private assertNotDenied(canonicalPath: string): void {
+  private assertNotDenied(canonicalPath: string, mode: "read" | "write", lexicalRel?: string): void {
     for (const denied of this.deniedRootsReal) {
       if (isPathInsideRoot(denied, canonicalPath, true, this.platform)) {
         throw new SandboxFsError(-32000, "Access to daemon internal directory is forbidden");
       }
     }
+    if (lexicalRel && isSensitiveRelativePath(lexicalRel, this.platform, mode, this.isBareRepo)) {
+      throw new SandboxFsError(-32000, `Access to sensitive repository path is restricted: ${lexicalRel}`);
+    }
     const rel = path.relative(this.workspaceRootReal, canonicalPath).replace(/\\/g, "/");
-    if (isSensitiveRelativePath(rel, this.platform)) {
+    if (isSensitiveRelativePath(rel, this.platform, mode, this.isBareRepo)) {
       throw new SandboxFsError(-32000, `Access to sensitive repository path is restricted: ${rel}`);
     }
   }
 
-  private resolveNormalizedCandidate(rawPath: unknown): string {
+  private resolveNormalizedCandidate(rawPath: unknown, mode: "read" | "write"): { candidate: string; lexicalRel: string } {
     const validRaw = assertValidRawPath(rawPath, this.platform);
     const hostInput = toHostOsPath(validRaw, this.platform);
     if (WINDOWS_UNC_OR_DEVICE_RE.test(hostInput)) {
       throw new SandboxFsError(-32000, "UNC and device paths are not permitted");
     }
+    if (!isAbsoluteInputPath(hostInput)) {
+      throw new SandboxFsError(-32602, "ACP fs paths must be absolute");
+    }
     if (this.platform === "win32" && hostInput.slice(2).includes(":")) {
       throw new SandboxFsError(-32000, "Alternate data stream syntax is not permitted");
     }
     const candidate = path.resolve(hostInput);
-    // Fast pre-filesystem lexical containment check prevents probing external paths or UNC shares.
-    if (!isPathInsideRoot(this.workspaceRootReal, candidate, false, this.platform)) {
+    // Fast pre-filesystem lexical containment check prevents probing external paths or UNC shares,
+    // while supporting junction/symlinked workspace roots (post-realpath containment is still enforced below).
+    let lexicalRel: string;
+    if (isPathInsideRoot(this.workspaceRootReal, candidate, false, this.platform)) {
+      lexicalRel = path.relative(this.workspaceRootReal, candidate).replace(/\\/g, "/");
+    } else if (isPathInsideRoot(this.workspaceRootLexical, candidate, false, this.platform)) {
+      lexicalRel = path.relative(this.workspaceRootLexical, candidate).replace(/\\/g, "/");
+    } else {
       throw new SandboxFsError(-32000, "Path escapes active workspace boundary");
     }
-    return candidate;
+    // Check sensitive lexical paths before realpath so `.git` directory junctions cannot mask `.git/...`.
+    if (isSensitiveRelativePath(lexicalRel, this.platform, mode, this.isBareRepo)) {
+      throw new SandboxFsError(-32000, `Access to sensitive repository path is restricted: ${lexicalRel}`);
+    }
+    return { candidate, lexicalRel };
   }
 
   resolveReadPath(rawPath: unknown): { hostPath: string; relativePath: string } {
-    const candidate = this.resolveNormalizedCandidate(rawPath);
+    const { candidate, lexicalRel } = this.resolveNormalizedCandidate(rawPath, "read");
 
     let realTarget: string;
     try {
@@ -180,7 +270,7 @@ export class WorkspaceFsSandbox {
     if (!isPathInsideRoot(this.workspaceRootReal, realTarget, false, this.platform)) {
       throw new SandboxFsError(-32000, "Path escapes active workspace boundary");
     }
-    this.assertNotDenied(realTarget);
+    this.assertNotDenied(realTarget, "read", lexicalRel);
 
     let stat: fs.Stats;
     try {
@@ -250,7 +340,7 @@ export class WorkspaceFsSandbox {
     relativePath: string;
     existed: boolean;
   } {
-    const candidate = this.resolveNormalizedCandidate(rawPath);
+    const { candidate, lexicalRel } = this.resolveNormalizedCandidate(rawPath, "write");
 
     // Walk upward to find the deepest existing entry (using lstat so dangling symlinks are caught).
     const missingSegments: string[] = [];
@@ -297,7 +387,7 @@ export class WorkspaceFsSandbox {
     if (!isPathInsideRoot(this.workspaceRootReal, canonicalTarget, false, this.platform)) {
       throw new SandboxFsError(-32000, "Path escapes active workspace boundary");
     }
-    this.assertNotDenied(canonicalTarget);
+    this.assertNotDenied(canonicalTarget, "write", lexicalRel);
 
     const relativePath = path.relative(this.workspaceRootReal, canonicalTarget).replace(/\\/g, "/");
     return {
@@ -312,6 +402,7 @@ export class WorkspaceFsSandbox {
     relativePath: string;
     existed: boolean;
     oldText?: string;
+    sha256?: string;
   } {
     const target = this.resolveWritePath(rawPath);
     if (!target.existed) {
@@ -331,14 +422,19 @@ export class WorkspaceFsSandbox {
     return {
       ...target,
       oldText: buf.toString("utf8"),
+      sha256: crypto.createHash("sha256").update(buf).digest("hex"),
     };
   }
 
   /**
-   * Atomically writes validated UTF-8 text after re-checking workspace containment
-   * and symlink safety (closing TOCTOU windows after user permission approval).
+   * Atomically writes validated UTF-8 text after re-checking workspace containment,
+   * symlink safety, and optional pre-approval CAS state (closing TOCTOU windows).
    */
-  commitWriteTextFile(rawPath: unknown, content: string): { hostPath: string; relativePath: string } {
+  commitWriteTextFile(
+    rawPath: unknown,
+    content: string,
+    casOptions?: { expectedExisted?: boolean; expectedSha256?: string },
+  ): { hostPath: string; relativePath: string } {
     if (typeof content !== "string") {
       throw new SandboxFsError(-32602, "fs/write_text_file content must be a string");
     }
@@ -361,7 +457,7 @@ export class WorkspaceFsSandbox {
       throw new SandboxFsError(-32000, "Parent directory escapes active workspace boundary");
     }
     const finalPath = path.join(realParent, path.basename(target.hostPath));
-    this.assertNotDenied(finalPath);
+    this.assertNotDenied(finalPath, "write", target.relativePath);
 
     const finalLstat = lstatIfExists(finalPath);
     if (finalLstat) {
@@ -370,12 +466,37 @@ export class WorkspaceFsSandbox {
       }
     }
 
+    if (casOptions) {
+      if (casOptions.expectedExisted === false && finalLstat !== null) {
+        throw new SandboxFsError(-32000, "Target file changed while awaiting approval");
+      }
+      if (casOptions.expectedExisted === true) {
+        if (finalLstat === null) {
+          throw new SandboxFsError(-32000, "Target file changed while awaiting approval");
+        }
+        if (casOptions.expectedSha256) {
+          if (finalLstat.size > MAX_SANDBOX_FILE_BYTES) {
+            throw new SandboxFsError(-32000, "Target file changed while awaiting approval");
+          }
+          const currentBuf = fs.readFileSync(finalPath);
+          const currentSha256 = crypto.createHash("sha256").update(currentBuf).digest("hex");
+          if (currentSha256 !== casOptions.expectedSha256) {
+            throw new SandboxFsError(-32000, "Target file changed while awaiting approval");
+          }
+        }
+      }
+    }
+
+    const existingMode = finalLstat ? finalLstat.mode : undefined;
     const tmpPath = path.join(
       realParent,
       `.kiteon-write-${process.pid}-${crypto.randomBytes(6).toString("hex")}.tmp`,
     );
     try {
       fs.writeFileSync(tmpPath, content, { encoding: "utf8" });
+      if (process.platform !== "win32" && existingMode !== undefined) {
+        fs.chmodSync(tmpPath, existingMode & 0o7777);
+      }
       fs.renameSync(tmpPath, finalPath);
     } catch (err) {
       try {

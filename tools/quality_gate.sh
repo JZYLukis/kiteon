@@ -44,7 +44,7 @@ done
 PY=""
 for cand in python3 python; do
   if command -v "$cand" >/dev/null 2>&1; then
-    if "$cand" -c "import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)" >/dev/null 2>&1; then
+    if "$cand" -I -c "import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)" >/dev/null 2>&1; then
       PY="$cand"
       break
     fi
@@ -139,27 +139,52 @@ run_step() {
   fi
 }
 
-# 1. Privacy Guard (both committed HEAD and current working tree)
-run_step "Privacy guard unit tests" "$PY" -m unittest tools/test_privacy_guard.py
+check_tools_python_allowlist() {
+  "$PY" -I -c '
+import pathlib, sys
+allowed = {
+    "build_daemon_bundle.py",
+    "build_release_apks.py",
+    "license-audit.py",
+    "privacy-guard.py",
+    "test_build_daemon_bundle.py",
+    "test_build_release_apks.py",
+    "test_license_audit.py",
+    "test_privacy_guard.py",
+}
+stdlib = getattr(sys, "stdlib_module_names", frozenset())
+for p in sorted(pathlib.Path("tools").glob("*.py")):
+    if p.stem in stdlib or p.name not in allowed:
+        raise SystemExit(f"[quality-gate] BLOCKED: unexpected/shadowing Python file in tools/: {p}")
+'
+}
+
+run_release_tool_tests() {
+  "$PY" -I tools/test_license_audit.py && "$PY" -I tools/test_build_release_apks.py
+}
+
+# 1. Privacy Guard & Python Isolation (both committed HEAD and current working tree)
+run_step "Tools Python stdlib-shadowing & allowlist check" check_tools_python_allowlist
+run_step "Privacy guard unit tests" "$PY" -I tools/test_privacy_guard.py
 if [ "$CHECK_GIT_IDENTITY" -eq 1 ]; then
-  run_step "Full repository privacy & git-identity audit (HEAD)" "$PY" tools/privacy-guard.py --full --check-git-identity
+  run_step "Full repository privacy & git-identity audit (HEAD)" "$PY" -I tools/privacy-guard.py --full --check-git-identity
 else
-  run_step "Full repository privacy audit (HEAD)" "$PY" tools/privacy-guard.py --full
+  run_step "Full repository privacy audit (HEAD)" "$PY" -I tools/privacy-guard.py --full
 fi
-run_step "Working-tree privacy audit (uncommitted & untracked files)" "$PY" tools/privacy-guard.py --worktree
+run_step "Working-tree privacy audit (uncommitted & untracked files)" "$PY" -I tools/privacy-guard.py --worktree
 
 # 2. Dependency License Audit & Release Tool Tests
-run_step "License audit & release tool unit tests" "$PY" -m unittest tools/test_license_audit.py tools/test_build_release_apks.py
+run_step "License audit & release tool unit tests" run_release_tool_tests
 if [ "$SKIP_MOBILE" -eq 1 ]; then
-  run_step "Dependency license audit (Node + Android Gradle)" "$PY" tools/license-audit.py --skip-dart
+  run_step "Dependency license audit (Node + Android Gradle)" "$PY" -I tools/license-audit.py --skip-dart
 else
-  run_step "Full dependency license audit (Node + Dart/Flutter + Android Gradle)" "$PY" tools/license-audit.py
+  run_step "Full dependency license audit (Node + Dart/Flutter + Android Gradle)" "$PY" -I tools/license-audit.py
 fi
 
 # 3. Node Workspaces (protocol, adapter-sdk, adapter-zcode, relay, daemon, bridge-paseo, bridge-opencode, bridge-qwen)
 run_step "Node workspaces build & typecheck" run_npm run typecheck
 run_step "Node workspaces unit & integration tests" run_npm run test
-run_step "Portable desktop daemon bundle build & smoke tests" "$PY" -m unittest tools/test_build_daemon_bundle.py
+run_step "Portable desktop daemon bundle build & smoke tests" "$PY" -I tools/test_build_daemon_bundle.py
 
 # 4. Dart & Flutter Mobile (static analysis, unit, behavioral, WCAG contrast & 600dp responsive tests)
 if [ "$SKIP_MOBILE" -eq 0 ]; then

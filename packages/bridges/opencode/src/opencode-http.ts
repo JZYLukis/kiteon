@@ -1,15 +1,23 @@
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import { StringDecoder } from "node:string_decoder";
 import { createDaemonError } from "@kiteon/daemon";
 
 export const DEFAULT_OPENCODE_URL = "http://127.0.0.1:4096";
 export const DEFAULT_OPENCODE_USERNAME = "opencode";
 
 const MAX_JSON_RESPONSE_BYTES = 8 * 1024 * 1024;
+const MAX_STREAMED_HISTORY_BYTES = 128 * 1024 * 1024;
+const MAX_STREAMED_ELEMENT_CHARS = 24 * 1024 * 1024;
+const MAX_COMPACTED_PART_CHARS = 64 * 1024;
+const MAX_STREAMED_TAIL_MESSAGES = 800;
 const MAX_SSE_EVENT_BYTES = 2 * 1024 * 1024;
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
 const SSE_INACTIVITY_TIMEOUT_MS = 90_000;
+const DEFAULT_SSE_RECONNECT_BASE_MS = 500;
+const DEFAULT_SSE_HEALTHY_DURATION_MS = 5_000;
+const MAX_CONSECUTIVE_NON_SSE_200 = 3;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const IPV4_MAPPED_LOOPBACK_HEX_RE = /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
 
@@ -38,11 +46,16 @@ export function validateOpenCodeServerUrl(
   if (!trimmed) {
     throw new Error("OpenCode server URL must not be empty");
   }
+  if (trimmed.includes("?") || trimmed.includes("#")) {
+    throw new Error("OpenCode server URL must not contain query parameters or fragments");
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    const safeForLog = trimmed.replace(/\/\/[^/@\s]+@/, "//[REDACTED]@");
+    const safeForLog = trimmed.includes("://")
+      ? trimmed.replace(/\/\/[^/?#]*@/, "//[REDACTED]@")
+      : "[INVALID_URL]";
     throw new Error(`Invalid OpenCode server URL: ${safeForLog}`);
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -164,15 +177,73 @@ export interface OpenCodeHttpClientOptions {
   password?: string;
   allowInsecureRemote?: boolean;
   timeoutMs?: number;
+  sseReconnectBaseMs?: number;
+  sseHealthyDurationMs?: number;
+}
+
+export class OpenCodeResponseTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "OpenCodeResponseTooLargeError";
+  }
+}
+
+function truncateOversizedString(val: string, limit = MAX_COMPACTED_PART_CHARS): string {
+  return val.length > limit ? `${val.slice(0, limit)}\n... [truncated]` : val;
+}
+
+function compactMessageEntry(raw: unknown): OpenCodeMessageEntry | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const entry = raw as OpenCodeMessageEntry;
+  if (!entry.info || typeof entry.info !== "object" || typeof entry.info.id !== "string") return null;
+  const parts = Array.isArray(entry.parts)
+    ? entry.parts.map((part) => {
+        if (!part || typeof part !== "object") return part;
+        let next = part;
+        if (typeof part.text === "string" && part.text.length > MAX_COMPACTED_PART_CHARS) {
+          next = { ...next, text: truncateOversizedString(part.text) };
+        }
+        if (part.state && typeof part.state === "object") {
+          let nextState = part.state;
+          let stateChanged = false;
+          if (typeof part.state.output === "string" && part.state.output.length > MAX_COMPACTED_PART_CHARS) {
+            nextState = { ...nextState, output: truncateOversizedString(part.state.output) };
+            stateChanged = true;
+          }
+          if (typeof part.state.error === "string" && part.state.error.length > MAX_COMPACTED_PART_CHARS) {
+            nextState = { ...nextState, error: truncateOversizedString(part.state.error) };
+            stateChanged = true;
+          }
+          if (stateChanged) {
+            next = { ...next, state: nextState };
+          }
+        }
+        return next;
+      })
+    : [];
+  return { ...entry, parts };
+}
+
+export function mapOpenCodeHttpErrorCode(statusCode: number, routePath?: string): string {
+  if (statusCode === 404) {
+    return routePath && /\/session\//.test(routePath) ? "THREAD_NOT_FOUND" : "NOT_FOUND";
+  }
+  if (statusCode === 401 || statusCode === 403) return "UNAUTHORIZED";
+  if (statusCode === 429) return "RATE_LIMITED";
+  if (statusCode >= 500 && statusCode < 600) return "BACKEND_UNAVAILABLE";
+  return `HTTP_${statusCode}`;
 }
 
 export class OpenCodeHttpError extends Error {
+  readonly code: string;
   constructor(
     public readonly statusCode: number,
     message: string,
+    code?: string,
   ) {
     super(message);
     this.name = "OpenCodeHttpError";
+    this.code = code ?? mapOpenCodeHttpErrorCode(statusCode);
   }
 }
 
@@ -183,6 +254,10 @@ export class OpenCodeHttpClient {
   readonly baseUrl: string;
   private readonly authHeader?: string;
   private readonly timeoutMs: number;
+  private readonly sseReconnectBaseMs: number;
+  private readonly sseHealthyDurationMs: number;
+  private readonly activeControllers = new Set<AbortController>();
+  private closed = false;
 
   constructor(options: OpenCodeHttpClientOptions) {
     this.baseUrl = validateOpenCodeServerUrl(options.baseUrl, {
@@ -200,6 +275,16 @@ export class OpenCodeHttpClient {
       this.authHeader = `Basic ${Buffer.from(`${user}:${password}`, "utf8").toString("base64")}`;
     }
     this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.sseReconnectBaseMs = options.sseReconnectBaseMs ?? DEFAULT_SSE_RECONNECT_BASE_MS;
+    this.sseHealthyDurationMs = options.sseHealthyDurationMs ?? DEFAULT_SSE_HEALTHY_DURATION_MS;
+  }
+
+  abortAll(): void {
+    this.closed = true;
+    for (const controller of Array.from(this.activeControllers)) {
+      controller.abort();
+    }
+    this.activeControllers.clear();
   }
 
   private buildUrl(routePath: string, query?: Record<string, string | undefined>): URL {
@@ -240,13 +325,23 @@ export class OpenCodeHttpClient {
 
     const transport = url.protocol === "https:" ? https : http;
     const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
+    if (this.closed) {
+      return Promise.reject(createDaemonError("BRIDGE_SHUTTING_DOWN", "OpenCode HTTP client is shut down"));
+    }
 
     return new Promise<T>((resolve, reject) => {
+      const controller = new AbortController();
+      this.activeControllers.add(controller);
       let settled = false;
+      const onAbort = () => {
+        req.destroy(createDaemonError("BRIDGE_SHUTTING_DOWN", `OpenCode ${method} ${routePath} aborted`));
+      };
       const done = (err: Error | null, val?: T) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        this.activeControllers.delete(controller);
+        controller.signal.removeEventListener("abort", onAbort);
         if (err) reject(err);
         else resolve(val as T);
       };
@@ -273,7 +368,11 @@ export class OpenCodeHttpClient {
             totalBytes += buf.length;
             if (totalBytes > MAX_JSON_RESPONSE_BYTES) {
               req.destroy();
-              done(new Error(`OpenCode HTTP response exceeded ${MAX_JSON_RESPONSE_BYTES} bytes`));
+              done(
+                new OpenCodeResponseTooLargeError(
+                  `OpenCode HTTP response exceeded ${MAX_JSON_RESPONSE_BYTES} bytes`,
+                ),
+              );
               return;
             }
             chunks.push(buf);
@@ -293,7 +392,13 @@ export class OpenCodeHttpClient {
               } catch {
                 // keep plain text detail
               }
-              done(new OpenCodeHttpError(status, detail || `OpenCode HTTP ${status}`));
+              done(
+                new OpenCodeHttpError(
+                  status,
+                  detail || `OpenCode HTTP ${status}`,
+                  mapOpenCodeHttpErrorCode(status, routePath),
+                ),
+              );
               return;
             }
             if (!text || status === 204) {
@@ -319,6 +424,7 @@ export class OpenCodeHttpClient {
       }, timeoutMs);
       timer.unref?.();
 
+      controller.signal.addEventListener("abort", onAbort, { once: true });
       req.on("error", (err) => done(err));
       if (payload !== undefined) {
         req.write(payload);
@@ -390,15 +496,251 @@ export class OpenCodeHttpClient {
     });
   }
 
-  async getSessionMessages(sessionId: string): Promise<OpenCodeMessageEntry[]> {
-    const raw = await this.requestJson<unknown>(
-      "GET",
-      `/session/${encodeURIComponent(sessionId)}/message`,
+  private streamSessionMessagesTail(
+    sessionId: string,
+    options?: { limit?: number; maxItems?: number },
+  ): Promise<OpenCodeMessageEntry[]> {
+    const routePath = `/session/${encodeURIComponent(sessionId)}/message`;
+    const url = this.buildUrl(
+      routePath,
+      options?.limit ? { limit: String(options.limit) } : undefined,
     );
-    if (Array.isArray(raw)) {
-      return raw as OpenCodeMessageEntry[];
+    const maxItems = options?.maxItems ?? MAX_STREAMED_TAIL_MESSAGES;
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (this.authHeader) {
+      headers.Authorization = this.authHeader;
     }
-    return [];
+    const transport = url.protocol === "https:" ? https : http;
+    const timeoutMs = Math.max(this.timeoutMs, 60_000);
+    if (this.closed) {
+      return Promise.reject(createDaemonError("BRIDGE_SHUTTING_DOWN", "OpenCode HTTP client is shut down"));
+    }
+
+    return new Promise<OpenCodeMessageEntry[]>((resolve, reject) => {
+      const controller = new AbortController();
+      this.activeControllers.add(controller);
+      let settled = false;
+      const onAbort = () => {
+        req.destroy(createDaemonError("BRIDGE_SHUTTING_DOWN", `OpenCode GET ${routePath} aborted`));
+      };
+      const done = (err: Error | null, val?: OpenCodeMessageEntry[]) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.activeControllers.delete(controller);
+        controller.signal.removeEventListener("abort", onAbort);
+        if (err) reject(err);
+        else resolve(val ?? []);
+      };
+
+      const req = transport.request(url, { method: "GET", headers }, (res) => {
+        const status = res.statusCode ?? 0;
+        if (status >= 300 && status < 400) {
+          res.resume();
+          done(new OpenCodeHttpError(status, `Unexpected HTTP redirect (${status}) from OpenCode server`));
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          const errChunks: Buffer[] = [];
+          let errBytes = 0;
+          res.on("data", (c: Buffer | string) => {
+            if (errBytes >= 4096) return;
+            const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+            errChunks.push(buf);
+            errBytes += buf.length;
+          });
+          res.on("end", () => {
+            const text = Buffer.concat(errChunks).toString("utf8").trim().slice(0, 300);
+            done(
+              new OpenCodeHttpError(
+                status,
+                text || `OpenCode HTTP ${status}`,
+                mapOpenCodeHttpErrorCode(status, routePath),
+              ),
+            );
+          });
+          res.on("error", (err) => done(err));
+          return;
+        }
+
+        const decoder = new StringDecoder("utf8");
+        const tail: OpenCodeMessageEntry[] = [];
+        let totalBytes = 0;
+        let startedArray = false;
+        let finishedArray = false;
+        let depth = 0;
+        let inString = false;
+        let escaped = false;
+        let elemChunks: string[] = [];
+        let elemChars = 0;
+        let discardElem = false;
+
+        const flushElement = (rawJson: string) => {
+          try {
+            const parsed = JSON.parse(rawJson);
+            const compacted = compactMessageEntry(parsed);
+            if (compacted) {
+              if (tail.length >= maxItems) {
+                tail.shift();
+              }
+              tail.push(compacted);
+            }
+          } catch {
+            // Skip malformed element in streamed recovery
+          }
+        };
+
+        const processText = (str: string) => {
+          if (finishedArray) return;
+          let elemStart = depth >= 2 ? 0 : -1;
+          for (let i = 0; i < str.length; i += 1) {
+            const code = str.charCodeAt(i);
+            if (!startedArray) {
+              if (code === 32 || code === 9 || code === 10 || code === 13) continue;
+              if (code === 91 /* '[' */) {
+                startedArray = true;
+                depth = 1;
+                continue;
+              }
+              req.destroy();
+              done(new Error(`Expected JSON array from OpenCode GET ${routePath}`));
+              return;
+            }
+
+            if (depth === 1) {
+              if (code === 32 || code === 9 || code === 10 || code === 13 || code === 44 /* ',' */) {
+                continue;
+              }
+              if (code === 93 /* ']' */) {
+                finishedArray = true;
+                return;
+              }
+              if (code === 123 /* '{' */ || code === 91 /* '[' */) {
+                depth = 2;
+                elemStart = i;
+                elemChunks = [];
+                elemChars = 0;
+                discardElem = false;
+              }
+              continue;
+            }
+
+            if (inString) {
+              if (escaped) {
+                escaped = false;
+              } else if (code === 92 /* '\\' */) {
+                escaped = true;
+              } else if (code === 34 /* '"' */) {
+                inString = false;
+              }
+              continue;
+            }
+
+            if (code === 34 /* '"' */) {
+              inString = true;
+            } else if (code === 123 /* '{' */ || code === 91 /* '[' */) {
+              depth += 1;
+            } else if (code === 125 /* '}' */ || code === 93 /* ']' */) {
+              depth -= 1;
+              if (depth === 1) {
+                if (!discardElem) {
+                  const piece = str.slice(elemStart, i + 1);
+                  if (elemChars + piece.length <= MAX_STREAMED_ELEMENT_CHARS) {
+                    elemChunks.push(piece);
+                    flushElement(elemChunks.length === 1 ? piece : elemChunks.join(""));
+                  }
+                }
+                elemChunks = [];
+                elemChars = 0;
+                discardElem = false;
+                elemStart = -1;
+              }
+            }
+          }
+
+          if (depth >= 2 && elemStart !== -1 && !discardElem) {
+            const rem = str.slice(elemStart);
+            elemChars += rem.length;
+            if (elemChars > MAX_STREAMED_ELEMENT_CHARS) {
+              discardElem = true;
+              elemChunks = [];
+            } else if (rem.length > 0) {
+              elemChunks.push(rem);
+            }
+          }
+        };
+
+        res.on("data", (chunk: Buffer | string) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.length;
+          if (totalBytes > MAX_STREAMED_HISTORY_BYTES) {
+            req.destroy();
+            done(
+              new OpenCodeResponseTooLargeError(
+                `OpenCode streamed history exceeded ${MAX_STREAMED_HISTORY_BYTES} bytes`,
+              ),
+            );
+            return;
+          }
+          processText(decoder.write(buf));
+        });
+        res.on("end", () => {
+          const rem = decoder.end();
+          if (rem) processText(rem);
+          done(null, tail);
+        });
+        res.on("error", (err) => done(err));
+      });
+
+      const timer = setTimeout(() => {
+        req.destroy();
+        done(new Error(`OpenCode GET ${routePath} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+
+      controller.signal.addEventListener("abort", onAbort, { once: true });
+      req.on("error", (err) => done(err));
+      req.end();
+    });
+  }
+
+  async getSessionMessages(
+    sessionId: string,
+    options?: { limit?: number },
+  ): Promise<OpenCodeMessageEntry[]> {
+    const routePath = `/session/${encodeURIComponent(sessionId)}/message`;
+    try {
+      const raw = await this.requestJson<unknown>("GET", routePath, {
+        ...(options?.limit ? { query: { limit: String(options.limit) } } : {}),
+      });
+      if (Array.isArray(raw)) {
+        return raw as OpenCodeMessageEntry[];
+      }
+      return [];
+    } catch (err) {
+      if (!(err instanceof OpenCodeResponseTooLargeError)) {
+        throw err;
+      }
+      if (options?.limit === undefined) {
+        try {
+          const rawLimited = await this.requestJson<unknown>("GET", routePath, {
+            query: { limit: "200" },
+          });
+          if (Array.isArray(rawLimited)) {
+            return rawLimited as OpenCodeMessageEntry[];
+          }
+          return [];
+        } catch (err2) {
+          if (!(err2 instanceof OpenCodeResponseTooLargeError)) {
+            throw err2;
+          }
+        }
+      }
+      return this.streamSessionMessagesTail(sessionId, {
+        limit: options?.limit ?? 200,
+        maxItems: MAX_STREAMED_TAIL_MESSAGES,
+      });
+    }
   }
 
   async sendPromptAsync(
@@ -416,7 +758,7 @@ export class OpenCodeHttpClient {
         allowEmpty: true,
       });
     } catch (err) {
-      if (err instanceof OpenCodeHttpError && err.statusCode === 404) {
+      if (err instanceof OpenCodeHttpError && (err.statusCode === 404 || err.statusCode === 405)) {
         await this.requestJson<unknown>("POST", `/session/${encodedId}/message`, {
           body,
           allowEmpty: true,
@@ -433,7 +775,35 @@ export class OpenCodeHttpClient {
       `/session/${encodeURIComponent(sessionId)}/abort`,
       { body: {}, allowEmpty: true },
     );
-    return raw !== false;
+    if (raw === true) return true;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const rec = raw as Record<string, unknown>;
+      return rec.aborted === true || rec.cancelled === true || rec.ok === true;
+    }
+    return false;
+  }
+
+  async listPermissions(): Promise<Array<Record<string, unknown>> | null> {
+    try {
+      const raw = await this.requestJson<unknown>("GET", "/permission");
+      if (Array.isArray(raw)) {
+        return raw.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"));
+      }
+      if (raw && typeof raw === "object" && Array.isArray((raw as Record<string, unknown>).permissions)) {
+        return ((raw as Record<string, unknown>).permissions as unknown[]).filter(
+          (item): item is Record<string, unknown> => Boolean(item && typeof item === "object"),
+        );
+      }
+      return [];
+    } catch (err) {
+      if (
+        err instanceof OpenCodeHttpError &&
+        (err.statusCode === 404 || err.statusCode === 405 || err.statusCode === 501)
+      ) {
+        return null;
+      }
+      throw err;
+    }
   }
 
   async replyPermission(
@@ -465,7 +835,7 @@ export class OpenCodeHttpClient {
           );
           return;
         } catch (v1Err) {
-          if (v1Err instanceof OpenCodeHttpError && v1Err.statusCode === 409) {
+          if (v1Err instanceof OpenCodeHttpError && (v1Err.statusCode === 404 || v1Err.statusCode === 409)) {
             throw createDaemonError("PERMISSION_STALE", v1Err.message);
           }
           throw v1Err;
@@ -487,12 +857,16 @@ export class OpenCodeHttpClient {
     onEvent: (event: OpenCodeSseEvent) => void;
     onConnected?: (reconnected: boolean) => void;
     onDisconnected?: (reason: string) => void;
+    onError?: (err: Error) => void;
   }): { stop: () => void } {
     let stopped = false;
     let activeReq: http.ClientRequest | null = null;
     let reconnectTimer: NodeJS.Timeout | null = null;
     let inactivityTimer: NodeJS.Timeout | null = null;
+    let healthTimer: NodeJS.Timeout | null = null;
+    let connectSettleTimer: NodeJS.Timeout | null = null;
     let attempt = 0;
+    let consecutiveNonSse200 = 0;
     let hasConnectedOnce = false;
     let useGlobalPath = false;
 
@@ -503,11 +877,23 @@ export class OpenCodeHttpClient {
       }
     };
 
+    const clearHealthTimers = () => {
+      if (healthTimer) {
+        clearTimeout(healthTimer);
+        healthTimer = null;
+      }
+      if (connectSettleTimer) {
+        clearTimeout(connectSettleTimer);
+        connectSettleTimer = null;
+      }
+    };
+
     const scheduleReconnect = (reason: string) => {
       if (stopped || reconnectTimer !== null) return;
       clearInactivityTimer();
+      clearHealthTimers();
       callbacks.onDisconnected?.(reason);
-      const delay = Math.min(10_000, 500 * 2 ** Math.min(attempt, 5));
+      const delay = Math.min(10_000, this.sseReconnectBaseMs * 2 ** Math.min(attempt, 5));
       attempt += 1;
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
@@ -519,6 +905,7 @@ export class OpenCodeHttpClient {
     const connectOnce = () => {
       if (stopped) return;
       clearInactivityTimer();
+      clearHealthTimers();
       const route = useGlobalPath ? "/global/event" : "/event";
       const url = this.buildUrl(route);
       const headers: Record<string, string> = {
@@ -542,17 +929,80 @@ export class OpenCodeHttpClient {
           if (!stopped) connectOnce();
           return;
         }
+        if (status === 401 || status === 403) {
+          stopped = true;
+          activeReq = null;
+          res.resume();
+          clearInactivityTimer();
+          clearHealthTimers();
+          const errMsg = `SSE authentication failed (HTTP ${status})`;
+          callbacks.onDisconnected?.(errMsg);
+          callbacks.onError?.(new OpenCodeHttpError(status, errMsg, "UNAUTHORIZED"));
+          return;
+        }
         if (status < 200 || status >= 300) {
           activeReq = null;
           res.resume();
           scheduleReconnect(`SSE HTTP ${status}`);
           return;
         }
+        const contentType = String(res.headers["content-type"] ?? "").toLowerCase();
+        if (!contentType.includes("text/event-stream")) {
+          activeReq = null;
+          res.resume();
+          req.destroy();
+          consecutiveNonSse200 += 1;
+          if (consecutiveNonSse200 >= MAX_CONSECUTIVE_NON_SSE_200) {
+            stopped = true;
+            clearInactivityTimer();
+            clearHealthTimers();
+            const reason = `SSE unexpected content-type repeated ${consecutiveNonSse200} times: ${contentType || "none"}`;
+            callbacks.onDisconnected?.(reason);
+            callbacks.onError?.(new Error(reason));
+            return;
+          }
+          scheduleReconnect(`SSE unexpected content-type: ${contentType || "none"}`);
+          return;
+        }
+        consecutiveNonSse200 = 0;
 
-        const reconnected = hasConnectedOnce;
-        hasConnectedOnce = true;
-        attempt = 0;
-        callbacks.onConnected?.(reconnected);
+        let streamHealthy = false;
+        let connectedNotified = false;
+        const notifyConnected = () => {
+          if (connectedNotified || stopped || activeReq !== req) return;
+          connectedNotified = true;
+          if (connectSettleTimer) {
+            clearTimeout(connectSettleTimer);
+            connectSettleTimer = null;
+          }
+          const reconnected = hasConnectedOnce;
+          hasConnectedOnce = true;
+          callbacks.onConnected?.(reconnected);
+        };
+        const markStreamHealthy = () => {
+          if (stopped || activeReq !== req) return;
+          if (!streamHealthy) {
+            streamHealthy = true;
+            attempt = 0;
+            if (healthTimer) {
+              clearTimeout(healthTimer);
+              healthTimer = null;
+            }
+          }
+          notifyConnected();
+        };
+
+        connectSettleTimer = setTimeout(() => {
+          connectSettleTimer = null;
+          notifyConnected();
+        }, Math.min(100, this.sseHealthyDurationMs));
+        connectSettleTimer.unref?.();
+
+        healthTimer = setTimeout(() => {
+          healthTimer = null;
+          markStreamHealthy();
+        }, this.sseHealthyDurationMs);
+        healthTimer.unref?.();
 
         const bumpInactivityTimer = () => {
           clearInactivityTimer();
@@ -597,6 +1047,7 @@ export class OpenCodeHttpClient {
                 inner.properties && typeof inner.properties === "object" && !Array.isArray(inner.properties)
                   ? (inner.properties as Record<string, unknown>)
                   : {};
+              markStreamHealthy();
               callbacks.onEvent({ type: inner.type, properties: props });
             }
           } catch {
@@ -666,6 +1117,7 @@ export class OpenCodeHttpClient {
       stop: () => {
         stopped = true;
         clearInactivityTimer();
+        clearHealthTimers();
         if (reconnectTimer) {
           clearTimeout(reconnectTimer);
           reconnectTimer = null;

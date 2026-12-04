@@ -1,0 +1,85 @@
+{
+  "vectors": [
+    {
+      "name": "high_counter_64bit_boundary",
+      "v": 1,
+      "clientId": "phone-edge-1",
+      "clientLabel": "Kiteon Mobile",
+      "clientIdentitySeedHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "daemonIdentitySeedHex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+      "clientEphPrivHex": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+      "daemonEphPrivHex": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
+      "clientNonceHex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "daemonNonceHex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "pairingTokenHex": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "plaintext": "{\"type\":\"ping\",\"counter\":\"gt32bit\"}",
+      "counter": 4294967301,
+      "expected": {
+        "transcriptHashHex": "f32af8be442629de558477eccfe4465d687d07cf403287fd7062d8289371db8c",
+        "pairingProofHex": "d431f51f09dfcce1a043005c7f14b6c28b39bc3c7910577d6f81df74f8da6d09",
+        "serverSigHex": "5f625941a0d0784e3cc67ca955707d1b09426aea0584db3f9bb2fd588f0a0a1b502810ae8b12f7e3f7e5d036776ca606f914e6808e4aac126ea65751240c7101",
+        "clientSigHex": "bfc9a6ccbe002e62f75471ca07cebdba0d8d605a466ab5b597cba424111840091a5828f1387ca91961382f1fa006693d8a15d00a7e24df829159969ac8c1870d",
+        "c2dKeyHex": "2f7de8160c9033bd641464845711f6c4b6b218502fe4eee31431bab2219d7957",
+        "d2cKeyHex": "42967d8f291ec3002075cd776359f7b51bbc39c4355323d64789fac207769d7d",
+        "c2dNoncePrefixHex": "f19973b1",
+        "d2cNoncePrefixHex": "e226adba",
+        "c2dCiphertextBase64": "AmviAQUS02BtqEOwTyAH5G68qkh92AC9mUn4GoAYay+dH4IQfPYlI6eK5oOSj/tm8m/n",
+        "d2cCiphertextBase64": "USt4iMTo9UDhcZ9J+J2kXVvh1gYwvhxK/NavonfDvPSa61oMVxuHP2HlHtYOcp4qk7+j"
+      }
+    },
+    {
+      "name": "empty_client_label",
+      "v": 1,
+      "clientId": "phone-edge-2",
+      "clientLabel": "",
+      "clientIdentitySeedHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "daemonIdentitySeedHex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+      "clientEphPrivHex": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+      "daemonEphPrivHex": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
+      "clientNonceHex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "daemonNonceHex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "pairingTokenHex": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "plaintext": "{\"type\":\"ping\",\"label\":\"empty\"}",
+      "counter": 1,
+      "expected": {
+        "transcriptHashHex": "4ba2b5b2553e9979ae9132079fe1122b48f94898c5387349d2ba5b755c9955a8",
+        "pairingProofHex": "f56948b01dd08b23e2889ecfdf7cc9659bed7c84d8438180e8fb9ba0a957845f",
+        "serverSigHex": "ea1a3da40d741bcfeacd07e561445ba31ce5b8fe4c7e53d33f8a4f8ea2b63b661c4ae52caff4a3d5de4e017593eea538190f64569bc9197699eeeb5a205c590b",
+        "clientSigHex": "23db9aac0ada3c68dbb8f0cef6b7dd613caa054da4711bcc9b33d1b7c15979a9f52ae358873b7ca35a5dac8076dbf39ae0af23ee10d248ea03da889148627700",
+        "c2dKeyHex": "26b569ab7bc8d5a3879dcfc2ca0e735ed4b624f91c33d3a5febbe16d2d896a3c",
+        "d2cKeyHex": "1e3780bf1f4dec95e938a59a83b0bc33ccc327d9ce535a85f51c19db4bc9bd41",
+        "c2dNoncePrefixHex": "4536a66a",
+        "d2cNoncePrefixHex": "90b11390",
+        "c2dCiphertextBase64": "g+1Gl5bfYweHIGYNXKuFKGtIRKPa69UYZhEnUwk1bJ65LB+UI7fFrEslOjxpaAQ=",
+        "d2cCiphertextBase64": "IWDZnl27M8w4ctcIzEIM08RjWUzQM+aeVsVYMCsUHAhtjJh7M/Q1KrzrQt+NVmc="
+      }
+    },
+    {
+      "name": "non_ascii_utf8_client_label",
+      "v": 1,
+      "clientId": "phone-edge-3",
+      "clientLabel": "测试客户端",
+      "clientIdentitySeedHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "daemonIdentitySeedHex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+      "clientEphPrivHex": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+      "daemonEphPrivHex": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
+      "clientNonceHex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "daemonNonceHex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "pairingTokenHex": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "plaintext": "{\"type\":\"ping\",\"label\":\"utf8\"}",
+      "counter": 4294967301,
+      "expected": {
+        "transcriptHashHex": "7162306d98893f6f051b3a1709e5694bb24024cc58c7aa1961957496731e3356",
+        "pairingProofHex": "44401a192eb64dc91b427125687c829e6657d3bd9f08bff9edb16753161d64bd",
+        "serverSigHex": "972853f9584ba0411b75c8444c8d281032372aea75c2812bd3e9afe692fce7d1a6419df1c6eab7d35f175f76c398d1ff0daeb0f84fc3277fd7374ba0cd41750e",
+        "clientSigHex": "c2514a6c8c66afc190dfc2aba5e1cc55b6ffef4a38392eff60dc9fd9c2fd88debe47a4d28c30531f0a8993c749339c70adf27104e4fec3420d010c177b1fa10d",
+        "c2dKeyHex": "c51949fd1a80a14953da7d435fba55fa7bbb16177c8785694ea627c6541fcfa1",
+        "d2cKeyHex": "37ace6685e95ed670f5398ba4f0665776cfd6f4010178362e9b753af50ce4d9b",
+        "c2dNoncePrefixHex": "7cec2224",
+        "d2cNoncePrefixHex": "9caec81b",
+        "c2dCiphertextBase64": "HSGmUdvEqTH8++/pVJ2rFnYsrlv1d1bpuQtrBhryZeI+5YvM2WmIbchnx50oTg==",
+        "d2cCiphertextBase64": "F/pSgEKRjHtzRIiJmNqO3zj5B3SzGNhNOo4llN/8D5AMpT+ayXDfDwZ2fQKC8Q=="
+      }
+    }
+  ]
+}

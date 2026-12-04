@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/l10n.dart';
 import '../core/theme.dart';
 
 const int _kMaxRegexPatternLength = 256;
-const int _kMaxRegexMatchesPerEntry = 200;
+const int _kMaxMatchesPerEntry = 200;
+const int _kMaxRegexMatchesPerEntry = _kMaxMatchesPerEntry;
 const int _kMaxTotalSearchMatches = 2000;
 const int _kMaxRegexScanLength = 200000;
 const int _kMaxQuantifiedRegexScanLength = 25000;
@@ -259,6 +263,7 @@ List<({int start, int end})> _findLiteralRanges(String haystack, String needle) 
     final start = haystack.indexOf(needle, from);
     if (start < 0) break;
     ranges.add((start: start, end: start + needle.length));
+    if (ranges.length >= _kMaxMatchesPerEntry) break;
     from = start + needle.length;
   }
   return ranges;
@@ -439,7 +444,7 @@ TimelineSearchResult searchTimelineEntries(
 }
 
 /// Compact inline conversation search bar rendered under the conversation header.
-class ConversationSearchBar extends StatelessWidget {
+class ConversationSearchBar extends StatefulWidget {
   const ConversationSearchBar({
     super.key,
     required this.controller,
@@ -453,6 +458,7 @@ class ConversationSearchBar extends StatelessWidget {
     required this.onPrev,
     required this.onNext,
     required this.onClose,
+    this.debounceDuration = const Duration(milliseconds: 95),
   });
 
   final TextEditingController controller;
@@ -466,13 +472,85 @@ class ConversationSearchBar extends StatelessWidget {
   final VoidCallback onPrev;
   final VoidCallback onNext;
   final VoidCallback onClose;
+  final Duration debounceDuration;
+
+  @override
+  State<ConversationSearchBar> createState() => _ConversationSearchBarState();
+}
+
+class _ConversationSearchBarState extends State<ConversationSearchBar> {
+  Timer? _debounceTimer;
+  late final FocusNode _fieldFocusNode = FocusNode(
+    onKeyEvent: _handleFieldKeyEvent,
+  );
+
+  @override
+  void dispose() {
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _fieldFocusNode.dispose();
+    super.dispose();
+  }
+
+  bool _flushDebounce() {
+    final wasActive = _debounceTimer?.isActive ?? false;
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    if (wasActive) {
+      widget.onChanged(widget.controller.text);
+    }
+    return wasActive;
+  }
+
+  void _handleTextChanged(String value) {
+    _debounceTimer?.cancel();
+    if (widget.debounceDuration <= Duration.zero) {
+      _debounceTimer = null;
+      widget.onChanged(value);
+      return;
+    }
+    _debounceTimer = Timer(widget.debounceDuration, () {
+      _debounceTimer = null;
+      if (!mounted) return;
+      widget.onChanged(widget.controller.text);
+    });
+  }
+
+  void _navigateMatch({required bool reverse}) {
+    final flushed = _flushDebounce();
+    void dispatch() {
+      if (!mounted || widget.matchCount <= 0) return;
+      if (reverse) {
+        widget.onPrev();
+      } else {
+        widget.onNext();
+      }
+    }
+
+    if (flushed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => dispatch());
+    } else {
+      dispatch();
+    }
+  }
+
+  KeyEventResult _handleFieldKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        (event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+      final isShift = HardwareKeyboard.instance.isShiftPressed;
+      _navigateMatch(reverse: isShift);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final errorText = switch (errorCode) {
-      'UNSAFE_REGEX' => strings.unsafeRegexError,
-      'INVALID_REGEX' => strings.invalidRegexError,
+    final errorText = switch (widget.errorCode) {
+      'UNSAFE_REGEX' => widget.strings.unsafeRegexError,
+      'INVALID_REGEX' => widget.strings.invalidRegexError,
       _ => null,
     };
 
@@ -492,12 +570,15 @@ class ConversationSearchBar extends StatelessWidget {
               Expanded(
                 child: TextField(
                   key: const Key('conv_search_field'),
-                  controller: controller,
+                  controller: widget.controller,
+                  focusNode: _fieldFocusNode,
                   autofocus: true,
-                  onChanged: onChanged,
+                  textInputAction: TextInputAction.search,
+                  onChanged: _handleTextChanged,
+                  onSubmitted: (_) => _navigateMatch(reverse: false),
                   style: const TextStyle(fontSize: AppType.uiCaption),
                   decoration: InputDecoration(
-                    hintText: strings.searchThreadHint,
+                    hintText: widget.strings.searchThreadHint,
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                   ),
@@ -507,17 +588,20 @@ class ConversationSearchBar extends StatelessWidget {
               InkWell(
                 key: const Key('conv_search_regex_btn'),
                 borderRadius: BorderRadius.circular(AppRadius.sm),
-                onTap: onToggleRegex,
+                onTap: () {
+                  _flushDebounce();
+                  widget.onToggleRegex();
+                },
                 child: Tooltip(
-                  message: strings.regexToggleTooltip,
+                  message: widget.strings.regexToggleTooltip,
                   child: Container(
                     constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                     alignment: Alignment.center,
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
                     decoration: BoxDecoration(
-                      color: useRegex ? c.brandAccent.withValues(alpha: AppAlpha.light) : c.surface,
+                      color: widget.useRegex ? c.brandAccent.withValues(alpha: AppAlpha.light) : c.surface,
                       borderRadius: BorderRadius.circular(AppRadius.sm),
-                      border: Border.all(color: useRegex ? c.brandAccent : c.border),
+                      border: Border.all(color: widget.useRegex ? c.brandAccent : c.border),
                     ),
                     child: Text(
                       '.*',
@@ -525,19 +609,21 @@ class ConversationSearchBar extends StatelessWidget {
                         fontSize: AppType.uiXs,
                         fontFamily: 'monospace',
                         fontWeight: FontWeight.w700,
-                        color: useRegex ? c.brandAccentBright : c.foregroundSubtle,
+                        color: widget.useRegex ? c.brandAccentBright : c.foregroundSubtle,
                       ),
                     ),
                   ),
                 ),
               ),
-              if (controller.text.trim().isNotEmpty && errorText == null)
+              if (widget.controller.text.trim().isNotEmpty && errorText == null)
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 64),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 5),
                     child: Text(
-                      matchCount > 0 ? '${activeMatchPosition + 1}/$matchCount' : '0/0',
+                      widget.matchCount > 0
+                          ? '${widget.activeMatchPosition + 1}/${widget.matchCount}'
+                          : '0/0',
                       key: const Key('conv_search_counter'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -551,9 +637,9 @@ class ConversationSearchBar extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                 padding: EdgeInsets.zero,
-                tooltip: strings.prevMatch,
+                tooltip: widget.strings.prevMatch,
                 icon: const Icon(Icons.keyboard_arrow_up, size: 18),
-                onPressed: matchCount > 0 ? onPrev : null,
+                onPressed: widget.matchCount > 0 ? widget.onPrev : null,
               ),
               IconButton(
                 key: const Key('conv_search_next_btn'),
@@ -561,9 +647,9 @@ class ConversationSearchBar extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                 padding: EdgeInsets.zero,
-                tooltip: strings.nextMatch,
+                tooltip: widget.strings.nextMatch,
                 icon: const Icon(Icons.keyboard_arrow_down, size: 18),
-                onPressed: matchCount > 0 ? onNext : null,
+                onPressed: widget.matchCount > 0 ? widget.onNext : null,
               ),
               IconButton(
                 key: const Key('conv_search_close_btn'),
@@ -571,9 +657,12 @@ class ConversationSearchBar extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                 padding: EdgeInsets.zero,
-                tooltip: strings.close,
+                tooltip: widget.strings.close,
                 icon: const Icon(Icons.close, size: 17),
-                onPressed: onClose,
+                onPressed: () {
+                  _flushDebounce();
+                  widget.onClose();
+                },
               ),
             ],
           ),

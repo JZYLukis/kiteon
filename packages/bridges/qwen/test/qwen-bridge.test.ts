@@ -646,6 +646,49 @@ test("QwenBridgeBackend end-to-end over kiteon-e2ee-v1: auth, load, streaming AC
       assert.deepEqual(toolEv.event.payload.locations, ["C:/repo/src/parser.ts"]);
       assert.equal(toolEv.event.payload.rawOutput, "Updated 1 line cleanly");
 
+      // 5b. Qwen bridge lifts ACP `_meta.kiteon` subagent & synthesizes PascalCase invoke_subagent
+      fake.emitSessionEvent("qwen_ses_1", "session_update", {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc_qwen_sub_meta",
+        title: "Explore: Audit routes",
+        kind: "other",
+        status: "in_progress",
+        content: [{ type: "content", content: { type: "text", text: "[Explore: Audit routes] running" } }],
+        _meta: {
+          kiteon: {
+            toolName: "Agent",
+            subagent: { agentType: "Explore", description: "Audit routes", status: "in_progress" },
+          },
+        },
+      });
+      fake.emitSessionEvent("qwen_ses_1", "session_update", {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc_qwen_sub_inv",
+        name: "invoke_subagent",
+        title: "invoke_subagent",
+        kind: "other",
+        status: "completed",
+        rawInput: { TypeName: "research", Role: "API Auditor", Prompt: "List endpoints" },
+        rawOutput: { Output: "3 endpoints." },
+      });
+      await waitFor(() =>
+        received.some((m) => m.type === "event" && m.event.payload.toolCallId === "tc_qwen_sub_inv"),
+      );
+      const qwenMetaSub = received.find(
+        (m) => m.type === "event" && m.event.payload.toolCallId === "tc_qwen_sub_meta",
+      );
+      assert.ok(qwenMetaSub && qwenMetaSub.type === "event");
+      assert.equal(qwenMetaSub.event.payload.name, "Agent");
+      assert.equal(qwenMetaSub.event.payload.kind, "subagent");
+      assert.equal(qwenMetaSub.event.payload.rawOutput, undefined);
+      const qwenInvSub = received.find(
+        (m) => m.type === "event" && m.event.payload.toolCallId === "tc_qwen_sub_inv",
+      );
+      assert.ok(qwenInvSub && qwenInvSub.type === "event");
+      assert.equal(qwenInvSub.event.payload.kind, "subagent");
+      assert.equal((qwenInvSub.event.payload.subagent as Record<string, unknown>)?.agentType, "research");
+      assert.equal((qwenInvSub.event.payload.subagent as Record<string, unknown>)?.description, "API Auditor");
+
       const cmdEv = received.find((m) => m.type === "event" && m.event.kind === "commands_update");
       assert.ok(cmdEv && cmdEv.type === "event");
       assert.deepEqual(cmdEv.event.payload.commands, [{ name: "compact", description: "Compact context" }]);
@@ -899,7 +942,11 @@ test("QwenBridgeBackend adversarial review regressions: hydration SSE buffering,
     }
     if (method === "GET" && url.pathname === "/sessions") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ sessions: [{ id: "race_ses", displayName: "Race Test", cwd: "/repo" }] }));
+      res.end(
+        JSON.stringify({
+          sessions: return404OnEvents ? [] : [{ id: "race_ses", displayName: "Race Test", cwd: "/repo" }],
+        }),
+      );
       return;
     }
     if (method === "GET" && url.pathname === "/session/race_ses/events") {
@@ -1045,5 +1092,590 @@ test("QwenBridgeBackend adversarial review regressions: hydration SSE buffering,
     for (const c of sseClients) c.end();
     await new Promise<void>((resolve) => srv.close(() => resolve()));
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("QwenBridgeBackend P1-13..P1-17 regressions: history pagination, fail-closed cancel, SSE backoff, >8 MiB loadSession, and PERMISSION_STALE idle transition", async () => {
+  // P1-13: >800 events (1,200 events) retain archive and paginate back to seq 1
+  {
+    const sseClients = new Set<http.ServerResponse>();
+    const srv = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (url.pathname === "/sessions") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ sessions: [{ id: "q_long", displayName: "Long Qwen", cwd: "/repo", status: "idle" }] }));
+        return;
+      }
+      if (url.pathname === "/session/q_long/load") {
+        const events = Array.from({ length: 1200 }, (_, i) => ({
+          id: i + 1,
+          type: "session_update",
+          data: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `q${i} ` } },
+        }));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ sessionId: "q_long", events }));
+        return;
+      }
+      if (url.pathname === "/session/q_long/events") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(": connected\n\n");
+        sseClients.add(res);
+        req.on("close", () => sseClients.delete(res));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as { port: number }).port;
+    const dataDir = makeTempDir("kiteon-qwen-p1-13-");
+    try {
+      const backend = await createQwenBridgeBackend({ dataDir, qwenUrl: `http://127.0.0.1:${port}` });
+      try {
+        const sub = { clientId: "c-q13", send() {} };
+        const batch = await backend.subscribeThread("q_long", 0, sub);
+        assert.equal(batch.hasOlder, true);
+        assert.ok(batch.historyCursor);
+        assert.equal(batch.events.length, 400);
+        assert.equal(batch.events[0]!.seq, 801);
+        assert.equal(batch.events[batch.events.length - 1]!.seq, 1200);
+
+        const collected = [...batch.events];
+        let cursor: string | undefined = batch.historyCursor;
+        let hasOlder: boolean = Boolean(batch.hasOlder);
+        while (hasOlder && cursor) {
+          const page = backend.getThreadHistory("q_long", cursor, batch.syncEpoch);
+          collected.unshift(...page.events);
+          hasOlder = page.hasOlder;
+          cursor = page.nextCursor;
+        }
+        assert.equal(collected.length, 1200);
+        assert.equal(collected[0]!.seq, 1);
+        assert.equal(collected[1199]!.seq, 1200);
+
+        assert.throws(
+          () => backend.getThreadHistory("q_long", "10", "wrong-epoch"),
+          { code: "SYNC_EPOCH_CHANGED" },
+        );
+        assert.throws(
+          () => backend.getThreadHistory("q_long", "bad", batch.syncEpoch),
+          { code: "INVALID_HISTORY_CURSOR" },
+        );
+      } finally {
+        await backend.shutdown();
+      }
+    } finally {
+      for (const c of sseClients) c.end();
+      await new Promise<void>((r) => srv.close(() => r()));
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  }
+
+  // P1-14: fail-closed cancelSession parsing
+  {
+    let cancelStatus = 200;
+    let cancelBody = "false";
+    const srv = http.createServer((req, res) => {
+      if (req.url === "/session/s1/cancel" && req.method === "POST") {
+        res.writeHead(cancelStatus, cancelStatus === 204 ? undefined : { "Content-Type": "application/json" });
+        res.end(cancelBody);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const addr = srv.address() as { port: number };
+    try {
+      const client = new QwenHttpClient({ baseUrl: `http://127.0.0.1:${addr.port}` });
+      for (const [status, body] of [
+        [200, "false"],
+        [200, JSON.stringify({ cancelled: false })],
+        [200, JSON.stringify({ ok: false })],
+        [200, JSON.stringify({ accepted: false })],
+        [202, JSON.stringify({ accepted: true })],
+        [200, "{}"],
+        [200, ""],
+        [204, ""],
+      ] as Array<[number, string]>) {
+        cancelStatus = status;
+        cancelBody = body;
+        assert.equal(await client.cancelSession("s1"), false, `Expected false for ${status} ${body}`);
+      }
+      for (const body of [
+        "true",
+        JSON.stringify({ cancelled: true }),
+        JSON.stringify({ ok: true }),
+      ]) {
+        cancelStatus = 200;
+        cancelBody = body;
+        assert.equal(await client.cancelSession("s1"), true, `Expected true for ${body}`);
+      }
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  }
+
+  // P1-15: SSE backoff grows on HTTP 200 immediate-end / wrong-content-type without resetting attempt
+  {
+    const connectTimes: number[] = [];
+    let mode: "bad-ctype" | "immediate-end" = "bad-ctype";
+    const srv = http.createServer((req, res) => {
+      if (req.url === "/session/s1/events") {
+        connectTimes.push(Date.now());
+        if (mode === "bad-ctype") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end("{}");
+        } else {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.end();
+        }
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const addr = srv.address() as { port: number };
+    try {
+      const client = new QwenHttpClient({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        sseReconnectBaseMs: 30,
+        sseHealthyDurationMs: 5_000,
+      });
+      let connectedCalls = 0;
+      const handle = client.connectSessionEventStream("s1", {
+        onEvent: () => {},
+        onConnected: () => {
+          connectedCalls += 1;
+        },
+      });
+      await waitFor(() => connectTimes.length >= 2);
+      mode = "immediate-end";
+      await waitFor(() => connectTimes.length >= 4);
+      handle.stop();
+
+      assert.equal(connectedCalls, 0);
+      assert.ok(connectTimes.length >= 3 && connectTimes.length <= 5, `Expected exponential backoff, got ${connectTimes.length} attempts`);
+      const gap1 = connectTimes[1]! - connectTimes[0]!;
+      const lastGap = connectTimes[connectTimes.length - 1]! - connectTimes[connectTimes.length - 2]!;
+      assert.ok(lastGap > gap1 * 1.5, `Expected growing backoff (${gap1}ms -> ${lastGap}ms)`);
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  }
+
+  // P1-16 & P1-17: >8 MiB loadSession opens cleanly AND PERMISSION_STALE sets idle when turn already completed
+  {
+    const bigEvents = Array.from({ length: 120 }, (_, i) => ({
+      id: i + 1,
+      type: "session_update",
+      data: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `qwen-big-${i}-` + "Y".repeat(80_000) },
+      },
+    }));
+    const bigLoadJson = JSON.stringify({ sessionId: "q_big", events: bigEvents });
+    assert.ok(Buffer.byteLength(bigLoadJson, "utf8") > 8 * 1024 * 1024);
+
+    const sseClients = new Set<http.ServerResponse>();
+    const srv = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (url.pathname === "/sessions") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ sessions: [{ id: "q_big", displayName: "Huge Qwen", cwd: "/repo", status: "idle" }] }));
+        return;
+      }
+      if (url.pathname === "/session/q_big/load") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(bigLoadJson);
+        return;
+      }
+      if (url.pathname === "/session/q_big/events") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(": connected\n\n");
+        sseClients.add(res);
+        req.on("close", () => sseClients.delete(res));
+        return;
+      }
+      if (url.pathname === "/session/q_big/permission/perm_stale_after_turn") {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Permission expired" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as { port: number }).port;
+    const dataDir = makeTempDir("kiteon-qwen-p1-16-");
+    try {
+      const backend = await createQwenBridgeBackend({ dataDir, qwenUrl: `http://127.0.0.1:${port}` });
+      try {
+        const sub = { clientId: "c-qbig", send() {} };
+        const batch = await backend.subscribeThread("q_big", 0, sub);
+        assert.ok(batch.events.length > 0, "Expected >8 MiB Qwen session to load cleanly");
+        assert.ok(
+          batch.events.some((e) => typeof e.payload.text === "string" && e.payload.text.includes("qwen-big-119-")),
+          "Expected newest events from >8 MiB loadSession to be retained",
+        );
+
+        // P1-17: If activeTurnCompleted is true and permission was still waiting_permission, PERMISSION_STALE sets status -> idle
+        for (const c of sseClients) {
+          c.write(
+            `id: 500\ndata: ${JSON.stringify({
+              id: 500,
+              type: "turn_complete",
+              data: { stopReason: "end_turn" },
+            })}\n\n`,
+          );
+          c.write(
+            `id: 501\ndata: ${JSON.stringify({
+              id: 501,
+              type: "permission_request",
+              data: { requestId: "perm_stale_after_turn", toolCall: { title: "Edit", kind: "edit" } },
+            })}\n\n`,
+          );
+        }
+        await waitFor(async () => {
+          const b = await backend.subscribeThread("q_big", 0, sub);
+          return b.pendingPermissions.length === 1;
+        });
+        await assert.rejects(
+          () => backend.replyPermission("q_big", "perm_stale_after_turn", "selected", "allow_once", "c-qbig"),
+          { code: "PERMISSION_STALE" },
+        );
+        const afterStale = await backend.subscribeThread("q_big", 0, sub);
+        assert.equal(afterStale.pendingPermissions.length, 0);
+        assert.equal(afterStale.thread.status, "idle");
+      } finally {
+        await backend.shutdown();
+      }
+    } finally {
+      for (const c of sseClients) c.end();
+      await new Promise<void>((r) => srv.close(() => r()));
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("QwenBridgeBackend P2 Part B regressions: deletion broadcast, verified SSE 404, user chunk coalescing, /load 404 vs 405 & shapes, URL/SSE errors, SSE unsubscribe close, 16 MiB cap, probeEngineModels, setConfigOption & abortAll", async () => {
+  // 1. URL validation rejects ? / # and redacts passwords containing '@'
+  assert.throws(() => validateQwenServerUrl("http://127.0.0.1:4170?"), /query parameters or fragments/i);
+  assert.throws(() => validateQwenServerUrl("http://127.0.0.1:4170#frag"), /query parameters or fragments/i);
+  assert.throws(
+    () => validateQwenServerUrl("http://user:p@ss@word@bad host:4170"),
+    (err: unknown) =>
+      err instanceof Error &&
+      err.message.includes("[REDACTED]") &&
+      !err.message.includes("p@ss") &&
+      !err.message.includes("word"),
+  );
+
+  // 2. Typed HTTP error codes, SSE 401/403 & 3x non-SSE 200 cap, and abortAll
+  {
+    let statusToReturn = 404;
+    let sseMode: "403" | "non-sse" = "403";
+    let sseAttempts = 0;
+    let hangTimer: NodeJS.Timeout | undefined;
+    const srv = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/hang") {
+        hangTimer = setTimeout(() => {
+          res.writeHead(200);
+          res.end("{}");
+        }, 10_000);
+        return;
+      }
+      if (url.pathname === "/session/s1/events") {
+        sseAttempts += 1;
+        if (sseMode === "403") {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Forbidden" }));
+        } else {
+          res.writeHead(200, { "Content-Type": "text/plain" });
+          res.end("not sse");
+        }
+        return;
+      }
+      res.writeHead(statusToReturn, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "status error" }));
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as { port: number }).port;
+    try {
+      const client = new QwenHttpClient({ baseUrl: `http://127.0.0.1:${port}`, sseReconnectBaseMs: 10 });
+      statusToReturn = 404;
+      await assert.rejects(() => client.requestJson("GET", "/session/missing_s"), { code: "THREAD_NOT_FOUND" });
+      await assert.rejects(() => client.requestJson("GET", "/other"), { code: "NOT_FOUND" });
+      statusToReturn = 401;
+      await assert.rejects(() => client.requestJson("GET", "/other"), { code: "UNAUTHORIZED" });
+      statusToReturn = 429;
+      await assert.rejects(() => client.requestJson("GET", "/other"), { code: "RATE_LIMITED" });
+      statusToReturn = 502;
+      await assert.rejects(() => client.requestJson("GET", "/other"), { code: "BACKEND_UNAVAILABLE" });
+
+      const errs403: Error[] = [];
+      const h1 = client.connectSessionEventStream("s1", {
+        onEvent: () => {},
+        onError: (e) => errs403.push(e),
+      });
+      await waitFor(() => errs403.length === 1);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(sseAttempts, 1);
+      h1.stop();
+
+      sseMode = "non-sse";
+      sseAttempts = 0;
+      const errsNonSse: Error[] = [];
+      const h2 = client.connectSessionEventStream("s1", {
+        onEvent: () => {},
+        onError: (e) => errsNonSse.push(e),
+      });
+      await waitFor(() => errsNonSse.length === 1);
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(sseAttempts, 3);
+      h2.stop();
+
+      const hangReq = client.requestJson("GET", "/hang");
+      await new Promise((r) => setTimeout(r, 15));
+      client.abortAll();
+      await assert.rejects(() => hangReq, { code: "BRIDGE_SHUTTING_DOWN" });
+    } finally {
+      if (hangTimer) clearTimeout(hangTimer);
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  }
+
+  // 3. Full bridge behaviors: deletion broadcast, verified SSE 404 (preserve if still listed), user chunk coalescing,
+  //    /load 404 vs 405 & payload shapes (array, {data}, {messages}), SSE close on unsubscribe + reopen on resubscribe,
+  //    probeEngineModels, setConfigOption INVALID_CONFIG_OPTION, 16 MiB cap & dynamic getThreadHistory
+  {
+    let healthModels = [{ id: "qwen3-coder-plus", name: "Qwen3 Coder Plus" }];
+    let healthDefault = "qwen3-coder-plus";
+    let sessionsList: Array<Record<string, unknown>> = [
+      { id: "q_main", displayName: "Main", cwd: "/repo", status: "idle" },
+      { id: "q_gone", displayName: "Gone", cwd: "/repo", status: "idle" },
+      { id: "q_404_load", displayName: "404 Load", cwd: "/repo", status: "idle" },
+      { id: "q_405_load", displayName: "405 Load", cwd: "/repo", status: "idle" },
+      { id: "q_arr", displayName: "Array Load", cwd: "/repo", status: "idle" },
+      { id: "q_data", displayName: "Data Load", cwd: "/repo", status: "idle" },
+      { id: "q_msgs", displayName: "Msgs Load", cwd: "/repo", status: "idle" },
+    ];
+    let qMainEvents404 = false;
+    const sseClientsBySession = new Map<string, Set<http.ServerResponse>>();
+    let sseOpenCountMain = 0;
+
+    const srv = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const method = req.method ?? "GET";
+      if (method === "GET" && url.pathname === "/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, defaultModel: healthDefault, models: healthModels }));
+        return;
+      }
+      if (method === "GET" && url.pathname === "/sessions") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ sessions: sessionsList }));
+        return;
+      }
+      const eventsMatch = /^\/session\/([^/]+)\/events$/.exec(url.pathname);
+      if (eventsMatch && method === "GET") {
+        const sid = decodeURIComponent(eventsMatch[1]!);
+        if (sid === "q_main" && qMainEvents404) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "transient 404" }));
+          return;
+        }
+        if (sid === "q_main") sseOpenCountMain += 1;
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+        res.write(": ok\n\n");
+        let set = sseClientsBySession.get(sid);
+        if (!set) {
+          set = new Set();
+          sseClientsBySession.set(sid, set);
+        }
+        set.add(res);
+        req.on("close", () => set!.delete(res));
+        return;
+      }
+      const loadMatch = /^\/session\/([^/]+)\/load$/.exec(url.pathname);
+      if (loadMatch && method === "POST") {
+        const sid = decodeURIComponent(loadMatch[1]!);
+        if (sid === "q_404_load") {
+          sessionsList = sessionsList.filter((s) => s.id !== "q_404_load");
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Not found" }));
+          return;
+        }
+        if (sid === "q_405_load") {
+          res.writeHead(405, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Method Not Allowed" }));
+          return;
+        }
+        if (sid === "q_arr") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify([
+              { id: 1, type: "session_update", data: { sessionUpdate: "user_message_chunk", messageId: "u1", content: { type: "text", text: "Hello " } } },
+              { id: 2, type: "session_update", data: { sessionUpdate: "user_message_chunk", messageId: "u1", content: { type: "text", text: "Qwen!" } } },
+              { id: 3, type: "session_update", data: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hi!" } } },
+            ]),
+          );
+          return;
+        }
+        if (sid === "q_data") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              data: [
+                { id: 1, sessionUpdate: "agent_message_chunk", content: { type: "text", text: "From data[]" } },
+              ],
+            }),
+          );
+          return;
+        }
+        if (sid === "q_msgs") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              messages: [
+                { id: "m1", role: "user", content: "User msg" },
+                { id: "m2", role: "assistant", parts: [{ text: "Assistant msg" }] },
+              ],
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ events: [] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as { port: number }).port;
+    const dataDir = makeTempDir("kiteon-qwen-p2-partb-");
+    try {
+      const backend = await createQwenBridgeBackend({ dataDir, qwenUrl: `http://127.0.0.1:${port}` });
+      const broadcasts: DaemonMessage[] = [];
+      const subEvents: DaemonMessage[] = [];
+      const connSub = { clientId: "q-conn", send: (m: DaemonMessage) => broadcasts.push(m) };
+      const mainSub = { clientId: "q-main", send: (m: DaemonMessage) => subEvents.push(m) };
+      backend.registerConnection(connSub);
+      try {
+        // a) listThreads() broadcasts thread_deleted when upstream removes q_gone
+        sessionsList = sessionsList.filter((s) => s.id !== "q_gone");
+        await backend.listThreads();
+        assert.ok(broadcasts.some((m) => m.type === "thread_deleted" && m.threadId === "q_gone"));
+
+        // b) /load 404 verifies missing and throws THREAD_NOT_FOUND (not cached loaded=true), while 405 succeeds
+        await assert.rejects(() => backend.subscribeThread("q_404_load", 0, mainSub), { code: "THREAD_NOT_FOUND" });
+        const b405 = await backend.subscribeThread("q_405_load", 0, mainSub);
+        assert.equal(b405.events.length, 0);
+
+        // c) /load payload shapes: array (with user_message_chunk coalescing), { data }, and { messages }
+        const bArr = await backend.subscribeThread("q_arr", 0, mainSub);
+        assert.equal(bArr.events.length, 2);
+        assert.equal(bArr.events[0]!.kind, "user_message");
+        assert.equal(bArr.events[0]!.payload.text, "Hello Qwen!");
+        assert.equal(bArr.events[1]!.kind, "message_chunk");
+
+        const bData = await backend.subscribeThread("q_data", 0, mainSub);
+        assert.equal(bData.events[0]!.payload.text, "From data[]");
+
+        const bMsgs = await backend.subscribeThread("q_msgs", 0, mainSub);
+        assert.equal(bMsgs.events[0]!.kind, "user_message");
+        assert.equal(bMsgs.events[0]!.payload.text, "User msg");
+        assert.equal(bMsgs.events[1]!.kind, "message_chunk");
+        assert.equal(bMsgs.events[1]!.payload.text, "Assistant msg");
+
+        // d) Live user_message_chunk coalescing into single user_message
+        await backend.subscribeThread("q_main", 0, mainSub);
+        await waitFor(() => (sseClientsBySession.get("q_main")?.size ?? 0) === 1);
+        for (const c of sseClientsBySession.get("q_main") ?? []) {
+          c.write(`id: 10\ndata: ${JSON.stringify({ id: 10, type: "session_update", data: { sessionUpdate: "user_message_chunk", messageId: "lu1", content: { type: "text", text: "Live " } } })}\n\n`);
+          c.write(`id: 11\ndata: ${JSON.stringify({ id: 11, type: "session_update", data: { sessionUpdate: "user_message_chunk", messageId: "lu1", content: { type: "text", text: "Chunk" } } })}\n\n`);
+        }
+        const liveUserMsg = await waitFor(() =>
+          subEvents.find((m) => m.type === "event" && m.event.threadId === "q_main" && m.event.kind === "user_message"),
+        );
+        assert.equal(liveUserMsg.type === "event" && liveUserMsg.event.payload.text, "Live Chunk");
+
+        // e) unsubscribeThread closes SSE stream when subscribers.size === 0, and resubscribe re-opens it
+        const opensBeforeUnsub = sseOpenCountMain;
+        backend.unsubscribeThread("q_main", mainSub);
+        await waitFor(() => (sseClientsBySession.get("q_main")?.size ?? 0) === 0);
+        await backend.subscribeThread("q_main", 0, mainSub);
+        await waitFor(() => sseOpenCountMain > opensBeforeUnsub && (sseClientsBySession.get("q_main")?.size ?? 0) === 1);
+
+        // f) SSE 404 does NOT delete thread locally when listSessions() still includes q_main
+        qMainEvents404 = true;
+        for (const c of Array.from(sseClientsBySession.get("q_main") ?? [])) c.end();
+        await waitFor(() => (sseClientsBySession.get("q_main")?.size ?? 0) === 0);
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(
+          broadcasts.some((m) => m.type === "thread_deleted" && m.threadId === "q_main"),
+          false,
+          "SSE 404 must not delete thread if listSessions() still reports it present",
+        );
+
+        // g) probeEngineModels re-fetches /health and updates advertised models
+        healthModels = [
+          { id: "qwen3-coder-plus", name: "Qwen3 Coder Plus" },
+          { id: "qwen3-max", name: "Qwen3 Max" },
+        ];
+        healthDefault = "qwen3-max";
+        const probed = await backend.probeEngineModels();
+        assert.equal(probed.engines[0]?.defaultModelId, "qwen3-max");
+        assert.equal(probed.engines[0]?.models?.length, 2);
+        assert.ok(broadcasts.some((m) => m.type === "engines_updated"));
+
+        // h) setConfigOption rejects unknown configId with INVALID_CONFIG_OPTION
+        await assert.rejects(
+          () => backend.setConfigOption("q_main", "unknown_opt", "x"),
+          { code: "INVALID_CONFIG_OPTION" },
+        );
+
+        // i) 16 MiB per-thread retained byte cap & dynamic getThreadHistory overhead
+        qMainEvents404 = false;
+        await backend.subscribeThread("q_main", 0, mainSub);
+        await waitFor(() => (sseClientsBySession.get("q_main")?.size ?? 0) === 1);
+        const bigChunk = "Q".repeat(1_850 * 1024);
+        for (let i = 0; i < 12; i += 1) {
+          for (const c of sseClientsBySession.get("q_main") ?? []) {
+            c.write(`id: ${100 + i}\ndata: ${JSON.stringify({ id: 100 + i, type: "session_update", data: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: bigChunk } } })}\n\n`);
+          }
+        }
+        const qMainState = (
+          backend as unknown as {
+            threads: Map<string, { events: Array<{ seq: number }>; retainedBytes: number }>;
+          }
+        ).threads.get("q_main")!;
+        await waitFor(() => qMainState.events.some((e) => e.seq >= 13));
+        assert.ok(qMainState.retainedBytes <= 16 * 1024 * 1024);
+        const histPage = backend.getThreadHistory("q_main", String(qMainState.events[qMainState.events.length - 1]!.seq));
+        assert.ok(Buffer.byteLength(JSON.stringify(histPage), "utf8") <= 2 * 1024 * 1024);
+      } finally {
+        await backend.shutdown();
+      }
+    } finally {
+      for (const set of sseClientsBySession.values()) {
+        for (const c of set) c.end();
+      }
+      await new Promise<void>((r) => srv.close(() => r()));
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   }
 });

@@ -18,6 +18,19 @@ function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+async function waitUntil(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 4_000,
+  intervalMs = 20,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise<void>((r) => setTimeout(r, intervalMs));
+  }
+  assert.equal(await predicate(), true, `Timed out waiting after ${timeoutMs}ms`);
+}
+
 function getFreeLoopbackPort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -332,7 +345,7 @@ test("ManagedServerSupervisor enforces loopback-only spawn, reuses external serv
 
     // Clean exit teardown kills managed server while keeping external server alive!
     await supervisor.stopAll();
-    await new Promise<void>((r) => setTimeout(r, 300));
+    await waitUntil(async () => !(await isPortListening(managedPort)));
     assert.equal(await isPortListening(managedPort), false);
     assert.equal(await isPortListening(extPort), true);
   } finally {
@@ -474,7 +487,7 @@ test("DaemonHub auto-relaunches managed server across restarts and exposes CSRF-
     // Shut down hub1 -> managed server exits cleanly
     await consoleSrv.close();
     await hub1.shutdown();
-    await new Promise<void>((r) => setTimeout(r, 300));
+    await waitUntil(async () => !(await isPortListening(ocPort)));
     assert.equal(await isPortListening(ocPort), false);
 
     // Reboot hub2 from saved config.json -> managed server auto-relaunches!
@@ -501,7 +514,7 @@ test("DaemonHub auto-relaunches managed server across restarts and exposes CSRF-
     } finally {
       await hub2.shutdown();
     }
-    await new Promise<void>((r) => setTimeout(r, 300));
+    await waitUntil(async () => !(await isPortListening(ocPort)));
     assert.equal(await isPortListening(ocPort), false);
   } finally {
     await consoleSrv.close().catch(() => undefined);
@@ -621,6 +634,190 @@ test("AI-agent onboarding: /api/onboarding/sync-disk hot-reloads external config
   } finally {
     await consoleSrv.close().catch(() => undefined);
     await hub.shutdown().catch(() => undefined);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ManagedServerSupervisor hardens readiness, split-chunk stderr redaction, ::1 localhost reuse, non-root URLs, and orphan PID reclamation", async () => {
+  const dir = makeTempDir("kiteon-managed-p2-");
+  const dataDir = path.join(dir, "data");
+  fs.mkdirSync(dataDir, { recursive: true });
+  const mockServerScript = path.join(dir, "mock-managed.cjs");
+  writeMockManagedServerScript(mockServerScript);
+
+  // 1. parseLoopbackHttpTarget preserves non-root basePath
+  const subpathTarget = parseLoopbackHttpTarget("http://127.0.0.1:4096/api/v1/");
+  assert.equal(subpathTarget.basePath, "/api/v1");
+  assert.equal(subpathTarget.baseUrl, "http://127.0.0.1:4096/api/v1");
+
+  // 2. Managed spawn refuses non-root subpath cleanly
+  const supSub = new ManagedServerSupervisor({ dataDir });
+  const subCfg = createDefaultHostConfig("Subpath");
+  subCfg.enabledBackends = ["opencode"];
+  subCfg.backend = "opencode";
+  subCfg.opencode.url = "http://127.0.0.1:4096/subpath";
+  subCfg.opencode.managed = true;
+  const subStatus = await supSub.ensureRunning("opencode", subCfg, {
+    relayTokenSource: "none",
+    paseoPasswordSource: "none",
+    opencodePasswordSource: "none",
+    qwenTokenSource: "none",
+  });
+  assert.equal(subStatus.state, "error");
+  assert.match(subStatus.error ?? "", /root URL path/i);
+
+  // 3. Split-chunk stderr redaction & ready gating (getStatus must NOT report "managed" before health succeeds)
+  const slowErrScript = path.join(dir, "slow-err.cjs");
+  const secretToken = "split-chunk-secret-987654";
+  fs.writeFileSync(
+    slowErrScript,
+    `
+process.stderr.write("fatal auth error password=\\"split-chunk-");
+setTimeout(() => {
+  process.stderr.write("secret-987654\\"\\n");
+  process.exit(1);
+}, 60);
+`,
+    "utf8",
+  );
+  const logHub = new DaemonLogHub();
+  logHub.addRedactedSecret(secretToken);
+  const errPort = await getFreeLoopbackPort();
+  const supErr = new ManagedServerSupervisor({
+    dataDir,
+    logHub,
+    readyTimeoutMs: 2_000,
+    commandOverrides: { opencode: { command: process.execPath, argsPrefix: [slowErrScript] } },
+  });
+  const errCfg = createDefaultHostConfig("SplitStderr");
+  errCfg.enabledBackends = ["opencode"];
+  errCfg.backend = "opencode";
+  errCfg.opencode.url = `http://127.0.0.1:${errPort}`;
+  errCfg.opencode.managed = true;
+  const errPromise = supErr.ensureRunning("opencode", errCfg, {
+    relayTokenSource: "none",
+    paseoPasswordSource: "none",
+    opencodePasswordSource: "none",
+    qwenTokenSource: "none",
+  });
+  // Before exit/health, getStatus must NOT report "managed"
+  assert.notEqual(supErr.getStatus("opencode", errCfg.opencode.url).state, "managed");
+  const errResult = await errPromise;
+  assert.equal(errResult.state, "error");
+  assert.equal((errResult.error ?? "").includes(secretToken), false);
+  assert.ok((errResult.error ?? "").includes("[REDACTED]"));
+
+  // 4. localhost ::1-only external listener returns actual responding host http://[::1]:<port>
+  const v6Port = await getFreeLoopbackPort();
+  const v6Server = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ healthy: true }));
+  });
+  let v6Bound = false;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      v6Server.once("error", reject);
+      v6Server.listen(v6Port, "::1", () => resolve());
+    });
+    v6Bound = true;
+  } catch {
+    // IPv6 loopback may be disabled in restricted CI environments
+  }
+  if (v6Bound) {
+    try {
+      const supV6 = new ManagedServerSupervisor({ dataDir });
+      const v6Cfg = createDefaultHostConfig("IPv6Local");
+      v6Cfg.enabledBackends = ["opencode"];
+      v6Cfg.backend = "opencode";
+      v6Cfg.opencode.url = `http://localhost:${v6Port}`;
+      v6Cfg.opencode.managed = true;
+      const v6Status = await supV6.ensureRunning("opencode", v6Cfg, {
+        relayTokenSource: "none",
+        paseoPasswordSource: "none",
+        opencodePasswordSource: "none",
+        qwenTokenSource: "none",
+      });
+      assert.equal(v6Status.state, "external");
+      assert.equal(v6Status.url, `http://[::1]:${v6Port}`);
+    } finally {
+      await new Promise<void>((r) => v6Server.close(() => r()));
+    }
+  }
+
+  // 5. Orphan PID reclamation reclaims orphaned managed server on restart while leaving unrelated alive PIDs untouched
+  const orphanPort = await getFreeLoopbackPort();
+  const { spawn } = await import("node:child_process");
+  const orphanProc = spawn(process.execPath, [mockServerScript, "serve", "--hostname", "127.0.0.1", "--port", String(orphanPort)], {
+    env: { ...process.env, MOCK_MODE: "opencode" },
+    stdio: "ignore",
+    detached: process.platform !== "win32",
+    windowsHide: true,
+  });
+  const unrelatedProc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  try {
+    await waitUntil(async () => await isPortListening(orphanPort));
+    const unrelatedPort = await getFreeLoopbackPort();
+    fs.writeFileSync(
+      path.join(dataDir, "managed-servers.json"),
+      JSON.stringify({
+        version: 1,
+        servers: {
+          opencode: {
+            pid: orphanProc.pid,
+            kind: "opencode",
+            port: orphanPort,
+            url: `http://127.0.0.1:${orphanPort}`,
+            startedAt: Date.now() - 1000,
+          },
+          qwen: {
+            pid: unrelatedProc.pid,
+            kind: "qwen",
+            port: unrelatedPort,
+            url: `http://127.0.0.1:${unrelatedPort}`,
+            startedAt: Date.now() - 1000,
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const supReclaim = new ManagedServerSupervisor({
+      dataDir,
+      env: { ...process.env, MOCK_MODE: "opencode" },
+      readyTimeoutMs: 8_000,
+      commandOverrides: {
+        opencode: { command: process.execPath, argsPrefix: [mockServerScript] },
+        qwen: { command: process.execPath, argsPrefix: [mockServerScript] },
+      },
+    });
+    const recCfg = createDefaultHostConfig("Reclaim");
+    recCfg.enabledBackends = ["opencode", "qwen"];
+    recCfg.backend = "opencode";
+    recCfg.opencode.url = `http://127.0.0.1:${orphanPort}`;
+    recCfg.opencode.managed = true;
+    recCfg.qwen.url = `http://127.0.0.1:${unrelatedPort}`;
+    recCfg.qwen.managed = true;
+    try {
+      const recStatuses = await supReclaim.reconcile(recCfg, {
+        relayTokenSource: "none",
+        paseoPasswordSource: "none",
+        opencodePasswordSource: "none",
+        qwenTokenSource: "none",
+      });
+      // Orphan opencode on orphanPort was reclaimed and relaunched as managed with new PID!
+      assert.equal(recStatuses.opencode.state, "managed");
+      assert.notEqual(recStatuses.opencode.pid, orphanProc.pid);
+      // Unrelated alive PID (not listening as qwen server) MUST NOT be killed!
+      assert.equal(unrelatedProc.exitCode, null);
+    } finally {
+      await supReclaim.stopAll();
+    }
+  } finally {
+    try { orphanProc.kill("SIGKILL"); } catch { /* ignore */ }
+    try { unrelatedProc.kill("SIGKILL"); } catch { /* ignore */ }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

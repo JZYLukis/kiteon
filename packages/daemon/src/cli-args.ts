@@ -340,8 +340,13 @@ export function parseDaemonCliArgs(
     }
   }
 
-  if (args.explicitFlags.has("--local-only") && !isLoopbackBindHost(args.host)) {
-    throw new Error(`Cannot combine --local-only with non-loopback --host (${args.host})`);
+  if (
+    (args.explicitFlags.has("--local-only") || args.explicitFlags.has("env:localOnly")) &&
+    !isLoopbackBindHost(args.host)
+  ) {
+    throw new Error(
+      `Cannot combine --local-only / KITEON_LOCAL_ONLY=1 with non-loopback --host (${args.host})`,
+    );
   }
 
   if (args.relayUrl) {

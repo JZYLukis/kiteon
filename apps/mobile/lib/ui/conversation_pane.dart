@@ -9,7 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/breakpoints.dart';
-import '../core/code_highlight.dart';
+import '../core/error_format.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/send_queue_store.dart';
@@ -22,6 +22,7 @@ import 'conversation_turn_model.dart';
 import 'conversation_turn_widgets.dart';
 import 'diff_viewer_page.dart';
 import 'image_annotator_page.dart';
+import 'inline_diff_preview.dart';
 import 'interaction_cards.dart';
 import 'motion.dart';
 import 'queue_strip.dart';
@@ -282,6 +283,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   final FocusNode _promptFocusNode = FocusNode();
 
   bool _sending = false;
+  bool _queueing = false;
   bool _restoringDraft = false;
   final List<_PendingAttachment> _pendingAttachments = [];
   final Set<String> _replyingRequestIds = {};
@@ -699,12 +701,10 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (items.isEmpty) return true;
     if (_latchedFullViewport) return false;
     if (items.length > 10 || viewportHeight <= 0) {
-      _latchedFullViewport = true;
       return false;
     }
     if (_scrollController.hasClients &&
         _scrollController.position.maxScrollExtent > 0.5) {
-      _latchedFullViewport = true;
       return false;
     }
     final effWidth = viewportWidth > 0 ? viewportWidth : 360.0;
@@ -763,14 +763,12 @@ class _ConversationPaneState extends State<ConversationPane> {
                         : 0.0);
               }
               if (estHeight >= threshold) {
-                _latchedFullViewport = true;
                 return false;
               }
             }
           }
       }
       if (estHeight >= threshold) {
-        _latchedFullViewport = true;
         return false;
       }
     }
@@ -952,7 +950,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
     final totals =
         entry.diffs.fold<({int add, int del})>((add: 0, del: 0), (acc, d) {
-      final u = computeUnifiedDiff(d.oldText, d.newText);
+      final u = computeUnifiedDiffCached(d.oldText, d.newText);
       return (add: acc.add + u.additions, del: acc.del + u.deletions);
     });
     if (_diffTotalsCache.length >= 256) {
@@ -972,13 +970,17 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
     final counts = <String, int>{};
     final out = <int, String>{};
+    final liveKeyIds = <String>{};
     for (var i = 0; i < entries.length; i++) {
       final e = entries[i];
       final base = '${e.kind.name}:${e.id}:${e.seq}';
       final occ = counts[base] ?? 0;
       counts[base] = occ + 1;
-      out[i] = occ == 0 ? base : '$base#$occ';
+      final keyId = occ == 0 ? base : '$base#$occ';
+      out[i] = keyId;
+      liveKeyIds.add(keyId);
     }
+    _entryKeys.removeWhere((k, _) => !liveKeyIds.contains(k));
     _cachedEntryKeyTimeline = timeline;
     _cachedEntryKeyRev = rev;
     _cachedEntryKeyLen = entries.length;
@@ -1490,16 +1492,16 @@ class _ConversationPaneState extends State<ConversationPane> {
                         unawaited(_pickImage());
                       },
                     ),
-                  if (allowSlash)
-                    AddActionTile(
-                      key: const Key('add_slash_command_btn'),
-                      icon: Icons.terminal,
-                      label: s.addSlashCommandLabel,
-                      onTap: () {
-                        Navigator.of(sheetCtx).pop();
-                        _insertIntoComposer('/', prependIfNonEmpty: true);
-                      },
-                    ),
+                    if (allowSlash)
+                      AddActionTile(
+                        key: const Key('add_slash_command_btn'),
+                        icon: Icons.terminal,
+                        label: s.addSlashCommandLabel,
+                        onTap: () {
+                          Navigator.of(sheetCtx).pop();
+                          _insertSlashTriggerIntoComposer();
+                        },
+                      ),
                 ],
               ),
             ],
@@ -1642,9 +1644,16 @@ class _ConversationPaneState extends State<ConversationPane> {
     }
     final target = _estimateTargetOffsetForEntry(entries, displayItems, entryIdx);
     if (target == null) return;
-    void refine() {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
+    _refineEntryIntoView(
+      entries: entries,
+      displayItems: displayItems,
+      entryIdx: entryIdx,
+      keyId: keyId,
+      reduceMotion: reduceMotion,
+      alignment: 0.92,
+      initialTarget: target,
+      isStillValid: () => mounted,
+      onFound: () {
         final mountedCtx = _entryKeys[keyId]?.currentContext;
         if (mountedCtx != null) {
           unawaited(
@@ -1659,19 +1668,74 @@ class _ConversationPaneState extends State<ConversationPane> {
             ),
           );
         }
+      },
+    );
+  }
+
+  void _refineEntryIntoView({
+    required List<TimelineEntry> entries,
+    required List<ConversationDisplayItem> displayItems,
+    required int entryIdx,
+    required String keyId,
+    required bool reduceMotion,
+    required double alignment,
+    required double initialTarget,
+    required bool Function() isStillValid,
+    required VoidCallback onFound,
+    int maxSteps = 9,
+  }) {
+    void step(int remainingHops) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!isStillValid()) return;
+        if (_entryKeys[keyId]?.currentContext != null) {
+          onFound();
+          return;
+        }
+        if (remainingHops > 0 && _scrollController.hasClients) {
+          int? minMountedIdx;
+          int? maxMountedIdx;
+          for (var i = 0; i < entries.length; i++) {
+            final k = _entryKeys[_entryKeyId(entries[i], i)];
+            if (k?.currentContext != null) {
+              minMountedIdx ??= i;
+              maxMountedIdx = i;
+            }
+          }
+          final pos = _scrollController.position;
+          final viewportStep = math.max(180.0, pos.viewportDimension * 0.75);
+          double? nextTarget;
+          if (minMountedIdx != null && entryIdx < minMountedIdx) {
+            nextTarget =
+                (pos.pixels + viewportStep).clamp(0.0, pos.maxScrollExtent);
+          } else if (maxMountedIdx != null && entryIdx > maxMountedIdx) {
+            nextTarget =
+                (pos.pixels - viewportStep).clamp(0.0, pos.maxScrollExtent);
+          } else if (minMountedIdx == null) {
+            nextTarget =
+                _estimateTargetOffsetForEntry(entries, displayItems, entryIdx);
+          }
+          if (nextTarget != null && (nextTarget - pos.pixels).abs() > 1.0) {
+            _withProgrammaticJump(() => _scrollController.jumpTo(nextTarget!));
+            step(remainingHops - 1);
+            return;
+          }
+        }
+        onFound();
       });
     }
 
     if (reduceMotion) {
-      _withProgrammaticJump(() => _scrollController.jumpTo(target));
-      refine();
+      _withProgrammaticJump(() => _scrollController.jumpTo(initialTarget));
+      step(maxSteps);
     } else {
       unawaited(
         _runProgrammaticScrollFuture(
-          _scrollController.animateTo(target,
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOut),
-        ).whenComplete(refine),
+          _scrollController.animateTo(
+            initialTarget,
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut,
+          ),
+        ).whenComplete(() => step(maxSteps)),
       );
     }
   }
@@ -2059,48 +2123,21 @@ class _ConversationPaneState extends State<ConversationPane> {
         return;
       }
 
-      double? computeTarget() =>
+      final initialTarget =
           _estimateTargetOffsetForEntry(entries, displayItems, entryIdx);
-      final initialTarget = computeTarget();
       if (initialTarget != null) {
-        void refineVisible(int remainingHops) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted || !_searchOpen || _activeMatchPos != expectedMatchPos) {
-              return;
-            }
-            if (_entryKeys[keyId]?.currentContext != null) {
-              ensureNow(allowPostExpandRefine: true);
-              return;
-            }
-            if (remainingHops > 0 && _scrollController.hasClients) {
-              final nextTarget = computeTarget();
-              if (nextTarget != null &&
-                  (nextTarget - _scrollController.position.pixels).abs() >
-                      24.0) {
-                _withProgrammaticJump(
-                    () => _scrollController.jumpTo(nextTarget));
-                refineVisible(remainingHops - 1);
-                return;
-              }
-            }
-            ensureNow(allowPostExpandRefine: true);
-          });
-        }
-
-        if (reduceMotion) {
-          _withProgrammaticJump(() => _scrollController.jumpTo(initialTarget));
-          refineVisible(2);
-        } else {
-          unawaited(
-            _runProgrammaticScrollFuture(
-              _scrollController.animateTo(
-                initialTarget,
-                duration: const Duration(milliseconds: 220),
-                curve: Curves.easeOut,
-              ),
-            ).whenComplete(() => refineVisible(2)),
-          );
-        }
+        _refineEntryIntoView(
+          entries: entries,
+          displayItems: displayItems,
+          entryIdx: entryIdx,
+          keyId: keyId,
+          reduceMotion: reduceMotion,
+          alignment: 0.72,
+          initialTarget: initialTarget,
+          isStillValid: () =>
+              mounted && _searchOpen && _activeMatchPos == expectedMatchPos,
+          onFound: () => ensureNow(allowPostExpandRefine: true),
+        );
       }
     });
   }
@@ -2124,6 +2161,28 @@ class _ConversationPaneState extends State<ConversationPane> {
     widget.promptController.value = TextEditingValue(
       text: nextText,
       selection: TextSelection.collapsed(offset: nextText.length),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _promptFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _insertSlashTriggerIntoComposer() {
+    final current = widget.promptController.text;
+    final trimmedLeft = current.trimLeft();
+    final String nextText;
+    if (trimmedLeft.isEmpty) {
+      nextText = '/';
+    } else if (trimmedLeft.startsWith('/')) {
+      nextText = trimmedLeft;
+    } else {
+      nextText = '/ $trimmedLeft';
+    }
+    widget.promptController.value = TextEditingValue(
+      text: nextText,
+      selection: const TextSelection.collapsed(offset: 1),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -2156,7 +2215,41 @@ class _ConversationPaneState extends State<ConversationPane> {
                 if (widget.multiPaneCell && widget.onReuseUserPrompt != null) {
                   widget.onReuseUserPrompt!(promptText);
                 } else {
+                  final origHostKey = widget.controller.activeHostKey;
+                  final origThreadId = _effectiveThreadId;
+                  final prevDraft = widget.promptController.text;
                   _insertIntoComposer(promptText);
+                  if (prevDraft.trim().isNotEmpty &&
+                      prevDraft != promptText &&
+                      mounted) {
+                    final messenger = ScaffoldMessenger.maybeOf(context);
+                    messenger?.hideCurrentSnackBar();
+                    messenger?.showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          s.draftReplacedUndoNotice(prevDraft.trim()),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        duration: const Duration(seconds: 4),
+                        action: SnackBarAction(
+                          label: s.undoAction,
+                          onPressed: () {
+                            if (!mounted) return;
+                            if (widget.controller.activeHostKey ==
+                                    origHostKey &&
+                                _effectiveThreadId == origThreadId) {
+                              _insertIntoComposer(prevDraft);
+                            } else if (origHostKey != null &&
+                                origThreadId != null) {
+                              widget.controller.draftStore?.setDraft(
+                                  origHostKey, origThreadId, prevDraft);
+                            }
+                          },
+                        ),
+                      ),
+                    );
+                  }
                 }
               },
             ),
@@ -2342,6 +2435,12 @@ class _ConversationPaneState extends State<ConversationPane> {
             });
           }
         }
+      } else if (mounted) {
+        final rawErr = widget.controller.lastError;
+        final msg = (rawErr != null && rawErr.trim().isNotEmpty)
+            ? formatUserFriendlyError(rawErr, widget.strings)
+            : widget.strings.sendPromptFailedError;
+        _showNotice(msg);
       }
     } finally {
       if (mounted) {
@@ -2351,6 +2450,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   Future<void> _queueCurrentPrompt(String text) async {
+    if (_queueing || _sending) return;
     final hasText = text.trim().isNotEmpty;
     final hasAtts = _pendingAttachments.isNotEmpty;
     if (!hasText && !hasAtts) return;
@@ -2360,29 +2460,36 @@ class _ConversationPaneState extends State<ConversationPane> {
     final hostKey = widget.controller.activeHostKey;
     final threadId = _effectiveThreadId;
 
-    final queued = await widget.controller.enqueuePrompt(
-      text,
-      attachments: protocolAtts,
-      threadId: threadId,
-    );
-    if (queued == null) {
-      if (mounted) {
-        _showNotice(widget.strings.queueFullError);
+    setState(() => _queueing = true);
+    try {
+      final queued = await widget.controller.enqueuePrompt(
+        text,
+        attachments: protocolAtts,
+        threadId: threadId,
+      );
+      if (queued == null) {
+        if (mounted) {
+          _showNotice(widget.strings.queueFullError);
+        }
+        return;
       }
-      return;
-    }
-    if (hostKey != null && threadId != null) {
-      widget.controller.draftStore?.clearDraft(hostKey, threadId);
-    }
-    final stillSameThread = widget.controller.activeHostKey == hostKey &&
-        _effectiveThreadId == threadId;
-    if (!widget.multiPaneCell &&
-        stillSameThread &&
-        widget.promptController.text == text) {
-      widget.promptController.clear();
-    }
-    if (mounted && stillSameThread) {
-      setState(() => _pendingAttachments.clear());
+      if (hostKey != null && threadId != null) {
+        widget.controller.draftStore?.clearDraft(hostKey, threadId);
+      }
+      final stillSameThread = widget.controller.activeHostKey == hostKey &&
+          _effectiveThreadId == threadId;
+      if (!widget.multiPaneCell &&
+          stillSameThread &&
+          widget.promptController.text == text) {
+        widget.promptController.clear();
+      }
+      if (mounted && stillSameThread) {
+        setState(() => _pendingAttachments.clear());
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _queueing = false);
+      }
     }
   }
 
@@ -2395,31 +2502,56 @@ class _ConversationPaneState extends State<ConversationPane> {
     if (queue == null) return;
     final origHostKey = widget.controller.activeHostKey;
     final origThreadId = _effectiveThreadId;
+    final preThread = _effectiveThread;
+    if (preThread == null) return;
+    if (item.attachments.isNotEmpty &&
+        !widget.controller.supportsImageAttachmentsFor(preThread)) {
+      if (mounted) {
+        _showNotice(widget.strings.queueEditAttachmentsUnsupportedError);
+      }
+      return;
+    }
     await queue.remove(item.id);
+    final postThread = _effectiveThread;
     if (!mounted ||
         widget.controller.activeHostKey != origHostKey ||
-        _effectiveThreadId != origThreadId) {
+        _effectiveThreadId != origThreadId ||
+        postThread == null ||
+        (item.attachments.isNotEmpty &&
+            !widget.controller.supportsImageAttachmentsFor(postThread))) {
       await queue.requeueFront(item);
+      if (mounted &&
+          item.attachments.isNotEmpty &&
+          postThread != null &&
+          !widget.controller.supportsImageAttachmentsFor(postThread)) {
+        _showNotice(widget.strings.queueEditAttachmentsUnsupportedError);
+      }
+      return;
+    }
+    final restored = <_PendingAttachment>[];
+    for (final a in item.attachments) {
+      try {
+        restored.add(_PendingAttachment(
+          bytes: Uint8List.fromList(base64Decode(a.data)),
+          mimeType: a.mimeType,
+          fileName: _sanitizeAttachmentName(a.fileName, a.mimeType),
+        ));
+      } catch (_) {
+        // handled below
+      }
+    }
+    if (item.attachments.isNotEmpty &&
+        restored.length < item.attachments.length) {
+      await queue.requeueFront(item);
+      if (mounted) {
+        _showNotice(widget.strings.queueEditAttachmentsUnsupportedError);
+      }
       return;
     }
     widget.promptController.value = TextEditingValue(
       text: item.text,
       selection: TextSelection.collapsed(offset: item.text.length),
     );
-    final restored = <_PendingAttachment>[];
-    if (widget.controller.supportsImageAttachmentsFor(_effectiveThread)) {
-      for (final a in item.attachments) {
-        try {
-          restored.add(_PendingAttachment(
-            bytes: Uint8List.fromList(base64Decode(a.data)),
-            mimeType: a.mimeType,
-            fileName: _sanitizeAttachmentName(a.fileName, a.mimeType),
-          ));
-        } catch (_) {
-          // ignore malformed cached base64
-        }
-      }
-    }
     setState(() {
       _pendingAttachments
         ..clear()
@@ -2471,6 +2603,12 @@ class _ConversationPaneState extends State<ConversationPane> {
             if (mounted) _scrollToBottom(animate: true);
           });
         }
+      } else if (!ok && mounted) {
+        final rawErr = widget.controller.lastError;
+        final msg = (rawErr != null && rawErr.trim().isNotEmpty)
+            ? formatUserFriendlyError(rawErr, widget.strings)
+            : widget.strings.sendPromptFailedError;
+        _showNotice(msg);
       }
     } finally {
       if (mounted) {
@@ -2708,10 +2846,12 @@ class _ConversationPaneState extends State<ConversationPane> {
             ? math.min(148.0, math.max(56.0, availableBottom * 0.28))
             : 0.0;
         final permCap = paneHeight >= 560 ? 404.0 : 292.0;
+        final minPermFloor =
+            widget.multiPaneCell ? math.min(availableBottom, 116.0) : 64.0;
         final prefPerm = hasInteractionBanner
             ? math.min(
                 permCap,
-                math.max(64.0,
+                math.max(minPermFloor,
                     (availableBottom - prefQueue) * (hasQueue ? 0.46 : 0.60)))
             : 0.0;
         final prefComposerOuter = widget.multiPaneCell
@@ -2774,8 +2914,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                             key: const Key('back_to_threads_btn'),
                             visualDensity: VisualDensity.compact,
                             constraints: BoxConstraints(
-                              minWidth: isNarrowHeader ? 32 : 36,
-                              minHeight: 34,
+                              minWidth: isNarrowHeader ? 34 : 36,
+                              minHeight: 36,
                             ),
                             padding: EdgeInsets.zero,
                             icon: const Icon(Icons.arrow_back, size: 19),
@@ -2958,8 +3098,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                             key: const Key('toggle_search_btn'),
                             visualDensity: VisualDensity.compact,
                             constraints: BoxConstraints(
-                              minWidth: isNarrowHeader ? 32 : 34,
-                              minHeight: 34,
+                              minWidth: isNarrowHeader ? 34 : 36,
+                              minHeight: 36,
                             ),
                             padding: EdgeInsets.zero,
                             tooltip: s.searchInThread,
@@ -2989,8 +3129,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                             key: const Key('open_thread_diffs_btn'),
                             visualDensity: VisualDensity.compact,
                             constraints: BoxConstraints(
-                              minWidth: isNarrowHeader ? 32 : 34,
-                              minHeight: 34,
+                              minWidth: isNarrowHeader ? 34 : 36,
+                              minHeight: 36,
                             ),
                             padding: EdgeInsets.zero,
                             tooltip: s.fullDiffTitle,
@@ -3005,8 +3145,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                             key: const Key('engine_picker_btn'),
                             visualDensity: VisualDensity.compact,
                             constraints: BoxConstraints(
-                              minWidth: isNarrowHeader ? 32 : 34,
-                              minHeight: 34,
+                              minWidth: isNarrowHeader ? 34 : 36,
+                              minHeight: 36,
                             ),
                             padding: EdgeInsets.zero,
                             tooltip: s.switchEngineTitle,
@@ -3341,6 +3481,20 @@ class _ConversationPaneState extends State<ConversationPane> {
                                                       _lastObservedMaxScrollExtent;
                                                   final curMax =
                                                       m.maxScrollExtent;
+                                                  if (!_latchedFullViewport &&
+                                                      curMax > 0.5) {
+                                                    WidgetsBinding.instance
+                                                        .addPostFrameCallback(
+                                                            (_) {
+                                                      if (mounted &&
+                                                          !_latchedFullViewport) {
+                                                        setState(() {
+                                                          _latchedFullViewport =
+                                                              true;
+                                                        });
+                                                      }
+                                                    });
+                                                  }
                                                   _lastObservedMaxScrollExtent =
                                                       curMax;
                                                   final delta = prevMax != null
@@ -3606,55 +3760,124 @@ class _ConversationPaneState extends State<ConversationPane> {
                                   constraints: BoxConstraints(
                                     maxHeight: maxPermHeight,
                                   ),
-                                  child: SingleChildScrollView(
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: timeline.pendingPermissions
-                                          .map(
-                                            (perm) => InteractionBanner(
-                                              key: ValueKey(
-                                                  'perm_widget_${perm.requestId}'),
-                                              permission: perm,
-                                              strings: s,
-                                              busy: _replyingRequestIds
-                                                  .contains(perm.requestId),
-                                              codeHighlightEnabled:
-                                                  widget.codeHighlightEnabled,
-                                              compactMode: widget.multiPaneCell,
-                                              maxDiffHeight: (maxPermHeight -
-                                                      (perm.options.length
-                                                              .clamp(1, 3) *
-                                                          46.0) -
-                                                      132.0)
-                                                  .clamp(56.0, 200.0),
-                                              onOpenFullDiff: (path) =>
-                                                  _openFullDiff(allDiffs,
-                                                      initialPath: path),
-                                              onOpenFullPlan:
-                                                  widget.onInspectPlan,
-                                              onSelect: (optId) =>
-                                                  _replyPermission(
-                                                requestId: perm.requestId,
-                                                outcome: 'selected',
-                                                optionId: optId,
-                                              ),
-                                              onSubmitAnswers: (answers,
-                                                      {optionId}) =>
-                                                  _replyPermission(
-                                                requestId: perm.requestId,
-                                                outcome: 'selected',
-                                                optionId: optionId,
-                                                answers: answers,
-                                              ),
-                                              onCancel: () => _replyPermission(
-                                                requestId: perm.requestId,
-                                                outcome: 'cancelled',
-                                              ),
-                                            ),
-                                          )
-                                          .toList(growable: false),
-                                    ),
-                                  ),
+                                  child: (widget.multiPaneCell &&
+                                          timeline.pendingPermissions.length ==
+                                              1)
+                                      ? InteractionBanner(
+                                          key: ValueKey(
+                                              'perm_widget_${timeline.pendingPermissions.first.requestId}'),
+                                          permission:
+                                              timeline.pendingPermissions.first,
+                                          strings: s,
+                                          busy: _replyingRequestIds.contains(
+                                              timeline.pendingPermissions.first
+                                                  .requestId),
+                                          codeHighlightEnabled:
+                                              widget.codeHighlightEnabled,
+                                          compactMode: widget.multiPaneCell,
+                                          maxCardHeight: widget.multiPaneCell
+                                              ? maxPermHeight
+                                              : null,
+                                          maxDiffHeight: (maxPermHeight -
+                                                  (timeline
+                                                          .pendingPermissions
+                                                          .first
+                                                          .options
+                                                          .length
+                                                          .clamp(1, 3) *
+                                                      46.0) -
+                                                  132.0)
+                                              .clamp(56.0, 200.0),
+                                          onOpenFullDiff: (path) =>
+                                              _openFullDiff(allDiffs,
+                                                  initialPath: path),
+                                          onOpenFullPlan: widget.onInspectPlan,
+                                          onSelect: (optId) => _replyPermission(
+                                            requestId: timeline
+                                                .pendingPermissions
+                                                .first
+                                                .requestId,
+                                            outcome: 'selected',
+                                            optionId: optId,
+                                          ),
+                                          onSubmitAnswers: (answers,
+                                                  {optionId}) =>
+                                              _replyPermission(
+                                            requestId: timeline
+                                                .pendingPermissions
+                                                .first
+                                                .requestId,
+                                            outcome: 'selected',
+                                            optionId: optionId,
+                                            answers: answers,
+                                          ),
+                                          onCancel: () => _replyPermission(
+                                            requestId: timeline
+                                                .pendingPermissions
+                                                .first
+                                                .requestId,
+                                            outcome: 'cancelled',
+                                          ),
+                                        )
+                                      : SingleChildScrollView(
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: timeline
+                                                .pendingPermissions
+                                                .map(
+                                                  (perm) => InteractionBanner(
+                                                    key: ValueKey(
+                                                        'perm_widget_${perm.requestId}'),
+                                                    permission: perm,
+                                                    strings: s,
+                                                    busy: _replyingRequestIds
+                                                        .contains(
+                                                            perm.requestId),
+                                                    codeHighlightEnabled: widget
+                                                        .codeHighlightEnabled,
+                                                    compactMode:
+                                                        widget.multiPaneCell,
+                                                    maxCardHeight: widget
+                                                            .multiPaneCell
+                                                        ? math.max(
+                                                            110.0, maxPermHeight)
+                                                        : null,
+                                                    maxDiffHeight: (maxPermHeight -
+                                                            (perm.options.length
+                                                                    .clamp(
+                                                                        1, 3) *
+                                                                46.0) -
+                                                            132.0)
+                                                        .clamp(56.0, 200.0),
+                                                    onOpenFullDiff: (path) =>
+                                                        _openFullDiff(allDiffs,
+                                                            initialPath: path),
+                                                    onOpenFullPlan:
+                                                        widget.onInspectPlan,
+                                                    onSelect: (optId) =>
+                                                        _replyPermission(
+                                                      requestId: perm.requestId,
+                                                      outcome: 'selected',
+                                                      optionId: optId,
+                                                    ),
+                                                    onSubmitAnswers: (answers,
+                                                            {optionId}) =>
+                                                        _replyPermission(
+                                                      requestId: perm.requestId,
+                                                      outcome: 'selected',
+                                                      optionId: optionId,
+                                                      answers: answers,
+                                                    ),
+                                                    onCancel: () =>
+                                                        _replyPermission(
+                                                      requestId: perm.requestId,
+                                                      outcome: 'cancelled',
+                                                    ),
+                                                  ),
+                                                )
+                                                .toList(growable: false),
+                                          ),
+                                        ),
                                 ),
                               )
                             else if (unansweredTimelineQuestion != null)
@@ -3781,6 +4004,11 @@ class _ConversationPaneState extends State<ConversationPane> {
                                                     val.text,
                                                     timeline.config
                                                         .availableCommands,
+                                                    cursorOffset: val
+                                                            .selection.isValid
+                                                        ? val
+                                                            .selection.baseOffset
+                                                        : null,
                                                   );
                                                   return SlashCommandMenu(
                                                     matches: matches,
@@ -3789,8 +4017,21 @@ class _ConversationPaneState extends State<ConversationPane> {
                                                     onSelect: (cmd) {
                                                       unawaited(HapticFeedback
                                                           .selectionClick());
-                                                      _insertIntoComposer(
-                                                          '/${cmd.name.trim()} ');
+                                                      widget.promptController
+                                                              .value =
+                                                          applySlashCommandSelection(
+                                                              widget
+                                                                  .promptController
+                                                                  .value,
+                                                              cmd.name);
+                                                      WidgetsBinding.instance
+                                                          .addPostFrameCallback(
+                                                              (_) {
+                                                        if (mounted) {
+                                                          _promptFocusNode
+                                                              .requestFocus();
+                                                        }
+                                                      });
                                                     },
                                                   );
                                                 },
@@ -3852,7 +4093,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                             strings: s,
                                             connected: ctrl.isConnected,
                                             running: isRunning,
-                                            sending: _sending,
+                                            sending: _sending || _queueing,
                                             hasAttachments: ctrl
                                                     .supportsImageAttachmentsFor(
                                                         thread) &&
@@ -4067,10 +4308,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                   style: IconButton.styleFrom(
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: EdgeInsets.zero,
-                    minimumSize: const Size(30, 30),
+                    minimumSize: const Size(36, 36),
                   ),
                   constraints:
-                      const BoxConstraints(minWidth: 30, minHeight: 30),
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
                   tooltip: s.multiPaneSwapThreadTooltip,
                   icon: Icon(
                     Icons.unfold_more,
@@ -4085,10 +4326,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                   style: IconButton.styleFrom(
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: EdgeInsets.zero,
-                    minimumSize: const Size(30, 30),
+                    minimumSize: const Size(36, 36),
                   ),
                   constraints:
-                      const BoxConstraints(minWidth: 30, minHeight: 30),
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
                   tooltip: s.fullDiffTitle,
                   icon: Icon(Icons.difference_outlined,
                       size: 16, color: c.foregroundSubtle),
@@ -4100,10 +4341,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                   style: IconButton.styleFrom(
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: EdgeInsets.zero,
-                    minimumSize: const Size(30, 30),
+                    minimumSize: const Size(36, 36),
                   ),
                   constraints:
-                      const BoxConstraints(minWidth: 30, minHeight: 30),
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
                   tooltip: s.multiPaneMaximizeTooltip,
                   icon: Icon(Icons.open_in_full,
                       size: 15, color: c.foregroundSubtle),
@@ -4122,10 +4363,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                   style: IconButton.styleFrom(
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: EdgeInsets.zero,
-                    minimumSize: const Size(30, 30),
+                    minimumSize: const Size(36, 36),
                   ),
                   constraints:
-                      const BoxConstraints(minWidth: 30, minHeight: 30),
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
                   tooltip: s.multiPaneClosePaneTooltip,
                   icon: Icon(Icons.close, size: 16, color: c.foregroundSubtlest),
                   onPressed: widget.onClosePane,

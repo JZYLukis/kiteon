@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { LineJsonRpcSubprocess } from "@kiteon/adapter-sdk";
 import { ZCodeLaunchSpec } from "./discovery.js";
+import type { ZCodeMcpServer } from "./mcp-servers.js";
 
 export interface ZCodeWorkspace {
   workspacePath: string;
@@ -174,25 +175,29 @@ export class ZCodeAppServerClient extends EventEmitter {
         if (this.permissionHandler) {
           return this.permissionHandler(params ?? {});
         }
-        return { decision: "deny", behavior: "deny" };
+        return { decision: "deny" };
       case "interaction/requestUserInput":
         if (this.userInputHandler) {
           return this.userInputHandler(params ?? {});
         }
-        return { decision: "deny", behavior: "deny", approved: false, cancelled: true };
+        return { action: "cancel" };
       default:
         return {};
     }
   }
 
-  createSession(workspacePath: string): Promise<ZCodeSessionSnapshot> {
+  createSession(workspacePath: string, mcpServers?: ZCodeMcpServer[]): Promise<ZCodeSessionSnapshot> {
     return this.sub.call<ZCodeSessionSnapshot>("session/create", {
       workspace: { workspacePath, workspaceKey: workspacePath },
+      ...(mcpServers !== undefined ? { mcpServers } : {}),
     });
   }
 
-  resumeSession(sessionId: string): Promise<ZCodeSessionSnapshot> {
-    return this.sub.call<ZCodeSessionSnapshot>("session/resume", { sessionId });
+  resumeSession(sessionId: string, mcpServers?: ZCodeMcpServer[]): Promise<ZCodeSessionSnapshot> {
+    return this.sub.call<ZCodeSessionSnapshot>("session/resume", {
+      sessionId,
+      ...(mcpServers !== undefined ? { mcpServers } : {}),
+    });
   }
 
   listSessions(): Promise<ZCodeSessionListResult> {
@@ -223,6 +228,10 @@ export class ZCodeAppServerClient extends EventEmitter {
 
   stopSession(sessionId: string): Promise<Record<string, unknown>> {
     return this.sub.call<Record<string, unknown>>("session/stop", { sessionId });
+  }
+
+  closeSession(sessionId: string): Promise<Record<string, unknown>> {
+    return this.sub.call<Record<string, unknown>>("session/close", { sessionId });
   }
 
   setMode(sessionId: string, mode: string): Promise<ZCodeSessionSnapshot> {

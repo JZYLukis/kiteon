@@ -408,10 +408,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('offline_reconnect_strip')), findsOneWidget);
 
-    // 10. Removing the only saved host auto-dismisses the bottom sheet and returns to PairingPage (P1-1)
+    // 10. Removing the only saved host requires confirmation, then auto-dismisses the bottom sheet and returns to PairingPage (P1-1, P1-25)
     await tester.tap(find.byKey(const Key('host_switcher_btn')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('remove_host_btn_daemon_1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm_remove_host_btn')));
     await tester.pumpAndSettle();
 
     expect(find.byType(BottomSheet), findsNothing);

@@ -284,6 +284,44 @@ Future<void> showHostSwitcherSheet({
                                     onPressed: controller.isBusy
                                         ? null
                                         : () async {
+                                            final isActive = !controller.isDemoMode &&
+                                                controller.activeHost?.daemonIdentityPub ==
+                                                    host.daemonIdentityPub;
+                                            final confirmed = await showDialog<bool>(
+                                              context: listCtx,
+                                              builder: (dlgCtx) {
+                                                final dc = dlgCtx.colors;
+                                                return AlertDialog(
+                                                  title: Text(strings.removeHostConfirmTitle),
+                                                  content: Text(
+                                                    strings.removeHostConfirmBody(
+                                                      host.daemonName,
+                                                      isActive: isActive,
+                                                    ),
+                                                  ),
+                                                  actions: [
+                                                    TextButton(
+                                                      key: const Key('cancel_remove_host_btn'),
+                                                      onPressed: () => Navigator.of(dlgCtx).pop(false),
+                                                      child: Text(strings.cancel),
+                                                    ),
+                                                    FilledButton(
+                                                      key: const Key('confirm_remove_host_btn'),
+                                                      style: FilledButton.styleFrom(
+                                                        backgroundColor: dc.destructive,
+                                                        foregroundColor:
+                                                            Theme.of(dlgCtx).brightness == Brightness.dark
+                                                                ? dc.onBrand
+                                                                : Colors.white,
+                                                      ),
+                                                      onPressed: () => Navigator.of(dlgCtx).pop(true),
+                                                      child: Text(strings.removeHostAction),
+                                                    ),
+                                                  ],
+                                                );
+                                              },
+                                            );
+                                            if (confirmed != true || !sheetCtx.mounted) return;
                                             await controller.removeSavedHost(host.daemonIdentityPub);
                                             if (!controller.shouldShowTaskHome && sheetCtx.mounted) {
                                               Navigator.of(sheetCtx).pop();

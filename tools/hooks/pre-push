@@ -10,6 +10,24 @@ else
   exit 1
 fi
 
+"$PY" -I -c '
+import pathlib, sys
+allowed = {
+    "build_daemon_bundle.py",
+    "build_release_apks.py",
+    "license-audit.py",
+    "privacy-guard.py",
+    "test_build_daemon_bundle.py",
+    "test_build_release_apks.py",
+    "test_license_audit.py",
+    "test_privacy_guard.py",
+}
+stdlib = getattr(sys, "stdlib_module_names", frozenset())
+for p in sorted(pathlib.Path("tools").glob("*.py")):
+    if p.stem in stdlib or p.name not in allowed:
+        raise SystemExit(f"[pre-push] BLOCKED: unexpected/shadowing Python file in tools/: {p}")
+'
+
 REMOTE_NAME="${1:-}"
 ZERO="0000000000000000000000000000000000000000"
 
@@ -29,12 +47,12 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 
   if [ "$remote_sha" = "$ZERO" ]; then
     if [ -n "$REMOTE_NAME" ]; then
-      "$PY" tools/privacy-guard.py --new-ref "$local_sha" --remote "$REMOTE_NAME"
+      "$PY" -I tools/privacy-guard.py --new-ref "$local_sha" --remote "$REMOTE_NAME"
     else
-      "$PY" tools/privacy-guard.py --new-ref "$local_sha"
+      "$PY" -I tools/privacy-guard.py --new-ref "$local_sha"
     fi
   else
-    "$PY" tools/privacy-guard.py --range "$remote_sha..$local_sha"
+    "$PY" -I tools/privacy-guard.py --range "$remote_sha..$local_sha"
   fi
 done
 

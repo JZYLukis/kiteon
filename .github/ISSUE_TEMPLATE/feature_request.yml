@@ -18,6 +18,9 @@ body:
         - New ACP adapter / adapter-sdk
         - Blind Relay / connectivity (packages/relay)
         - Paseo Bridge (packages/bridges/paseo)
+        - OpenCode Bridge (packages/bridges/opencode)
+        - Qwen Code Bridge (packages/bridges/qwen)
+        - Multi-Backend Hub (AggregateSessionBackend)
         - Desktop Workbench (deferred)
         - Documentation / tooling
     validations:

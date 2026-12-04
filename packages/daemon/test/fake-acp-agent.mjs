@@ -293,6 +293,116 @@ rl.on("line", (raw) => {
             },
           },
         });
+      } else if (text.includes("[META_SUBAGENT]")) {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc_meta_sub_1",
+              title: "Explore: Scan workspace",
+              kind: "other",
+              status: "pending",
+              rawInput: {
+                subagent_type: "Explore",
+                description: "Scan workspace",
+                prompt: "Inspect routes and report findings",
+              },
+              _meta: {
+                kiteon: {
+                  toolName: "Agent",
+                  subagent: {
+                    agentType: "Explore",
+                    title: "Explore: Scan workspace",
+                    description: "Scan workspace",
+                    prompt: "Inspect routes and report findings",
+                    status: "pending",
+                  },
+                },
+              },
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc_meta_sub_1",
+              status: "in_progress",
+              content: [{ type: "content", content: { type: "text", text: "[Explore: Scan workspace] Bash: ls -1" } }],
+              _meta: {
+                kiteon: {
+                  toolName: "Agent",
+                  subagent: {
+                    id: "sub_meta_1",
+                    agentType: "Explore",
+                    description: "Scan workspace",
+                    status: "in_progress",
+                    currentActivity: "Bash: ls -1",
+                    stepCount: 1,
+                    steps: [
+                      { id: "st_1", kind: "tool", title: "Bash: ls -1", toolKind: "execute", status: "in_progress" },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "tc_meta_sub_1",
+              status: "completed",
+              content: [
+                {
+                  type: "content",
+                  content: { type: "text", text: "[Explore: Scan workspace] completed\nSubagent final result:\nClean." },
+                },
+              ],
+              _meta: {
+                kiteon: {
+                  toolName: "Agent",
+                  subagent: {
+                    id: "sub_meta_1",
+                    agentType: "Explore",
+                    description: "Scan workspace",
+                    status: "completed",
+                    stepCount: 1,
+                    steps: [
+                      {
+                        id: "st_1",
+                        kind: "tool",
+                        title: "Bash: ls -1",
+                        toolKind: "execute",
+                        status: "completed",
+                        text: "ok",
+                      },
+                    ],
+                    result: "Clean.",
+                  },
+                },
+              },
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } },
+          },
+        });
       } else if (text.includes("[SLOW]")) {
         send({
           jsonrpc: "2.0",

@@ -94,7 +94,7 @@ class TurnWorkDisplayItem extends ConversationDisplayItem {
       final e = item.entry;
       if (e.kind == TimelineEntryKind.error) return true;
       if (e.kind == TimelineEntryKind.toolCall &&
-          isToolFailedOrDenied(e.status)) {
+          isToolFailedOrDenied(e.subagent?.status ?? e.status)) {
         return true;
       }
       final sr = e.stopReason?.toLowerCase();
@@ -349,6 +349,20 @@ bool isSubagentEntry(TimelineEntry entry) {
       nameTok == 'taskstop' ||
       nameTok == 'tasklist' ||
       nameTok == 'taskget') {
+    return false;
+  }
+  if (nameTok == 'swarm') {
+    final input = entry.rawInput;
+    if (input != null) {
+      for (final kv in input.entries) {
+        final lk = kv.key.toLowerCase();
+        final v = kv.value;
+        if (v is String && v.trim().isNotEmpty) {
+          if (lk == 'action' && v.trim().toLowerCase() == 'add') return true;
+          if (lk == 'brief') return true;
+        }
+      }
+    }
     return false;
   }
   if (nameTok == 'agent' ||
@@ -1052,7 +1066,12 @@ String formatCleanToolTitle(TimelineEntry entry, KiteonStrings s) {
       if (cleaned.isNotEmpty &&
           cleanTok != 'agent' &&
           cleanTok != 'task' &&
-          cleanTok != 'subagent') {
+          cleanTok != 'subagent' &&
+          cleanTok != 'invokesubagent' &&
+          cleanTok != 'createagent' &&
+          cleanTok != 'spawnagent' &&
+          cleanTok != 'dispatchagent' &&
+          cleanTok != 'swarm') {
         candidate = cleaned;
       }
     }

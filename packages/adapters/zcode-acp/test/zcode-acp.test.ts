@@ -4,14 +4,24 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { runAcpConformanceSuite } from "@kiteon/adapter-sdk";
+import {
+  AcpPermissionOutcome,
+  AcpPermissionRequestParams,
+  AcpServerContext,
+  LineJsonRpcSubprocess,
+  runAcpConformanceSuite,
+  toHostOsPath,
+} from "@kiteon/adapter-sdk";
 import {
   buildAcpConfigFromSnapshot,
+  mapZCodeResultTypeToStopReason,
   parseModelConfigValue,
   parseWindowsUninstallRegistryOutput,
+  readZCodeSubagentOutput,
   resolveZCodeLaunchSpec,
   translateAcpOutcomeToZCode,
   translateAcpOutcomeToZCodeUserInput,
+  translateAcpMcpServersToZCode,
   translateAcpPromptBlocks,
   translateZCodeHistoryMessages,
   translateZCodePermissionRequest,
@@ -275,14 +285,18 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
   assert.deepEqual(parseModelConfigValue("bigmodel/glm-5.4"), { providerId: "bigmodel", modelId: "glm-5.4" });
   assert.equal(parseModelConfigValue("invalid"), null);
 
-  // Prompt blocks -> text + image attachments
+  // Prompt blocks -> text + image attachments (ZCode format: kind, filename, mimeType, dataBase64)
   const promptOut = translateAcpPromptBlocks([
     { type: "text", text: "Fix this screenshot" },
     { type: "image", mimeType: "image/png", data: "AAAA" },
+    { type: "image", mimeType: "image/jpeg", data: "BBBB" },
+    { type: "image", mimeType: "image/png", data: "   " },
   ]);
   assert.equal(promptOut.content, "Fix this screenshot");
-  assert.equal(promptOut.attachments.length, 1);
-  assert.equal(promptOut.attachments[0]?.mimeType, "image/png");
+  assert.deepEqual(promptOut.attachments, [
+    { kind: "image", filename: "image.png", mimeType: "image/png", dataBase64: "AAAA" },
+    { kind: "image", filename: "image.jpg", mimeType: "image/jpeg", dataBase64: "BBBB" },
+  ]);
 
   // Streaming Write tool -> normalized ACP diff with oldText reader guarded by workspace containment
   const tracker = { titleById: new Map<string, string>(), kindById: new Map<string, string>() };
@@ -329,8 +343,15 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
   const agentUpd = agentEv.updates[0]!;
   assert.equal(agentUpd.sessionUpdate, "tool_call");
   if (agentUpd.sessionUpdate === "tool_call") {
-    assert.equal(agentUpd.kind, "subagent");
+    assert.equal(agentUpd.kind, "other");
     assert.equal(agentUpd.title, "Explore: Check mobile renderer");
+    const kiteonMeta = (agentUpd._meta as { kiteon?: Record<string, unknown> } | undefined)?.kiteon;
+    assert.equal(kiteonMeta?.toolName, "Agent");
+    const subMeta = kiteonMeta?.subagent as Record<string, unknown> | undefined;
+    assert.equal(subMeta?.agentType, "Explore");
+    assert.equal(subMeta?.description, "Check mobile renderer");
+    assert.equal(subMeta?.prompt, "Inspect widget tree");
+    assert.equal(subMeta?.status, "pending");
   }
 
   const todoEv = translateZCodeSessionEvent(
@@ -344,7 +365,11 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
     false,
   );
   if (todoEv.updates[0]?.sessionUpdate === "tool_call") {
-    assert.equal(todoEv.updates[0].kind, "todo");
+    assert.equal(todoEv.updates[0].kind, "other");
+    assert.equal(
+      (todoEv.updates[0]._meta as { kiteon?: { toolName?: string } } | undefined)?.kiteon?.toolName,
+      "TodoWrite",
+    );
   }
 
   const fetchEv = translateZCodeSessionEvent(
@@ -388,7 +413,11 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
     false,
   );
   if (taskCreateEv.updates[0]?.sessionUpdate === "tool_call") {
-    assert.equal(taskCreateEv.updates[0].kind, "todo");
+    assert.equal(taskCreateEv.updates[0].kind, "other");
+    assert.equal(
+      (taskCreateEv.updates[0]._meta as { kiteon?: { toolName?: string } } | undefined)?.kiteon?.toolName,
+      "TaskCreate",
+    );
   }
 
   const mcpWebSearchEv = translateZCodeSessionEvent(
@@ -402,7 +431,11 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
     false,
   );
   if (mcpWebSearchEv.updates[0]?.sessionUpdate === "tool_call") {
-    assert.equal(mcpWebSearchEv.updates[0].kind, "web_search");
+    assert.equal(mcpWebSearchEv.updates[0].kind, "search");
+    assert.equal(
+      (mcpWebSearchEv.updates[0]._meta as { kiteon?: { toolName?: string } } | undefined)?.kiteon?.toolName,
+      "mcp__tools__web_search",
+    );
   }
 
   const createAgentEv = translateZCodeSessionEvent(
@@ -416,7 +449,7 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
     false,
   );
   if (createAgentEv.updates[0]?.sessionUpdate === "tool_call") {
-    assert.equal(createAgentEv.updates[0].kind, "subagent");
+    assert.equal(createAgentEv.updates[0].kind, "other");
   }
 
   const hugeOut = "X".repeat(20_000);
@@ -468,6 +501,519 @@ test("Translator maps ZCode models/modes/events/diffs/history/permissions to sta
   assert.equal(permReq.toolCall.locations?.[0]?.path, "C:/workspace/app/a.ts");
   assert.equal(translateAcpOutcomeToZCode({ outcome: "selected", optionId: "allow" }).decision, "allow");
   assert.equal(translateAcpOutcomeToZCode({ outcome: "cancelled" }).decision, "deny");
+});
+
+test("translateAcpMcpServersToZCode normalizes ACP stdio/http/sse into ZCode's strict schema", () => {
+  const servers = translateAcpMcpServersToZCode([
+    {
+      name: "paseo",
+      type: "http",
+      url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=a1",
+      headers: [{ name: "Authorization", value: "Bearer token" }],
+      extra: "must be dropped (ZCode schema is strict)",
+    },
+    { name: "legacy-sse", type: "sse", url: "http://127.0.0.1:1/sse" },
+    {
+      name: "local",
+      command: "node",
+      cwd: "C:/workspace/app",
+      args: ["server.js", 42],
+      env: [{ name: "TOKEN", value: "x" }, { name: "MISSING_VALUE" }],
+    },
+    { name: "record-env", command: "node", args: [], env: { A: "1", B: 2, C: null } },
+    { name: "", command: "empty-name-dropped" },
+    { name: "broken-http", type: "http" },
+    null,
+    "nope",
+  ]);
+
+  assert.deepEqual(servers, [
+    {
+      name: "paseo",
+      type: "http",
+      url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=a1",
+      headers: [{ name: "Authorization", value: "Bearer token" }],
+      isolation: "session",
+    },
+    {
+      name: "legacy-sse",
+      type: "sse",
+      url: "http://127.0.0.1:1/sse",
+      headers: [],
+      isolation: "session",
+    },
+    {
+      name: "local",
+      command: "node",
+      cwd: toHostOsPath("C:/workspace/app"),
+      args: ["server.js"],
+      env: [{ name: "TOKEN", value: "x" }],
+      isolation: "session",
+    },
+    {
+      name: "record-env",
+      command: "node",
+      args: [],
+      env: [
+        { name: "A", value: "1" },
+        { name: "B", value: "2" },
+      ],
+      isolation: "session",
+    },
+  ]);
+
+  // Later entries win by name, matching how clients merge config layers.
+  assert.deepEqual(
+    translateAcpMcpServersToZCode([
+      { name: "dup", command: "first" },
+      { name: "dup", type: "http", url: "http://127.0.0.1/dup" },
+    ]),
+    [{ name: "dup", type: "http", url: "http://127.0.0.1/dup", headers: [], isolation: "session" }],
+  );
+
+  // Non-arrays (and omitted values) are ignored instead of throwing.
+  assert.deepEqual(translateAcpMcpServersToZCode(undefined), []);
+  assert.deepEqual(translateAcpMcpServersToZCode({ name: "not-an-array" }), []);
+
+  // MCP-prefixed Paseo tools must still be classified as subagent spawns.
+  const tracker = { titleById: new Map<string, string>(), kindById: new Map<string, string>() };
+  const ev = translateZCodeSessionEvent(
+    {
+      type: "model.streaming",
+      payload: {
+        kind: "tool_call",
+        toolCallId: "tc_mcp_agent",
+        toolName: "mcp__paseo__create_agent",
+        input: { initialPrompt: "Audit the repository", background: true },
+      },
+    },
+    "C:/workspace/app",
+    200000,
+    tracker,
+    false,
+  );
+  const update = ev.updates[0]!;
+  assert.equal(update.sessionUpdate, "tool_call");
+  if (update.sessionUpdate === "tool_call") {
+    assert.equal(update.kind, "other");
+    assert.equal(update.title, "Audit the repository");
+  }
+});
+
+test("ZCode native subagent events are projected onto the parent Agent tool call", () => {
+  const ws = "C:/workspace/app";
+  const tracker = { titleById: new Map<string, string>(), kindById: new Map<string, string>() };
+  const textOf = (update: unknown): string => {
+    const content = (update as { content?: Array<{ content?: { text?: string } }> }).content ?? [];
+    return content.map((item) => item.content?.text ?? "").join("\n");
+  };
+  const run = (type: string, payload: Record<string, unknown>) =>
+    translateZCodeSessionEvent({ type, payload }, ws, 200_000, tracker, false);
+
+  const parent = run("model.streaming", {
+    kind: "tool_call",
+    toolCallId: "tc_agent",
+    toolName: "Agent",
+    input: { subagent_type: "Explore", description: "Scan files", prompt: "List files" },
+  });
+  assert.equal(parent.updates[0]?.sessionUpdate, "tool_call");
+
+  const running = run("session.updated", {
+    agentId: "agent_1",
+    agentType: "Explore",
+    childSessionId: "sess_sub_1",
+    parentToolCallId: "tc_agent",
+    status: "running",
+  });
+  const runningUpdate = running.updates[0]!;
+  assert.equal(runningUpdate.sessionUpdate, "tool_call_update");
+  if (runningUpdate.sessionUpdate === "tool_call_update") {
+    assert.equal(runningUpdate.toolCallId, "tc_agent");
+    assert.equal(runningUpdate.status, "in_progress");
+    assert.match(textOf(runningUpdate), /\[Explore: Scan files\] running/);
+  }
+
+  const scheduled = run("tool.updated", {
+    kind: "scheduled",
+    toolCallId: "tool_sub_1",
+    toolName: "Bash",
+    input: { command: "ls -1" },
+    parentToolCallId: "tc_agent",
+    childSessionId: "sess_sub_1",
+    agentType: "Explore",
+    description: "Scan files",
+    source: "subagent",
+  });
+  const scheduledUpdate = scheduled.updates[0]!;
+  assert.equal(scheduledUpdate.sessionUpdate, "tool_call_update");
+  if (scheduledUpdate.sessionUpdate === "tool_call_update") {
+    assert.equal(scheduledUpdate.toolCallId, "tc_agent");
+    assert.match(textOf(scheduledUpdate), /\[Explore: Scan files\] Bash: ls -1/);
+  }
+
+  const childResult = run("tool.updated", {
+    kind: "result",
+    toolCallId: "tool_sub_1",
+    toolName: "Bash",
+    result: { success: true, content: "alpha.txt\nbeta.txt" },
+    parentToolCallId: "tc_agent",
+    childSessionId: "sess_sub_1",
+    agentType: "Explore",
+    description: "Scan files",
+    source: "subagent",
+  });
+  const resultUpdate = childResult.updates[0]!;
+  assert.equal(resultUpdate.sessionUpdate, "tool_call_update");
+  if (resultUpdate.sessionUpdate === "tool_call_update") {
+    assert.equal(resultUpdate.toolCallId, "tc_agent");
+    assert.match(textOf(resultUpdate), /\[Explore: Scan files\] Bash ok: alpha\.txt/);
+    const subMeta = (resultUpdate._meta as { kiteon?: { subagent?: Record<string, unknown> } } | undefined)
+      ?.kiteon?.subagent;
+    assert.equal(subMeta?.agentType, "Explore");
+    assert.equal(subMeta?.description, "Scan files");
+    assert.equal(subMeta?.stepCount, 1);
+    const steps = subMeta?.steps as Array<Record<string, unknown>> | undefined;
+    assert.equal(steps?.length, 1);
+    assert.equal(steps?.[0]?.id, "tool_sub_1");
+    assert.equal(steps?.[0]?.title, "Bash: ls -1");
+    assert.equal(steps?.[0]?.toolKind, "execute");
+    assert.equal(steps?.[0]?.status, "completed");
+    assert.equal(steps?.[0]?.text, "alpha.txt");
+  }
+  assert.ok(
+    !childResult.updates.some((update) => update.sessionUpdate === "tool_call"),
+    "child tool calls must not surface as orphan tool_call rows",
+  );
+
+  const completed = translateZCodeSessionEvent(
+    {
+      type: "session.updated",
+      payload: {
+        agentId: "agent_1",
+        agentType: "Explore",
+        childSessionId: "sess_sub_1",
+        parentToolCallId: "tc_agent",
+        status: "completed",
+        totalDurationMs: 1500,
+        totalToolUseCount: 1,
+        outputFile: "C:/fake/.zcode/cli/agents/parent/agent_1/output.txt",
+      },
+    },
+    ws,
+    200_000,
+    tracker,
+    false,
+    undefined,
+    () => "Final answer from file",
+  );
+  const completedUpdate = completed.updates[0]!;
+  assert.equal(completedUpdate.sessionUpdate, "tool_call_update");
+  if (completedUpdate.sessionUpdate === "tool_call_update") {
+    assert.equal(completedUpdate.status, "completed");
+    assert.match(textOf(completedUpdate), /\[Explore: Scan files\] completed \(1\.5s, 1 tool\)/);
+    assert.match(textOf(completedUpdate), /Subagent final result:\nFinal answer from file/);
+    const subMeta = (completedUpdate._meta as { kiteon?: { subagent?: Record<string, unknown> } } | undefined)
+      ?.kiteon?.subagent;
+    assert.equal(subMeta?.status, "completed");
+    assert.equal(subMeta?.result, "Final answer from file");
+    assert.equal(subMeta?.subtitle, "1.5s · 1 tool");
+  }
+
+  const notification = run("turn.started", {
+    input: [
+      "<task-notification>",
+      "<task-id>agent_1</task-id>",
+      "<tool-use-id>tc_agent</tool-use-id>",
+      "<status>completed</status>",
+      '<summary>Agent "Scan files" finished</summary>',
+      "<result>Found alpha.txt and beta.txt</result>",
+      "</task-notification>",
+    ].join("\n"),
+  });
+  const notificationUpdate = notification.updates[0]!;
+  assert.equal(notificationUpdate.sessionUpdate, "tool_call_update");
+  if (notificationUpdate.sessionUpdate === "tool_call_update") {
+    assert.equal(notificationUpdate.toolCallId, "tc_agent");
+    assert.equal(notificationUpdate.status, "completed");
+    assert.match(textOf(notificationUpdate), /Subagent finished: Agent "Scan files" finished/);
+    assert.match(textOf(notificationUpdate), /Found alpha\.txt and beta\.txt/);
+  }
+
+  // The same result already surfaced from output.txt must not be appended twice.
+  const duplicateNotification = run("turn.started", {
+    input: [
+      "<task-notification>",
+      "<task-id>agent_1</task-id>",
+      "<tool-use-id>tc_agent</tool-use-id>",
+      "<status>completed</status>",
+      "<result>Final answer from file</result>",
+      "</task-notification>",
+    ].join("\n"),
+  });
+  assert.equal(duplicateNotification.updates.length, 0);
+
+  // Background subagent: parent tool result keeps structured subagent in_progress until child finishes.
+  const bgLaunch = run("model.streaming", {
+    kind: "tool_call",
+    toolCallId: "tc_bg_1",
+    toolName: "Agent",
+    input: {
+      subagent_type: "Plan",
+      description: "Draft plan",
+      prompt: "Outline rollout steps",
+      run_in_background: true,
+    },
+  });
+  assert.equal(bgLaunch.updates[0]?.sessionUpdate, "tool_call");
+  const bgParentAck = run("tool.updated", {
+    kind: "result",
+    toolCallId: "tc_bg_1",
+    result: { success: true, content: "Agent launched in background" },
+  });
+  const bgAckUpd = bgParentAck.updates[0];
+  assert.equal(bgAckUpd?.sessionUpdate, "tool_call_update");
+  if (bgAckUpd?.sessionUpdate === "tool_call_update") {
+    const subMeta = (bgAckUpd._meta as { kiteon?: { subagent?: Record<string, unknown> } } | undefined)
+      ?.kiteon?.subagent;
+    assert.equal(subMeta?.status, "in_progress");
+    assert.equal(subMeta?.subtitle, "Agent launched in background");
+    assert.equal(subMeta?.result, undefined);
+  }
+  const bgFinish = run("turn.started", {
+    input: [
+      "<task-notification>",
+      "<task-id>bg_task_1</task-id>",
+      "<tool-use-id>tc_bg_1</tool-use-id>",
+      "<status>completed</status>",
+      "<summary>Background plan done</summary>",
+      "<result>Step 1: Ship cleanly.</result>",
+      "</task-notification>",
+    ].join("\n"),
+  });
+  const bgFinishUpd = bgFinish.updates[0];
+  if (bgFinishUpd?.sessionUpdate === "tool_call_update") {
+    const subMeta = (bgFinishUpd._meta as { kiteon?: { subagent?: Record<string, unknown> } } | undefined)
+      ?.kiteon?.subagent;
+    assert.equal(subMeta?.status, "completed");
+    assert.equal(subMeta?.result, "Step 1: Ship cleanly.");
+  }
+
+  // History replay emits `_meta.kiteon.subagent` for persisted Agent tool and subagent parts.
+  const histSub = translateZCodeHistoryMessages(
+    [
+      {
+        info: { role: "assistant" },
+        parts: [
+          {
+            type: "tool",
+            callId: "hist_agent_1",
+            tool: "Agent",
+            state: {
+              status: "completed",
+              input: {
+                subagent_type: "Explore",
+                description: "Inspect router",
+                prompt: "Check routes",
+              },
+              output: "Routes verified.",
+            },
+          },
+          {
+            type: "subagent",
+            id: "hist_sub_part_2",
+            agentType: "Plan",
+            description: "Review architecture",
+            state: { status: "completed", output: "Looks solid." },
+          },
+        ],
+      },
+    ],
+    ws,
+  );
+  assert.equal(histSub.length, 2);
+  if (histSub[0]?.sessionUpdate === "tool_call" && histSub[1]?.sessionUpdate === "tool_call") {
+    assert.equal(histSub[0].kind, "other");
+    const m0 = (histSub[0]._meta as { kiteon?: { toolName?: string; subagent?: Record<string, unknown> } })?.kiteon;
+    assert.equal(m0?.toolName, "Agent");
+    assert.equal(m0?.subagent?.agentType, "Explore");
+    assert.equal(m0?.subagent?.description, "Inspect router");
+    assert.equal(m0?.subagent?.prompt, "Check routes");
+    assert.equal(m0?.subagent?.result, "Routes verified.");
+
+    const m1 = (histSub[1]._meta as { kiteon?: { toolName?: string; subagent?: Record<string, unknown> } })?.kiteon;
+    assert.equal(m1?.toolName, "Agent");
+    assert.equal(m1?.subagent?.agentType, "Plan");
+    assert.equal(m1?.subagent?.description, "Review architecture");
+    assert.equal(m1?.subagent?.result, "Looks solid.");
+  }
+});
+
+test("ACP mcpServers are forwarded to ZCode session/create and re-sent on session/load", async () => {
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-zcode-mcp-"));
+  const dummyBuiltin = path.join(wsDir, "zcode-builtin.json");
+  fs.writeFileSync(dummyBuiltin, "{}", "utf8");
+
+  const updates: Array<{ sessionUpdate?: string; content?: { text?: string } }> = [];
+  const ctx = {
+    sendSessionUpdate: (_sessionId: string, update: unknown) => {
+      updates.push(update as { sessionUpdate?: string; content?: { text?: string } });
+      return true;
+    },
+    requestPermission: async () => ({ outcome: "cancelled" as const }),
+    logStderr: () => {},
+  };
+  const adapter = new ZCodeAcpAdapter({
+    zcodeCliPath: FAKE_ZCODE_PATH,
+    builtinProviderConfigFile: dummyBuiltin,
+  });
+
+  try {
+    await adapter.initialize({}, ctx);
+    const created = await adapter.newSession(
+      {
+        cwd: wsDir,
+        mcpServers: [
+          {
+            name: "paseo",
+            type: "http",
+            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent_1",
+            headers: [{ name: "Authorization", value: "Bearer token-1" }],
+          },
+          { name: "local", command: "node", args: ["mcp.js"], env: [{ name: "TOKEN", value: "local-token" }] },
+        ],
+      },
+      ctx,
+    );
+
+    const first = await adapter.prompt(
+      { sessionId: created.sessionId, prompt: [{ type: "text", text: "[MCP] first" }] },
+      ctx,
+    );
+    assert.equal(first.stopReason, "end_turn");
+    const firstText = updates
+      .filter((u) => u.sessionUpdate === "agent_message_chunk")
+      .map((u) => u.content?.text ?? "")
+      .join("");
+    assert.ok(firstText.includes('"name":"paseo"'), firstText);
+    assert.ok(firstText.includes('"type":"http"'), firstText);
+    assert.ok(firstText.includes('"isolation":"session"'), firstText);
+    assert.ok(firstText.includes('"name":"local"'), firstText);
+
+    // session/load replaces the set; omitting mcpServers keeps the previous set.
+    await adapter.loadSession(
+      {
+        sessionId: created.sessionId,
+        cwd: wsDir,
+        mcpServers: [
+          { name: "paseo", type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent_2", headers: [] },
+        ],
+      },
+      ctx,
+    );
+    // loadSession replays prior history; drop it so only the new turn is asserted.
+    updates.length = 0;
+    const second = await adapter.prompt(
+      { sessionId: created.sessionId, prompt: [{ type: "text", text: "[MCP] second" }] },
+      ctx,
+    );
+    assert.equal(second.stopReason, "end_turn");
+    const secondText = updates
+      .filter((u) => u.sessionUpdate === "agent_message_chunk")
+      .map((u) => u.content?.text ?? "")
+      .join("");
+    assert.ok(secondText.includes("agent_2"), secondText);
+    assert.ok(!secondText.includes('"name":"local"'), secondText);
+
+    updates.length = 0;
+    await adapter.loadSession({ sessionId: created.sessionId, cwd: wsDir }, ctx);
+    updates.length = 0;
+    const third = await adapter.prompt(
+      { sessionId: created.sessionId, prompt: [{ type: "text", text: "[MCP] third" }] },
+      ctx,
+    );
+    assert.equal(third.stopReason, "end_turn");
+    const thirdText = updates
+      .filter((u) => u.sessionUpdate === "agent_message_chunk")
+      .map((u) => u.content?.text ?? "")
+      .join("");
+    assert.ok(thirdText.includes("agent_2"), "omitting mcpServers must preserve the stored session set");
+  } finally {
+    await adapter.shutdown();
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("ACP adapter surfaces native ZCode subagent activity under the parent Agent tool call", async () => {
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-zcode-subagent-"));
+  const dummyBuiltin = path.join(wsDir, "zcode-builtin.json");
+  fs.writeFileSync(dummyBuiltin, "{}", "utf8");
+
+  const updates: Array<{
+    sessionUpdate?: string;
+    toolCallId?: string;
+    title?: string;
+    kind?: string;
+    content?: Array<{ content?: { text?: string } }>;
+  }> = [];
+  const ctx = {
+    sendSessionUpdate: (_sessionId: string, update: unknown) => {
+      updates.push(
+        update as {
+          sessionUpdate?: string;
+          toolCallId?: string;
+          title?: string;
+          kind?: string;
+          content?: Array<{ content?: { text?: string } }>;
+        },
+      );
+      return true;
+    },
+    requestPermission: async () => ({ outcome: "cancelled" as const }),
+    logStderr: () => {},
+  };
+  const adapter = new ZCodeAcpAdapter({
+    zcodeCliPath: FAKE_ZCODE_PATH,
+    builtinProviderConfigFile: dummyBuiltin,
+  });
+
+  try {
+    await adapter.initialize({}, ctx);
+    const created = await adapter.newSession({ cwd: wsDir }, ctx);
+    const result = await adapter.prompt(
+      { sessionId: created.sessionId, prompt: [{ type: "text", text: "[SUBAGENT]" }] },
+      ctx,
+    );
+    assert.equal(result.stopReason, "end_turn");
+
+    const parentCall = updates.find(
+      (update) => update.sessionUpdate === "tool_call" && update.toolCallId === "tc_agent_1",
+    );
+    assert.ok(parentCall, "parent Agent tool_call must be emitted");
+    assert.equal(parentCall?.title, "Explore: Scan files");
+    assert.equal(parentCall?.kind, "other");
+
+    const projectedText = updates
+      .filter((update) => update.sessionUpdate === "tool_call_update" && update.toolCallId === "tc_agent_1")
+      .flatMap((update) => update.content ?? [])
+      .map((item) => item.content?.text ?? "")
+      .join("\n");
+    assert.match(projectedText, /\[Explore: Scan files\] running/);
+    assert.match(projectedText, /Bash: ls -1/);
+    assert.match(projectedText, /Bash ok: alpha\.txt/);
+    assert.match(projectedText, /Subagent finished: Agent "Scan files" finished/);
+    assert.match(projectedText, /Found alpha\.txt/);
+    assert.match(projectedText, /\[Explore: Scan files\] completed/);
+
+    assert.ok(
+      !updates.some(
+        (update) => update.sessionUpdate === "tool_call" && update.toolCallId === "tool_child_1",
+      ),
+      "child tool calls must not create separate tool_call rows",
+    );
+  } finally {
+    await adapter.shutdown();
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
 });
 
 test("Standalone zcode-acp binary passes full black-box ACP Conformance Suite (stdio)", async () => {
@@ -958,39 +1504,386 @@ test("translateZCodeUserInputRequest and translateAcpOutcomeToZCodeUserInput han
   };
 
   const acpReq = translateZCodeUserInputRequest("sess_1", params);
-  assert.equal(acpReq.toolCall.kind, "question");
+  assert.equal(acpReq.toolCall.kind, "other");
+  assert.equal(
+    (acpReq.toolCall._meta as { kiteon?: { toolName?: string } } | undefined)?.kiteon?.toolName,
+    "AskUserQuestion",
+  );
   assert.equal(acpReq.toolCall.title, "Pick a color");
   assert.deepEqual(
     acpReq.options.map((o) => o.optionId),
     ["q:0:0", "q:0:1", "decline"],
   );
 
-  // Reply via direct optionId fallback
+  // Reply via direct optionId fallback -> strict { action, content }
   const byOpt = translateAcpOutcomeToZCodeUserInput(
     { outcome: "selected", optionId: "q:0:1" },
     params,
     acpReq.options,
   );
-  assert.equal(byOpt.approved, true);
-  assert.deepEqual(byOpt.answers, { "Pick a color": "Blue" });
+  assert.deepEqual(byOpt, {
+    action: "accept",
+    content: { answers: { "Pick a color": "Blue" } },
+  });
 
-  // Reply via structured answers
+  // Reply via structured answers + annotations -> strict { action, content: { answers, annotations } }
   const byAnswers = translateAcpOutcomeToZCodeUserInput(
-    { outcome: "selected", optionId: "submitted", answers: { "Pick a color": ["Red", "Blue"] } },
+    {
+      outcome: "selected",
+      optionId: "submitted",
+      answers: { "Pick a color": ["Red", "Blue"] },
+      updatedInput: { annotations: { p1: "Note" } },
+    },
     params,
     acpReq.options,
   );
-  assert.equal(byAnswers.submitted, true);
-  assert.deepEqual(byAnswers.answers, { "Pick a color": "Red, Blue" });
+  assert.deepEqual(byAnswers, {
+    action: "accept",
+    content: {
+      annotations: { p1: "Note" },
+      answers: { "Pick a color": "Red, Blue" },
+    },
+  });
 
-  // Cancelled / decline
+  // Decline vs Cancelled -> strict { action: "decline" | "cancel", reason? }
   const declined = translateAcpOutcomeToZCodeUserInput(
-    { outcome: "selected", optionId: "decline" },
+    { outcome: "selected", optionId: "decline", message: "No thanks" },
     params,
     acpReq.options,
   );
-  assert.equal(declined.approved, false);
-  assert.equal(declined.cancelled, true);
+  assert.deepEqual(declined, { action: "decline", reason: "No thanks" });
+
+  const cancelled = translateAcpOutcomeToZCodeUserInput(
+    { outcome: "cancelled", message: "Timed out" },
+    params,
+    acpReq.options,
+  );
+  assert.deepEqual(cancelled, { action: "cancel", reason: "Timed out" });
+});
+
+test("P1-18/P1-19/P1-20 & P2 hardening: strict permission/userInput schemas, image blocks, tool error, stopReasons, mcpCapabilities, mcp validation, subagent output jail, task-notification & session cleanup", async () => {
+  // 1. P1-18: strict permission responses (no behavior/approved/scope, allow_always -> permissionUpdates, option.response preserved & sanitized)
+  const allowAlwaysResp = translateAcpOutcomeToZCode(
+    { outcome: "selected", optionId: "allow_always" },
+    [{ optionId: "allow_always", name: "Always", kind: "allow_always" }],
+    { toolName: "Bash" },
+  );
+  assert.deepEqual(allowAlwaysResp, {
+    decision: "allow",
+    permissionUpdates: [{ type: "addRules", behavior: "allow", rules: [{ toolName: "Bash" }] }],
+  });
+
+  const optionResp = translateAcpOutcomeToZCode(
+    { outcome: "selected", optionId: "opt_custom" },
+    [{ optionId: "opt_custom", name: "Escalate", kind: "allow_once" }],
+    {
+      toolName: "Bash",
+      options: [
+        {
+          optionId: "opt_custom",
+          name: "Escalate",
+          response: {
+            decision: "escalate",
+            reason: "Needs elevated prompt",
+            permissionUpdates: [{ type: "setMode", mode: "ask" }],
+            forbiddenExtraKey: true,
+          },
+        },
+      ],
+    },
+  );
+  assert.deepEqual(optionResp, {
+    decision: "escalate",
+    reason: "Needs elevated prompt",
+    permissionUpdates: [{ type: "setMode", mode: "ask" }],
+  });
+
+  // 2. P1-19: tool.updated kind:"error" in non-subagent branch, stopReasons, and P2 turn.failed object error
+  const tracker = { titleById: new Map<string, string>(), kindById: new Map<string, string>() };
+  translateZCodeSessionEvent(
+    { type: "model.streaming", payload: { kind: "tool_call", toolCallId: "tc_err_1", toolName: "Bash", input: { command: "false" } } },
+    "C:/workspace/app",
+    200_000,
+    tracker,
+    false,
+  );
+  assert.equal(tracker.titleById.has("tc_err_1"), true);
+  const errToolEv = translateZCodeSessionEvent(
+    {
+      type: "tool.updated",
+      payload: {
+        kind: "error",
+        toolCallId: "tc_err_1",
+        error: { type: "exec_error", message: "Exit code 1", detail: "stderr output" },
+      },
+    },
+    "C:/workspace/app",
+    200_000,
+    tracker,
+    false,
+  );
+  assert.equal(tracker.titleById.has("tc_err_1"), false);
+  assert.equal(errToolEv.updates.length, 1);
+  if (errToolEv.updates[0]?.sessionUpdate === "tool_call_update") {
+    assert.equal(errToolEv.updates[0].status, "failed");
+    assert.equal(errToolEv.updates[0].rawOutput, "Exit code 1: stderr output");
+  }
+
+  assert.equal(mapZCodeResultTypeToStopReason("error_max_turns", false), "max_turn_requests");
+  assert.equal(mapZCodeResultTypeToStopReason("error_max_tool_calls", false), "max_turn_requests");
+  assert.equal(mapZCodeResultTypeToStopReason("error_max_budget", false), "refusal");
+  assert.equal(mapZCodeResultTypeToStopReason("error_during_execution", false), "refusal");
+  assert.equal(mapZCodeResultTypeToStopReason("error_something_new", false), "refusal");
+  assert.equal(mapZCodeResultTypeToStopReason("error_during_execution", true), "cancelled");
+
+  const execErrTurn = translateZCodeSessionEvent(
+    {
+      type: "turn.completed",
+      payload: { resultType: "error_during_execution", error: { message: "Provider failure" } },
+    },
+    "C:/workspace/app",
+    200_000,
+    tracker,
+    false,
+  );
+  assert.equal(execErrTurn.turnCompleted?.stopReason, "refusal");
+  assert.equal(execErrTurn.updates.length, 1);
+
+  const longDetail = "D".repeat(5_000);
+  const failedTurn = translateZCodeSessionEvent(
+    {
+      type: "turn.failed",
+      payload: { error: { type: "rate_limit", message: "Throttled", detail: longDetail } },
+    },
+    "C:/workspace/app",
+    200_000,
+    tracker,
+    false,
+  );
+  assert.equal(failedTurn.turnCompleted?.stopReason, "refusal");
+  assert.ok(failedTurn.turnCompleted?.errorMessage?.startsWith("Throttled: "));
+  assert.ok((failedTurn.turnCompleted?.errorMessage?.length ?? 0) <= 4_020);
+
+  // 3. P2: <task-notification> requires leading prefix, supports multiple blocks, suppresses <result> on failed+<note>
+  const proseMention = translateZCodeSessionEvent(
+    {
+      type: "turn.started",
+      payload: {
+        input: "User asked: please inspect <task-notification><tool-use-id>tc_x</tool-use-id></task-notification>",
+      },
+    },
+    "C:/workspace/app",
+    200_000,
+    tracker,
+    false,
+  );
+  assert.equal(proseMention.updates.length, 0);
+
+  const multiNotif = translateZCodeSessionEvent(
+    {
+      type: "turn.started",
+      payload: {
+        input: [
+          "<task-notification>",
+          "<task-id>t1</task-id>",
+          "<tool-use-id>tc_m1</tool-use-id>",
+          "<status>completed</status>",
+          "<summary>First done</summary>",
+          "<result>Result 1</result>",
+          "</task-notification>",
+          "<task-notification>",
+          "<task-id>t2</task-id>",
+          "<tool-use-id>tc_m2</tool-use-id>",
+          "<status>failed</status>",
+          "<summary>Second failed</summary>",
+          "<note>Timed out</note>",
+          "<result>NOISY_RAW_FAILURE_DUMP</result>",
+          "</task-notification>",
+        ].join("\n"),
+      },
+    },
+    "C:/workspace/app",
+    200_000,
+    tracker,
+    false,
+  );
+  assert.equal(multiNotif.updates.length, 2);
+  if (multiNotif.updates[1]?.sessionUpdate === "tool_call_update") {
+    assert.equal(multiNotif.updates[1].status, "failed");
+    const subMeta = (multiNotif.updates[1]._meta as { kiteon?: { subagent?: Record<string, unknown> } })?.kiteon?.subagent;
+    assert.equal(subMeta?.result, undefined);
+    const text = (multiNotif.updates[1].content?.[0] as { content?: { text?: string } })?.content?.text ?? "";
+    assert.ok(!text.includes("NOISY_RAW_FAILURE_DUMP"));
+  }
+
+  // 4. P2: mcp-servers.ts URL/cwd validation, bounds & stderr logging
+  const droppedLogs: string[] = [];
+  const rawServers: Array<Record<string, unknown>> = [
+    { name: "ok-local", type: "http", url: "http://127.0.0.1:6767/mcp", headers: [{ name: "Bad\r\nHeader", value: "x" }, { name: "X-Ok", value: "1" }] },
+    { name: "bad-file", type: "http", url: "file:///etc/passwd" },
+    { name: "bad-js", type: "sse", url: "javascript:alert(1)" },
+    { name: "bad-ctrl", type: "http", url: "http://127.0.0.1/\x07" },
+    { name: "bad-meta", type: "http", url: "http://169.254.169.254/latest/meta-data" },
+    { name: "rel-cwd", command: "node", cwd: "relative/dir", args: Array.from({ length: 80 }, (_, i) => `a${i}`) },
+  ];
+  for (let i = 0; i < 70; i += 1) {
+    rawServers.push({ name: `srv_${i}`, command: "node", args: [] });
+  }
+  const validatedMcp = translateAcpMcpServersToZCode(rawServers, (msg) => droppedLogs.push(msg));
+  assert.equal(validatedMcp.length, 64);
+  const okLocal = validatedMcp.find((s) => s.name === "ok-local");
+  assert.ok(okLocal && "headers" in okLocal);
+  assert.deepEqual(okLocal.headers, [{ name: "X-Ok", value: "1" }]);
+  const relCwd = validatedMcp.find((s) => s.name === "rel-cwd");
+  assert.ok(relCwd && "args" in relCwd);
+  assert.equal(relCwd.cwd, undefined);
+  assert.equal(relCwd.args.length, 64);
+  assert.ok(droppedLogs.some((m) => m.includes("bad-file")));
+  assert.ok(droppedLogs.some((m) => m.includes("bad-meta")));
+  assert.ok(droppedLogs.some((m) => m.includes("rel-cwd")));
+
+  // 5. P2: readZCodeSubagentOutput containment + symlink escape rejection
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-zcode-subout-"));
+  try {
+    const dataDir = path.join(tmpRoot, "zcode-data");
+    const validOut = path.join(dataDir, "cli", "agents", "sess_p1", "agent_a1", "output.txt");
+    const wrongDepthOut = path.join(dataDir, "cli", "agents", "output.txt");
+    const outsideDir = path.join(tmpRoot, "outside");
+    const outsideFile = path.join(outsideDir, "output.txt");
+    const escapedDir = path.join(dataDir, "cli", "agents", "sess_p1", "escaped_agent");
+    fs.mkdirSync(path.dirname(validOut), { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(validOut, "Valid subagent output", "utf8");
+    fs.writeFileSync(wrongDepthOut, "Wrong depth", "utf8");
+    fs.writeFileSync(outsideFile, "ESCAPED_SECRET", "utf8");
+    fs.symlinkSync(outsideDir, escapedDir, process.platform === "win32" ? "junction" : "dir");
+
+    assert.equal(readZCodeSubagentOutput(validOut, { zcodeDataDir: dataDir }), "Valid subagent output");
+    assert.equal(readZCodeSubagentOutput("cli/agents/sess_p1/agent_a1/output.txt", { zcodeDataDir: dataDir }), undefined);
+    assert.equal(readZCodeSubagentOutput(wrongDepthOut, { zcodeDataDir: dataDir }), undefined);
+    assert.equal(readZCodeSubagentOutput(path.join(escapedDir, "output.txt"), { zcodeDataDir: dataDir }), undefined);
+    assert.equal(readZCodeSubagentOutput(outsideFile, { zcodeDataDir: dataDir }), undefined);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // 6. P2: CLI --default-mode validation
+  const badModeCli = spawnSync(process.execPath, [CLI_PATH, "--default-mode", "bogus"], { encoding: "utf8" });
+  assert.equal(badModeCli.status, 2);
+
+  // 7. End-to-end adapter tests: mcpCapabilities, image attachment, [PERMISSION_WITH_RESPONSE], [QUESTION], [PLAN_APPROVAL], and session/new failure cleanup
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-zcode-e2e-"));
+  const dummyBuiltin = path.join(wsDir, "zcode-builtin.json");
+  fs.writeFileSync(dummyBuiltin, "{}", "utf8");
+  const updates: Array<Record<string, unknown>> = [];
+  let nextPermHandler: ((req: AcpPermissionRequestParams) => AcpPermissionOutcome) | null = null;
+  const ctx: AcpServerContext = {
+    sendSessionUpdate: (_sessionId, update) => {
+      updates.push(update as Record<string, unknown>);
+      return true;
+    },
+    requestPermission: async (req) => {
+      if (nextPermHandler) return nextPermHandler(req);
+      return { outcome: "cancelled" };
+    },
+    logStderr: () => {},
+  };
+
+  const adapter = new ZCodeAcpAdapter({
+    zcodeCliPath: FAKE_ZCODE_PATH,
+    builtinProviderConfigFile: dummyBuiltin,
+  });
+  try {
+    const init = await adapter.initialize({}, ctx);
+    assert.deepEqual(init.agentCapabilities.mcpCapabilities, { http: true, sse: true });
+
+    const created = await adapter.newSession({ cwd: wsDir }, ctx);
+
+    // Image attachment E2E
+    const imgRes = await adapter.prompt(
+      {
+        sessionId: created.sessionId,
+        prompt: [
+          { type: "text", text: "Check image" },
+          { type: "image", mimeType: "image/webp", data: "UklGRg==" },
+        ],
+      },
+      ctx,
+    );
+    assert.equal(imgRes.stopReason, "end_turn");
+
+    // Permission with option.response preserved & strict-validated
+    nextPermHandler = () => ({ outcome: "selected", optionId: "allow_always" });
+    const permRes = await adapter.prompt(
+      { sessionId: created.sessionId, prompt: [{ type: "text", text: "[PERMISSION_WITH_RESPONSE]" }] },
+      ctx,
+    );
+    assert.equal(permRes.stopReason, "end_turn");
+    const permText = updates
+      .filter((u) => u.sessionUpdate === "agent_message_chunk")
+      .map((u) => ((u.content as { text?: string })?.text ?? ""))
+      .join("");
+    assert.ok(permText.includes('"decision":"allow"'));
+    assert.ok(permText.includes('"permissionUpdates"'));
+
+    // Question round-trip strict-validated
+    updates.length = 0;
+    nextPermHandler = (req) => {
+      const tc = req.toolCall as { kind?: string; _meta?: { kiteon?: { toolName?: string } } };
+      assert.equal(tc.kind, "other");
+      assert.equal(tc._meta?.kiteon?.toolName, "AskUserQuestion");
+      return { outcome: "selected", optionId: "q:0:1" };
+    };
+    const qRes = await adapter.prompt(
+      { sessionId: created.sessionId, prompt: [{ type: "text", text: "[QUESTION]" }] },
+      ctx,
+    );
+    assert.equal(qRes.stopReason, "end_turn");
+    const qText = updates
+      .filter((u) => u.sessionUpdate === "agent_message_chunk")
+      .map((u) => ((u.content as { text?: string })?.text ?? ""))
+      .join("");
+    assert.ok(qText.includes('"action":"accept"'));
+    assert.ok(qText.includes('"color":"Blue"'));
+
+    // Plan approval round-trip strict-validated
+    updates.length = 0;
+    nextPermHandler = (req) => {
+      const tc = req.toolCall as { kind?: string; _meta?: { kiteon?: { toolName?: string } } };
+      assert.equal(tc.kind, "other");
+      assert.equal(tc._meta?.kiteon?.toolName, "ExitPlanMode");
+      return { outcome: "selected", optionId: "decline", message: "Revise step 2" };
+    };
+    const planRes = await adapter.prompt(
+      { sessionId: created.sessionId, prompt: [{ type: "text", text: "[PLAN_APPROVAL]" }] },
+      ctx,
+    );
+    assert.equal(planRes.stopReason, "end_turn");
+    const planText = updates
+      .filter((u) => u.sessionUpdate === "agent_message_chunk")
+      .map((u) => ((u.content as { text?: string })?.text ?? ""))
+      .join("");
+    assert.ok(planText.includes('"action":"decline"'));
+    assert.ok(planText.includes('"reason":"Revise step 2"'));
+  } finally {
+    await adapter.shutdown();
+  }
+
+  // session/new setMode failure cleans up local + remote session (session/close)
+  const failAdapter = new ZCodeAcpAdapter({
+    zcodeCliPath: FAKE_ZCODE_PATH,
+    builtinProviderConfigFile: dummyBuiltin,
+    defaultMode: "__fail_mode__",
+  });
+  try {
+    await failAdapter.initialize({}, ctx);
+    await assert.rejects(() => failAdapter.newSession({ cwd: wsDir }, ctx), /__fail_mode__/);
+    const listed = await failAdapter.listSessions({ cwd: wsDir }, ctx);
+    assert.equal(listed.sessions.length, 0, "Failed newSession must close remote session cleanly");
+  } finally {
+    await failAdapter.shutdown();
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
 });
 
 test(
@@ -1020,3 +1913,255 @@ test(
     }
   },
 );
+
+test("P2 regressions: UNC MCP cwd rejected, session/load cwd mismatch rejected, wedged cancel & inactivity watchdog recovery, user attachment history replay, strict fake-server MCP schema", async () => {
+  // 1. UNC paths in MCP stdio cwd must be rejected
+  const uncLogs: string[] = [];
+  const uncServers = translateAcpMcpServersToZCode(
+    [
+      { name: "unc-win", command: "node", cwd: "\\\\evil-server\\share\\dir" },
+      { name: "unc-posix", command: "node", cwd: "//evil-server/share/dir" },
+      { name: "unc-ext", command: "node", cwd: "\\\\?\\UNC\\evil-server\\share\\dir" },
+      { name: "unc-file", command: "node", cwd: "file://evil-server/share/dir" },
+    ],
+    (m) => uncLogs.push(m),
+  );
+  assert.equal(uncServers.length, 4);
+  for (const srv of uncServers) {
+    assert.ok("command" in srv);
+    assert.equal(srv.cwd, undefined, `UNC cwd must be dropped for ${srv.name}`);
+  }
+  assert.equal(uncLogs.length, 4);
+
+  // 2. User file, image, and input_image parts survive translateZCodeHistoryMessages
+  const historyWithAttachments = translateZCodeHistoryMessages(
+    [
+      {
+        info: { role: "user" },
+        parts: [
+          { type: "text", text: "See attached files" },
+          { type: "image", mimeType: "image/png", data: "QUFB" },
+          { type: "input_image", image_url: { url: "data:image/jpeg;base64, QkJC " } },
+          { type: "file", mime: "image/webp", url: "data:image/webp;base64,Q0ND", filename: "shot.webp" },
+          { type: "file", mime: "text/plain", url: "file:///workspace/notes.txt", filename: "notes.txt" },
+          { type: "file", path: "src\\app.ts", filename: "app.ts" },
+        ],
+      },
+    ],
+    "C:\\workspace\\proj",
+  );
+  assert.equal(historyWithAttachments.length, 6);
+  assert.deepEqual(historyWithAttachments[0], {
+    sessionUpdate: "user_message_chunk",
+    content: { type: "text", text: "See attached files" },
+  });
+  assert.deepEqual(historyWithAttachments[1], {
+    sessionUpdate: "user_message_chunk",
+    content: { type: "image", mimeType: "image/png", data: "QUFB" },
+  });
+  assert.deepEqual(historyWithAttachments[2], {
+    sessionUpdate: "user_message_chunk",
+    content: { type: "image", mimeType: "image/jpeg", data: "QkJC" },
+  });
+  assert.deepEqual(historyWithAttachments[3], {
+    sessionUpdate: "user_message_chunk",
+    content: { type: "image", mimeType: "image/webp", data: "Q0ND" },
+  });
+  assert.deepEqual(historyWithAttachments[4], {
+    sessionUpdate: "user_message_chunk",
+    content: {
+      type: "resource_link",
+      uri: "file:///workspace/notes.txt",
+      name: "notes.txt",
+      mimeType: "text/plain",
+    },
+  });
+  assert.deepEqual(historyWithAttachments[5], {
+    sessionUpdate: "user_message_chunk",
+    content: {
+      type: "resource_link",
+      uri: "C:/workspace/proj/src/app.ts",
+      name: "app.ts",
+    },
+  });
+
+  // 3. fake-zcode-server.mjs enforces strict MCP server schema on session/create and session/resume
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-zcode-p2-"));
+  const wsA = path.join(tmpRoot, "ws-a");
+  const wsB = path.join(tmpRoot, "ws-b");
+  fs.mkdirSync(wsA, { recursive: true });
+  fs.mkdirSync(wsB, { recursive: true });
+  const dummyBuiltin = path.join(tmpRoot, "zcode-builtin.json");
+  fs.writeFileSync(dummyBuiltin, "{}", "utf8");
+
+  const sub = new LineJsonRpcSubprocess({
+    command: process.execPath,
+    args: [FAKE_ZCODE_PATH],
+    cwd: wsA,
+    env: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: dummyBuiltin },
+    includeJsonRpcVersion: false,
+  });
+  sub.setRequestHandler(async (method) => {
+    if (method === "session/requestRuntimePreferences") return { nativeSearchEnhancementsEnabled: false };
+    return {};
+  });
+  sub.start();
+  try {
+    await assert.rejects(
+      sub.call("session/create", {
+        workspace: { workspacePath: wsA, workspaceKey: wsA },
+        mcpServers: [{ name: "bad-stdio", type: "stdio", command: "node", args: [], env: [] }],
+      }),
+      /Strict Zod violation/,
+    );
+    await assert.rejects(
+      sub.call("session/create", {
+        workspace: { workspacePath: wsA, workspaceKey: wsA },
+        mcpServers: [{ name: "bad-http", type: "http", url: "http://127.0.0.1/mcp" }],
+      }),
+      /Strict Zod violation/,
+    );
+    const createdSnap = await sub.call<{ session: { sessionId: string } }>("session/create", {
+      workspace: { workspacePath: wsA, workspaceKey: wsA },
+      mcpServers: [{ name: "ok", command: "node", args: [], env: [], isolation: "session" }],
+    });
+    await assert.rejects(
+      sub.call("session/resume", {
+        sessionId: createdSnap.session.sessionId,
+        mcpServers: [{ name: "bad-resume", type: "http", url: "http://127.0.0.1/mcp", headers: [], extra: 1 }],
+      }),
+      /Strict Zod violation/,
+    );
+  } finally {
+    await sub.close();
+  }
+
+  // 4. session/load rejects mismatched cwd (-32602) both from cache and from persisted snapshot workspace
+  const ctx: AcpServerContext = {
+    sendSessionUpdate: () => true,
+    requestPermission: async () => ({ outcome: "cancelled" }),
+    logStderr: () => {},
+  };
+  const mismatchAdapter = new ZCodeAcpAdapter({
+    zcodeCliPath: FAKE_ZCODE_PATH,
+    builtinProviderConfigFile: dummyBuiltin,
+  });
+  try {
+    await mismatchAdapter.initialize({}, ctx);
+    const created = await mismatchAdapter.newSession({ cwd: wsA }, ctx);
+    await assert.rejects(
+      mismatchAdapter.loadSession({ sessionId: created.sessionId, cwd: wsB }, ctx),
+      (err: unknown) => (err as { code?: number })?.code === -32602,
+    );
+    // Same workspace with different path formatting/casing succeeds
+    await mismatchAdapter.loadSession({ sessionId: created.sessionId, cwd: wsA.replace(/\\/g, "/") }, ctx);
+  } finally {
+    await mismatchAdapter.shutdown();
+  }
+
+  // 5. Activity-refreshed turn watchdog & wedged cancel() grace timer recovery
+  const watchdogMock = path.join(tmpRoot, "watchdog-mock-zcode.mjs");
+  fs.writeFileSync(
+    watchdogMock,
+    `
+let buf = "";
+const sessions = new Map();
+function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+function emit(sid, type, payload) {
+  send({ method: "session/event", params: { deliveryKind: "desktop-continuous", seq: 1, sessionId: sid, type, payload } });
+}
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf("\\n")) !== -1) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (!msg.method) continue;
+    const { id, method, params = {} } = msg;
+    if (method === "session/create") {
+      const sid = "wd_sess_1";
+      sessions.set(sid, { workspace: params.workspace });
+      send({ id, result: { session: { sessionId: sid, mode: "build", workspace: params.workspace }, settings: { mode: { current: "build" } } } });
+    } else if (method === "session/resume") {
+      send({ id, result: { session: { sessionId: params.sessionId, mode: "build", workspace: { workspacePath: ${JSON.stringify(wsA)}, workspaceKey: ${JSON.stringify(wsA)} } }, settings: { mode: { current: "build" } } } });
+    } else if (method === "session/subscribe") {
+      send({ id, result: { sessionId: params.sessionId } });
+    } else if (method === "session/stop") {
+      // Intentionally ignore stop to simulate a wedged turn that never emits turn.completed
+      send({ id, result: {} });
+    } else if (method === "session/send") {
+      send({ id, result: { accepted: true } });
+      const text = params.content || "";
+      if (text === "ALIVE") {
+        // Emit 4 deltas spaced 45ms apart (180ms total > 110ms watchdog) before finishing
+        let count = 0;
+        const iv = setInterval(() => {
+          count += 1;
+          emit(params.sessionId, "model.streaming", { kind: "text_delta", delta: "." });
+          if (count >= 4) {
+            clearInterval(iv);
+            emit(params.sessionId, "turn.completed", { resultType: "success" });
+          }
+        }, 45);
+      } else if (text === "HANG_INACTIVE") {
+        emit(params.sessionId, "model.streaming", { kind: "text_delta", delta: "start" });
+        // Never emits turn.completed
+      } else if (text === "WEDGE_CANCEL") {
+        emit(params.sessionId, "model.streaming", { kind: "text_delta", delta: "stuck" });
+        // Never completes even after session/stop
+      } else {
+        emit(params.sessionId, "model.streaming", { kind: "text_delta", delta: "ok" });
+        emit(params.sessionId, "turn.completed", { resultType: "success" });
+      }
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`,
+    "utf8",
+  );
+
+  const wdAdapter = new ZCodeAcpAdapter({
+    zcodeCliPath: watchdogMock,
+    builtinProviderConfigFile: dummyBuiltin,
+    turnInactivityTimeoutMs: 110,
+    cancelGraceTimeoutMs: 90,
+  });
+  try {
+    await wdAdapter.initialize({}, ctx);
+    const s = await wdAdapter.newSession({ cwd: wsA }, ctx);
+
+    // Persisted workspacePath mismatch check on fresh session/load (not yet in local map)
+    await assert.rejects(
+      wdAdapter.loadSession({ sessionId: "persisted_other", cwd: wsB }, ctx),
+      (err: unknown) => (err as { code?: number })?.code === -32602,
+    );
+
+    // Streaming activity refreshes the 110ms watchdog across 180ms
+    const aliveRes = await wdAdapter.prompt({ sessionId: s.sessionId, prompt: [{ type: "text", text: "ALIVE" }] }, ctx);
+    assert.equal(aliveRes.stopReason, "end_turn");
+
+    // Silent hang trips inactivity watchdog and clears activeTurn
+    await assert.rejects(
+      wdAdapter.prompt({ sessionId: s.sessionId, prompt: [{ type: "text", text: "HANG_INACTIVE" }] }, ctx),
+      /inactivity/,
+    );
+
+    // Wedged cancel resolves via cancelGraceTimeoutMs and clears activeTurn
+    const wedgedP = wdAdapter.prompt({ sessionId: s.sessionId, prompt: [{ type: "text", text: "WEDGE_CANCEL" }] }, ctx);
+    await new Promise((r) => setTimeout(r, 20));
+    await wdAdapter.cancel({ sessionId: s.sessionId });
+    const wedgedRes = await wedgedP;
+    assert.equal(wedgedRes.stopReason, "cancelled");
+
+    // Session remains usable for subsequent prompt after recovery
+    const afterRes = await wdAdapter.prompt({ sessionId: s.sessionId, prompt: [{ type: "text", text: "RECOVERED" }] }, ctx);
+    assert.equal(afterRes.stopReason, "end_turn");
+  } finally {
+    await wdAdapter.shutdown();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

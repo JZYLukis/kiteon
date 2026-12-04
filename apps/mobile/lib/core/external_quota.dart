@@ -174,9 +174,12 @@ class ExternalQuotaStore extends ChangeNotifier {
 
   final SecureKeyValueStore _kv;
   List<ExternalQuotaConfig> _entries = const [];
+  final Set<String> _dirtyIds = {};
+  final Set<String> _removedIds = {};
   bool _loaded = false;
   bool _disposed = false;
-  int _mutationGen = 0;
+  bool _needsPersistAfterLoad = false;
+  Future<void>? _loadFuture;
   Future<void> _writeQueue = Future<void>.value();
 
   List<ExternalQuotaConfig> get entries => _entries;
@@ -186,31 +189,65 @@ class ExternalQuotaStore extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> load() async {
-    final startGen = _mutationGen;
+  Future<void> load() {
+    if (_disposed) return Future<void>.value();
+    final inflight = _loadFuture;
+    if (inflight != null) return inflight;
+    final future = _loadInternal();
+    _loadFuture = future;
+    return future.whenComplete(() {
+      if (identical(_loadFuture, future)) {
+        _loadFuture = null;
+      }
+    });
+  }
+
+  Future<void> _loadInternal() async {
     try {
       final raw = await _kv.read(externalQuotaStorageKey);
-      if (_disposed || _mutationGen != startGen) return;
+      if (_disposed) return;
+      final inMemoryById = <String, ExternalQuotaConfig>{
+        for (final entry in _entries) entry.id: entry,
+      };
+      final merged = <ExternalQuotaConfig>[];
+      final seen = <String>{};
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is List) {
-          final parsed = <ExternalQuotaConfig>[];
-          final seen = <String>{};
           for (final item in decoded) {
-            if (parsed.length >= maxExternalQuotaEntries) break;
+            if (merged.length >= maxExternalQuotaEntries) break;
             final cfg = ExternalQuotaConfig.fromJson(item);
-            if (cfg != null && seen.add(cfg.id)) {
-              parsed.add(cfg);
+            if (cfg == null || !seen.add(cfg.id)) continue;
+            if (_removedIds.contains(cfg.id)) continue;
+            if (_dirtyIds.contains(cfg.id)) {
+              final updated = inMemoryById[cfg.id];
+              if (updated != null) merged.add(updated);
+              continue;
             }
+            merged.add(cfg);
           }
-          _entries = List.unmodifiable(parsed);
         }
       }
+      for (final entry in _entries) {
+        if (merged.length >= maxExternalQuotaEntries) break;
+        if (_removedIds.contains(entry.id)) continue;
+        if (seen.add(entry.id)) {
+          merged.add(entry);
+        }
+      }
+      _entries = List.unmodifiable(merged);
     } catch (_) {
-      // Corrupt or unavailable secure storage degrades to empty list safely.
+      // Corrupt or unavailable secure storage preserves any pre-load in-memory edits safely.
     } finally {
       _loaded = true;
+      final shouldPersist = _needsPersistAfterLoad;
+      _dirtyIds.clear();
+      _removedIds.clear();
+      _needsPersistAfterLoad = false;
       _safeNotify();
+      if (shouldPersist && !_disposed) {
+        await _persist();
+      }
     }
   }
 
@@ -241,8 +278,17 @@ class ExternalQuotaStore extends ChangeNotifier {
       }
       next.add(sanitized);
     }
-    _mutationGen += 1;
     _entries = List.unmodifiable(next);
+    if (!_loaded) {
+      _dirtyIds.add(cleanId);
+      _removedIds.remove(cleanId);
+      _needsPersistAfterLoad = true;
+      _safeNotify();
+      if (_loadFuture == null) {
+        await _persist();
+      }
+      return;
+    }
     _safeNotify();
     await _persist();
   }
@@ -252,17 +298,38 @@ class ExternalQuotaStore extends ChangeNotifier {
     if (idx < 0 || _entries[idx].enabled == enabled) return;
     final next = List<ExternalQuotaConfig>.of(_entries);
     next[idx] = next[idx].copyWith(enabled: enabled);
-    _mutationGen += 1;
     _entries = List.unmodifiable(next);
+    if (!_loaded) {
+      _dirtyIds.add(id);
+      _removedIds.remove(id);
+      _needsPersistAfterLoad = true;
+      _safeNotify();
+      if (_loadFuture == null) {
+        await _persist();
+      }
+      return;
+    }
     _safeNotify();
     await _persist();
   }
 
   Future<void> remove(String id) async {
     final next = _entries.where((e) => e.id != id).toList(growable: false);
-    if (next.length == _entries.length) return;
-    _mutationGen += 1;
-    _entries = List.unmodifiable(next);
+    final changed = next.length != _entries.length;
+    if (changed) {
+      _entries = List.unmodifiable(next);
+    }
+    if (!_loaded) {
+      _dirtyIds.remove(id);
+      _removedIds.add(id);
+      _needsPersistAfterLoad = true;
+      if (changed) _safeNotify();
+      if (_loadFuture == null && changed) {
+        await _persist();
+      }
+      return;
+    }
+    if (!changed) return;
     _safeNotify();
     await _persist();
   }

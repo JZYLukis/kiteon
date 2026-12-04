@@ -27,7 +27,7 @@ const double kiteonInlineTabStripMinWidth = 520.0;
 /// Resizable left sidebar bounds and snap-collapse threshold on wide layouts.
 const double kiteonSidebarMinWidth = 220.0;
 const double kiteonSidebarMaxWidth = 380.0;
-const double kiteonSidebarSnapCollapseThreshold = 168.0;
+const double kiteonSidebarSnapCollapseThreshold = 184.0;
 const double kiteonConversationMinWidth = 320.0;
 
 bool isWideLayout(double width) => width >= kiteonWideBreakpoint;

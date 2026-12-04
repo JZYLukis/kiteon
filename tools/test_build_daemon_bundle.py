@@ -38,11 +38,39 @@ class BuildDaemonBundleTests(unittest.TestCase):
                 zf.writestr("kiteon-daemon-1.0.0/bin/kiteon-daemon.mjs", "ok")
                 zf.writestr("kiteon-daemon-1.0.0/node_modules/@kiteon/daemon/dist/test/x.js", "bad")
                 zf.writestr("kiteon-daemon-1.0.0/node_modules/typescript/lib/tsc.js", "bad")
+                zf.writestr("kiteon-daemon-1.0.0/.privacy-local-patterns.txt", "bad")
+                zf.writestr("kiteon-daemon-1.0.0/.env.production", "SECRET=1")
+                zf.writestr("kiteon-daemon-1.0.0/id_ed25519", "priv")
+                zf.writestr("kiteon-daemon-1.0.0/cert.pem", "pem")
                 zf.writestr("../escape.txt", "bad")
+                zf.writestr("C:\\Windows\\System32\\evil.dll", "bad")
+                zf.writestr("\\unc\\share\\evil.txt", "bad")
             issues = mod.scan_archive_entries(bad_zip)
             self.assertTrue(any("dist/test" in i for i in issues))
             self.assertTrue(any("typescript" in i for i in issues))
-            self.assertTrue(any("traversal" in i for i in issues))
+            self.assertTrue(any(".privacy-local-patterns.txt" in i for i in issues))
+            self.assertTrue(any(".env.production" in i for i in issues))
+            self.assertTrue(any("id_ed25519" in i for i in issues))
+            self.assertTrue(any("cert.pem" in i for i in issues))
+            self.assertTrue(any("traversal:../escape.txt" in i for i in issues))
+            self.assertTrue(any("traversal:C:" in i for i in issues))
+            self.assertTrue(any("traversal:/unc" in i or "traversal:\\unc" in i for i in issues))
+
+    def test_verify_skip_smoke_rejects_readme_only_archive_and_prunes_stale_sums(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            semver = "1.0.0"
+            zip_name, tar_name = mod.canonical_bundle_names(semver)
+            with zipfile.ZipFile(out_dir / zip_name, "w") as zf:
+                zf.writestr(f"kiteon-daemon-{semver}/README.txt", "readme only")
+            with tarfile.open(out_dir / tar_name, "w:gz") as tf:
+                import io
+                data = b"readme only"
+                ti = tarfile.TarInfo(name=f"kiteon-daemon-{semver}/README.txt")
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+            with self.assertRaises(RuntimeError):
+                mod.verify_daemon_bundle_dir(out_dir, semver, run_smoke=False)
 
     def test_build_and_smoke_verify_real_portable_bundle(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent
@@ -69,6 +97,18 @@ class BuildDaemonBundleTests(unittest.TestCase):
             self.assertEqual(mod.sha256_file(zip_path), mod.sha256_file(zip_path2))
             self.assertEqual(mod.sha256_file(tar_path), mod.sha256_file(tar_path2))
 
+            # Verify executable bits and Unix create_system (3) in zip for POSIX launchers
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for rel_exec in (
+                    f"kiteon-daemon-{semver}/start-kiteon-daemon.sh",
+                    f"kiteon-daemon-{semver}/start-kiteon-daemon.command",
+                    f"kiteon-daemon-{semver}/bin/kiteon-daemon.mjs",
+                    f"kiteon-daemon-{semver}/bin/zcode-acp.mjs",
+                ):
+                    info = zf.getinfo(rel_exec)
+                    self.assertEqual(info.create_system, 3, rel_exec)
+                    self.assertEqual((info.external_attr >> 16) & 0o777, 0o755, rel_exec)
+
             # Verify executable bits in tar.gz for POSIX launchers and standalone relay Docker config
             with tarfile.open(tar_path, "r:gz") as tf:
                 by_name = {m.name: m for m in tf.getmembers()}
@@ -83,6 +123,19 @@ class BuildDaemonBundleTests(unittest.TestCase):
                 self.assertNotIn("context: ../..", compose_txt)
                 self.assertIn(f"kiteon-daemon-{semver}/relay/node_modules/ws/package.json", by_name)
 
+            # Pre-seed a real APK file plus stale/missing entries to verify clean merging & pruning
+            (out_dir / f"kiteon-{semver}-arm64-v8a.apk").write_bytes(b"apk")
+            (out_dir / "SHA256SUMS").write_text(
+                f"{fake_apk_hash}  kiteon-{semver}-arm64-v8a.apk\n"
+                + ("d" * 64)
+                + f"  kiteon-{semver}-missing.apk\n"
+                + ("e" * 64)
+                + "  kiteon-daemon-0.9.0-portable.zip\n"
+                + ("c" * 64)
+                + "  SHA256SUMS\n"
+                + "not-a-sha  bogus.zip\n",
+                encoding="utf-8",
+            )
             # Full verification including live Node extract smoke test + combined SHA256SUMS merge
             entries = mod.verify_daemon_bundle_dir(
                 out_dir,
@@ -95,6 +148,10 @@ class BuildDaemonBundleTests(unittest.TestCase):
             self.assertIn(f"kiteon-{semver}-arm64-v8a.apk", combined)
             self.assertIn(f"kiteon-daemon-{semver}-portable.zip", combined)
             self.assertIn(f"kiteon-daemon-{semver}-portable.tar.gz", combined)
+            self.assertNotIn("missing.apk", combined)
+            self.assertNotIn("kiteon-daemon-0.9.0-portable.zip", combined)
+            self.assertNotIn("  SHA256SUMS\n", combined)
+            self.assertNotIn("bogus.zip", combined)
 
     def test_build_and_smoke_verify_win_standalone_bundle(self) -> None:
         if os.name != "nt":
@@ -143,6 +200,17 @@ class BuildDaemonBundleTests(unittest.TestCase):
             self.assertEqual(len(entries), 3)
             combined = (out_dir / "SHA256SUMS").read_text(encoding="utf-8")
             self.assertIn(f"kiteon-daemon-{semver}-win-x64.zip", combined)
+
+    def test_win_node_authenticode_rejects_unsigned_binary(self) -> None:
+        if os.name != "nt":
+            self.skipTest("Windows Authenticode verification runs on Windows hosts")
+        with tempfile.TemporaryDirectory(prefix="kiteon-authenticode-test-") as tmp:
+            fake_dir = Path(tmp)
+            fake_exe = fake_dir / "node.exe"
+            fake_exe.write_bytes(b"MZ" + b"\x00" * 128)
+            (fake_dir / "LICENSE").write_text("MIT", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                mod.resolve_local_win_node_runtime(fake_exe)
 
 
 if __name__ == "__main__":

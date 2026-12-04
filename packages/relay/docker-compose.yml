@@ -5,11 +5,16 @@ services:
       dockerfile: packages/relay/Dockerfile
     restart: unless-stopped
     ports:
-      - "${RELAY_PORT:-8787}:8787"
+      # Bind loopback by default so TLS termination (wss://) happens in your local reverse proxy.
+      # When binding non-loopback (HOST=0.0.0.0 inside container), RELAY_ACCESS_TOKEN is required
+      # unless RELAY_ALLOW_PUBLIC_OPEN=1 is explicitly set.
+      - "127.0.0.1:${RELAY_PORT:-8787}:8787"
     environment:
       HOST: "0.0.0.0"
       PORT: "8787"
       RELAY_BASE_PATH: "${RELAY_BASE_PATH:-}"
       RELAY_ACCESS_TOKEN: "${RELAY_ACCESS_TOKEN:-}"
+      RELAY_ALLOW_PUBLIC_OPEN: "${RELAY_ALLOW_PUBLIC_OPEN:-}"
       RELAY_MAX_CHANNELS: "${RELAY_MAX_CHANNELS:-64}"
       RELAY_MAX_CLIENTS_PER_CHANNEL: "${RELAY_MAX_CLIENTS_PER_CHANNEL:-16}"
+      RELAY_MAX_PAYLOAD_BYTES: "${RELAY_MAX_PAYLOAD_BYTES:-}"

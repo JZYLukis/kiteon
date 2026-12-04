@@ -10,4 +10,22 @@ else
   exit 1
 fi
 
-exec "$PY" tools/privacy-guard.py --staged --check-git-identity
+"$PY" -I -c '
+import pathlib, sys
+allowed = {
+    "build_daemon_bundle.py",
+    "build_release_apks.py",
+    "license-audit.py",
+    "privacy-guard.py",
+    "test_build_daemon_bundle.py",
+    "test_build_release_apks.py",
+    "test_license_audit.py",
+    "test_privacy_guard.py",
+}
+stdlib = getattr(sys, "stdlib_module_names", frozenset())
+for p in sorted(pathlib.Path("tools").glob("*.py")):
+    if p.stem in stdlib or p.name not in allowed:
+        raise SystemExit(f"[pre-commit] BLOCKED: unexpected/shadowing Python file in tools/: {p}")
+'
+
+exec "$PY" -I tools/privacy-guard.py --staged --check-git-identity

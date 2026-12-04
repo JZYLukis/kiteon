@@ -15,12 +15,22 @@ name: Release Verify
 
 on:
   release:
-    types: [published]
+    types: [published, edited, released]
   workflow_dispatch:
     inputs:
       tag:
         description: 'Release tag to verify (e.g. v1.0.0)'
         required: true
+      allow_empty:
+        description: 'Allow source-only release with zero binary assets (workflow_dispatch dry-run only)'
+        type: boolean
+        required: false
+        default: false
+      allow_partial:
+        description: 'Allow release missing APKs or daemon bundles (workflow_dispatch dry-run only)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -29,9 +39,12 @@ jobs:
   verify:
     name: Verify Release APKs, Checksums & Signatures
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
       EXPECTED_CERT_SHA256: ${{ vars.KITEON_RELEASE_CERT_SHA256 }}
+      ALLOW_EMPTY: ${{ inputs.allow_empty == true }}
+      ALLOW_PARTIAL: ${{ inputs.allow_partial == true }}
     steps:
       - name: Inspect and download release assets
         env:
@@ -40,11 +53,15 @@ jobs:
           echo "Verifying Kiteon release: $TAG"
           asset_count="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"
           if [ "$asset_count" -eq 0 ]; then
-            echo "Release $TAG has zero uploaded binary assets (source-only release); skipping binary checks."
-            echo "HAS_ASSETS=0" >> "$GITHUB_ENV"
-            echo "HAS_APKS=0" >> "$GITHUB_ENV"
-            echo "HAS_BUNDLES=0" >> "$GITHUB_ENV"
-            exit 0
+            if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] && [ "${ALLOW_EMPTY:-false}" = "true" ]; then
+              echo "Release $TAG has zero uploaded binary assets (explicit allow_empty=true); skipping binary checks."
+              echo "HAS_ASSETS=0" >> "$GITHUB_ENV"
+              echo "HAS_APKS=0" >> "$GITHUB_ENV"
+              echo "HAS_BUNDLES=0" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "::error::Release $TAG has zero uploaded binary assets (pass allow_empty=true only on manual workflow_dispatch dry-runs)."
+            exit 1
           fi
           echo "HAS_ASSETS=1" >> "$GITHUB_ENV"
           mkdir -p assets
@@ -54,14 +71,22 @@ jobs:
           apks=(assets/*.apk)
           bundles=(assets/kiteon-daemon-*.zip assets/kiteon-daemon-*.tar.gz)
           if [ "${#apks[@]}" -eq 0 ]; then
-            echo "No APK assets attached to $TAG; skipping APK checks."
             echo "HAS_APKS=0" >> "$GITHUB_ENV"
+            if [ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" ] || ( [ "${ALLOW_PARTIAL:-false}" != "true" ] && [ "${ALLOW_EMPTY:-false}" != "true" ] ); then
+              echo "::error::No APK assets attached to release $TAG."
+              exit 1
+            fi
+            echo "No APK assets attached to $TAG (manual override); skipping APK checks."
           else
             echo "HAS_APKS=1" >> "$GITHUB_ENV"
           fi
           if [ "${#bundles[@]}" -eq 0 ]; then
-            echo "No portable daemon bundles attached to $TAG; skipping daemon bundle checks."
             echo "HAS_BUNDLES=0" >> "$GITHUB_ENV"
+            if [ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" ] || ( [ "${ALLOW_PARTIAL:-false}" != "true" ] && [ "${ALLOW_EMPTY:-false}" != "true" ] ); then
+              echo "::error::No desktop daemon bundle assets attached to release $TAG."
+              exit 1
+            fi
+            echo "No portable daemon bundles attached to $TAG (manual override); skipping daemon bundle checks."
           else
             echo "HAS_BUNDLES=1" >> "$GITHUB_ENV"
           fi
@@ -135,13 +160,28 @@ jobs:
             esac
           done
 
-          # 4. SHA256SUMS must exist, contain no path traversal, and match all release artifacts 1-to-1
+          # 4. SHA256SUMS must exist, match strict `<64-hex>  <bare-filename>` format, reject self-reference, and match all release artifacts 1-to-1
           if [ ! -f assets/SHA256SUMS ]; then
             echo "::error::Release binary assets are attached but SHA256SUMS is missing."
             exit 1
           fi
-          if grep -qE '[\\/]' assets/SHA256SUMS; then
-            echo "::error::SHA256SUMS must list bare filenames only (no directory separators)."
+          if ! python3 -I -c '
+          import pathlib, re, sys
+          raw = pathlib.Path("assets/SHA256SUMS").read_text(encoding="utf-8")
+          pat = re.compile(r"^[0-9a-f]{64}  [^/\s]+$")
+          bad = False
+          for idx, line in enumerate(raw.splitlines(), 1):
+              if not pat.fullmatch(line):
+                  print(f"::error::SHA256SUMS line {idx} must match ^[0-9a-f]{{64}}  [^/\\s]+$: {line!r}")
+                  bad = True
+                  continue
+              fname = line.split("  ", 1)[1]
+              if "\\" in fname or fname == "SHA256SUMS":
+                  print(f"::error::SHA256SUMS line {idx} contains invalid or self-referential filename: {fname!r}")
+                  bad = True
+          if bad:
+              sys.exit(1)
+          '; then
             fail=1
           fi
           listed="$(awk '{print $2}' assets/SHA256SUMS | sort)"
@@ -179,11 +219,11 @@ jobs:
             else
               entries="$(tar -tzf "$b")"
             fi
-            if echo "$entries" | grep -qE '(^|/)\.\.(/|$)|^/'; then
+            if echo "$entries" | grep -qE '(^|[/\])\.\.([/\]|$)|^[/\]|^[A-Za-z]:'; then
               echo "::error::$(basename "$b") contains unsafe path traversal entries"
               fail=1
             fi
-            if echo "$entries" | grep -qiE '(^|/)(\.git|scratch|key\.properties|\.privacy-local-patterns|dist/test|node_modules/typescript|node_modules/@types)(/|$)'; then
+            if echo "$entries" | tr '\\' '/' | grep -qiE '(^|/)(\.git|scratch|key\.properties|\.privacy-local-patterns[^/]*|dist/test|node_modules/typescript|node_modules/@types|\.env(\.[^/]+)?|id_rsa(\.pub)?|id_ed25519(\.pub)?|[^/]+\.(pem|key|p12|pfx|jks|keystore))(/|$)'; then
               echo "::error::$(basename "$b") contains forbidden test/dev/private entries"
               fail=1
             fi
@@ -191,15 +231,26 @@ jobs:
               echo "::error::$(basename "$b") missing canonical entrypoint bin/kiteon-daemon.mjs"
               fail=1
             fi
+            pkg_entry="kiteon-daemon-${VER}/node_modules/@kiteon/daemon/package.json"
+            if [[ "$b" == *.zip ]]; then
+              pkg_json="$(unzip -p "$b" "$pkg_entry" 2>/dev/null || true)"
+            else
+              pkg_json="$(tar -xOzf "$b" "$pkg_entry" 2>/dev/null || true)"
+            fi
+            pkg_ver="$(printf '%s' "$pkg_json" | python3 -I -c 'import json, sys; raw = sys.stdin.read().strip(); print(json.loads(raw).get("version", "") if raw else "")' 2>/dev/null || true)"
+            if [ "$pkg_ver" != "$VER" ]; then
+              echo "::error::$(basename "$b") @kiteon/daemon package.json version ($pkg_ver) does not match tag ($VER)"
+              fail=1
+            fi
           done
           win_b="assets/kiteon-daemon-${VER}-win-x64.zip"
           if [ -f "$win_b" ]; then
             entries="$(unzip -Z1 "$win_b")"
-            if echo "$entries" | grep -qE '(^|/)\.\.(/|$)|^/'; then
+            if echo "$entries" | grep -qE '(^|[/\])\.\.([/\]|$)|^[/\]|^[A-Za-z]:'; then
               echo "::error::$(basename "$win_b") contains unsafe path traversal entries"
               fail=1
             fi
-            if echo "$entries" | grep -qiE '(^|/)(\.git|scratch|key\.properties|\.privacy-local-patterns|dist/test|node_modules/typescript|node_modules/@types)(/|$)'; then
+            if echo "$entries" | tr '\\' '/' | grep -qiE '(^|/)(\.git|scratch|key\.properties|\.privacy-local-patterns[^/]*|dist/test|node_modules/typescript|node_modules/@types|\.env(\.[^/]+)?|id_rsa(\.pub)?|id_ed25519(\.pub)?|[^/]+\.(pem|key|p12|pfx|jks|keystore))(/|$)'; then
               echo "::error::$(basename "$win_b") contains forbidden test/dev/private entries"
               fail=1
             fi
@@ -215,30 +266,56 @@ jobs:
                 fail=1
               fi
             done
+            win_pkg_json="$(unzip -p "$win_b" "kiteon-${VER}-win-x64/app/node_modules/@kiteon/daemon/package.json" 2>/dev/null || true)"
+            win_pkg_ver="$(printf '%s' "$win_pkg_json" | python3 -I -c 'import json, sys; raw = sys.stdin.read().strip(); print(json.loads(raw).get("version", "") if raw else "")' 2>/dev/null || true)"
+            if [ "$win_pkg_ver" != "$VER" ]; then
+              echo "::error::$(basename "$win_b") @kiteon/daemon package.json version ($win_pkg_ver) does not match tag ($VER)"
+              fail=1
+            fi
           fi
           exit "$fail"
 
-      - name: Scan APK entry paths for forbidden telemetry/HMS artifacts
+      - name: Scan APK entry paths and DEX descriptors for forbidden telemetry/HMS artifacts
         if: env.HAS_APKS == '1'
         run: |
-          fail=0
-          for apk in assets/*.apk; do
-            if unzip -Z1 "$apk" | grep -qiE "(^|/)(agconnect|huawei|hms|libml-|mlkit|firebase|crashlytics|com/google/android/gms|com/google/mlkit)"; then
-              echo "::error::$(basename "$apk") contains forbidden proprietary/telemetry/HMS entries"
-              fail=1
-            fi
-          done
-          exit "$fail"
+          python3 -I -c '
+          import pathlib, re, sys, zipfile
+          entry_re = re.compile(r"(?:^|/)(?:agconnect|huawei|hms|libml-|mlkit|firebase|crashlytics|com/google/android/gms|com/google/mlkit)", re.IGNORECASE)
+          dex_markers = (
+              b"Lcom/google/android/gms/",
+              b"Lcom/google/mlkit/",
+              b"Lcom/google/firebase/",
+              b"Lcom/huawei/hms/",
+              b"Lcom/huawei/agconnect/",
+              b"Lcom/crashlytics/",
+          )
+          fail = 0
+          for apk in sorted(pathlib.Path("assets").glob("*.apk")):
+              with zipfile.ZipFile(apk, "r") as zf:
+                  for name in zf.namelist():
+                      if entry_re.search(name):
+                          print(f"::error::{apk.name} contains forbidden entry: {name}")
+                          fail = 1
+                      elif re.fullmatch(r"classes\d*\.dex", name):
+                          data = zf.read(name)
+                          for marker in dex_markers:
+                              if marker in data:
+                                  print(f"::error::{apk.name} {name} contains forbidden descriptor: {marker.decode()}")
+                                  fail = 1
+          sys.exit(fail)
+          '
 
       - name: Set up Android build-tools (apksigner)
         if: env.HAS_APKS == '1'
         run: |
           APKSIGNER_BIN=""
           if [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -d "$ANDROID_SDK_ROOT/build-tools" ]; then
-            APKSIGNER_BIN="$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner -type f | sort -r | head -1)"
+            APKSIGNER_BIN="$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner -type f | sort -Vr | head -1)"
           fi
           if [ -z "$APKSIGNER_BIN" ]; then
+            CMDT_SHA256="2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258"
             curl -sSLo /tmp/cmdt.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            echo "${CMDT_SHA256}  /tmp/cmdt.zip" | sha256sum -c -
             mkdir -p ~/sdk/cmdline-tools
             unzip -q /tmp/cmdt.zip -d ~/sdk/cmdline-tools
             mv ~/sdk/cmdline-tools/cmdline-tools ~/sdk/cmdline-tools/latest
@@ -255,13 +332,37 @@ jobs:
           echo "Using apksigner at: $BT"
           echo "PATH=$BT:$PATH" >> "$GITHUB_ENV"
 
-      - name: Verify APK signatures, reject debug/multi-signer & check certificate pin
+      - name: Verify APK signatures, versionName, reject debug/multi-signer & check certificate pin
         if: env.HAS_APKS == '1'
         run: |
+          VER="${TAG#v}"
           fail=0
           first_cert=""
           expected="$(echo "${EXPECTED_CERT_SHA256:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          AAPT2_BIN="$(command -v aapt2 || true)"
+          if [ -z "$AAPT2_BIN" ]; then
+            echo "::error::aapt2 not found alongside apksigner; cannot verify APK versionName"
+            exit 1
+          fi
           for apk in assets/*.apk; do
+            badging="$("$AAPT2_BIN" dump badging "$apk" 2>/dev/null || true)"
+            apk_pkg="$(echo "$badging" | sed -n "s/.*package: name='\([^']*\)'.*/\1/p" | head -1)"
+            if [ "$apk_pkg" != "dev.kiteon.kiteon_mobile" ]; then
+              echo "::error::$(basename "$apk") package name ($apk_pkg) does not match dev.kiteon.kiteon_mobile"
+              fail=1
+            else
+              echo "$(basename "$apk"): package = $apk_pkg"
+            fi
+            apk_ver="$(echo "$badging" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)"
+            if [ -z "$apk_ver" ]; then
+              echo "::error::Could not extract versionName from $(basename "$apk")"
+              fail=1
+            elif [ "$apk_ver" != "$VER" ]; then
+              echo "::error::$(basename "$apk") versionName ($apk_ver) does not match release tag ($VER)"
+              fail=1
+            else
+              echo "$(basename "$apk"): versionName = $apk_ver"
+            fi
             if ! out="$(apksigner verify --print-certs -v "$apk" 2>&1)"; then
               echo "::error::apksigner verify failed for $(basename "$apk"): $out"
               fail=1
@@ -308,6 +409,11 @@ jobs:
             fi
           done
           if [ -z "$expected" ]; then
-            echo "::notice::KITEON_RELEASE_CERT_SHA256 repo variable is not set yet; verified signature validity, non-debug cert, single signer, and cross-ABI consistency."
+            if [ "${GITHUB_EVENT_NAME:-}" = "release" ]; then
+              echo "::error::KITEON_RELEASE_CERT_SHA256 repo variable is empty on a published release event; refusing unpinned APK verification."
+              fail=1
+            else
+              echo "::notice::KITEON_RELEASE_CERT_SHA256 repo variable is not set yet (manual workflow_dispatch); verified signature validity, non-debug cert, single signer, and cross-ABI consistency."
+            fi
           fi
           exit "$fail"

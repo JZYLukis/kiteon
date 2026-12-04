@@ -34,8 +34,10 @@ import {
   WorkspaceDirectorySnapshot,
 } from "@kiteon/protocol";
 import {
+  aliasPermissionId,
   boundSyncBatchEvents,
   buildSessionConfigFromAgent,
+  clipLabelBounded,
   clipStringBounded,
   isVisiblePaseoWorkspace,
   mapKiteonPermissionReplyToPaseo,
@@ -43,6 +45,7 @@ import {
   mapPaseoPermissionToKiteon,
   mapPaseoProjectToDescriptor,
   mapPaseoProvidersToEngines,
+  mapPaseoStatusToKiteon,
   mapPaseoTimelineItemToEvent,
   mapPaseoTimelineItemToSubagentStep,
   mapPaseoWorkspaceToDescriptor,
@@ -57,6 +60,7 @@ import {
   PaseoProviderSubagentDescriptorLike,
   PaseoTimelineItemLike,
   PaseoWorkspaceLike,
+  recordSeenToolCallId,
   segmentIdForAgent,
   SubagentSnapshotPayload,
   SubagentStepSummary,
@@ -72,6 +76,7 @@ const MAX_SEEN_SOURCE_KEYS = 4_000;
 const MAX_BUFFERED_STREAM_EVENTS = 2_000;
 const MAX_RESOLVED_PERMISSION_IDS = 512;
 const MAX_PENDING_PERMISSIONS_PER_THREAD = 32;
+const LIVE_PERMISSION_SNAPSHOT_GRACE_MS = 5_000;
 const MAX_RAW_PERMISSION_INPUT_BYTES = 64 * 1024;
 const FORBIDDEN_INPUT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_AGENT_LIST_PAGES = 20;
@@ -178,7 +183,7 @@ export interface PaseoDaemonClientLike {
   setAgentMode(agentId: string, modeId: string): Promise<unknown>;
   setAgentModel(agentId: string, modelId: string | null): Promise<void>;
   setAgentThinkingOption(agentId: string, thinkingOptionId: string | null): Promise<unknown>;
-  listCommands(agentId: string): Promise<{ commands?: Array<{ name: string; description?: string }> }>;
+  listCommands?(agentId: string): Promise<{ commands?: Array<{ name: string; description?: string }> }>;
   listProjects?(options?: Record<string, unknown>): Promise<{ projects?: PaseoProjectLike[] }>;
   fetchWorkspaces?(options?: Record<string, unknown>): Promise<{
     entries?: PaseoWorkspaceLike[];
@@ -345,13 +350,18 @@ interface ThreadBridgeState {
   seenSourceSeqKeys: Set<string>;
   maxSeenSeqByEpoch: Map<string, number>;
   pendingPermissions: Map<string, PendingPermission>;
+  permissionUpstreamRequestIds: Map<string, string>;
+  permissionUpstreamOptionIds: Map<string, Map<string, string>>;
   rawPermissionInputs: Map<string, Record<string, unknown>>;
+  livePermissionRecordedAt: Map<string, { eventTs: number; recordedAt: number }>;
   resolvedPermissionIds: Set<string>;
   replyingPermissionIds: Set<string>;
+  lastUpstreamSnapshotUpdatedAtMs: number;
   commands: SlashCommandInfo[];
   subagents: Map<string, SubagentBridgeState>;
   timelineSub?: PaseoSubscriptionHandle;
   hydrating?: Promise<void>;
+  hydratingGeneration?: number;
   hydrationGeneration: number;
   isResyncing: boolean;
   resyncing?: Promise<void>;
@@ -519,9 +529,12 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
   private subagentsObservation: PaseoEventObservation | null = null;
   private subagentsUnsubscribe: (() => void) | null = null;
   private workspaceSupportDetected = false;
+  private providerUsageSupport: "native" | "partial" = "partial";
+  private commandsSupported = false;
   private workspaceMutationEpoch = 0;
   private agentMutationEpoch = 0;
   private started = false;
+  private startInFlight: Promise<void> | null = null;
   private shuttingDown = false;
 
   constructor(options: PaseoBridgeOptions) {
@@ -572,6 +585,12 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       clientId: `kiteon-bridge-${this.identityStore.daemonId}`,
       ...(trimmedPassword ? { password: trimmedPassword } : {}),
     });
+    this.providerUsageSupport =
+      typeof this.client.listUsageReports === "function" ||
+      typeof this.client.listProviderUsage === "function"
+        ? "native"
+        : "partial";
+    this.commandsSupported = typeof this.client.listCommands === "function";
   }
 
   // -------------------------------------------------------------------------
@@ -603,31 +622,42 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     if (this.shuttingDown) {
       throw createDaemonError("SHUTTING_DOWN", "Paseo bridge is shutting down");
     }
-    await this.client.connect();
-    try {
-      const checkNotShuttingDown = () => {
-        if (this.shuttingDown) {
-          throw createDaemonError("SHUTTING_DOWN", "Paseo bridge is shutting down");
-        }
-      };
-      checkNotShuttingDown();
-      await Promise.all([
-        this.refreshProvidersCache(),
-        this.refreshProjectsCache(),
-        this.refreshWorkspacesCache(),
-        this.refreshAgentsCache(),
-      ]);
-      checkNotShuttingDown();
-      this.startDirectoryObservation();
-      if (this.workspaceSupportDetected) {
-        this.startWorkspaceObservation();
-      }
-      this.startProviderSubagentsObservation();
-      this.started = true;
-    } catch (err) {
-      await this.client.close().catch(() => undefined);
-      throw err;
+    if (this.startInFlight) {
+      return this.startInFlight;
     }
+    const task = (async () => {
+      await this.client.connect();
+      try {
+        const checkNotShuttingDown = () => {
+          if (this.shuttingDown) {
+            throw createDaemonError("SHUTTING_DOWN", "Paseo bridge is shutting down");
+          }
+        };
+        checkNotShuttingDown();
+        await Promise.all([
+          this.refreshProvidersCache(),
+          this.refreshProjectsCache(),
+          this.refreshWorkspacesCache(),
+          this.refreshAgentsCache(),
+        ]);
+        checkNotShuttingDown();
+        this.startDirectoryObservation();
+        if (this.workspaceSupportDetected) {
+          this.startWorkspaceObservation();
+        }
+        this.startProviderSubagentsObservation();
+        this.started = true;
+      } catch (err) {
+        await this.client.close().catch(() => undefined);
+        throw err;
+      }
+    })().finally(() => {
+      if (this.startInFlight === task) {
+        this.startInFlight = null;
+      }
+    });
+    this.startInFlight = task;
+    return task;
   }
 
   private assertReady(): void {
@@ -840,6 +870,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
         const fetchedRaw: PaseoWorkspaceLike[] = [];
         const seenCursors = new Set<string>();
         let cursor: string | undefined;
+        let paginationTruncated = false;
 
         for (let pageIndex = 0; pageIndex < MAX_WORKSPACE_LIST_PAGES; pageIndex += 1) {
           const res = await fetchWorkspaces.call(this.client, {
@@ -856,8 +887,13 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
               fetchedRaw.push(ws);
             }
           }
+          const hasMore = res?.pageInfo?.hasMore === true;
           const nextCursor = res?.pageInfo?.nextCursor ?? undefined;
-          if (!res?.pageInfo?.hasMore || !nextCursor || seenCursors.has(nextCursor)) {
+          if (!hasMore) {
+            break;
+          }
+          if (!nextCursor || seenCursors.has(nextCursor) || pageIndex === MAX_WORKSPACE_LIST_PAGES - 1) {
+            paginationTruncated = true;
             break;
           }
           seenCursors.add(nextCursor);
@@ -879,9 +915,11 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
           seen.add(desc.workspaceId);
           this.workspaces.set(desc.workspaceId, desc);
         }
-        for (const existingId of Array.from(this.workspaces.keys())) {
-          if (!seen.has(existingId)) {
-            this.workspaces.delete(existingId);
+        if (!paginationTruncated) {
+          for (const existingId of Array.from(this.workspaces.keys())) {
+            if (!seen.has(existingId)) {
+              this.workspaces.delete(existingId);
+            }
           }
         }
         this.lastWorkspacesRefreshAt = Date.now();
@@ -1091,6 +1129,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       const seen = new Set<string>();
       const seenCursors = new Set<string>();
       let cursor: string | undefined;
+      let paginationTruncated = false;
 
       for (let pageIndex = 0; pageIndex < MAX_AGENT_LIST_PAGES; pageIndex += 1) {
         const res = await this.client.fetchAgents({
@@ -1107,8 +1146,13 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
           seen.add(item.agent.id);
           fetched.push(item.agent);
         }
+        const hasMore = res?.pageInfo?.hasMore === true;
         const nextCursor = res?.pageInfo?.nextCursor ?? undefined;
-        if (!res?.pageInfo?.hasMore || !nextCursor || seenCursors.has(nextCursor)) {
+        if (!hasMore) {
+          break;
+        }
+        if (!nextCursor || seenCursors.has(nextCursor) || pageIndex === MAX_AGENT_LIST_PAGES - 1) {
+          paginationTruncated = true;
           break;
         }
         seenCursors.add(nextCursor);
@@ -1131,9 +1175,11 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
           });
         }
       }
-      for (const existingId of Array.from(this.threads.keys())) {
-        if (!seen.has(existingId)) {
-          this.removeAgentState(existingId, broadcastDiff);
+      if (!paginationTruncated) {
+        for (const existingId of Array.from(this.threads.keys())) {
+          if (!seen.has(existingId)) {
+            this.removeAgentState(existingId, broadcastDiff);
+          }
         }
       }
       this.lastAgentsRefreshAt = Date.now();
@@ -1236,16 +1282,17 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
   }
 
   private startProviderSubagentsObservation(): void {
-    if (this.shuttingDown || typeof this.client.observeEvents !== "function") return;
+    if (this.shuttingDown || this.subagentsObservation || typeof this.client.observeEvents !== "function") return;
+    let obs: PaseoEventObservation | null = null;
     try {
-      const obs = this.client.observeEvents([
+      obs = this.client.observeEvents([
         "agent.provider_subagents.update",
         "agent_permission_request",
         "agent_permission_resolved",
         "project.update",
       ]);
       this.subagentsObservation = obs;
-      this.subagentsUnsubscribe = obs.subscribe({
+      const unsub = obs.subscribe({
         snapshot: () => {
           // @getpaseo/client OwnedSubscriptions unconditionally invokes observer.snapshot on ack.
         },
@@ -1290,7 +1337,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
               return;
             }
             const ts = parseIsoTimestampMs(typeof payload.timestamp === "string" ? payload.timestamp : undefined);
-            this.recordPendingPermission(state, req, ts, state.hydrated, true);
+            this.recordPendingPermission(state, req, ts, state.hydrated, true, true);
             return;
           }
 
@@ -1335,9 +1382,33 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
         },
         error: () => {
           // Best-effort: older hosts without observeEvents degrade cleanly
+          if (obs && this.subagentsObservation === obs) {
+            try {
+              this.subagentsUnsubscribe?.();
+            } catch {
+              // ignore
+            }
+            this.subagentsUnsubscribe = null;
+            this.subagentsObservation = null;
+            void obs.release().catch(() => undefined);
+          }
         },
       });
+      if (this.subagentsObservation === obs) {
+        this.subagentsUnsubscribe = unsub;
+      } else {
+        try {
+          unsub();
+        } catch {
+          // ignore
+        }
+      }
     } catch {
+      if (obs && this.subagentsObservation === obs) {
+        this.subagentsUnsubscribe = null;
+        this.subagentsObservation = null;
+        void obs.release().catch(() => undefined);
+      }
       // Older Paseo hosts without observeEvents still work
     }
   }
@@ -1368,6 +1439,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       };
       state.subagents.set(descriptor.id, sub);
       if (state.subagents.size > MAX_SUBAGENTS_PER_THREAD) {
+        // Pass 1: prefer evicting oldest completed/failed/cancelled subagents
         for (const [oldId, oldSub] of state.subagents.entries()) {
           if (oldId === descriptor.id) continue;
           const st = normalizePaseoSubagentStatus(oldSub.descriptor.status);
@@ -1375,6 +1447,14 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
             state.subagents.delete(oldId);
             if (state.subagents.size <= MAX_SUBAGENTS_PER_THREAD) break;
           }
+        }
+      }
+      if (state.subagents.size > MAX_SUBAGENTS_PER_THREAD) {
+        // Pass 2: if all remaining entries are in_progress, evict oldest overall
+        for (const oldId of state.subagents.keys()) {
+          if (oldId === descriptor.id) continue;
+          state.subagents.delete(oldId);
+          if (state.subagents.size <= MAX_SUBAGENTS_PER_THREAD) break;
         }
       }
     } else {
@@ -1525,8 +1605,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       ...(sub.updatedAt !== undefined ? { updatedAt: sub.updatedAt } : {}),
     };
 
-    const alreadySeen = state.seenToolCallIds.has(sub.toolCallId);
-    state.seenToolCallIds.add(sub.toolCallId);
+    const alreadySeen = recordSeenToolCallId(state.seenToolCallIds, sub.toolCallId);
     this.appendEvent(
       state,
       alreadySeen ? "tool_call_update" : "tool_call",
@@ -1707,9 +1786,13 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
         seenSourceSeqKeys: new Set(),
         maxSeenSeqByEpoch: new Map(),
         pendingPermissions: new Map(),
+        permissionUpstreamRequestIds: new Map(),
+        permissionUpstreamOptionIds: new Map(),
         rawPermissionInputs: new Map(),
+        livePermissionRecordedAt: new Map(),
         resolvedPermissionIds: new Set(),
         replyingPermissionIds: new Set(),
+        lastUpstreamSnapshotUpdatedAtMs: agent.updatedAt ? parseIsoTimestampMs(agent.updatedAt, 0) : 0,
         commands: [],
         subagents: new Map(),
         hydrationGeneration: 0,
@@ -1725,6 +1808,17 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       this.threads.set(agent.id, state);
       this.syncPendingPermissionsFromSnapshot(state, false);
     } else {
+      const incomingUpdatedAtMs = agent.updatedAt ? parseIsoTimestampMs(agent.updatedAt, 0) : 0;
+      if (
+        incomingUpdatedAtMs > 0 &&
+        state.lastUpstreamSnapshotUpdatedAtMs > 0 &&
+        incomingUpdatedAtMs < state.lastUpstreamSnapshotUpdatedAtMs
+      ) {
+        return state;
+      }
+      if (incomingUpdatedAtMs > state.lastUpstreamSnapshotUpdatedAtMs) {
+        state.lastUpstreamSnapshotUpdatedAtMs = incomingUpdatedAtMs;
+      }
       const prevTitle = state.agent.title?.trim() ?? "";
       const nextTitle = agent.title?.trim() ?? "";
       const prevCfgSig = configFingerprint(state.agent);
@@ -1736,8 +1830,9 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       this.syncPendingPermissionsFromSnapshot(state, emitHydratedEvents);
 
       if (emitHydratedEvents && state.hydrated) {
-        if (nextTitle && nextTitle !== prevTitle) {
-          this.appendEvent(state, "session_info", { title: nextTitle }, Date.now(), true);
+        const clippedNextTitle = clipLabelBounded(nextTitle, 160);
+        if (clippedNextTitle && nextTitle !== prevTitle) {
+          this.appendEvent(state, "session_info", { title: clippedNextTitle }, Date.now(), true);
         }
         // Paseo v0.18 delivers live model/mode/thinking and usage changes via agent_update upserts
         if (configFingerprint(state.agent) !== prevCfgSig) {
@@ -1826,12 +1921,30 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     ts: number,
     emitEvent: boolean,
     broadcastThreadUpdate: boolean,
+    fromLiveStream = false,
   ): boolean {
-    if (!perm?.id || state.resolvedPermissionIds.has(perm.id)) return false;
-    const existing = state.pendingPermissions.get(perm.id);
+    if (!perm?.id) return false;
+    const rawRequestId = perm.id;
+    const requestId = aliasPermissionId(rawRequestId);
+    if (state.resolvedPermissionIds.has(requestId)) return false;
+    if (fromLiveStream) {
+      state.livePermissionRecordedAt.set(requestId, { eventTs: ts, recordedAt: Date.now() });
+    }
+    const existing = state.pendingPermissions.get(requestId);
     const boundedInput = this.cloneBoundedRawInput(perm.input);
     if (boundedInput) {
-      state.rawPermissionInputs.set(perm.id, boundedInput);
+      state.rawPermissionInputs.set(requestId, boundedInput);
+    }
+    state.permissionUpstreamRequestIds.set(requestId, rawRequestId);
+    const optionAliasMap = new Map<string, string>();
+    for (const act of perm.actions ?? []) {
+      const aliasedOpt = aliasPermissionId(act.id);
+      if (aliasedOpt !== act.id) {
+        optionAliasMap.set(aliasedOpt, act.id);
+      }
+    }
+    if (optionAliasMap.size > 0) {
+      state.permissionUpstreamOptionIds.set(requestId, optionAliasMap);
     }
     const mapped = mapPaseoPermissionToKiteon(state.agent.id, perm, existing?.createdAt ?? ts);
     if (existing) {
@@ -1841,7 +1954,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
         (Boolean(mapped.description) && !existing.description) ||
         (mapped.interactionType !== "permission" && existing.interactionType === "permission");
       if (gainedRichData) {
-        state.pendingPermissions.set(perm.id, mapped);
+        state.pendingPermissions.set(requestId, mapped);
         state.agentSnapshotVersion += 1;
         this.agentMutationEpoch += 1;
       }
@@ -1852,9 +1965,12 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       if (oldestId !== undefined) {
         state.pendingPermissions.delete(oldestId);
         state.rawPermissionInputs.delete(oldestId);
+        state.livePermissionRecordedAt.delete(oldestId);
+        state.permissionUpstreamRequestIds.delete(oldestId);
+        state.permissionUpstreamOptionIds.delete(oldestId);
       }
     }
-    state.pendingPermissions.set(perm.id, mapped);
+    state.pendingPermissions.set(requestId, mapped);
     state.agentSnapshotVersion += 1;
     this.agentMutationEpoch += 1;
     if (emitEvent) {
@@ -1871,14 +1987,18 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
 
   private resolvePendingPermissionFromHost(
     state: ThreadBridgeState,
-    requestId: string,
+    rawRequestId: string,
     resolution: { behavior?: string; selectedActionId?: string } | undefined,
     ts: number,
     emitEvent: boolean,
   ): void {
+    const requestId = aliasPermissionId(rawRequestId);
     const alreadyEmitted = state.resolvedPermissionIds.has(requestId);
     const wasPending = state.pendingPermissions.delete(requestId);
     state.rawPermissionInputs.delete(requestId);
+    state.livePermissionRecordedAt.delete(requestId);
+    state.permissionUpstreamRequestIds.delete(requestId);
+    state.permissionUpstreamOptionIds.delete(requestId);
     if (wasPending || !alreadyEmitted) {
       state.agentSnapshotVersion += 1;
       this.agentMutationEpoch += 1;
@@ -1886,13 +2006,16 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     if (!alreadyEmitted) {
       this.markPermissionResolvedId(state, requestId);
       if (emitEvent) {
+        const mappedOptionId = resolution?.selectedActionId
+          ? aliasPermissionId(resolution.selectedActionId)
+          : undefined;
         this.appendEvent(
           state,
           "permission_resolved",
           {
             requestId,
             outcome: resolution?.behavior === "deny" ? "cancelled" : "selected",
-            ...(resolution?.selectedActionId ? { optionId: resolution.selectedActionId } : {}),
+            ...(mappedOptionId ? { optionId: mappedOptionId } : {}),
           },
           ts,
           true,
@@ -1914,18 +2037,31 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     const incoming = state.agent.pendingPermissions;
     const activeIds = new Set<string>();
     const now = Date.now();
+    const snapshotUpdatedAtMs = state.agent.updatedAt ? parseIsoTimestampMs(state.agent.updatedAt, 0) : 0;
     for (const perm of incoming) {
       if (!perm?.id) continue;
-      if (state.resolvedPermissionIds.has(perm.id)) continue;
-      activeIds.add(perm.id);
+      const canonicalId = aliasPermissionId(perm.id);
+      if (state.resolvedPermissionIds.has(canonicalId)) continue;
+      activeIds.add(canonicalId);
       this.recordPendingPermission(state, perm, now, emitEvents && state.hydrated, false);
     }
     for (const existingId of Array.from(state.pendingPermissions.keys())) {
       if (!activeIds.has(existingId)) {
+        if (state.replyingPermissionIds.has(existingId)) continue;
+        const liveMeta = state.livePermissionRecordedAt.get(existingId);
+        if (
+          liveMeta &&
+          ((snapshotUpdatedAtMs > 0 && snapshotUpdatedAtMs < liveMeta.eventTs) ||
+            now - liveMeta.recordedAt < LIVE_PERMISSION_SNAPSHOT_GRACE_MS)
+        ) {
+          continue;
+        }
         state.pendingPermissions.delete(existingId);
         state.rawPermissionInputs.delete(existingId);
+        state.livePermissionRecordedAt.delete(existingId);
+        state.permissionUpstreamRequestIds.delete(existingId);
+        state.permissionUpstreamOptionIds.delete(existingId);
         if (emitEvents && state.hydrated && !state.resolvedPermissionIds.has(existingId)) {
-          this.markPermissionResolvedId(state, existingId);
           this.appendEvent(
             state,
             "permission_resolved",
@@ -2045,27 +2181,40 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       // A freshly created agent has zero prior history: attach its live stream and
       // mark it hydrated immediately so mobile's subsequent subscribe_thread completes
       // in <1ms without blocking on fetchAgentTimeline or listCommands.
-      this.ensureTimelineSubscription(state);
-      state.hydrated = true;
-      state.hasSnapshotData = true;
-      state.snapshotLoadedFromDisk = true;
-      this.scheduleWarmReleaseOrDetach(state.agent.id);
-      const gen = state.hydrationGeneration;
-      const tid = state.agent.id;
-      void this.client
-        .listCommands(tid)
-        .then((cmdRes) => {
-          if (
-            this.shuttingDown ||
-            this.threads.get(tid) !== state ||
-            state.hydrationGeneration !== gen ||
-            !state.hydrated
-          ) {
-            return;
-          }
-          this.applyCommandsResult(state, cmdRes, true);
-        })
-        .catch(() => undefined);
+      try {
+        this.ensureTimelineSubscription(state);
+        state.hydrated = true;
+        state.hasSnapshotData = true;
+        state.snapshotLoadedFromDisk = true;
+        this.scheduleWarmReleaseOrDetach(state.agent.id);
+        const gen = state.hydrationGeneration;
+        const tid = state.agent.id;
+        if (typeof this.client.listCommands === "function") {
+          void this.client
+            .listCommands(tid)
+            .then((cmdRes) => {
+              this.commandsSupported = true;
+              if (
+                this.shuttingDown ||
+                this.threads.get(tid) !== state ||
+                state.hydrationGeneration !== gen ||
+                !state.hydrated
+              ) {
+                return;
+              }
+              this.applyCommandsResult(state, cmdRes, true);
+            })
+            .catch((err) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              if (/unsupported|not\s+implemented|unknown\s+method|method\s+not\s+found/i.test(msg)) {
+                this.commandsSupported = false;
+              }
+            });
+        }
+      } catch {
+        // Transient subscription hiccup must not fail an already-created thread;
+        // leave hydrated=false so the subsequent subscribeThread performs full hydration.
+      }
     }
     if (cleanWsId) {
       const latestWs = this.workspaces.get(cleanWsId);
@@ -2429,13 +2578,14 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
           fullReset = true;
         }
       } else if (
-        // Legacy client without syncEpoch: preserve monotonic seq continuity if the
-        // bridge restarted while mobile held a higher lastSeq.
-        afterSeq > state.latestSeq &&
-        Number.isSafeInteger(afterSeq) &&
-        afterSeq <= Number.MAX_SAFE_INTEGER - 1_000_000
+        afterSeq > 0 &&
+        (afterSeq > state.latestSeq ||
+          (state.evictedUpToSeq > 0 && afterSeq < state.evictedUpToSeq))
       ) {
-        state.latestSeq = afterSeq;
+        // Legacy client without syncEpoch whose afterSeq cannot be reconciled with
+        // current state: never mutate state.latestSeq; force a clean fullReset instead.
+        effectiveAfterSeq = 0;
+        fullReset = true;
       }
     }
 
@@ -2558,7 +2708,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       }
       state.seenToolCallIds.clear();
       for (const toolId of snap.seenToolCallIds) {
-        state.seenToolCallIds.add(toolId);
+        recordSeenToolCallId(state.seenToolCallIds, toolId);
       }
       if (state.commands.length === 0 && snap.commands.length > 0) {
         state.commands = snap.commands.map((c) => ({ ...c }));
@@ -2952,6 +3102,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     if (prevSub) {
       void releaseSubscriptionHandle(prevSub);
     }
+    const wasHydrated = state.hydrated;
     state.hydrated = false;
     // Preserve staleSnapshotServed while any already-served subscriber remains
     // attached so a subsequent hydration (e.g., triggered by another subscriber
@@ -2969,6 +3120,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     if (!hasActiveServedSubscriber) {
       state.staleSnapshotServed = false;
     }
+    const shouldRehydrate = preserveStaleRetry || !wasHydrated || state.staleSnapshotServed;
     state.hydrationGeneration += 1;
     state.bufferedStreamEvents.length = 0;
 
@@ -2981,37 +3133,83 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       return;
     }
 
-    const timer = setTimeout(() => {
-      state.resubscribeTimer = undefined;
+    const executeResubscribe = () => {
       if (
         this.shuttingDown ||
         this.threads.get(threadId) !== state ||
-        (this.threadSubscribers.get(threadId)?.size ?? 0) === 0 ||
-        state.hydrating
+        (this.threadSubscribers.get(threadId)?.size ?? 0) === 0
       ) {
         return;
       }
       this.ensureTimelineSubscription(state);
-      if (preserveStaleRetry) {
-        // Retry full 400-entry hydration and only mark hydrated once fetchAgentTimeline succeeds.
+      if (shouldRehydrate) {
+        // Retry full hydration and only mark hydrated once fetchAgentTimeline succeeds.
         const retryGen = state.hydrationGeneration;
-        state.staleSnapshotServed = true;
+        if (preserveStaleRetry || hasActiveServedSubscriber) {
+          state.staleSnapshotServed = true;
+        }
         void this.ensureHydrated(state).catch(() => {
           if (
             !this.shuttingDown &&
             this.threads.get(threadId) === state &&
             state.hydrationGeneration === retryGen
           ) {
-            this.handleTimelineSubscriptionError(state, true);
+            this.handleTimelineSubscriptionError(state, preserveStaleRetry || hasActiveServedSubscriber);
           }
         });
       } else {
         state.hydrated = true;
         this.resyncThreadAfterReconnect(state);
       }
-    }, this.resubscribeRetryMs);
-    timer.unref?.();
-    state.resubscribeTimer = timer;
+    };
+
+    const scheduleTimer = () => {
+      if (
+        this.shuttingDown ||
+        this.threads.get(threadId) !== state ||
+        (this.threadSubscribers.get(threadId)?.size ?? 0) === 0 ||
+        state.resubscribeTimer
+      ) {
+        return;
+      }
+      const timer = setTimeout(() => {
+        state.resubscribeTimer = undefined;
+        if (
+          this.shuttingDown ||
+          this.threads.get(threadId) !== state ||
+          (this.threadSubscribers.get(threadId)?.size ?? 0) === 0
+        ) {
+          return;
+        }
+        if (state.hydrating) {
+          const inFlight = state.hydrating;
+          const genAtFire = state.hydrationGeneration;
+          void inFlight.catch(() => undefined).finally(() => {
+            if (
+              this.shuttingDown ||
+              this.threads.get(threadId) !== state ||
+              (this.threadSubscribers.get(threadId)?.size ?? 0) === 0 ||
+              state.hydrationGeneration !== genAtFire ||
+              state.timelineSub ||
+              state.resubscribeTimer
+            ) {
+              return;
+            }
+            if (state.hydrating) {
+              scheduleTimer();
+              return;
+            }
+            executeResubscribe();
+          });
+          return;
+        }
+        executeResubscribe();
+      }, this.resubscribeRetryMs);
+      timer.unref?.();
+      state.resubscribeTimer = timer;
+    };
+
+    scheduleTimer();
   }
 
   private releaseTimelineSubscription(threadId: string): Promise<void> {
@@ -3211,9 +3409,11 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
 
   private async ensureHydrated(state: ThreadBridgeState): Promise<void> {
     if (state.hydrated) return;
-    if (state.hydrating) {
-      await state.hydrating;
-      return;
+    while (state.hydrating) {
+      const activeGen = state.hydratingGeneration;
+      await state.hydrating.catch(() => undefined);
+      if (state.hydrated) return;
+      if (activeGen === state.hydrationGeneration) return;
     }
     const threadId = state.agent.id;
     const gen = state.hydrationGeneration;
@@ -3241,14 +3441,29 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
         settled: boolean;
         value: { commands?: Array<{ name: string; description?: string }> } | null;
       } = { settled: false, value: null };
-      const commandsPromise = this.client
-        .listCommands(threadId)
-        .catch(() => null)
-        .then((res) => {
-          commandsBox.value = res;
-          commandsBox.settled = true;
-          return res;
-        });
+      const commandsPromise =
+        typeof this.client.listCommands === "function"
+          ? this.client
+              .listCommands(threadId)
+              .then((res) => {
+                this.commandsSupported = true;
+                commandsBox.value = res;
+                commandsBox.settled = true;
+                return res;
+              })
+              .catch((err) => {
+                const msg = err instanceof Error ? err.message : String(err);
+                if (/unsupported|not\s+implemented|unknown\s+method|method\s+not\s+found/i.test(msg)) {
+                  this.commandsSupported = false;
+                }
+                commandsBox.value = null;
+                commandsBox.settled = true;
+                return null;
+              })
+          : (() => {
+              commandsBox.settled = true;
+              return Promise.resolve(null);
+            })();
 
       const subagentsBox: { settled: boolean; value: HydratedProviderSubagentsData | null } = {
         settled: false,
@@ -3324,9 +3539,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
           if (broadcastEnrichments) {
             this.upsertAgentState(freshAgent.agent, true);
           } else {
-            state.agent = freshAgent.agent;
-            state.agentSnapshotVersion += 1;
-            this.syncPendingPermissionsFromSnapshot(state, false);
+            this.upsertAgentState(freshAgent.agent, false, false);
           }
         }
       } else {
@@ -3365,10 +3578,12 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       .finally(() => {
         if (state.hydrating === work) {
           state.hydrating = undefined;
+          state.hydratingGeneration = undefined;
         }
       });
 
     state.hydrating = work;
+    state.hydratingGeneration = gen;
     await work;
   }
 
@@ -3545,7 +3760,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       const req = (msg.payload.request ?? msg.payload.permission) as PaseoPermissionRequestLike | undefined;
       if (req?.id) {
         const ts = parseIsoTimestampMs(typeof msg.payload.timestamp === "string" ? msg.payload.timestamp : undefined);
-        this.recordPendingPermission(state, req, ts, true, true);
+        this.recordPendingPermission(state, req, ts, true, true, true);
       }
       return;
     }
@@ -3624,8 +3839,14 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
             );
           }
         }
+        for (const reqId of state.pendingPermissions.keys()) {
+          this.markPermissionResolvedId(state, reqId);
+        }
         state.pendingPermissions.clear();
+        state.permissionUpstreamRequestIds.clear();
+        state.permissionUpstreamOptionIds.clear();
         state.rawPermissionInputs.clear();
+        state.livePermissionRecordedAt.clear();
         state.agent = { ...state.agent, status: "idle", updatedAt: new Date(ts).toISOString() };
         state.agentSnapshotVersion += 1;
         this.agentMutationEpoch += 1;
@@ -3650,8 +3871,14 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
           typeof event.error === "string" && event.error.trim().length > 0
             ? clipStringBounded(event.error, 4096)
             : "Turn failed";
+        for (const reqId of state.pendingPermissions.keys()) {
+          this.markPermissionResolvedId(state, reqId);
+        }
         state.pendingPermissions.clear();
+        state.permissionUpstreamRequestIds.clear();
+        state.permissionUpstreamOptionIds.clear();
         state.rawPermissionInputs.clear();
+        state.livePermissionRecordedAt.clear();
         state.agent = { ...state.agent, status: "error", updatedAt: new Date(ts).toISOString() };
         state.agentSnapshotVersion += 1;
         this.agentMutationEpoch += 1;
@@ -3689,7 +3916,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       case "permission_requested": {
         const req = event.request as PaseoPermissionRequestLike | undefined;
         if (!req?.id) return;
-        this.recordPendingPermission(state, req, ts, true, true);
+        this.recordPendingPermission(state, req, ts, true, true, true);
         return;
       }
       case "permission_resolved": {
@@ -3780,13 +4007,17 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     this.assertReady();
     const state = this.threads.get(threadId);
     if (!state) return { cancelled: false };
+    const status = mapPaseoStatusToKiteon(state.agent.status, state.pendingPermissions.size);
+    if (status === "idle" || status === "error") {
+      return { cancelled: false };
+    }
     await this.client.cancelAgent(threadId);
     return { cancelled: true };
   }
 
   async replyPermission(
     threadId: string,
-    requestId: string,
+    rawOrAliasRequestId: string,
     outcome: "selected" | "cancelled",
     optionId: string | undefined,
     _resolvedByClientId: string,
@@ -3794,15 +4025,21 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
   ): Promise<{ resolved: true }> {
     this.assertReady();
     const state = await this.ensureThreadState(threadId);
+    const requestId = aliasPermissionId(rawOrAliasRequestId);
     if (state.replyingPermissionIds.has(requestId)) {
       throw createDaemonError("ALREADY_RESOLVED", `Permission request ${requestId} is already being resolved`);
     }
     let pending = state.pendingPermissions.get(requestId);
-    if (!pending) {
+    if (!pending && !state.resolvedPermissionIds.has(requestId)) {
       const fresh = await this.client.fetchAgent(threadId).catch(() => null);
       if (fresh?.agent) {
-        state.agent = fresh.agent;
-        this.syncPendingPermissionsFromSnapshot(state, false);
+        this.upsertAgentState(fresh.agent, false, false);
+        const hostPerm = Array.isArray(fresh.agent.pendingPermissions)
+          ? fresh.agent.pendingPermissions.find((p) => p?.id && aliasPermissionId(p.id) === requestId)
+          : undefined;
+        if (hostPerm && !state.pendingPermissions.has(requestId)) {
+          this.recordPendingPermission(state, hostPerm, Date.now(), false, false);
+        }
         pending = state.pendingPermissions.get(requestId);
       }
     }
@@ -3810,13 +4047,15 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       throw createDaemonError("ALREADY_RESOLVED", `Permission request ${requestId} is no longer pending`);
     }
 
+    const canonicalOptionId =
+      optionId !== undefined && optionId.length > 0 ? aliasPermissionId(optionId) : optionId;
     const hasStructuredAnswer = Boolean(
       (extra?.answers && Object.keys(extra.answers).length > 0) ||
         (extra?.updatedInput && Object.keys(extra.updatedInput).length > 0),
     );
     if (outcome === "selected") {
-      if (optionId !== undefined && optionId.length > 0) {
-        const matchedOpt = pending.options.find((o) => o.optionId === optionId);
+      if (canonicalOptionId !== undefined && canonicalOptionId.length > 0) {
+        const matchedOpt = pending.options.find((o) => o.optionId === canonicalOptionId);
         const validOption = pending.options.length === 0 ? hasStructuredAnswer : Boolean(matchedOpt);
         if (!validOption) {
           throw createDaemonError("INVALID_OPTION", `Invalid optionId: ${optionId}`);
@@ -3834,15 +4073,23 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     }
 
     const origInput = state.rawPermissionInputs.get(requestId);
-    const response = mapKiteonPermissionReplyToPaseo(outcome, optionId, pending, extra, origInput);
+    const response = mapKiteonPermissionReplyToPaseo(outcome, canonicalOptionId, pending, extra, origInput);
+    const optionAliasMap = state.permissionUpstreamOptionIds.get(requestId);
+    if (response.selectedActionId && optionAliasMap?.has(response.selectedActionId)) {
+      response.selectedActionId = optionAliasMap.get(response.selectedActionId)!;
+    }
+    const upstreamRequestId = state.permissionUpstreamRequestIds.get(requestId) ?? rawOrAliasRequestId;
     state.replyingPermissionIds.add(requestId);
     try {
-      await this.client.respondToPermission(threadId, requestId, response);
+      await this.client.respondToPermission(threadId, upstreamRequestId, response);
     } finally {
       state.replyingPermissionIds.delete(requestId);
     }
     state.pendingPermissions.delete(requestId);
     state.rawPermissionInputs.delete(requestId);
+    state.livePermissionRecordedAt.delete(requestId);
+    state.permissionUpstreamRequestIds.delete(requestId);
+    state.permissionUpstreamOptionIds.delete(requestId);
     state.agentSnapshotVersion += 1;
     this.agentMutationEpoch += 1;
     if (!state.resolvedPermissionIds.has(requestId)) {
@@ -3854,7 +4101,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
           {
             requestId,
             outcome,
-            ...(outcome === "selected" && optionId ? { optionId } : {}),
+            ...(outcome === "selected" && canonicalOptionId ? { optionId: canonicalOptionId } : {}),
           },
           Date.now(),
           true,
@@ -4014,9 +4261,11 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       return notes;
     };
 
+    let usageRpcSucceeded = false;
     if (typeof this.client.listUsageReports === "function") {
       try {
         const res = await this.client.listUsageReports({ forceRefresh: Boolean(options?.forceRefresh) });
+        usageRpcSucceeded = true;
         const rawReports = Array.isArray(res?.reports) ? res.reports : [];
         for (const entry of rawReports) {
           if (providers.length >= 32) break;
@@ -4071,6 +4320,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     if (providers.length === 0 && typeof this.client.listProviderUsage === "function") {
       try {
         const res = await this.client.listProviderUsage();
+        usageRpcSucceeded = true;
         const rawProviders = Array.isArray(res?.providers) ? res.providers : [];
         for (const p of rawProviders) {
           if (providers.length >= 32) break;
@@ -4107,6 +4357,8 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
         // Best-effort: return localSummary when Paseo host does not expose provider usage
       }
     }
+
+    this.providerUsageSupport = usageRpcSucceeded ? "native" : "partial";
 
     return {
       fetchedAt: now,
@@ -4146,13 +4398,29 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
         runtimeControls: { level: "native" },
         imageAttachments: { level: "native" },
         historyPagination: { level: "native" },
-        commandsAndContext: { level: "native" },
-        workspaceHierarchy: { level: "native" },
+        commandsAndContext: this.commandsSupported
+          ? { level: "native" }
+          : {
+              level: "partial",
+              reason: "Reports context usage when emitted by Paseo; connected host does not expose slash commands.",
+            },
+        workspaceHierarchy: this.workspaceSupportDetected
+          ? { level: "native" }
+          : {
+              level: "unsupported",
+              reason: "Connected Paseo host does not expose workspace directory endpoints.",
+            },
         crossEngineHandoff: {
           level: "partial",
           reason: "Same-provider model switching is supported; cross-provider handoff inside one session is not supported by Paseo.",
         },
-        providerUsage: { level: "native" },
+        providerUsage:
+          this.providerUsageSupport === "native"
+            ? { level: "native" }
+            : {
+                level: "partial",
+                reason: "Reports local bridge activity summary; connected Paseo host does not expose upstream quota reports.",
+              },
       },
     };
   }

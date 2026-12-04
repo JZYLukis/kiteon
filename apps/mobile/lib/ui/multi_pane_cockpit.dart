@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/breakpoints.dart';
+import '../core/error_format.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/send_queue_store.dart';
@@ -469,6 +470,7 @@ class MultiPaneCockpitWorkspace extends StatefulWidget {
     required this.paneSlots,
     required this.focusedPaneIndex,
     required this.replyExpanded,
+    this.imeBottomInset = 0.0,
     required this.onReplyExpandedChanged,
     required this.leftOffsetPx,
     required this.onFocusPane,
@@ -500,6 +502,7 @@ class MultiPaneCockpitWorkspace extends StatefulWidget {
   final List<String?> paneSlots;
   final int focusedPaneIndex;
   final bool replyExpanded;
+  final double imeBottomInset;
   final ValueChanged<bool> onReplyExpandedChanged;
   final double leftOffsetPx;
   final ValueChanged<int> onFocusPane;
@@ -540,9 +543,13 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
   final Map<int, ({Offset pos, String? threadId})> _cellPointerDown = {};
 
   bool _sending = false;
+  bool _queueing = false;
   bool _restoringDraft = false;
   bool _contextCardOpen = false;
   bool _suppressNextPointerFocus = false;
+  bool _sawImeOpenWhileExpanded = false;
+  bool _imeCollapseScheduled = false;
+  int _composerModalOpenCount = 0;
   String? _draftHostKey;
   String? _draftThreadId;
 
@@ -617,6 +624,8 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
       });
     } else if (oldWidget.replyExpanded && !widget.replyExpanded) {
       _contextCardOpen = false;
+      _sawImeOpenWhileExpanded = false;
+      _imeCollapseScheduled = false;
       _promptFocusNode.unfocus();
     }
   }
@@ -668,10 +677,23 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
   }
 
   void _collapseReplyDock() {
+    _sawImeOpenWhileExpanded = false;
+    _imeCollapseScheduled = false;
     if (!widget.replyExpanded) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _contextCardOpen = false);
     widget.onReplyExpandedChanged(false);
+  }
+
+  Future<T?> _runWithComposerModal<T>(Future<T> Function() action) async {
+    _composerModalOpenCount++;
+    _sawImeOpenWhileExpanded = false;
+    _imeCollapseScheduled = false;
+    try {
+      return await action();
+    } finally {
+      _composerModalOpenCount = math.max(0, _composerModalOpenCount - 1);
+    }
   }
 
   void _showNotice(String msg) {
@@ -681,34 +703,21 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
     );
   }
 
-  void _insertIntoComposer(String text, {bool prependIfNonEmpty = false}) {
+  void _insertSlashTriggerIntoComposer() {
     final ctrl = widget.promptController;
     final current = ctrl.text;
-    final sel = ctrl.selection;
-    final start =
-        (sel.isValid && sel.start >= 0 && sel.start <= current.length)
-            ? sel.start
-            : current.length;
-    final end = (sel.isValid && sel.end >= start && sel.end <= current.length)
-        ? sel.end
-        : start;
-    String nextText;
-    int nextOffset;
-    if (prependIfNonEmpty && current.trim().isNotEmpty && start == end) {
-      nextText = '$text$current';
-      nextOffset = text.length;
-    } else if (text.startsWith('/') &&
-        current.startsWith('/') &&
-        !current.contains(' ')) {
-      nextText = text;
-      nextOffset = text.length;
+    final trimmedLeft = current.trimLeft();
+    final String nextText;
+    if (trimmedLeft.isEmpty) {
+      nextText = '/';
+    } else if (trimmedLeft.startsWith('/')) {
+      nextText = trimmedLeft;
     } else {
-      nextText = current.replaceRange(start, end, text);
-      nextOffset = start + text.length;
+      nextText = '/ $trimmedLeft';
     }
     ctrl.value = TextEditingValue(
       text: nextText,
-      selection: TextSelection.collapsed(offset: nextOffset),
+      selection: const TextSelection.collapsed(offset: 1),
     );
     _promptFocusNode.requestFocus();
   }
@@ -752,6 +761,12 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
           }
           _collapseReplyDock();
         }
+      } else if (mounted) {
+        final rawErr = widget.controller.lastError;
+        final msg = (rawErr != null && rawErr.trim().isNotEmpty)
+            ? formatUserFriendlyError(rawErr, widget.strings)
+            : widget.strings.sendPromptFailedError;
+        _showNotice(msg);
       }
     } finally {
       if (mounted) {
@@ -761,6 +776,7 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
   }
 
   Future<void> _queueFocusedPrompt(String text) async {
+    if (_queueing || _sending) return;
     final tid = _focusedThreadId;
     if (tid == null) return;
     final hasText = text.trim().isNotEmpty;
@@ -771,31 +787,38 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
         .map((a) => a.toProtocolAttachment())
         .toList(growable: false);
     final hostKey = widget.controller.activeHostKey;
-    final queued = await widget.controller.enqueuePrompt(
-      text,
-      attachments: protocolAtts,
-      threadId: tid,
-    );
-    if (queued == null) {
+    setState(() => _queueing = true);
+    try {
+      final queued = await widget.controller.enqueuePrompt(
+        text,
+        attachments: protocolAtts,
+        threadId: tid,
+      );
+      if (queued == null) {
+        if (mounted) {
+          _showNotice(widget.strings.queueFullError);
+        }
+        return;
+      }
+      if (hostKey != null && hostKey.isNotEmpty) {
+        widget.controller.draftStore?.clearDraft(hostKey, tid);
+      }
+      _ephemeralDrafts.remove(tid);
+      final stillSame =
+          widget.controller.activeHostKey == hostKey && _focusedThreadId == tid;
+      if (stillSame && widget.promptController.text == text) {
+        widget.promptController.clear();
+      }
       if (mounted) {
-        _showNotice(widget.strings.queueFullError);
+        if (stillSame) {
+          setState(() => _pendingAttachments.clear());
+        }
+        _collapseReplyDock();
       }
-      return;
-    }
-    if (hostKey != null && hostKey.isNotEmpty) {
-      widget.controller.draftStore?.clearDraft(hostKey, tid);
-    }
-    _ephemeralDrafts.remove(tid);
-    final stillSame =
-        widget.controller.activeHostKey == hostKey && _focusedThreadId == tid;
-    if (stillSame && widget.promptController.text == text) {
-      widget.promptController.clear();
-    }
-    if (mounted) {
-      if (stillSame) {
-        setState(() => _pendingAttachments.clear());
+    } finally {
+      if (mounted) {
+        setState(() => _queueing = false);
       }
-      _collapseReplyDock();
     }
   }
 
@@ -807,27 +830,51 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
     final cellTid =
         slotIndex < widget.paneSlots.length ? widget.paneSlots[slotIndex] : null;
     if (cellTid == null) return;
+    final preThread = widget.controller.threadById(cellTid);
+    if (preThread == null) return;
+    if (item.attachments.isNotEmpty &&
+        !widget.controller.supportsImageAttachmentsFor(preThread)) {
+      if (mounted) {
+        _showNotice(widget.strings.queueEditAttachmentsUnsupportedError);
+      }
+      return;
+    }
     await queue.remove(item.id);
+    final targetThread = widget.controller.threadById(cellTid);
     if (!mounted ||
         widget.controller.activeHostKey != origHostKey ||
-        !widget.paneSlots.contains(cellTid)) {
+        !widget.paneSlots.contains(cellTid) ||
+        targetThread == null ||
+        (item.attachments.isNotEmpty &&
+            !widget.controller.supportsImageAttachmentsFor(targetThread))) {
       await queue.requeueFront(item);
+      if (mounted &&
+          item.attachments.isNotEmpty &&
+          targetThread != null &&
+          !widget.controller.supportsImageAttachmentsFor(targetThread)) {
+        _showNotice(widget.strings.queueEditAttachmentsUnsupportedError);
+      }
       return;
     }
     final restored = <_DockPendingAttachment>[];
-    final targetThread = widget.controller.threadById(cellTid);
-    if (widget.controller.supportsImageAttachmentsFor(targetThread)) {
-      for (final a in item.attachments) {
-        try {
-          restored.add(_DockPendingAttachment(
-            bytes: Uint8List.fromList(base64Decode(a.data)),
-            mimeType: a.mimeType,
-            fileName: _sanitizeDockAttachmentName(a.fileName, a.mimeType),
-          ));
-        } catch (_) {
-          // ignore malformed cached base64
-        }
+    for (final a in item.attachments) {
+      try {
+        restored.add(_DockPendingAttachment(
+          bytes: Uint8List.fromList(base64Decode(a.data)),
+          mimeType: a.mimeType,
+          fileName: _sanitizeDockAttachmentName(a.fileName, a.mimeType),
+        ));
+      } catch (_) {
+        // handled below
       }
+    }
+    if (item.attachments.isNotEmpty &&
+        restored.length < item.attachments.length) {
+      await queue.requeueFront(item);
+      if (mounted) {
+        _showNotice(widget.strings.queueEditAttachmentsUnsupportedError);
+      }
+      return;
     }
     // Persist the edited text directly under cellTid and pre-sync _draftThreadId
     // BEFORE shifting focus so didUpdateWidget never clobbers the restored text
@@ -873,13 +920,26 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
     if (cellTid == null) return;
     final hostKey = widget.controller.activeHostKey;
     final store = widget.controller.draftStore;
+    final prevDraft = cellTid == _focusedThreadId
+        ? widget.promptController.text
+        : ((store != null && hostKey != null && hostKey.isNotEmpty)
+            ? store.draftFor(hostKey, cellTid)
+            : (_ephemeralDrafts[cellTid] ?? ''));
     if (store != null && hostKey != null && hostKey.isNotEmpty) {
       store.setDraft(hostKey, cellTid, promptText);
     } else {
       _ephemeralDrafts[cellTid] = promptText;
     }
+    final switchingThread =
+        hostKey != _draftHostKey || cellTid != _draftThreadId;
     _draftHostKey = hostKey;
     _draftThreadId = cellTid;
+    if (switchingThread && (_pendingAttachments.isNotEmpty || _contextCardOpen)) {
+      setState(() {
+        _pendingAttachments.clear();
+        _contextCardOpen = false;
+      });
+    }
     _restoringDraft = true;
     try {
       widget.promptController.value = TextEditingValue(
@@ -891,6 +951,46 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
     }
     widget.onFocusPane(slotIndex);
     widget.onReplyExpandedChanged(true);
+    if (prevDraft.trim().isNotEmpty && prevDraft != promptText && mounted) {
+      final s = widget.strings;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(
+            s.draftReplacedUndoNotice(prevDraft.trim()),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          duration: const Duration(seconds: 4),
+          action: SnackBarAction(
+            label: s.undoAction,
+            onPressed: () {
+              if (!mounted) return;
+              if (store != null && hostKey != null && hostKey.isNotEmpty) {
+                store.setDraft(hostKey, cellTid, prevDraft);
+              } else {
+                _ephemeralDrafts[cellTid] = prevDraft;
+              }
+              if (_focusedThreadId == cellTid &&
+                  widget.controller.activeHostKey == hostKey) {
+                _restoringDraft = true;
+                try {
+                  widget.promptController.value = TextEditingValue(
+                    text: prevDraft,
+                    selection:
+                        TextSelection.collapsed(offset: prevDraft.length),
+                  );
+                } finally {
+                  _restoringDraft = false;
+                }
+              }
+              setState(() {});
+            },
+          ),
+        ),
+      );
+    }
   }
 
   void _insertStarterCommandFromCell(int slotIndex, String commandPrefix) {
@@ -910,8 +1010,16 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
     } else {
       _ephemeralDrafts[cellTid] = nextText;
     }
+    final switchingThread =
+        hostKey != _draftHostKey || cellTid != _draftThreadId;
     _draftHostKey = hostKey;
     _draftThreadId = cellTid;
+    if (switchingThread && (_pendingAttachments.isNotEmpty || _contextCardOpen)) {
+      setState(() {
+        _pendingAttachments.clear();
+        _contextCardOpen = false;
+      });
+    }
     _restoringDraft = true;
     try {
       widget.promptController.value = TextEditingValue(
@@ -939,25 +1047,26 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
     final origHostKey = widget.controller.activeHostKey;
     PickedImageData? picked;
     try {
-      if (widget.onPickImage != null) {
-        picked = await widget.onPickImage!();
-      } else {
+      picked = await _runWithComposerModal<PickedImageData?>(() async {
+        if (widget.onPickImage != null) {
+          return widget.onPickImage!();
+        }
         final xfile = await ImagePicker().pickImage(
           source: ImageSource.gallery,
           maxWidth: 1600,
           maxHeight: 1600,
           imageQuality: 85,
         );
-        if (xfile == null) return;
+        if (xfile == null) return null;
         final bytes = await xfile.readAsBytes();
         final detected = detectAllowedImageMime(bytes);
         if (detected == null) {
           _showNotice(s.attachmentUnsupportedError);
-          return;
+          return null;
         }
-        picked = PickedImageData(
+        return PickedImageData(
             bytes: bytes, mimeType: detected, fileName: xfile.name);
-      }
+      });
     } catch (_) {
       return;
     }
@@ -1002,11 +1111,13 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
     final origHostKey = widget.controller.activeHostKey;
     final origTid = _focusedThreadId;
     final original = _pendingAttachments[index];
-    final annotated = await Navigator.of(context).push<Uint8List>(
-      MaterialPageRoute<Uint8List>(
-        builder: (_) => ImageAnnotatorPage(
-          imageBytes: original.bytes,
-          strings: widget.strings,
+    final annotated = await _runWithComposerModal<Uint8List?>(
+      () => Navigator.of(context).push<Uint8List>(
+        MaterialPageRoute<Uint8List>(
+          builder: (_) => ImageAnnotatorPage(
+            imageBytes: original.bytes,
+            strings: widget.strings,
+          ),
         ),
       ),
     );
@@ -1047,63 +1158,65 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
   }
 
   void _showAddSheetForFocused() {
-    FocusManager.instance.primaryFocus?.unfocus();
     final ctrl = widget.controller;
     final thread = _focusedThread;
     final allowImages = ctrl.supportsImageAttachmentsFor(thread);
     final allowSlash = ctrl.supportsCommandsAndContextFor(thread);
     if (!allowImages && !allowSlash) return;
     final s = widget.strings;
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      constraints: wideSheetConstraints(context),
-      builder: (sheetCtx) => SafeArea(
-        key: const Key('composer_add_sheet'),
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                s.addMenuTitle,
-                style: const TextStyle(
-                    fontSize: AppType.uiLg, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  if (allowImages)
-                    AddActionTile(
-                      key: const Key('attach_image_btn'),
-                      icon: Icons.photo_library_outlined,
-                      label: s.addPhotoLabel,
-                      onTap: () {
-                        Navigator.of(sheetCtx).pop();
-                        unawaited(_pickImageForFocused());
-                      },
-                    ),
-                  if (allowSlash)
-                    AddActionTile(
-                      key: const Key('add_slash_command_btn'),
-                      icon: Icons.terminal,
-                      label: s.addSlashCommandLabel,
-                      onTap: () {
-                        Navigator.of(sheetCtx).pop();
-                        _insertIntoComposer('/', prependIfNonEmpty: true);
-                      },
-                    ),
-                ],
-              ),
-            ],
+    unawaited(_runWithComposerModal<void>(() {
+      FocusManager.instance.primaryFocus?.unfocus();
+      return showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        constraints: wideSheetConstraints(context),
+        builder: (sheetCtx) => SafeArea(
+          key: const Key('composer_add_sheet'),
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  s.addMenuTitle,
+                  style: const TextStyle(
+                      fontSize: AppType.uiLg, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    if (allowImages)
+                      AddActionTile(
+                        key: const Key('attach_image_btn'),
+                        icon: Icons.photo_library_outlined,
+                        label: s.addPhotoLabel,
+                        onTap: () {
+                          Navigator.of(sheetCtx).pop();
+                          unawaited(_pickImageForFocused());
+                        },
+                      ),
+                    if (allowSlash)
+                      AddActionTile(
+                        key: const Key('add_slash_command_btn'),
+                        icon: Icons.terminal,
+                        label: s.addSlashCommandLabel,
+                        onTap: () {
+                          Navigator.of(sheetCtx).pop();
+                          _insertSlashTriggerIntoComposer();
+                        },
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-    );
+      );
+    }));
   }
 
   Widget? _buildPendingAttachmentsBar(AppColors c) {
@@ -1112,12 +1225,12 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
       return null;
     }
     return SizedBox(
-      height: 70,
+      height: 76,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.only(top: 4, right: 6),
+        padding: const EdgeInsets.only(top: 10, right: 10),
         itemCount: _pendingAttachments.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        separatorBuilder: (_, __) => const SizedBox(width: 10),
         itemBuilder: (context, i) {
           final att = _pendingAttachments[i];
           return Stack(
@@ -1139,19 +1252,27 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                 ),
               ),
               Positioned(
-                top: -4,
-                right: -4,
+                top: -10,
+                right: -10,
                 child: InkWell(
+                  key: Key('dock_remove_attachment_$i'),
+                  borderRadius: BorderRadius.circular(18),
                   onTap: () => setState(() => _pendingAttachments.removeAt(i)),
-                  child: Container(
-                    width: 18,
-                    height: 18,
-                    decoration: BoxDecoration(
-                      color: c.background,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: c.border),
+                  child: SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: Center(
+                      child: Container(
+                        width: 20,
+                        height: 20,
+                        decoration: BoxDecoration(
+                          color: c.background,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: c.border),
+                        ),
+                        child: Icon(Icons.close, size: 12, color: c.foreground),
+                      ),
                     ),
-                    child: Icon(Icons.close, size: 12, color: c.foreground),
                   ),
                 ),
               ),
@@ -1583,10 +1704,11 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                           key: const Key('multi_pane_strip_stop_btn'),
                           style: IconButton.styleFrom(
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            visualDensity: VisualDensity.compact,
                             padding: EdgeInsets.zero,
-                            minimumSize: const Size(28, 28),
+                            minimumSize: const Size(36, 36),
                           ),
+                          constraints:
+                              const BoxConstraints(minWidth: 36, minHeight: 36),
                           tooltip: s.stopTurn,
                           icon: Icon(Icons.stop_circle_outlined,
                               size: 18, color: c.destructive),
@@ -1748,10 +1870,10 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                         style: IconButton.styleFrom(
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           padding: EdgeInsets.zero,
-                          minimumSize: const Size(34, 34),
+                          minimumSize: const Size(36, 36),
                         ),
                         constraints:
-                            const BoxConstraints(minWidth: 34, minHeight: 34),
+                            const BoxConstraints(minWidth: 36, minHeight: 36),
                         tooltip: s.multiPaneCollapseReplyTooltip,
                         icon: Icon(Icons.keyboard_arrow_down,
                             size: 20, color: c.foregroundSubtle),
@@ -1771,6 +1893,9 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                         final matches = filterSlashCommands(
                           val.text,
                           timeline.config.availableCommands,
+                          cursorOffset: val.selection.isValid
+                              ? val.selection.baseOffset
+                              : null,
                         );
                         return SlashCommandMenu(
                           matches: matches,
@@ -1779,7 +1904,10 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                           onSelect: (cmd) {
                             unawaited(HapticFeedback.selectionClick()
                                 .catchError((Object _) {}));
-                            _insertIntoComposer('/${cmd.name.trim()} ');
+                            widget.promptController.value =
+                                applySlashCommandSelection(
+                                    widget.promptController.value, cmd.name);
+                            _promptFocusNode.requestFocus();
                           },
                         );
                       },
@@ -1814,14 +1942,16 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                         : null,
                     onModeTap: ctrl.supportsRuntimeControlsFor(thread)
                         ? () {
-                            FocusManager.instance.primaryFocus?.unfocus();
                             if (!ctrl.isConnected) return;
-                            unawaited(showModePickerSheet(
-                              context: context,
-                              controller: ctrl,
-                              thread: thread,
-                              strings: s,
-                            ));
+                            unawaited(_runWithComposerModal<void>(() {
+                              FocusManager.instance.primaryFocus?.unfocus();
+                              return showModePickerSheet(
+                                context: context,
+                                controller: ctrl,
+                                thread: thread,
+                                strings: s,
+                              );
+                            }));
                           }
                         : null,
                   ),
@@ -1831,7 +1961,7 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                   strings: s,
                   connected: ctrl.isConnected && tid != null,
                   running: isRunning,
-                  sending: _sending,
+                  sending: _sending || _queueing,
                   hasAttachments: ctrl.supportsImageAttachmentsFor(thread) &&
                       _pendingAttachments.isNotEmpty,
                   canQueue: ctrl.sendQueueStore != null && tid != null,
@@ -1855,14 +1985,16 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                   onModelTap: (thread != null &&
                           ctrl.supportsRuntimeControlsFor(thread))
                       ? () {
-                          FocusManager.instance.primaryFocus?.unfocus();
                           if (!ctrl.isConnected) return;
-                          unawaited(showSessionControlsSheet(
-                            context: context,
-                            controller: ctrl,
-                            thread: thread,
-                            strings: s,
-                          ));
+                          unawaited(_runWithComposerModal<void>(() {
+                            FocusManager.instance.primaryFocus?.unfocus();
+                            return showSessionControlsSheet(
+                              context: context,
+                              controller: ctrl,
+                              thread: thread,
+                              strings: s,
+                            );
+                          }));
                         }
                       : null,
                   attachmentsBar: _buildPendingAttachmentsBar(c),
@@ -1899,6 +2031,8 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
             : MediaQuery.sizeOf(context).height;
 
         if (!widget.replyExpanded) {
+          _sawImeOpenWhileExpanded = false;
+          _imeCollapseScheduled = false;
           return Column(
             key: const Key('multi_pane_idle_workspace'),
             children: [
@@ -1911,95 +2045,125 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
         final focusedInTop = widget.mode.isSlotInTopRow(widget.focusedPaneIndex);
         final focusedInBottom =
             widget.mode.isSlotInBottomRow(widget.focusedPaneIndex);
-        final imeOpen = MediaQuery.viewInsetsOf(context).bottom > 48.0;
-        final stackComposerMaxH = math.min(340.0, availH * 0.50);
+        final bottomInset = math.max(
+          widget.imeBottomInset,
+          MediaQuery.viewInsetsOf(context).bottom,
+        );
+        final imeOpen = bottomInset > 48.0;
+        final isCurrentRoute = ModalRoute.of(context)?.isCurrent ?? true;
+        if (!isCurrentRoute || _composerModalOpenCount > 0) {
+          _sawImeOpenWhileExpanded = false;
+          _imeCollapseScheduled = false;
+        } else if (imeOpen) {
+          _sawImeOpenWhileExpanded = true;
+          _imeCollapseScheduled = false;
+        } else if (_sawImeOpenWhileExpanded && bottomInset <= 4.0) {
+          // Soft keyboard was open and has now been dismissed by the user
+          // (OS IME hide button or first Back gesture). Collapse the reply
+          // dock cleanly so the full multi-pane grid is restored (ADR 0009).
+          _sawImeOpenWhileExpanded = false;
+          if (!_imeCollapseScheduled) {
+            _imeCollapseScheduled = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              _imeCollapseScheduled = false;
+              if (!mounted ||
+                  !widget.replyExpanded ||
+                  _composerModalOpenCount > 0) {
+                return;
+              }
+              final currentInset = math.max(
+                widget.imeBottomInset,
+                MediaQuery.viewInsetsOf(context).bottom,
+              );
+              final stillCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+              if (stillCurrent && currentInset <= 4.0) {
+                _collapseReplyDock();
+              }
+            });
+          }
+        }
+
         final columnComposerMaxH = math.min(
           340.0,
           math.max(0.0, math.min(availH * 0.62, availH - 44.0)),
         );
 
         // ADR 0009 §2.5 Row-Aware Spatial Avoidance:
+        // Keep the root Column and expanded composer dock structurally stable
+        // across IME animations and row switches so EditableText never unmounts
+        // or drops its TextInputConnection while the soft keyboard opens.
         // - Top-row focus:
         //   * When soft keyboard (IME) is open or vertical budget is tight
         //     (< 460dp), isolate the top row cleanly above the composer so the
         //     top row keeps maximum readable height with zero peeking bottom
         //     seam or hidden-row semantics leak.
         //   * With hardware keyboard / generous vertical room, keep the full
-        //     grid stationary and overlay the dimmed bottom row cleanly.
+        //     grid visible with a tap-to-dismiss scrim over the bottom row.
         // - Bottom-row focus: hide top row while typing so bottom row glides
         //   cleanly upward directly above the expanded composer + keyboard.
+        final Widget panesArea;
+        final Key layoutKey;
+        var elevatedOverlay = false;
         if (focusedInTop) {
-          if (imeOpen || availH < 460.0) {
-            return Column(
-              key: const Key('multi_pane_composer_top_focus_layout'),
-              children: [
-                Expanded(child: _buildTopRowOnly(context, hinge, availW)),
-                _buildExpandedComposerDock(
-                  context,
-                  maxHeight: columnComposerMaxH,
-                  elevatedOverlay: false,
-                ),
-              ],
-            );
-          }
-          return Stack(
-            key: const Key('multi_pane_composer_top_focus_layout'),
-            children: [
-              Positioned.fill(
-                child: _buildFullGrid(context, hinge, availW),
-              ),
-              Positioned(
-                left: 0,
-                right: 0,
-                top: availH * 0.5,
-                bottom: 0,
-                child: ExcludeSemantics(
-                  child: GestureDetector(
-                    key: const Key('multi_pane_composer_scrim'),
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _collapseReplyDock,
-                    child: ColoredBox(
-                      color: c.background.withValues(alpha: 0.48),
-                    ),
-                  ),
-                ),
-              ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: _buildExpandedComposerDock(
-                  context,
-                  maxHeight: stackComposerMaxH,
-                  elevatedOverlay: true,
-                ),
-              ),
-            ],
-          );
-        }
-
-        if (focusedInBottom) {
-          return Column(
-            key: const Key('multi_pane_composer_bottom_focus_layout'),
-            children: [
-              Expanded(child: _buildBottomRowOnly(context, hinge, availW)),
-              _buildExpandedComposerDock(
-                context,
-                maxHeight: columnComposerMaxH,
-                elevatedOverlay: false,
-              ),
-            ],
-          );
+          layoutKey = const Key('multi_pane_composer_top_focus_layout');
+          final isolateTopRow = imeOpen ||
+              _sawImeOpenWhileExpanded ||
+              _imeCollapseScheduled ||
+              availH < 460.0;
+          elevatedOverlay = !isolateTopRow;
+          panesArea = isolateTopRow
+              ? _buildTopRowOnly(context, hinge, availW)
+              : LayoutBuilder(
+                  builder: (context, gridBox) {
+                    final gridH = gridBox.maxHeight.isFinite
+                        ? gridBox.maxHeight
+                        : availH;
+                    return Stack(
+                      children: [
+                        Positioned.fill(
+                          child: _buildFullGrid(context, hinge, availW),
+                        ),
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          top: gridH * 0.5,
+                          bottom: 0,
+                          child: ExcludeSemantics(
+                            child: GestureDetector(
+                              key: const Key('multi_pane_composer_scrim'),
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _collapseReplyDock,
+                              child: ColoredBox(
+                                color: c.background.withValues(alpha: 0.48),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                );
+        } else if (focusedInBottom) {
+          layoutKey = const Key('multi_pane_composer_bottom_focus_layout');
+          panesArea = _buildBottomRowOnly(context, hinge, availW);
+        } else {
+          layoutKey = const Key('multi_pane_composer_split2_layout');
+          panesArea = _buildFullGrid(context, hinge, availW);
         }
 
         return Column(
-          key: const Key('multi_pane_composer_split2_layout'),
+          key: const Key('multi_pane_expanded_workspace'),
           children: [
-            Expanded(child: _buildFullGrid(context, hinge, availW)),
+            Expanded(
+              child: KeyedSubtree(
+                key: layoutKey,
+                child: panesArea,
+              ),
+            ),
             _buildExpandedComposerDock(
               context,
               maxHeight: columnComposerMaxH,
-              elevatedOverlay: false,
+              elevatedOverlay: elevatedOverlay,
             ),
           ],
         );
@@ -2083,10 +2247,11 @@ class _MultiPaneEmptySlot extends StatelessWidget {
                     key: Key('pane_close_btn_$paneIndex'),
                     style: IconButton.styleFrom(
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
-                      minimumSize: const Size(26, 26),
+                      minimumSize: const Size(40, 40),
                     ),
+                    constraints:
+                        const BoxConstraints(minWidth: 40, minHeight: 40),
                     tooltip: strings.multiPaneClosePaneTooltip,
                     icon: Icon(Icons.close, size: 15, color: c.foregroundSubtle),
                     onPressed: onClosePane,

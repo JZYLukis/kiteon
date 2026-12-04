@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
-import '../core/code_highlight.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/ui_prefs.dart';
@@ -684,8 +683,12 @@ class _TurnWorkSectionState extends State<TurnWorkSection> {
 
     final header = !expandable
         ? const SizedBox.shrink()
-        : InkWell(
-            key: Key('turn_bar_toggle_${turn.turnKey}'),
+        : Semantics(
+            button: true,
+            expanded: expanded,
+            label: _headerLabel(),
+            child: InkWell(
+              key: Key('turn_bar_toggle_${turn.turnKey}'),
             borderRadius: BorderRadius.circular(4),
             onTap: () {
               final nextExpanded = !expanded;
@@ -754,6 +757,7 @@ class _TurnWorkSectionState extends State<TurnWorkSection> {
                   ],
                 ),
               ),
+            ),
             ),
           );
 
@@ -937,6 +941,7 @@ class _TurnWorkSectionState extends State<TurnWorkSection> {
               turnRunning: streamingActive,
               strings: widget.strings,
               codeHighlightEnabled: widget.codeHighlightEnabled,
+              toolDetailsDisplayMode: widget.toolDetailsDisplayMode,
               isSearchTarget: item.index == widget.activeSearchEntryIdx,
               searchDismissed: widget.searchDismissedKeys.contains(dismissKey),
               onDismissSearchReveal: widget.onDismissSearchReveal != null
@@ -1172,8 +1177,12 @@ class _ReasoningRowState extends State<ReasoningRow> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          InkWell(
-            key: Key('reasoning_toggle_${widget.entry.id}'),
+          Semantics(
+            button: true,
+            expanded: expanded,
+            label: labelText,
+            child: InkWell(
+              key: Key('reasoning_toggle_${widget.entry.id}'),
             borderRadius: BorderRadius.circular(4),
             onTap: () {
               final nextOpen = !expanded;
@@ -1234,6 +1243,7 @@ class _ReasoningRowState extends State<ReasoningRow> {
                 ),
               ),
             ),
+          ),
           ),
           if (expanded)
             Container(
@@ -1423,124 +1433,134 @@ class QuietToolRow extends StatelessWidget {
     final titleText = formatCleanToolTitle(entry, strings);
     final bucket = classifyToolActionBucket(entry);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        InkWell(
-          key: Key('tool_row_${entry.id}'),
-          borderRadius: BorderRadius.circular(4),
-          onTap: hasExpandableDetails
-              ? () {
-                  final nextOpen = !expanded;
-                  if (searchReveal && !nextOpen) {
-                    onDismissSearchReveal?.call();
-                    if (baseOpen) onToggle(false);
-                    return;
-                  }
-                  onToggle(nextOpen);
-                }
-              : null,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 36),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
-              child: Row(
-                children: [
-                  Icon(_iconForToolBucket(bucket, hasDiffs: hasDiffs),
-                      size: 15, color: iconColor),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: running
-                        ? Row(
-                            children: [
-                              Expanded(
-                                child: ShimmerText(
-                                  text: titleText,
-                                  maxLines: 1,
-                                  style: TextStyle(
-                                    fontSize: AppType.uiBase,
-                                    fontWeight: FontWeight.w500,
-                                    color: c.running,
-                                  ),
-                                ),
+    final headerRow = InkWell(
+      key: Key('tool_row_${entry.id}'),
+      borderRadius: BorderRadius.circular(4),
+      onTap: hasExpandableDetails
+          ? () {
+              final nextOpen = !expanded;
+              if (searchReveal && !nextOpen) {
+                onDismissSearchReveal?.call();
+                if (baseOpen) onToggle(false);
+                return;
+              }
+              onToggle(nextOpen);
+            }
+          : null,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 36),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+          child: Row(
+            children: [
+              Icon(_iconForToolBucket(bucket, hasDiffs: hasDiffs),
+                  size: 15, color: iconColor),
+              const SizedBox(width: 7),
+              Expanded(
+                child: running
+                    ? Row(
+                        children: [
+                          Expanded(
+                            child: ShimmerText(
+                              text: titleText,
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: AppType.uiBase,
+                                fontWeight: FontWeight.w500,
+                                color: c.running,
                               ),
-                              if (diffTotals != null &&
-                                  (diffTotals.add > 0 || diffTotals.del > 0))
-                                ConstrainedBox(
-                                  constraints:
-                                      const BoxConstraints(maxWidth: 84),
-                                  child: _DiffCountLabel(
-                                      add: diffTotals.add, del: diffTotals.del),
-                                ),
-                            ],
-                          )
-                        : Text.rich(
-                            TextSpan(
-                              children: [
-                                TextSpan(text: titleText),
-                                if (diffTotals != null &&
-                                    (diffTotals.add > 0 ||
-                                        diffTotals.del > 0)) ...[
-                                  TextSpan(
-                                    text: '  +${diffTotals.add}',
-                                    style: TextStyle(
-                                      color: c.diffAdded,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: AppType.uiSm,
-                                    ),
-                                  ),
-                                  TextSpan(
-                                    text: ' -${diffTotals.del}',
-                                    style: TextStyle(
-                                      color: c.diffRemoved,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: AppType.uiSm,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: AppType.uiBase,
-                              fontWeight:
-                                  hasDiffs ? FontWeight.w500 : FontWeight.w400,
-                              color: titleColor,
                             ),
                           ),
-                  ),
-                  if (showStatus) ...[
-                    const SizedBox(width: 6),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 96),
-                      child: Text(
-                        strings.localizeToolStatus(entry.status!),
+                          if (diffTotals != null &&
+                              (diffTotals.add > 0 || diffTotals.del > 0))
+                            ConstrainedBox(
+                              constraints:
+                                  const BoxConstraints(maxWidth: 84),
+                              child: _DiffCountLabel(
+                                  add: diffTotals.add, del: diffTotals.del),
+                            ),
+                        ],
+                      )
+                    : Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(text: titleText),
+                            if (diffTotals != null &&
+                                (diffTotals.add > 0 ||
+                                    diffTotals.del > 0)) ...[
+                              TextSpan(
+                                text: '  +${diffTotals.add}',
+                                style: TextStyle(
+                                  color: c.diffAdded,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: AppType.uiSm,
+                                ),
+                              ),
+                              TextSpan(
+                                text: ' -${diffTotals.del}',
+                                style: TextStyle(
+                                  color: c.diffRemoved,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: AppType.uiSm,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: AppType.uiXs,
-                          fontWeight: FontWeight.w500,
-                          color: failed
-                              ? c.destructive
-                              : (running ? c.running : c.foregroundSubtlest),
+                          fontSize: AppType.uiBase,
+                          fontWeight:
+                              hasDiffs ? FontWeight.w500 : FontWeight.w400,
+                          color: titleColor,
                         ),
                       ),
-                    ),
-                  ],
-                  if (hasExpandableDetails) ...[
-                    const SizedBox(width: 2),
-                    Icon(
-                      expanded ? Icons.expand_less : Icons.expand_more,
-                      size: 15,
-                      color: c.foregroundSubtlest,
-                    ),
-                  ],
-                ],
               ),
-            ),
+              if (showStatus) ...[
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 96),
+                  child: Text(
+                    strings.localizeToolStatus(entry.status!),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppType.uiXs,
+                      fontWeight: FontWeight.w500,
+                      color: failed
+                          ? c.destructive
+                          : (running ? c.running : c.foregroundSubtlest),
+                    ),
+                  ),
+                ),
+              ],
+              if (hasExpandableDetails) ...[
+                const SizedBox(width: 2),
+                Icon(
+                  expanded ? Icons.expand_less : Icons.expand_more,
+                  size: 15,
+                  color: c.foregroundSubtlest,
+                ),
+              ],
+            ],
           ),
         ),
+      ),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (hasExpandableDetails)
+          Semantics(
+            button: true,
+            expanded: expanded,
+            label: titleText,
+            child: headerRow,
+          )
+        else
+          headerRow,
         AnimatedSize(
           duration:
               reduceMotion ? Duration.zero : const Duration(milliseconds: 300),
@@ -1698,25 +1718,36 @@ class QuietToolRow extends StatelessWidget {
                                     ),
                                   ),
                                   const Spacer(),
-                                  InkWell(
-                                    borderRadius: BorderRadius.circular(4),
-                                    onTap: () {
-                                      unawaited(Clipboard.setData(
-                                              ClipboardData(text: outputText))
-                                          .catchError((Object _) {}));
-                                      ScaffoldMessenger.maybeOf(context)
-                                          ?.showSnackBar(
-                                        SnackBar(
-                                          content: Text(strings.outputCopied),
-                                          duration: const Duration(seconds: 1),
+                                  Semantics(
+                                    button: true,
+                                    label: strings.copyOutputTooltip,
+                                    child: Tooltip(
+                                      message: strings.copyOutputTooltip,
+                                      child: InkWell(
+                                        key: Key('copy_tool_output_${entry.id}'),
+                                        borderRadius: BorderRadius.circular(4),
+                                        onTap: () {
+                                          unawaited(Clipboard.setData(
+                                                  ClipboardData(text: outputText))
+                                              .catchError((Object _) {}));
+                                          ScaffoldMessenger.maybeOf(context)
+                                              ?.showSnackBar(
+                                            SnackBar(
+                                              content: Text(strings.outputCopied),
+                                              duration: const Duration(seconds: 1),
+                                            ),
+                                          );
+                                        },
+                                        child: SizedBox(
+                                          width: 36,
+                                          height: 36,
+                                          child: Center(
+                                            child: Icon(Icons.copy_outlined,
+                                                size: 15,
+                                                color: c.foregroundSubtlest),
+                                          ),
                                         ),
-                                      );
-                                    },
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(2),
-                                      child: Icon(Icons.copy_outlined,
-                                          size: 13,
-                                          color: c.foregroundSubtlest),
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -1772,6 +1803,7 @@ class SubagentRow extends StatelessWidget {
     required this.isSearchTarget,
     required this.manualOpen,
     required this.onToggle,
+    this.toolDetailsDisplayMode = ToolDetailsDisplayMode.smart,
     this.searchDismissed = false,
     this.onDismissSearchReveal,
     this.liveListenable,
@@ -1783,6 +1815,7 @@ class SubagentRow extends StatelessWidget {
   final bool turnRunning;
   final KiteonStrings strings;
   final bool codeHighlightEnabled;
+  final ToolDetailsDisplayMode toolDetailsDisplayMode;
   final bool isSearchTarget;
   final bool? manualOpen;
   final ValueChanged<bool> onToggle;
@@ -1847,7 +1880,12 @@ class SubagentRow extends StatelessWidget {
     final toolStepsSummary =
         sub != null ? summarizeSubagentToolSteps(sub.steps, s) : null;
     final searchReveal = isSearchTarget && !searchDismissed;
-    final baseOpen = manualOpen ?? failed;
+    final defaultOpen = switch (toolDetailsDisplayMode) {
+      ToolDetailsDisplayMode.smart => failed,
+      ToolDetailsDisplayMode.collapsed => false,
+      ToolDetailsDisplayMode.expanded => true,
+    };
+    final baseOpen = manualOpen ?? defaultOpen;
     final expanded = searchReveal || baseOpen;
 
     final Color railColor;
@@ -1911,8 +1949,12 @@ class SubagentRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          InkWell(
-            key: Key('subagent_row_${entry.id}'),
+          Semantics(
+            button: true,
+            expanded: expanded,
+            label: '${header.badge}: ${header.headline}',
+            child: InkWell(
+              key: Key('subagent_row_${entry.id}'),
             borderRadius: BorderRadius.circular(4),
             onTap: () {
               final nextOpen = !expanded;
@@ -2094,6 +2136,7 @@ class SubagentRow extends StatelessWidget {
                 ),
               ),
             ),
+          ),
           ),
           AnimatedSize(
             duration: reduceMotion
@@ -2429,8 +2472,9 @@ class _SubagentStepTile extends StatelessWidget {
 
 /// Full-height modal sheet for inspecting a subagent's prompt, chronological
 /// steps, and full Markdown output comfortably on narrow mobile viewports.
-/// Automatically updates live when [liveListenable] and [liveResolver] are provided.
-class SubagentDetailSheet extends StatelessWidget {
+/// Automatically updates live when [liveListenable] and [liveResolver] are provided,
+/// rebuilding only when this subagent's own entry or running state changes.
+class SubagentDetailSheet extends StatefulWidget {
   const SubagentDetailSheet({
     super.key,
     required this.entry,
@@ -2456,6 +2500,126 @@ class SubagentDetailSheet extends StatelessWidget {
   final SubagentLiveResolver? liveResolver;
   final bool embedded;
 
+  @override
+  State<SubagentDetailSheet> createState() => _SubagentDetailSheetState();
+}
+
+class _SubagentDetailSheetState extends State<SubagentDetailSheet> {
+  late TimelineEntry _curEntry;
+  late String _curBadge;
+  late String _curHeadline;
+  late bool _curRunning;
+  late bool _curFailed;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncFromResolver(notify: false);
+    widget.liveListenable?.addListener(_onLiveChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant SubagentDetailSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.liveListenable != widget.liveListenable) {
+      oldWidget.liveListenable?.removeListener(_onLiveChanged);
+      widget.liveListenable?.addListener(_onLiveChanged);
+    }
+    _syncFromResolver(notify: false);
+  }
+
+  @override
+  void dispose() {
+    widget.liveListenable?.removeListener(_onLiveChanged);
+    super.dispose();
+  }
+
+  void _onLiveChanged() {
+    if (!mounted) return;
+    _syncFromResolver(notify: true);
+  }
+
+  static bool _subagentEntriesEqual(TimelineEntry a, TimelineEntry b) {
+    if (identical(a, b)) return true;
+    if (a.id != b.id ||
+        a.seq != b.seq ||
+        a.status != b.status ||
+        a.title != b.title ||
+        a.rawOutput != b.rawOutput) {
+      return false;
+    }
+    final sa = a.subagent;
+    final sb = b.subagent;
+    if (identical(sa, sb)) return true;
+    if (sa == null || sb == null) return false;
+    if (sa.id != sb.id ||
+        sa.status != sb.status ||
+        sa.title != sb.title ||
+        sa.agentType != sb.agentType ||
+        sa.description != sb.description ||
+        sa.subtitle != sb.subtitle ||
+        sa.prompt != sb.prompt ||
+        sa.currentActivity != sb.currentActivity ||
+        sa.result != sb.result ||
+        sa.effectiveStepCount != sb.effectiveStepCount ||
+        sa.steps.length != sb.steps.length) {
+      return false;
+    }
+    for (var i = 0; i < sa.steps.length; i++) {
+      final stA = sa.steps[i];
+      final stB = sb.steps[i];
+      if (stA.id != stB.id ||
+          stA.kind != stB.kind ||
+          stA.status != stB.status ||
+          stA.title != stB.title ||
+          stA.text != stB.text) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _syncFromResolver({required bool notify}) {
+    final resolver = widget.liveResolver;
+    final resolved = resolver != null ? resolver(widget.entry) : null;
+    final nextEntry = resolved?.entry ?? widget.entry;
+    final nextTurnRunning = resolved?.turnRunning ?? widget.running;
+    final nextStatus = nextEntry.subagent?.status ?? nextEntry.status;
+    final nextFailed = resolved != null
+        ? isToolFailedOrDenied(nextStatus)
+        : widget.failed;
+    final nextRunning = resolved != null
+        ? isToolRunningStatus(nextStatus, turnRunning: nextTurnRunning)
+        : widget.running;
+    final nextHeader = resolved != null
+        ? formatSubagentHeader(nextEntry, widget.strings)
+        : (badge: widget.badge, headline: widget.headline);
+
+    if (!notify) {
+      _curEntry = nextEntry;
+      _curBadge = nextHeader.badge;
+      _curHeadline = nextHeader.headline;
+      _curRunning = nextRunning;
+      _curFailed = nextFailed;
+      return;
+    }
+
+    if (nextRunning == _curRunning &&
+        nextFailed == _curFailed &&
+        nextHeader.badge == _curBadge &&
+        nextHeader.headline == _curHeadline &&
+        _subagentEntriesEqual(_curEntry, nextEntry)) {
+      return;
+    }
+    setState(() {
+      _curEntry = nextEntry;
+      _curBadge = nextHeader.badge;
+      _curHeadline = nextHeader.headline;
+      _curRunning = nextRunning;
+      _curFailed = nextFailed;
+    });
+  }
+
   Widget _buildSheetContent(
     BuildContext context, {
     required TimelineEntry curEntry,
@@ -2465,7 +2629,7 @@ class SubagentDetailSheet extends StatelessWidget {
     required bool curFailed,
   }) {
     final c = context.colors;
-    final s = strings;
+    final s = widget.strings;
     final sub = curEntry.subagent;
     final steps = sub?.steps ?? const <SubagentStepEntry>[];
     final promptText = sub?.prompt?.trim() ?? '';
@@ -2481,7 +2645,7 @@ class SubagentDetailSheet extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: embedded
+          padding: widget.embedded
               ? const EdgeInsets.fromLTRB(12, 8, 8, 8)
               : const EdgeInsets.fromLTRB(16, 0, 12, 10),
           child: Row(
@@ -2648,7 +2812,7 @@ class SubagentDetailSheet extends StatelessWidget {
                   data: resultText,
                   strings: s,
                   streaming: curRunning,
-                  codeHighlightEnabled: codeHighlightEnabled,
+                  codeHighlightEnabled: widget.codeHighlightEnabled,
                 ),
               ],
             ],
@@ -2657,9 +2821,9 @@ class SubagentDetailSheet extends StatelessWidget {
       ],
     );
 
-    if (embedded) {
+    if (widget.embedded) {
       return KeyedSubtree(
-        key: Key('subagent_inspector_body_${entry.id}'),
+        key: Key('subagent_inspector_body_${widget.entry.id}'),
         child: content,
       );
     }
@@ -2667,7 +2831,7 @@ class SubagentDetailSheet extends StatelessWidget {
     return FractionallySizedBox(
       heightFactor: 0.85,
       child: SafeArea(
-        key: Key('subagent_detail_sheet_${entry.id}'),
+        key: Key('subagent_detail_sheet_${widget.entry.id}'),
         top: false,
         child: content,
       ),
@@ -2676,38 +2840,13 @@ class SubagentDetailSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final listenable = liveListenable;
-    final resolver = liveResolver;
-    if (listenable == null || resolver == null) {
-      return _buildSheetContent(
-        context,
-        curEntry: entry,
-        curBadge: badge,
-        curHeadline: headline,
-        curRunning: running,
-        curFailed: failed,
-      );
-    }
-    return ListenableBuilder(
-      listenable: listenable,
-      builder: (context, _) {
-        final resolved = resolver(entry);
-        final curEntry = resolved?.entry ?? entry;
-        final curTurnRunning = resolved?.turnRunning ?? running;
-        final curStatus = curEntry.subagent?.status ?? curEntry.status;
-        final curFailed = isToolFailedOrDenied(curStatus);
-        final curRunning =
-            isToolRunningStatus(curStatus, turnRunning: curTurnRunning);
-        final curHeader = formatSubagentHeader(curEntry, strings);
-        return _buildSheetContent(
-          context,
-          curEntry: curEntry,
-          curBadge: curHeader.badge,
-          curHeadline: curHeader.headline,
-          curRunning: curRunning,
-          curFailed: curFailed,
-        );
-      },
+    return _buildSheetContent(
+      context,
+      curEntry: _curEntry,
+      curBadge: _curBadge,
+      curHeadline: _curHeadline,
+      curRunning: _curRunning,
+      curFailed: _curFailed,
     );
   }
 }
@@ -2867,8 +3006,12 @@ class QuietToolGroupRow extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        InkWell(
-          key: Key('tool_group_${unit.groupKey}'),
+        Semantics(
+          button: true,
+          expanded: expanded,
+          label: label,
+          child: InkWell(
+            key: Key('tool_group_${unit.groupKey}'),
           borderRadius: BorderRadius.circular(4),
           onTap: () {
             final nextOpen = !expanded;
@@ -2943,6 +3086,7 @@ class QuietToolGroupRow extends StatelessWidget {
               ),
             ),
           ),
+        ),
         ),
         AnimatedSize(
           duration:
@@ -3073,7 +3217,7 @@ class TurnDiffSummaryGroupRow extends StatelessWidget {
     var add = 0;
     var del = 0;
     for (final d in fg.diffs) {
-      final u = computeUnifiedDiff(d.oldText, d.newText);
+      final u = computeUnifiedDiffCached(d.oldText, d.newText);
       add += u.additions;
       del += u.deletions;
     }
@@ -3202,8 +3346,12 @@ class TurnDiffSummaryGroupRow extends StatelessWidget {
         : (failedCount > 0 ? c.destructive : c.foregroundSubtle);
     final titleColor = isRunning ? c.running : c.foreground;
 
-    final header = InkWell(
-      key: Key('turn_diff_summary_$summaryStateKey'),
+    final header = Semantics(
+      button: true,
+      expanded: expanded,
+      label: headerTitle,
+      child: InkWell(
+        key: Key('turn_diff_summary_$summaryStateKey'),
       borderRadius: BorderRadius.circular(4),
       onTap: () {
         final nextOpen = !expanded;
@@ -3275,6 +3423,7 @@ class TurnDiffSummaryGroupRow extends StatelessWidget {
             ],
           ),
         ),
+      ),
       ),
     );
 
@@ -3437,9 +3586,13 @@ class TurnDiffSummaryGroupRow extends StatelessWidget {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  InkWell(
-                                    key: Key(
-                                        'turn_diff_file_${fg.normalizedPath}'),
+                                  Semantics(
+                                    button: true,
+                                    expanded: fgExpanded,
+                                    label: fgLabel,
+                                    child: InkWell(
+                                      key: Key(
+                                          'turn_diff_file_${fg.normalizedPath}'),
                                     borderRadius: BorderRadius.circular(4),
                                     onTap: () {
                                       final nextOpen = !fgExpanded;
@@ -3507,6 +3660,7 @@ class TurnDiffSummaryGroupRow extends StatelessWidget {
                                         ),
                                       ),
                                     ),
+                                  ),
                                   ),
                                   AnimatedSize(
                                     duration: reduceMotion

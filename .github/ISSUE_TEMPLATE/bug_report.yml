@@ -16,8 +16,11 @@ body:
         - Mobile app — Android (apps/mobile)
         - Mobile app — iOS (apps/mobile, experimental)
         - Kiteon Daemon (packages/daemon)
+        - Multi-Backend Hub (AggregateSessionBackend)
         - Blind Relay (packages/relay)
         - Paseo Bridge (--backend paseo)
+        - OpenCode Bridge (--backend opencode)
+        - Qwen Code Bridge (--backend qwen)
         - ZCode ACP Adapter (packages/adapters/zcode-acp)
         - Adapter SDK / Protocol (packages/adapter-sdk, packages/protocol)
         - Docs / Tooling (docs, tools)
@@ -33,6 +36,9 @@ body:
         - Native ACP (--backend acp) over Blind Relay
         - Paseo Bridge (--backend paseo) over LAN
         - Paseo Bridge (--backend paseo) over Blind Relay
+        - OpenCode Bridge (--backend opencode) over LAN / Blind Relay
+        - Qwen Code Bridge (--backend qwen) over LAN / Blind Relay
+        - Multi-Backend Hub (--backends ...)
         - Offline / Demo mode
         - Not applicable
     validations:

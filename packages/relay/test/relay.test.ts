@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import net from "node:net";
 import test from "node:test";
-import { WebSocket } from "ws";
+import { WebSocket, type ClientOptions } from "ws";
 import {
   buildRelayEndpoints,
   computeHandshakeTranscript,
@@ -26,9 +27,11 @@ import {
   handleCfRelayFetch,
   KiteonRelayRoom,
   KiteonRelayServer,
+  normalizeClientIpKey,
   ObservedRelayFrame,
   verifyRelayDaemonAuthWebCrypto,
 } from "../src/index.js";
+import { resolveRelayCliConfig } from "../src/cli.js";
 
 class MessageQueue {
   private readonly items: string[] = [];
@@ -73,9 +76,9 @@ class MessageQueue {
   }
 }
 
-function openWs(url: string): Promise<{ ws: WebSocket; q: MessageQueue }> {
+function openWs(url: string, options?: ClientOptions): Promise<{ ws: WebSocket; q: MessageQueue }> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, options);
     const q = new MessageQueue(ws);
     ws.once("open", () => resolve({ ws, q }));
     ws.once("error", reject);
@@ -104,9 +107,9 @@ function waitClose(ws: WebSocket, timeoutMs = 3000): Promise<{ code: number; rea
   });
 }
 
-function expectUpgradeHttpError(url: string, expectedStatus: number): Promise<void> {
+function expectUpgradeHttpError(url: string, expectedStatus: number, options?: ClientOptions): Promise<void> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, options);
     ws.once("unexpected-response", (_req, res) => {
       try {
         assert.equal(res.statusCode, expectedStatus);
@@ -131,8 +134,9 @@ async function authenticateDaemon(
   daemonId: { publicKey: Uint8Array; privateKey: Uint8Array },
   channelId: string,
   accessToken?: string,
+  wsOptions?: ClientOptions,
 ): Promise<{ ws: WebSocket; q: MessageQueue }> {
-  const conn = await openWs(daemonUrl);
+  const conn = await openWs(daemonUrl, wsOptions);
   const challengeFrame = await conn.q.nextJson<{ type: string; v: number; challenge: string }>();
   assert.equal(challengeFrame.type, "relay_challenge");
   assert.equal(challengeFrame.v, PROTOCOL_VERSION);
@@ -160,7 +164,18 @@ test("Relay health endpoint, custom basePath, and HTTP upgrade hardening (query 
     const httpBase = info.baseUrl.replace(/^ws:/, "http:");
     const healthRes = await fetch(`${httpBase}/health`);
     assert.equal(healthRes.status, 200);
-    assert.deepEqual(await healthRes.json(), { ok: true, service: "kiteon-relay", v: 1 });
+    assert.deepEqual(await healthRes.json(), {
+      ok: true,
+      service: "kiteon-relay",
+      v: 1,
+      channels: 0,
+      maxChannels: 64,
+      pendingDaemonAuth: 0,
+      maxPendingDaemonAuth: 64,
+      totalClients: 0,
+      maxTotalClients: 256,
+      degraded: false,
+    });
 
     const notFound = await fetch(`${httpBase}/unknown`);
     assert.equal(notFound.status, 404);
@@ -990,6 +1005,693 @@ test("Audit #2 regression: Node relay ignores pipelined relay_auth frames after 
     assert.deepEqual(await legit.q.nextJson(), { type: "pong", ts: 999 });
     legit.ws.close();
   } finally {
+    await relay.stop();
+  }
+});
+
+test("P0-03 regression: per-IP pending daemon auth quota, IP normalization, reserved token slots, eviction, and /health telemetry", async () => {
+  assert.equal(normalizeClientIpKey("::ffff:192.0.2.10"), "v4:192.0.2.10");
+  assert.equal(normalizeClientIpKey("2001:db8:0001:0002::1"), "v6:2001:0db8:0001:0002/64");
+  assert.equal(normalizeClientIpKey("2001:db8:1:2:dead:beef::99%eth0"), "v6:2001:0db8:0001:0002/64");
+
+  // 1. Default trustProxy=false ignores spoofed X-Forwarded-For and isolates single-IP flood
+  const strictRelay = new KiteonRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    maxPendingDaemonAuth: 8,
+    maxPendingDaemonAuthPerIp: 2,
+    accessToken: "relay-owner-secret",
+  });
+  const strictInfo = await strictRelay.start();
+  try {
+    const id1 = generateIdentityKeyPair();
+    const id2 = generateIdentityKeyPair();
+    const id3 = generateIdentityKeyPair();
+    const idLegit = generateIdentityKeyPair();
+    const ch1 = computeRelayChannelId(id1.publicKey);
+    const ch2 = computeRelayChannelId(id2.publicKey);
+    const ch3 = computeRelayChannelId(id3.publicKey);
+    const chLegit = computeRelayChannelId(idLegit.publicKey);
+
+    const p1 = await openWs(`${strictInfo.baseUrl}/d/${ch1}`, { headers: { "x-forwarded-for": "198.51.100.1" } });
+    const p2 = await openWs(`${strictInfo.baseUrl}/d/${ch2}`, { headers: { "x-forwarded-for": "198.51.100.2" } });
+    // Even with a different spoofed XFF, 3rd unauthenticated pending handshake from same TCP peer is 429
+    await expectUpgradeHttpError(`${strictInfo.baseUrl}/d/${ch3}`, 429, {
+      headers: { "x-forwarded-for": "198.51.100.3" },
+    });
+
+    // Wrong x-kiteon-relay-token header rejected with 401 without consuming pending slot
+    await expectUpgradeHttpError(`${strictInfo.baseUrl}/d/${chLegit}`, 401, {
+      headers: { "x-kiteon-relay-token": "wrong-header-token" },
+    });
+
+    // Legitimate daemon with valid x-kiteon-relay-token header succeeds even from the saturated IP!
+    const legit = await authenticateDaemon(
+      `${strictInfo.baseUrl}/d/${chLegit}`,
+      idLegit,
+      chLegit,
+      "relay-owner-secret",
+      { headers: { "x-kiteon-relay-token": "relay-owner-secret" } },
+    );
+    assert.equal(strictRelay.activeChannelCount, 1);
+
+    p1.ws.close();
+    p2.ws.close();
+    legit.ws.close();
+    await waitUntil(() => strictRelay.pendingDaemonAuthCount === 0 && strictRelay.activeChannelCount === 0);
+  } finally {
+    await strictRelay.stop();
+  }
+
+  // 2. trustProxy=true: global unauth saturation evicts oldest unauth slot rather than 503ing new IPs,
+  // while reserved slots guarantee token-prechecked daemons always connect; /health reflects saturation.
+  const proxyRelay = new KiteonRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    trustProxy: true,
+    maxChannels: 1,
+    maxPendingDaemonAuth: 4, // 1 reserved for token-prechecked, 3 unauth
+    maxPendingDaemonAuthPerIp: 2,
+    accessToken: "relay-owner-secret",
+  });
+  const proxyInfo = await proxyRelay.start();
+  try {
+    const mkChan = () => computeRelayChannelId(generateIdentityKeyPair().publicKey);
+    const a1 = await openWs(`${proxyInfo.baseUrl}/d/${mkChan()}`, { headers: { "x-forwarded-for": "203.0.113.1" } });
+    assert.equal((await a1.q.nextJson<{ type: string }>()).type, "relay_challenge");
+    const a2 = await openWs(`${proxyInfo.baseUrl}/d/${mkChan()}`, { headers: { "x-forwarded-for": "203.0.113.1" } });
+    const b1 = await openWs(`${proxyInfo.baseUrl}/d/${mkChan()}`, { headers: { "x-forwarded-for": "203.0.113.2" } });
+
+    assert.equal(proxyRelay.pendingDaemonAuthCount, 3);
+
+    // 4th unauthenticated IP C triggers eviction of oldest multi-slot unauthenticated IP (a1) instead of 503
+    const a1Closed = waitClose(a1.ws);
+    const c1 = await openWs(`${proxyInfo.baseUrl}/d/${mkChan()}`, { headers: { "x-forwarded-for": "203.0.113.3" } });
+    const a1Err = await a1.q.nextJson<{ type: string; code: string }>();
+    assert.equal(a1Err.code, "LIMIT_EXCEEDED");
+    assert.equal((await a1Closed).code, 1013);
+    assert.equal(proxyRelay.pendingDaemonAuthCount, 3);
+
+    // Reserved slot lets token-prechecked daemon authenticate while 3 unauth slots are held
+    const legitId = generateIdentityKeyPair();
+    const legitCh = computeRelayChannelId(legitId.publicKey);
+    const legit = await authenticateDaemon(
+      `${proxyInfo.baseUrl}/d/${legitCh}`,
+      legitId,
+      legitCh,
+      "relay-owner-secret",
+      {
+        headers: {
+          "x-forwarded-for": "203.0.113.4",
+          "x-kiteon-relay-token": "relay-owner-secret",
+        },
+      },
+    );
+    assert.equal(proxyRelay.activeChannelCount, 1);
+
+    // /health reports degraded: true because maxChannels=1 is saturated
+    const healthRes = await fetch(`${proxyInfo.baseUrl.replace(/^ws:/, "http:")}/health`);
+    const health = (await healthRes.json()) as Record<string, unknown>;
+    assert.equal(health.ok, true);
+    assert.equal(health.channels, 1);
+    assert.equal(health.maxChannels, 1);
+    assert.equal(health.pendingDaemonAuth, 3);
+    assert.equal(health.maxPendingDaemonAuth, 4);
+    assert.equal(health.degraded, true);
+
+    a2.ws.close();
+    b1.ws.close();
+    c1.ws.close();
+    legit.ws.close();
+  } finally {
+    await proxyRelay.stop();
+  }
+});
+
+test("P1-03 regression: /c/ per-IP & global caps, handshake_error on channel full, ping heartbeat eviction, closeAllConnections, and daemon_to_client isolation", async () => {
+  // 1. /c/ caps, handshake_error on maxClientsPerChannel, rapid stop() with idle HTTP keep-alive socket,
+  // and daemon_to_client oversized payload isolation
+  const relay = new KiteonRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    trustProxy: true,
+    maxChannels: 2,
+    maxClientsPerChannel: 2,
+    maxTotalClients: 3,
+    maxClientsPerIp: 2,
+    clientUpgradeRateLimitPerIp: 3,
+    clientUpgradeRateWindowMs: 5_000,
+    maxClientPayloadBytes: 1024,
+  });
+  const info = await relay.start();
+  let keepAliveSocket: net.Socket | null = null;
+  try {
+    const id1 = generateIdentityKeyPair();
+    const ch1 = computeRelayChannelId(id1.publicKey);
+    const id2 = generateIdentityKeyPair();
+    const ch2 = computeRelayChannelId(id2.publicKey);
+    const d1 = await authenticateDaemon(`${info.baseUrl}/d/${ch1}`, id1, ch1);
+    const d2 = await authenticateDaemon(`${info.baseUrl}/d/${ch2}`, id2, ch2);
+
+    // Per-IP cap = 2 on ch1
+    const c1 = await openWs(`${info.baseUrl}/c/${ch1}`, { headers: { "x-forwarded-for": "198.51.100.10" } });
+    const open1 = await d1.q.nextJson<{ type: string; connId: string }>();
+    const c2 = await openWs(`${info.baseUrl}/c/${ch1}`, { headers: { "x-forwarded-for": "198.51.100.10" } });
+    const open2 = await d1.q.nextJson<{ type: string; connId: string }>();
+    await expectUpgradeHttpError(`${info.baseUrl}/c/${ch1}`, 429, {
+      headers: { "x-forwarded-for": "198.51.100.10" },
+    });
+
+    // Different IP hits maxClientsPerChannel = 2 -> receives handshake_error + 1013
+    {
+      const cOver = await openWs(`${info.baseUrl}/c/${ch1}`, { headers: { "x-forwarded-for": "198.51.100.11" } });
+      const closed = waitClose(cOver.ws);
+      const err = await cOver.q.nextJson<{ type: string; code: string; message: string }>();
+      assert.equal(err.type, "handshake_error");
+      assert.equal(err.code, "UNAUTHORIZED");
+      assert.equal(err.message, "Too many clients connected to relay channel");
+      assert.equal((await closed).code, 1013);
+    }
+
+    // Different IP connects to ch2 (totalClients = 3 == maxTotalClients), then 4th client gets 503
+    const c3 = await openWs(`${info.baseUrl}/c/${ch2}`, { headers: { "x-forwarded-for": "198.51.100.12" } });
+    await d2.q.nextJson<{ type: string; connId: string }>();
+    assert.equal(relay.activeClientCount, 3);
+    await expectUpgradeHttpError(`${info.baseUrl}/c/${ch2}`, 503, {
+      headers: { "x-forwarded-for": "198.51.100.13" },
+    });
+
+    // daemon_to_client oversized payload isolates ONLY c2 without dropping d1 or c1
+    const c2Closed = waitClose(c2.ws);
+    d1.ws.send(JSON.stringify({ type: "data", connId: open2.connId, payload: "x".repeat(2048) }));
+    assert.equal((await c2Closed).code, 1009);
+    const closeAck = await d1.q.nextJson<{ type: string; connId: string; code: number; reason: string }>();
+    assert.equal(closeAck.type, "close");
+    assert.equal(closeAck.connId, open2.connId);
+    assert.equal(closeAck.code, 1009);
+    assert.equal(closeAck.reason, "payload_too_large");
+
+    // c1 + d1 remain healthy
+    d1.ws.send(JSON.stringify({ type: "data", connId: open1.connId, payload: "ok-after-isolation" }));
+    assert.equal(await c1.q.next(), "ok-after-isolation");
+
+    // Open an idle HTTP keep-alive TCP connection to verify stop() doesn't hang waiting for keep-alive timeout
+    keepAliveSocket = await new Promise<net.Socket>((resolve, reject) => {
+      const sock = net.createConnection({ host: "127.0.0.1", port: info.port }, () => {
+        sock.write("GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n");
+      });
+      sock.once("data", () => resolve(sock));
+      sock.once("error", reject);
+    });
+
+    c1.ws.close();
+    c3.ws.close();
+    await waitUntil(() => relay.activeClientCount === 0);
+
+    // Per-IP /c/ upgrade rate limit (3 upgrades per window -> 4th gets 429 even when slots are free)
+    for (let i = 0; i < 3; i += 1) {
+      const tmp = await openWs(`${info.baseUrl}/c/${ch1}`, { headers: { "x-forwarded-for": "198.51.100.14" } });
+      await d1.q.nextJson<{ type: string; connId: string }>();
+      tmp.ws.close();
+      await waitClose(tmp.ws);
+    }
+    await expectUpgradeHttpError(`${info.baseUrl}/c/${ch1}`, 429, {
+      headers: { "x-forwarded-for": "198.51.100.14" },
+    });
+
+    d1.ws.close();
+    d2.ws.close();
+  } finally {
+    const t0 = Date.now();
+    await relay.stop();
+    const stopElapsedMs = Date.now() - t0;
+    assert.ok(stopElapsedMs < 1000, `Expected relay.stop() to finish promptly, took ${stopElapsedMs}ms`);
+    keepAliveSocket?.destroy();
+  }
+
+  // 2. WebSocket ping() heartbeat evicts unresponsive half-open client sockets while keeping healthy ones alive
+  const hbRelay = new KiteonRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    maxClientsPerChannel: 1,
+    heartbeatIntervalMs: 45,
+  });
+  const hbInfo = await hbRelay.start();
+  let silentRawSock: net.Socket | null = null;
+  try {
+    const id = generateIdentityKeyPair();
+    const ch = computeRelayChannelId(id.publicKey);
+    const daemon = await authenticateDaemon(`${hbInfo.baseUrl}/d/${ch}`, id, ch);
+
+    // Connect a raw WebSocket TCP client that never responds to protocol ping frames (simulates half-open network switch)
+    silentRawSock = await new Promise<net.Socket>((resolve, reject) => {
+      const key = crypto.randomBytes(16).toString("base64");
+      const sock = net.createConnection({ host: "127.0.0.1", port: hbInfo.port }, () => {
+        sock.write(
+          `GET /c/${ch} HTTP/1.1\r\n` +
+            `Host: 127.0.0.1:${hbInfo.port}\r\n` +
+            `Upgrade: websocket\r\n` +
+            `Connection: Upgrade\r\n` +
+            `Sec-WebSocket-Key: ${key}\r\n` +
+            `Sec-WebSocket-Version: 13\r\n\r\n`,
+        );
+      });
+      let headAcc = "";
+      const onData = (chunk: Buffer) => {
+        headAcc += chunk.toString("utf8");
+        if (headAcc.includes("\r\n\r\n")) {
+          sock.off("data", onData);
+          resolve(sock);
+        }
+      };
+      sock.on("data", onData);
+      sock.once("error", reject);
+    });
+
+    const openSilent = await daemon.q.nextJson<{ type: string; connId: string }>();
+    assert.equal(openSilent.type, "open");
+    assert.equal(hbRelay.getClientCount(ch), 1);
+
+    // Wait for heartbeat sweep to ping + evict the silent socket and notify daemon
+    const closeNotif = await daemon.q.nextJson<{ type: string; connId: string }> (2000);
+    assert.equal(closeNotif.type, "close");
+    assert.equal(closeNotif.connId, openSilent.connId);
+    await waitUntil(() => hbRelay.getClientCount(ch) === 0, 1000);
+
+    // Healthy client can now claim the freed slot and stays alive across multiple heartbeat rounds
+    const healthy = await openWs(`${hbInfo.baseUrl}/c/${ch}`);
+    const openHealthy = await daemon.q.nextJson<{ type: string; connId: string }>();
+    assert.equal(openHealthy.type, "open");
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(healthy.ws.readyState, WebSocket.OPEN);
+    assert.equal(hbRelay.getClientCount(ch), 1);
+
+    healthy.ws.close();
+    daemon.ws.close();
+  } finally {
+    silentRawSock?.destroy();
+    await hbRelay.stop();
+  }
+});
+
+test("P1-04 regression: CLI safe-by-default bind guard, RELAY_MAX_PAYLOAD_BYTES, oracle elimination, and CF Worker allowlist/precheck", async () => {
+  // 1. CLI config guard: non-loopback host without RELAY_ACCESS_TOKEN refuses unless RELAY_ALLOW_PUBLIC_OPEN=1
+  assert.throws(
+    () => resolveRelayCliConfig([], { HOST: "0.0.0.0" }),
+    /Refusing to bind non-loopback host/,
+  );
+  assert.throws(
+    () => resolveRelayCliConfig(["--host", "192.168.1.50"], {}),
+    /RELAY_ACCESS_TOKEN/,
+  );
+
+  // Loopback hosts without token are allowed
+  assert.equal(resolveRelayCliConfig([], { HOST: "127.0.0.1" }).serverOptions.host, "127.0.0.1");
+  assert.equal(resolveRelayCliConfig(["--host", "::1"], {}).serverOptions.host, "::1");
+  assert.equal(resolveRelayCliConfig(["--host", "localhost"], {}).serverOptions.host, "localhost");
+
+  // Non-loopback with RELAY_ACCESS_TOKEN or RELAY_ALLOW_PUBLIC_OPEN=1 is allowed, and RELAY_MAX_PAYLOAD_BYTES is wired
+  const tokenCfg = resolveRelayCliConfig([], {
+    HOST: "0.0.0.0",
+    RELAY_ACCESS_TOKEN: "owner-token",
+    RELAY_MAX_PAYLOAD_BYTES: "2097152",
+  });
+  assert.equal(tokenCfg.accessTokenEnabled, true);
+  assert.equal(tokenCfg.serverOptions.maxClientPayloadBytes, 2097152);
+
+  const openCfg = resolveRelayCliConfig(["--max-payload-bytes", "1048576"], {
+    HOST: "0.0.0.0",
+    RELAY_ALLOW_PUBLIC_OPEN: "1",
+  });
+  assert.equal(openCfg.accessTokenEnabled, false);
+  assert.equal(openCfg.serverOptions.maxClientPayloadBytes, 1048576);
+
+  assert.throws(
+    () => resolveRelayCliConfig([], { HOST: "127.0.0.1", RELAY_MAX_PAYLOAD_BYTES: "0" }),
+    /Invalid max-payload-bytes/,
+  );
+
+  // 2. Node oracle elimination + per-IP auth failure throttling
+  const oracleRelay = new KiteonRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    accessToken: "top-secret-token",
+    authFailureLimitPerIp: 4,
+    authFailureWindowMs: 10_000,
+  });
+  const oracleInfo = await oracleRelay.start();
+  try {
+    const idA = generateIdentityKeyPair();
+    const idB = generateIdentityKeyPair();
+    const chA = computeRelayChannelId(idA.publicKey);
+    const probes: Array<Record<string, unknown>> = [
+      // Wrong token + valid channel/sig
+      {
+        type: "relay_auth",
+        v: 1,
+        daemonIdentityPub: toBase64Url(idA.publicKey),
+        sig: toBase64Url(signRelayDaemonAuth(chA, randomBytes(32), idA.privateKey)),
+        accessToken: "guess-1",
+      },
+      // Wrong token + mismatched channel
+      {
+        type: "relay_auth",
+        v: 1,
+        daemonIdentityPub: toBase64Url(idB.publicKey),
+        sig: toBase64Url(signRelayDaemonAuth(chA, randomBytes(32), idB.privateKey)),
+        accessToken: "guess-2",
+      },
+      // Wrong token + missing pub/sig
+      {
+        type: "relay_auth",
+        v: 1,
+        accessToken: "guess-3",
+      },
+      // Wrong token + malformed pub/sig
+      {
+        type: "relay_auth",
+        v: 1,
+        daemonIdentityPub: "!!!",
+        sig: "!!!",
+        accessToken: "guess-4",
+      },
+    ];
+
+    const responses: Array<{ code: string; message: string }> = [];
+    for (const probe of probes) {
+      const { ws, q } = await openWs(`${oracleInfo.baseUrl}/d/${chA}`);
+      await q.nextJson(); // challenge
+      const closed = waitClose(ws);
+      ws.send(JSON.stringify(probe));
+      const err = await q.nextJson<{ type: string; code: string; message: string }>();
+      assert.equal(err.code, "UNAUTHORIZED");
+      responses.push({ code: err.code, message: err.message });
+      assert.equal((await closed).code, 1008);
+    }
+    // Every failed-token probe must produce identical code & message
+    for (const resp of responses) {
+      assert.deepEqual(resp, responses[0]);
+    }
+    // 5th attempt from same IP is throttled at HTTP upgrade with 429
+    await expectUpgradeHttpError(`${oracleInfo.baseUrl}/d/${chA}`, 429);
+  } finally {
+    await oracleRelay.stop();
+  }
+
+  // 3. CF Worker RELAY_ALLOWED_CHANNELS, x-kiteon-relay-token pre-check, oracle elimination, and daemon_to_client isolation
+  class CfMockSocket implements CfWebSocket {
+    peer!: CfMockSocket;
+    closed = false;
+    closeCode?: number;
+    readonly sent: string[] = [];
+    private readonly listeners: Record<string, Array<(ev: unknown) => void>> = { message: [], close: [], error: [] };
+    accept(): void {}
+    addEventListener(type: "message" | "close" | "error", listener: (ev: never) => void): void {
+      this.listeners[type]!.push(listener as (ev: unknown) => void);
+    }
+    send(data: string): void {
+      if (this.closed) return;
+      this.peer.sent.push(data);
+      for (const fn of this.peer.listeners.message!) fn({ data });
+    }
+    close(code = 1000, reason = ""): void {
+      if (this.closed) return;
+      this.closed = true;
+      this.closeCode = code;
+      if (!this.peer.closed) {
+        this.peer.closed = true;
+        this.peer.closeCode = code;
+        for (const fn of this.peer.listeners.close!) fn({ code, reason });
+      }
+    }
+  }
+
+  const allowedId = generateIdentityKeyPair();
+  const allowedCh = computeRelayChannelId(allowedId.publicKey);
+  const blockedCh = computeRelayChannelId(generateIdentityKeyPair().publicKey);
+  let idFromNameCalls = 0;
+  const cfPairs: CfMockSocket[] = [];
+  const cfEnv: CfRelayEnv = {
+    RELAY_ACCESS_TOKEN: "cf-owner-token",
+    RELAY_ALLOWED_CHANNELS: allowedCh,
+    RELAY_ROOM: {
+      idFromName: (name) => {
+        idFromNameCalls += 1;
+        return name;
+      },
+      get: () => roomRef,
+    },
+  };
+  const roomRef = new KiteonRelayRoom({}, cfEnv, {
+    maxClientPayloadBytes: 1024,
+    createWebSocketPair: () => {
+      const a = new CfMockSocket();
+      const b = new CfMockSocket();
+      a.peer = b;
+      b.peer = a;
+      cfPairs.push(a);
+      return { 0: a, 1: b };
+    },
+    createUpgradeResponse: () => new Response(null, { status: 200 }),
+  });
+
+  try {
+    // Unlisted channel rejected with 403 BEFORE idFromName()
+    const deniedDaemon = await handleCfRelayFetch(
+      new Request(`https://relay.example.com/d/${blockedCh}`, { headers: { upgrade: "websocket" } }),
+      cfEnv,
+    );
+    assert.equal(deniedDaemon.status, 403);
+    const deniedClient = await handleCfRelayFetch(
+      new Request(`https://relay.example.com/c/${blockedCh}`, { headers: { upgrade: "websocket" } }),
+      cfEnv,
+    );
+    assert.equal(deniedClient.status, 403);
+    assert.equal(idFromNameCalls, 0);
+
+    // Wrong x-kiteon-relay-token on /d/ rejected with 401 BEFORE idFromName()
+    const badHeader = await handleCfRelayFetch(
+      new Request(`https://relay.example.com/d/${allowedCh}`, {
+        headers: { upgrade: "websocket", "x-kiteon-relay-token": "wrong" },
+      }),
+      cfEnv,
+    );
+    assert.equal(badHeader.status, 401);
+    assert.equal(idFromNameCalls, 0);
+
+    // Oracle check in CF Room: wrong token + missing pub/sig -> UNAUTHORIZED (not INVALID_FRAME)
+    const oracleAttempt = await handleCfRelayFetch(
+      new Request(`https://relay.example.com/d/${allowedCh}`, { headers: { upgrade: "websocket" } }),
+      cfEnv,
+    );
+    assert.equal(oracleAttempt.status, 200);
+    assert.equal(idFromNameCalls, 1);
+    const badDaemonSock = cfPairs.pop()!;
+    badDaemonSock.sent.shift(); // challenge
+    badDaemonSock.send(JSON.stringify({ type: "relay_auth", v: 1, accessToken: "wrong" }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(JSON.parse(badDaemonSock.sent.shift()!).code, "UNAUTHORIZED");
+
+    // Valid x-kiteon-relay-token proceeds and authenticates
+    const goodUpgrade = await handleCfRelayFetch(
+      new Request(`https://relay.example.com/d/${allowedCh}`, {
+        headers: { upgrade: "websocket", "x-kiteon-relay-token": "cf-owner-token" },
+      }),
+      cfEnv,
+    );
+    assert.equal(goodUpgrade.status, 200);
+    const daemonSock = cfPairs.pop()!;
+    const chFrame = JSON.parse(daemonSock.sent.shift()!) as { challenge: string };
+    const sig = signRelayDaemonAuth(allowedCh, fromBase64Url(chFrame.challenge, 32), allowedId.privateKey);
+    daemonSock.send(
+      JSON.stringify({
+        type: "relay_auth",
+        v: 1,
+        daemonIdentityPub: toBase64Url(allowedId.publicKey),
+        sig: toBase64Url(sig),
+        accessToken: "cf-owner-token",
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(JSON.parse(daemonSock.sent.shift()!).type, "relay_ready");
+
+    // CF daemon_to_client oversized payload isolates only the target client
+    await handleCfRelayFetch(
+      new Request(`https://relay.example.com/c/${allowedCh}`, { headers: { upgrade: "websocket" } }),
+      cfEnv,
+    );
+    const clientSock = cfPairs.pop()!;
+    const openMsg = JSON.parse(daemonSock.sent.shift()!) as { type: string; connId: string };
+    daemonSock.send(JSON.stringify({ type: "data", connId: openMsg.connId, payload: "x".repeat(2048) }));
+    assert.equal(clientSock.closeCode, 1009);
+    const closeMsg = JSON.parse(daemonSock.sent.shift()!) as { type: string; connId: string; code: number };
+    assert.equal(closeMsg.type, "close");
+    assert.equal(closeMsg.connId, openMsg.connId);
+    assert.equal(closeMsg.code, 1009);
+    assert.equal(daemonSock.closed, false);
+  } finally {
+    roomRef?.dispose();
+  }
+});
+
+test("Client maxPayload overflow notifies daemon with 1009 (payload_too_large) on Node and CF Worker", async () => {
+  // 1. Node KiteonRelayServer: ws maxPayload exceeded (WS_ERR_UNSUPPORTED_MESSAGE_LENGTH)
+  const relay = new KiteonRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    maxClientPayloadBytes: 512,
+  });
+  const info = await relay.start();
+  try {
+    const daemonId = generateIdentityKeyPair();
+    const channelId = computeRelayChannelId(daemonId.publicKey);
+    const { daemonUrl, clientUrl } = buildRelayEndpoints(info.baseUrl, channelId);
+    const daemon = await authenticateDaemon(daemonUrl, daemonId, channelId);
+
+    const client = await openWs(clientUrl);
+    const openMsg = await daemon.q.nextJson<{ type: string; connId: string }>();
+    assert.equal(openMsg.type, "open");
+
+    const clientClosed = waitClose(client.ws);
+    client.ws.send("a".repeat(1024));
+    await clientClosed;
+
+    const closeMsg = await daemon.q.nextJson<{ type: string; connId: string; code: number; reason: string }>();
+    assert.equal(closeMsg.type, "close");
+    assert.equal(closeMsg.connId, openMsg.connId);
+    assert.equal(closeMsg.code, 1009);
+    assert.equal(closeMsg.reason, "payload_too_large");
+    assert.equal(relay.getClientCount(channelId), 0);
+  } finally {
+    await relay.stop();
+  }
+
+  // 2. Cloudflare Worker KiteonRelayRoom: raw payload overflow notifies daemon with 1009 (payload_too_large)
+  class CfMockSocket implements CfWebSocket {
+    peer!: CfMockSocket;
+    closed = false;
+    closeCode?: number;
+    readonly sent: string[] = [];
+    private readonly listeners: Record<string, Array<(ev: unknown) => void>> = { message: [], close: [], error: [] };
+    accept(): void {}
+    addEventListener(type: "message" | "close" | "error", listener: (ev: never) => void): void {
+      this.listeners[type]!.push(listener as (ev: unknown) => void);
+    }
+    send(data: string): void {
+      if (this.closed) return;
+      this.peer.sent.push(data);
+      for (const fn of this.peer.listeners.message!) fn({ data });
+    }
+    close(code = 1000, reason = ""): void {
+      if (this.closed) return;
+      this.closed = true;
+      this.closeCode = code;
+      if (!this.peer.closed) {
+        this.peer.closed = true;
+        this.peer.closeCode = code;
+        for (const fn of this.peer.listeners.close!) fn({ code, reason });
+      }
+    }
+  }
+
+  const daemonId = generateIdentityKeyPair();
+  const channelId = computeRelayChannelId(daemonId.publicKey);
+  const cfPairs: CfMockSocket[] = [];
+  const cfEnv: CfRelayEnv = {
+    RELAY_ROOM: {
+      idFromName: (name) => name,
+      get: () => roomRef,
+    },
+  };
+  const roomRef = new KiteonRelayRoom({}, cfEnv, {
+    maxClientPayloadBytes: 512,
+    createWebSocketPair: () => {
+      const a = new CfMockSocket();
+      const b = new CfMockSocket();
+      a.peer = b;
+      b.peer = a;
+      cfPairs.push(a);
+      return { 0: a, 1: b };
+    },
+    createUpgradeResponse: () => new Response(null, { status: 200 }),
+  });
+
+  try {
+    await handleCfRelayFetch(
+      new Request(`https://relay.example.com/d/${channelId}`, { headers: { upgrade: "websocket" } }),
+      cfEnv,
+    );
+    const daemonSock = cfPairs.pop()!;
+    const chFrame = JSON.parse(daemonSock.sent.shift()!) as { challenge: string };
+    const sig = signRelayDaemonAuth(channelId, fromBase64Url(chFrame.challenge, 32), daemonId.privateKey);
+    daemonSock.send(
+      JSON.stringify({
+        type: "relay_auth",
+        v: PROTOCOL_VERSION,
+        daemonIdentityPub: toBase64Url(daemonId.publicKey),
+        sig: toBase64Url(sig),
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(JSON.parse(daemonSock.sent.shift()!).type, "relay_ready");
+
+    await handleCfRelayFetch(
+      new Request(`https://relay.example.com/c/${channelId}`, { headers: { upgrade: "websocket" } }),
+      cfEnv,
+    );
+    const clientSock = cfPairs.pop()!;
+    const openMsg = JSON.parse(daemonSock.sent.shift()!) as { type: string; connId: string };
+    assert.equal(openMsg.type, "open");
+
+    clientSock.send("b".repeat(1024));
+    assert.equal(clientSock.closeCode, 1009);
+    const closeFrames = daemonSock.sent.map((raw) => JSON.parse(raw) as { type: string; connId: string; code: number; reason: string });
+    assert.equal(closeFrames.length, 1);
+    assert.deepEqual(closeFrames[0], {
+      type: "close",
+      connId: openMsg.connId,
+      code: 1009,
+      reason: "payload_too_large",
+    });
+  } finally {
+    roomRef.dispose();
+  }
+});
+
+test("onObservedFrame debug hook is disabled when NODE_ENV === production", async () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  const observed: ObservedRelayFrame[] = [];
+  process.env.NODE_ENV = "production";
+  const relay = new KiteonRelayServer({
+    host: "127.0.0.1",
+    port: 0,
+    onObservedFrame: (ev) => observed.push(ev),
+  });
+
+  try {
+    const info = await relay.start();
+    const daemonId = generateIdentityKeyPair();
+    const channelId = computeRelayChannelId(daemonId.publicKey);
+    const { daemonUrl, clientUrl } = buildRelayEndpoints(info.baseUrl, channelId);
+    const daemon = await authenticateDaemon(daemonUrl, daemonId, channelId);
+    const client = await openWs(clientUrl);
+    const openMsg = await daemon.q.nextJson<{ type: string; connId: string }>();
+
+    client.ws.send("opaque-c2d");
+    const c2d = await daemon.q.nextJson<{ type: string; connId: string; payload: string }>();
+    assert.equal(c2d.payload, "opaque-c2d");
+
+    daemon.ws.send(JSON.stringify({ type: "data", connId: openMsg.connId, payload: "opaque-d2c" }));
+    const d2c = await client.q.next();
+    assert.equal(d2c, "opaque-d2c");
+
+    assert.equal(observed.length, 0);
+  } finally {
+    if (prevNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
     await relay.stop();
   }
 });

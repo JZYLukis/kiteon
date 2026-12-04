@@ -382,7 +382,10 @@ export class RelayUplinkClient {
     this.clearTimers();
     this.setStatus(this.reconnectAttempt === 0 ? "connecting" : "reconnecting");
 
-    const ws = new WebSocket(this.daemonUrl, { maxPayload: this.maxDaemonPayloadBytes });
+    const ws = new WebSocket(this.daemonUrl, {
+      maxPayload: this.maxDaemonPayloadBytes,
+      ...(this.accessToken ? { headers: { "x-kiteon-relay-token": this.accessToken } } : {}),
+    });
     this.ws = ws;
     let authenticated = false;
     let authSent = false;
@@ -401,6 +404,33 @@ export class RelayUplinkClient {
     ws.on("open", () => {
       const rawSock = (ws as unknown as { _socket?: { setNoDelay?: (noDelay?: boolean) => void } })._socket;
       rawSock?.setNoDelay?.(true);
+    });
+
+    ws.on("unexpected-response", (_req, res) => {
+      res.resume();
+      if (this.ws !== ws) return;
+      const status = res.statusCode ?? 0;
+      if (status === 401 || status === 403) {
+        fatalAuthError = `UNAUTHORIZED: Relay rejected daemon upgrade (HTTP ${status})`;
+        this.stopped = true;
+        this.ws = null;
+        this.clearTimers();
+        this.closeAllVirtualSockets();
+        this.setStatus("auth_failed", fatalAuthError);
+        this.rejectReadyWaiters(new Error(`Relay authentication failed (${fatalAuthError})`));
+      } else {
+        this.ws = null;
+        this.clearTimers();
+        this.closeAllVirtualSockets();
+        if (!this.stopped) {
+          this.scheduleReconnect(`Unexpected HTTP ${status} during relay upgrade`);
+        }
+      }
+      try {
+        ws.terminate();
+      } catch {
+        // ignore
+      }
     });
 
     ws.on("error", () => {

@@ -26,8 +26,8 @@ class SystemGestureExclusionBridge {
     required double devicePixelRatio,
     required bool leftEdge,
     required bool rightEdge,
-    double stripWidthDp = 36.0,
-    double stripHeightDp = 160.0,
+    double stripWidthDp = 44.0,
+    double stripHeightDp = 180.0,
   }) {
     if ((!leftEdge && !rightEdge) ||
         logicalSize.width <= 0 ||
@@ -40,7 +40,7 @@ class SystemGestureExclusionBridge {
     final safeWidth = math.min(stripWidthDp, logicalSize.width * 0.12);
     final maxTop = math.max(0.0, logicalSize.height - safeHeight - 24.0);
     final minTop = math.min(96.0, maxTop);
-    final topDp = (logicalSize.height * 0.50).clamp(minTop, maxTop);
+    final topDp = (logicalSize.height * 0.45).clamp(minTop, maxTop);
     final bottomDp = (topDp + safeHeight).clamp(topDp, logicalSize.height);
 
     final topPx = (topDp * devicePixelRatio).round();

@@ -56,6 +56,7 @@ class SessionController extends ChangeNotifier {
     Duration lanHeadStart = const Duration(milliseconds: 150),
     Duration networkProbeTimeout = const Duration(seconds: 2),
     Duration streamNotifyThrottle = Duration.zero,
+    Duration storageLoadTimeout = const Duration(seconds: 6),
   })  : _hostStore = hostStore,
         _clientFactory = clientFactory ?? KiteonClient.new,
         _localCache = localCache,
@@ -70,6 +71,7 @@ class SessionController extends ChangeNotifier {
         _lanHeadStart = lanHeadStart,
         _networkProbeTimeout = networkProbeTimeout,
         _streamNotifyThrottle = streamNotifyThrottle,
+        _storageLoadTimeout = storageLoadTimeout,
         _autoReconnectDelays = autoReconnectDelays ??
             const [
               Duration(seconds: 2),
@@ -94,6 +96,7 @@ class SessionController extends ChangeNotifier {
   final Duration _lanHeadStart;
   final Duration _networkProbeTimeout;
   final Duration _streamNotifyThrottle;
+  final Duration _storageLoadTimeout;
   final List<Duration> _autoReconnectDelays;
   final Map<String, ActiveTransportKind> _lastWinningTransportByHost = {};
   NetworkTransportType _lastKnownNetworkTransport =
@@ -117,6 +120,8 @@ class SessionController extends ChangeNotifier {
   final Map<String, ({int atMs, int seq})> _recentCancelByThread = {};
   final Map<String, ({int seq, int updatedAt, int atMs, String token})>
       _lastCompletionNoticeByThread = {};
+  Map<String, ThreadSummary>? _inFlightRefreshLiveUpdates;
+  Set<String>? _inFlightRefreshLiveDeletes;
   int _savedHostsMutationVersion = 0;
   SyncBatch? _lastAppliedBatch;
   String? _connectingHostPub;
@@ -164,6 +169,7 @@ class SessionController extends ChangeNotifier {
   List<EngineDescriptor> _availableEngines = const [];
   String? _defaultEngineId;
   bool _switchingEngine = false;
+  int _switchEngineEpoch = 0;
   String? _selectedThreadId;
   static const int _kMaxInMemoryTimelines = 20;
   final Map<String, ThreadTimelineState> _timelines = {};
@@ -482,12 +488,25 @@ class SessionController extends ChangeNotifier {
       return;
     }
     _readStateStore.markRead(hostKey, threadId);
+    unawaited(
+      _notificationService
+              ?.cancelThreadNotifications(threadId)
+              .catchError((Object _) {}) ??
+          Future<void>.value(),
+    );
   }
 
   void markAllThreadsRead() {
     final hostKey = _effectiveReadHostKey;
     if (_disposed || hostKey == null || hostKey.isEmpty) return;
+    final unreadIds = _readStateStore.unreadThreadIdsFor(hostKey);
     _readStateStore.markAllRead(hostKey);
+    final notifs = _notificationService;
+    if (notifs != null) {
+      for (final tid in unreadIds) {
+        unawaited(notifs.cancelThreadNotifications(tid).catchError((Object _) {}));
+      }
+    }
   }
 
   void _onReadStateStoreChanged() {
@@ -842,7 +861,8 @@ class SessionController extends ChangeNotifier {
       // `hostsFuture` after `Future.wait` so concurrent `pairAndConnect()`
       // awaiting `_ensureIdentity()` still gets its microtask turn cleanly.
       final hostsVersionAtStart = _savedHostsMutationVersion;
-      final hostsFuture = _hostStore.loadHosts();
+      final hostsFuture =
+          _hostStore.loadHosts().timeout(_storageLoadTimeout);
       // Pre-attach an error absorber so if another parallel Future rejects first,
       // hostsFuture never leaks as an unhandled async error before being awaited.
       unawaited(hostsFuture.then<void>((_) {}, onError: (Object _) {}));
@@ -852,10 +872,12 @@ class SessionController extends ChangeNotifier {
         unawaited(_localCache.init().catchError((Object _) {}));
       }
       await Future.wait<void>([
-        if (_draftStore != null) _draftStore.load(),
-        if (_sendQueueStore != null) _sendQueueStore.load(),
-        _readStateStore.load(),
-        _ensureIdentity().then<void>((_) {}),
+        if (_draftStore != null)
+          _draftStore.load().timeout(_storageLoadTimeout),
+        if (_sendQueueStore != null)
+          _sendQueueStore.load().timeout(_storageLoadTimeout),
+        _readStateStore.load().timeout(_storageLoadTimeout),
+        _ensureIdentity().timeout(_storageLoadTimeout).then<void>((_) {}),
       ]);
       if (_disposed) return;
       final loadedHosts = await hostsFuture;
@@ -1006,6 +1028,77 @@ class SessionController extends ChangeNotifier {
     return tl;
   }
 
+  static String? _extractConnectorIdFromThreadId(String threadId) {
+    if (!threadId.startsWith('kconn::')) return null;
+    final rest = threadId.substring('kconn::'.length);
+    final sep = rest.indexOf('::');
+    if (sep <= 0) return null;
+    return rest.substring(0, sep);
+  }
+
+  String? _connectorIdForThread(String threadId, [ThreadSummary? summary]) {
+    final explicit = summary?.connectorId?.trim();
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    return _extractConnectorIdFromThreadId(threadId);
+  }
+
+  Set<String> _offlineConnectorIds() {
+    final connectors = _backendCapabilities?.connectors;
+    if (connectors == null || connectors.isEmpty) return const <String>{};
+    final out = <String>{};
+    for (final c in connectors) {
+      if (c.status != ConnectorHealthStatus.online) {
+        out.add(c.connectorId);
+      }
+    }
+    return out;
+  }
+
+  /// Returns `true` only when the current thread list can authoritatively prove
+  /// [threadId] was deleted (i.e., its owning connector is confirmed online, or
+  /// the host is in single-backend mode). Protects offline-connector threads
+  /// from destructive cleanup in aggregated multi-backend mode (P0-01).
+  bool _isThreadListAuthoritativeFor(String threadId,
+      [ThreadSummary? summary]) {
+    final cid = _connectorIdForThread(threadId, summary);
+    if (cid == null) return true;
+    if (_capabilitiesPendingInitialSync) return false;
+    final connectors = _backendCapabilities?.connectors;
+    if (connectors == null || connectors.isEmpty) {
+      // Aggregated threadId seen before connector health is known: fail safe.
+      return false;
+    }
+    for (final c in connectors) {
+      if (c.connectorId == cid) {
+        return c.status == ConnectorHealthStatus.online;
+      }
+    }
+    // Connector not listed as online in current snapshot: do not destroy local data.
+    return false;
+  }
+
+  List<ThreadSummary> _mergeFetchedThreadsPreservingOffline(
+    List<ThreadSummary> fetched,
+    List<ThreadSummary> previous,
+  ) {
+    if (previous.isEmpty) return fetched;
+    final fetchedIds = {for (final t in fetched) t.threadId};
+    final preserved = <ThreadSummary>[];
+    for (final prev in previous) {
+      if (fetchedIds.contains(prev.threadId)) continue;
+      if (!_isThreadListAuthoritativeFor(prev.threadId, prev)) {
+        preserved.add(prev);
+      }
+    }
+    if (preserved.isEmpty) return fetched;
+    final combined = <ThreadSummary>[...fetched, ...preserved]
+      ..sort((a, b) {
+        final cmp = b.updatedAt.compareTo(a.updatedAt);
+        return cmp != 0 ? cmp : a.threadId.compareTo(b.threadId);
+      });
+    return combined;
+  }
+
   void _scheduleCacheSave({String? dirtyThreadId, bool streaming = false}) {
     if (_disposed || _isDemoMode) return;
     final hostKey = _activeHost?.daemonIdentityPub;
@@ -1019,6 +1112,8 @@ class SessionController extends ChangeNotifier {
       workspaces: _workspaces,
       dirtyThreadIds:
           dirtyThreadId != null ? {dirtyThreadId} : const <String>{},
+      preserveOfflineConnectorIds: _offlineConnectorIds(),
+      allowPrune: !_capabilitiesPendingInitialSync,
       debounceOverride:
           streaming ? const Duration(milliseconds: 1500) : null,
     );
@@ -1537,19 +1632,30 @@ class SessionController extends ChangeNotifier {
     cancel?.call();
   }
 
-  bool _isNonRecoverableError(Object err) {
+  bool _isNonRecoverableError(Object err, {ActiveTransportKind? transport}) {
     if (err is KiteonCryptoException) return true;
     if (err is KiteonClientException) {
-      // Transient handshake rate-limiting is reported with UNAUTHORIZED + a
-      // rate-limit message; never permanently halt auto-reconnect for it.
+      // Transient handshake rate-limiting and relay channel client-limit rejections
+      // are reported with UNAUTHORIZED; never permanently halt auto-reconnect for them.
       if (err.code == 'RATE_LIMITED' ||
-          err.message.contains('Too many concurrent or frequent handshakes')) {
+          err.message.contains('Too many concurrent or frequent handshakes') ||
+          err.message.contains('Too many clients connected to relay channel')) {
         return false;
+      }
+      if (err.code == 'UNAUTHORIZED') {
+        if (transport == ActiveTransportKind.relay) {
+          // Pre-auth relay rejections occur before daemon identity proof; only
+          // halt permanently on authenticated daemon-level auth/pairing/revocation.
+          final msg = err.message.toLowerCase();
+          return msg.contains('clientid does not match') ||
+              msg.contains('not paired') ||
+              msg.contains('revoked');
+        }
+        return true;
       }
       return const {
         'MITM_KEY_MISMATCH',
         'INVALID_SIGNATURE',
-        'UNAUTHORIZED',
         'INVALID_PAIRING_TOKEN',
         'INVALID_URL',
         'UNSUPPORTED_VERSION',
@@ -1558,18 +1664,24 @@ class SessionController extends ChangeNotifier {
     return false;
   }
 
-  Object _selectBestRaceError(List<Object> errors) {
+  _RaceConnectException _selectBestRaceError(
+    List<({Object err, ActiveTransportKind transport})> errors,
+  ) {
     // 1. Prefer hard security/auth/protocol failures if all paths failed.
-    for (final err in errors) {
-      if (_isNonRecoverableError(err)) return err;
-    }
-    // 2. Prefer actionable DAEMON_OFFLINE (relay reached, host offline) over LAN timeout/refused.
-    for (final err in errors) {
-      if (err is KiteonClientException && err.code == 'DAEMON_OFFLINE') {
-        return err;
+    for (final entry in errors) {
+      if (_isNonRecoverableError(entry.err, transport: entry.transport)) {
+        return _RaceConnectException(entry.err, entry.transport);
       }
     }
-    return errors.first;
+    // 2. Prefer actionable DAEMON_OFFLINE (relay reached, host offline) over LAN timeout/refused.
+    for (final entry in errors) {
+      if (entry.err is KiteonClientException &&
+          (entry.err as KiteonClientException).code == 'DAEMON_OFFLINE') {
+        return _RaceConnectException(entry.err, entry.transport);
+      }
+    }
+    final first = errors.first;
+    return _RaceConnectException(first.err, first.transport);
   }
 
   Future<
@@ -1649,7 +1761,7 @@ class SessionController extends ChangeNotifier {
     var remaining = hasDistinctRelay ? 2 : 1;
     var relayStarted = !hasDistinctRelay;
     var lanStarted = false;
-    final errors = <Object>[];
+    final errors = <({Object err, ActiveTransportKind transport})>[];
 
     void disposeOtherClients(KiteonClient? keep) {
       final snapshot = List<KiteonClient>.of(activeCandidates);
@@ -1666,7 +1778,7 @@ class SessionController extends ChangeNotifier {
 
     void handleCandidateError(Object err, ActiveTransportKind transport) {
       if (completer.isCompleted) return;
-      errors.add(err);
+      errors.add((err: err, transport: transport));
       remaining -= 1;
 
       // Happy-Eyeballs fast-fail: if LAN fails immediately, start Relay right away
@@ -1683,14 +1795,15 @@ class SessionController extends ChangeNotifier {
         return;
       }
       // On cellular Relay-first: if Relay failed for a non-DAEMON_OFFLINE reason
-      // (e.g. relay unreachable over an overlay/VPN), still attempt LAN fallback.
+      // (e.g. relay unreachable or pre-auth relay UNAUTHORIZED), still attempt LAN fallback.
       if (transport == ActiveTransportKind.relay &&
           !lanStarted &&
           !_disposed &&
           epoch == _connectEpoch) {
         final isDaemonOffline =
             err is KiteonClientException && err.code == 'DAEMON_OFFLINE';
-        if (!isDaemonOffline && !_isNonRecoverableError(err)) {
+        if (!isDaemonOffline &&
+            !_isNonRecoverableError(err, transport: ActiveTransportKind.relay)) {
           lanStarted = true;
           startCandidate(cleanLan, ActiveTransportKind.lan);
           return;
@@ -2063,6 +2176,7 @@ class SessionController extends ChangeNotifier {
         });
       }
 
+      final previousThreads = _threads;
       final fetchedThreads = await threadsFuture;
       if (_disposed || epoch != _connectEpoch) return false;
       final mergedThreads =
@@ -2079,7 +2193,10 @@ class SessionController extends ChangeNotifier {
                   return t;
                 }).toList(growable: false)
               : fetchedThreads;
-      _threads = mergedThreads;
+      _threads = _mergeFetchedThreadsPreservingOffline(
+        mergedThreads,
+        previousThreads,
+      );
       _syncWorkspaceMetadataIntoThreads();
       _reconcileThreadsForCompletions(_threads, detectCompletions: true);
       _safeNotify();
@@ -2098,16 +2215,32 @@ class SessionController extends ChangeNotifier {
         throw KiteonClientException('Connection lost during sync',
             code: 'DISCONNECTED');
       }
+      // Re-apply offline-connector preservation once capabilities settle so
+      // threads from newly-offline connectors stay intact while genuinely
+      // deleted threads on confirmed-online connectors are not kept artificially.
+      _threads = _mergeFetchedThreadsPreservingOffline(
+        mergedThreads,
+        previousThreads,
+      );
+      _cleanupRemovedThreadsFromSync(previousThreads, _threads);
 
       // If a speculative preSubFuture completed after fetchedThreads for a thread
       // that was already absent from the authoritative thread list, strip any
       // re-upserted entry and unsubscribe cleanly before reconciliation.
       final preSelectedStillExists = preSelected != null &&
-          fetchedThreads.any((t) => t.threadId == preSelected);
+          _threads.any((t) => t.threadId == preSelected);
       final dropPushThreadIds = <String>{
         if (staleBootSubId != null) staleBootSubId,
       };
-      if (preSelected != null && !preSelectedStillExists) {
+      if (preSelected != null &&
+          !preSelectedStillExists &&
+          _isThreadListAuthoritativeFor(
+            preSelected,
+            _lastKnownThreadsById[preSelected] ??
+                previousThreads
+                    .where((t) => t.threadId == preSelected)
+                    .firstOrNull,
+          )) {
         dropPushThreadIds.add(preSelected);
         _threads = _threads
             .where((t) => t.threadId != preSelected)
@@ -2130,6 +2263,7 @@ class SessionController extends ChangeNotifier {
         client,
         epoch,
         syncSelectEpoch,
+        previousThreads: previousThreads,
         alreadySubscribedThreadId:
             (preSubSucceeded && preSelectedStillExists) ? preSelected : null,
       );
@@ -2158,9 +2292,13 @@ class SessionController extends ChangeNotifier {
         unawaited(client.dispose().catchError((Object _) {}));
       }
       if (_disposed || epoch != _connectEpoch) return false;
-      _lastError = err.toString();
+      final actualErr = err is _RaceConnectException ? err.cause : err;
+      final errTransport =
+          err is _RaceConnectException ? err.transport : null;
+      _lastError = actualErr.toString();
       _busy = false;
-      final nonRecoverable = _isNonRecoverableError(err);
+      final nonRecoverable =
+          _isNonRecoverableError(actualErr, transport: errTransport);
       if (nonRecoverable) {
         _haltedByAuthError = true;
         _allowAutoReconnect = false;
@@ -2268,6 +2406,64 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  List<ThreadSummary> _reconcileFetchedWithLiveEvents(
+    List<ThreadSummary> fetched,
+    List<ThreadSummary> previousThreads,
+    Map<String, ThreadSummary> liveUpdates,
+    Set<String> liveDeletes,
+  ) {
+    final filteredPrevious = liveDeletes.isEmpty
+        ? previousThreads
+        : previousThreads
+            .where((t) => !liveDeletes.contains(t.threadId))
+            .toList(growable: false);
+    final merged =
+        _mergeFetchedThreadsPreservingOffline(fetched, filteredPrevious);
+    final byId = <String, ThreadSummary>{
+      for (final t in merged)
+        if (!liveDeletes.contains(t.threadId)) t.threadId: t,
+    };
+    for (final entry in liveUpdates.entries) {
+      if (liveDeletes.contains(entry.key)) continue;
+      final live = entry.value;
+      final existing = byId[entry.key];
+      if (existing == null ||
+          live.latestSeq > existing.latestSeq ||
+          (live.latestSeq == existing.latestSeq &&
+              live.updatedAt >= existing.updatedAt)) {
+        byId[entry.key] = live;
+      }
+    }
+    final result = byId.values.toList(growable: false)
+      ..sort((a, b) {
+        final cmp = b.updatedAt.compareTo(a.updatedAt);
+        return cmp != 0 ? cmp : a.threadId.compareTo(b.threadId);
+      });
+    return result;
+  }
+
+  void _cleanupRemovedThreadsFromSync(
+    List<ThreadSummary> previousThreads,
+    List<ThreadSummary> nextThreads, {
+    Set<String> skipThreadIds = const <String>{},
+  }) {
+    if (previousThreads.isEmpty) return;
+    final liveIds = {for (final t in nextThreads) t.threadId};
+    for (final prev in previousThreads) {
+      final tid = prev.threadId;
+      if (liveIds.contains(tid) || skipThreadIds.contains(tid)) continue;
+      if (tid == _selectedThreadId || _pinnedPaneThreadIds.contains(tid)) {
+        continue;
+      }
+      if (_isThreadListAuthoritativeFor(tid, prev)) {
+        _cleanupDeletedThreadState(
+          tid,
+          preserveDraftAndQueue: usesArchiveDeleteSemanticsFor(prev),
+        );
+      }
+    }
+  }
+
   /// Lightweight pull-to-refresh: refreshes thread & engine lists over the
   /// existing E2EE socket when connected, or reconnects & syncs when offline.
   Future<void> refreshThreads() async {
@@ -2284,6 +2480,10 @@ class SessionController extends ChangeNotifier {
     _refreshing = true;
     final epoch = _connectEpoch;
     final syncSelectEpoch = _selectEpoch;
+    final liveUpdates = <String, ThreadSummary>{};
+    final liveDeletes = <String>{};
+    _inFlightRefreshLiveUpdates = liveUpdates;
+    _inFlightRefreshLiveDeletes = liveDeletes;
     try {
       final threadsFuture = client.listThreads();
       final enginesFuture = _refreshEnginesBestEffort(client, epoch);
@@ -2291,11 +2491,17 @@ class SessionController extends ChangeNotifier {
       final capabilitiesFuture =
           _refreshCapabilitiesBestEffort(client, epoch, notify: true);
       unawaited(capabilitiesFuture);
+      final previousThreads = _threads;
       final list = await threadsFuture;
       if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return;
       }
-      _threads = list;
+      _threads = _reconcileFetchedWithLiveEvents(
+        list,
+        previousThreads,
+        liveUpdates,
+        liveDeletes,
+      );
       _syncWorkspaceMetadataIntoThreads();
       _reconcileThreadsForCompletions(_threads, detectCompletions: true);
       _safeNotify();
@@ -2310,7 +2516,24 @@ class SessionController extends ChangeNotifier {
       if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return;
       }
-      await _reconcileSelectedThreadAfterSync(client, epoch, syncSelectEpoch);
+      _threads = _reconcileFetchedWithLiveEvents(
+        list,
+        previousThreads,
+        liveUpdates,
+        liveDeletes,
+      );
+      _cleanupRemovedThreadsFromSync(
+        previousThreads,
+        _threads,
+        skipThreadIds: liveDeletes,
+      );
+      _syncWorkspaceMetadataIntoThreads();
+      await _reconcileSelectedThreadAfterSync(
+        client,
+        epoch,
+        syncSelectEpoch,
+        previousThreads: previousThreads,
+      );
       if (_disposed || epoch != _connectEpoch || !identical(_client, client)) {
         return;
       }
@@ -2323,6 +2546,12 @@ class SessionController extends ChangeNotifier {
       _lastError = err.toString();
       _safeNotify();
     } finally {
+      if (identical(_inFlightRefreshLiveUpdates, liveUpdates)) {
+        _inFlightRefreshLiveUpdates = null;
+      }
+      if (identical(_inFlightRefreshLiveDeletes, liveDeletes)) {
+        _inFlightRefreshLiveDeletes = null;
+      }
       _refreshing = false;
     }
   }
@@ -2331,6 +2560,7 @@ class SessionController extends ChangeNotifier {
     KiteonClient client,
     int connectEpoch,
     int syncSelectEpoch, {
+    List<ThreadSummary> previousThreads = const [],
     String? alreadySubscribedThreadId,
   }) async {
     if (_disposed ||
@@ -2339,6 +2569,9 @@ class SessionController extends ChangeNotifier {
         _selectEpoch != syncSelectEpoch) {
       return;
     }
+    final previousById = {
+      for (final t in previousThreads) t.threadId: t,
+    };
     final selected = _selectedThreadId;
     if (selected != null) {
       if (_threads.any((t) => t.threadId == selected)) {
@@ -2347,23 +2580,32 @@ class SessionController extends ChangeNotifier {
         if (wsId != null && wsId.isNotEmpty) {
           _selectedWorkspaceId = wsId;
         }
-        if (alreadySubscribedThreadId != selected) {
+        final cid = _connectorIdForThread(selected, matched);
+        if (alreadySubscribedThreadId != selected &&
+            !_offlineConnectorIds().contains(cid)) {
           await _subscribeCurrentThread(selected, selectEpoch: _selectEpoch);
         }
       } else {
-        _cleanupDeletedThreadState(selected);
-        final wsId = _selectedWorkspaceId;
-        if (wsId != null) {
-          if (_workspaces.any((w) => w.workspaceId == wsId)) {
-            final siblings = threadsForWorkspace(wsId);
-            if (siblings.isNotEmpty) {
-              final nextId = siblings.first.threadId;
-              final nextEpoch = ++_selectEpoch;
-              _selectedThreadId = nextId;
-              await _subscribeCurrentThread(nextId, selectEpoch: nextEpoch);
+        final prevSummary =
+            previousById[selected] ?? _lastKnownThreadsById[selected];
+        if (_isThreadListAuthoritativeFor(selected, prevSummary)) {
+          _cleanupDeletedThreadState(
+            selected,
+            preserveDraftAndQueue: usesArchiveDeleteSemanticsFor(prevSummary),
+          );
+          final wsId = _selectedWorkspaceId;
+          if (wsId != null) {
+            if (_workspaces.any((w) => w.workspaceId == wsId)) {
+              final siblings = threadsForWorkspace(wsId);
+              if (siblings.isNotEmpty) {
+                final nextId = siblings.first.threadId;
+                final nextEpoch = ++_selectEpoch;
+                _selectedThreadId = nextId;
+                await _subscribeCurrentThread(nextId, selectEpoch: nextEpoch);
+              }
+            } else {
+              _selectedWorkspaceId = null;
             }
-          } else {
-            _selectedWorkspaceId = null;
           }
         }
       }
@@ -2376,13 +2618,24 @@ class SessionController extends ChangeNotifier {
     if (_pinnedPaneThreadIds.isNotEmpty) {
       final liveIds = {for (final t in _threads) t.threadId};
       final stalePinned = _pinnedPaneThreadIds
-          .where((tid) => !liveIds.contains(tid))
+          .where((tid) =>
+              !liveIds.contains(tid) &&
+              _isThreadListAuthoritativeFor(
+                  tid, previousById[tid] ?? _lastKnownThreadsById[tid]))
           .toList(growable: false);
       for (final tid in stalePinned) {
-        _cleanupDeletedThreadState(tid);
+        final prevSummary = previousById[tid] ?? _lastKnownThreadsById[tid];
+        _cleanupDeletedThreadState(
+          tid,
+          preserveDraftAndQueue: usesArchiveDeleteSemanticsFor(prevSummary),
+        );
       }
+      final offlineConnectors = _offlineConnectorIds();
       final toResubscribe = _pinnedPaneThreadIds
           .where((tid) =>
+              liveIds.contains(tid) &&
+              !offlineConnectors
+                  .contains(_connectorIdForThread(tid, threadById(tid))) &&
               tid != _selectedThreadId &&
               tid != alreadySubscribedThreadId &&
               !_subscribedThreads.contains(tid))
@@ -2422,7 +2675,7 @@ class SessionController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
-    _connectEpoch += 1;
+    final disconnectEpoch = ++_connectEpoch;
     _abortActiveRace();
     _inFlightConnectParams = null;
     _selectEpoch += 1;
@@ -2435,10 +2688,10 @@ class SessionController extends ChangeNotifier {
     _busy = false;
     _activeTransport = ActiveTransportKind.none;
     _detachCurrentClient();
-    if (_isDemoMode) {
+    final wasDemo = _isDemoMode;
+    if (wasDemo) {
       _isDemoMode = false;
       _resetHostWorkspaceState();
-      await _purgeDemoEphemeralState();
     } else {
       _threads = const [];
       _lastKnownThreadsById.clear();
@@ -2452,6 +2705,8 @@ class SessionController extends ChangeNotifier {
       _selectedThreadId = null;
       _pinnedPaneThreadIds.clear();
       _pinEpochByThread.clear();
+      _timelines.clear();
+      _timelineLru.clear();
       _usageSnapshot = null;
       _loadingUsage = false;
       _usageEpoch += 1;
@@ -2463,6 +2718,14 @@ class SessionController extends ChangeNotifier {
     }
     _connectionState = KiteonConnectionState.disconnected;
     _safeNotify();
+    if (wasDemo) {
+      await _purgeDemoEphemeralState();
+    } else {
+      await _localCache?.flushAll();
+      await _draftStore?.flush();
+      await _readStateStore.flush();
+      if (_disposed || _connectEpoch != disconnectEpoch) return;
+    }
   }
 
   Future<bool> renameThread(String threadId, String title) async {
@@ -2500,10 +2763,13 @@ class SessionController extends ChangeNotifier {
       return false;
     }
     _lastError = null;
+    final targetThread =
+        threadById(threadId) ?? _lastKnownThreadsById[threadId];
+    final preserveDraftAndQueue = usesArchiveDeleteSemanticsFor(targetThread);
     try {
       await client.deleteThread(threadId);
       if (_disposed || !identical(_client, client)) return false;
-      _onThreadDeleted(threadId);
+      _onThreadDeleted(threadId, preserveDraftAndQueue: preserveDraftAndQueue);
       return true;
     } catch (err) {
       if (_disposed || !identical(_client, client)) return false;
@@ -2534,7 +2800,7 @@ class SessionController extends ChangeNotifier {
     }
   }
 
-  Future<void> createThread(
+  Future<bool> createThread(
     String cwd, {
     String? engineId,
     String? modelId,
@@ -2542,11 +2808,16 @@ class SessionController extends ChangeNotifier {
     String? workspaceId,
   }) async {
     final client = _client;
-    if (_disposed || _busy) return;
+    if (_disposed) return false;
+    if (_busy) {
+      _lastError = 'Another operation is in progress';
+      _safeNotify();
+      return false;
+    }
     if (client == null || !client.isConnected) {
       _lastError = 'Not connected to host';
       _safeNotify();
-      return;
+      return false;
     }
     final reqWsId = workspaceId?.trim();
     final reqWsExisted = reqWsId != null &&
@@ -2563,7 +2834,7 @@ class SessionController extends ChangeNotifier {
         title: title,
         workspaceId: reqWsId != null && reqWsId.isNotEmpty ? reqWsId : null,
       );
-      if (_disposed || !identical(_client, client)) return;
+      if (_disposed || !identical(_client, client)) return false;
       final previous = _selectedThreadId;
       _upsertThread(created);
       final hostKey = _effectiveReadHostKey;
@@ -2592,14 +2863,19 @@ class SessionController extends ChangeNotifier {
         unawaited(client.unsubscribeThread(previous).catchError((Object _) {}));
       }
       await _subscribeCurrentThread(created.threadId, selectEpoch: epoch);
+      return true;
     } catch (err) {
-      if (_disposed || !identical(_client, client)) return;
+      if (_disposed || !identical(_client, client)) return false;
       _lastError = err.toString();
+      return false;
     } finally {
       if (!_disposed && identical(_client, client)) {
         _busy = false;
         _safeNotify();
         _flushPendingNetworkChange();
+        if (!isConnected && !_isDemoMode) {
+          _scheduleAutoReconnectIfEligible();
+        }
       }
     }
   }
@@ -2647,6 +2923,9 @@ class SessionController extends ChangeNotifier {
         _busy = false;
         _safeNotify();
         _flushPendingNetworkChange();
+        if (!isConnected && !_isDemoMode) {
+          _scheduleAutoReconnectIfEligible();
+        }
       }
     }
     if (!_disposed && identical(_client, client)) {
@@ -2737,6 +3016,9 @@ class SessionController extends ChangeNotifier {
         _busy = false;
         _safeNotify();
         _flushPendingNetworkChange();
+        if (!isConnected && !_isDemoMode) {
+          _scheduleAutoReconnectIfEligible();
+        }
       }
     }
   }
@@ -2804,6 +3086,7 @@ class SessionController extends ChangeNotifier {
       return false;
     }
 
+    final switchEpoch = ++_switchEngineEpoch;
     _switchingEngine = true;
     _lastError = null;
     _safeNotify();
@@ -2826,10 +3109,10 @@ class SessionController extends ChangeNotifier {
       _lastError = err.toString();
       return false;
     } finally {
-      if (!_disposed && identical(_client, client)) {
+      if (!_disposed && switchEpoch == _switchEngineEpoch) {
         _switchingEngine = false;
         _safeNotify();
-        if (switchedOk) {
+        if (switchedOk && identical(_client, client)) {
           final tl = _timelines[threadId];
           if (tl != null &&
               tl.isCachedPreview &&
@@ -2862,6 +3145,12 @@ class SessionController extends ChangeNotifier {
         if (hostKey != null && hostKey.isNotEmpty) {
           _readStateStore.markRead(hostKey, threadId);
         }
+        unawaited(
+          _notificationService
+                  ?.cancelThreadNotifications(threadId)
+                  .catchError((Object _) {}) ??
+              Future<void>.value(),
+        );
       }
     }
     _safeNotify();
@@ -3607,9 +3896,13 @@ class SessionController extends ChangeNotifier {
           ? _isDemoMode
           : _savedHosts.any((h) => h.daemonIdentityPub == hostKey);
       if (!hostStillExists) return false;
-      // If still on the same host, do not resurrect a prompt for a deleted thread.
+      // If still on the same host, do not resurrect a prompt for an authoritatively deleted thread.
       if (activeHostKey == hostKey &&
-          !_threads.any((t) => t.threadId == threadId)) {
+          !_threads.any((t) => t.threadId == threadId) &&
+          _isThreadListAuthoritativeFor(
+            threadId,
+            _lastKnownThreadsById[threadId],
+          )) {
         return false;
       }
       return true;
@@ -3618,34 +3911,35 @@ class SessionController extends ChangeNotifier {
     _drainingThreads.add(threadId);
     var sentSuccessfully = false;
     try {
-      final next = await queue.takeFirst(hostKey, threadId);
+      final next = queue.peekFirst(hostKey, threadId);
       if (next == null) return;
       // Re-check connection & thread existence BEFORE wire transmission;
-      // requeue across host switches unless the host or thread was removed.
+      // keep item durable in queue across disconnects unless host/thread was deleted.
       if (_disposed || !identical(_client, client) || !client.isConnected) {
-        if (shouldRequeueForHost()) {
-          await queue.requeueFront(next);
+        if (!shouldRequeueForHost()) {
+          await queue.remove(next.id);
         }
         return;
       }
       final targetThread =
           _threads.where((t) => t.threadId == threadId).firstOrNull;
       if (targetThread == null) {
+        if (!shouldRequeueForHost()) {
+          await queue.remove(next.id);
+        }
+        return;
+      }
+      if (_offlineConnectorIds()
+          .contains(_connectorIdForThread(threadId, targetThread))) {
         return;
       }
       if (_capabilitiesPendingInitialSync && next.attachments.isNotEmpty) {
         // Wait for post-reconnect capabilities refresh to settle before deciding
         // whether queued image attachments can be transmitted to the active backend.
-        if (shouldRequeueForHost()) {
-          await queue.requeueFront(next);
-        }
         return;
       }
       if (!supportsImageAttachmentsFor(targetThread) &&
           next.attachments.isNotEmpty) {
-        if (shouldRequeueForHost()) {
-          await queue.requeueFront(next);
-        }
         if (!_disposed && identical(_client, client)) {
           _lastError = 'Image attachments are not supported by this backend';
           _safeNotify();
@@ -3654,19 +3948,27 @@ class SessionController extends ChangeNotifier {
       }
       try {
         _clearTurnTrackingForActiveRun(threadId, clearCancel: true);
-        await client.sendPrompt(threadId, next.text,
-            attachments: next.attachments);
+        await client.sendPrompt(
+          threadId,
+          next.text,
+          attachments: next.attachments,
+          clientMessageId: next.clientMessageId,
+        );
+        await queue.remove(next.id);
         sentSuccessfully = true;
       } catch (err) {
         if (err is KiteonClientException &&
             (err.code == 'TURN_IN_PROGRESS' ||
                 err.code == 'NOT_CONNECTED' ||
-                err.code == 'DISCONNECTED')) {
-          if (shouldRequeueForHost()) {
-            await queue.requeueFront(next);
+                err.code == 'DISCONNECTED' ||
+                err.code == 'CONNECTOR_OFFLINE' ||
+                err.code == 'TIMEOUT')) {
+          if (!shouldRequeueForHost()) {
+            await queue.remove(next.id);
           }
           return;
         }
+        await queue.remove(next.id);
         if (!_disposed && identical(_client, client)) {
           _lastError = err.toString();
           _safeNotify();
@@ -3746,6 +4048,7 @@ class SessionController extends ChangeNotifier {
         updatedInput: updatedInput,
         message: message,
       );
+      _cancelResolvedPermissionNotifications(targetThreadId, requestId);
       return true;
     } catch (err) {
       if (_disposed || !identical(_client, client)) return false;
@@ -3753,6 +4056,7 @@ class SessionController extends ChangeNotifier {
       _lastError = msg;
       _safeNotify();
       if (msg.contains('ALREADY_RESOLVED')) {
+        _cancelResolvedPermissionNotifications(targetThreadId, requestId);
         if (_selectedThreadId == targetThreadId) {
           unawaited(_subscribeCurrentThread(targetThreadId,
               selectEpoch: _selectEpoch));
@@ -4060,6 +4364,27 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  void _cancelResolvedPermissionNotifications(
+      String threadId, String requestId) {
+    final notifs = _notificationService;
+    if (notifs == null) return;
+    unawaited(
+      notifs
+          .cancelPermissionNotification(threadId, requestId)
+          .catchError((Object _) {}),
+    );
+    final tl = _timelines[threadId];
+    final stillHasOthers = tl != null &&
+        tl.pendingPermissions.any((p) => p.requestId != requestId);
+    if (!stillHasOthers) {
+      unawaited(
+        notifs
+            .cancelThreadPermissionNotifications(threadId)
+            .catchError((Object _) {}),
+      );
+    }
+  }
+
   void _handleThreadTurnCompleted({
     required String threadId,
     required int seq,
@@ -4069,6 +4394,12 @@ class SessionController extends ChangeNotifier {
     required String stopReason,
   }) {
     if (_disposed || threadId.isEmpty) return;
+    unawaited(
+      _notificationService
+              ?.cancelThreadPermissionNotifications(threadId)
+              .catchError((Object _) {}) ??
+          Future<void>.value(),
+    );
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (_isCancelledStopReason(stopReason)) {
       _recentCancelByThread[threadId] = (atMs: nowMs, seq: seq);
@@ -4141,7 +4472,10 @@ class SessionController extends ChangeNotifier {
     }
   }
 
-  bool _cleanupDeletedThreadState(String threadId) {
+  bool _cleanupDeletedThreadState(
+    String threadId, {
+    bool preserveDraftAndQueue = false,
+  }) {
     _threadDeleteEpoch += 1;
     _pinnedPaneThreadIds.remove(threadId);
     _pinEpochByThread[threadId] = (_pinEpochByThread[threadId] ?? 0) + 1;
@@ -4160,11 +4494,19 @@ class SessionController extends ChangeNotifier {
       _selectedThreadId = null;
       clearedSelection = true;
     }
+    unawaited(
+      _notificationService
+              ?.cancelThreadNotifications(threadId)
+              .catchError((Object _) {}) ??
+          Future<void>.value(),
+    );
     final hostKey = activeHostKey;
     if (hostKey != null && hostKey.isNotEmpty) {
-      _draftStore?.clearDraft(hostKey, threadId);
+      if (!preserveDraftAndQueue) {
+        _draftStore?.clearDraft(hostKey, threadId);
+        unawaited(_sendQueueStore?.removeThread(hostKey, threadId));
+      }
       _readStateStore.removeThread(hostKey, threadId);
-      unawaited(_sendQueueStore?.removeThread(hostKey, threadId));
       if (!_isDemoMode) {
         unawaited(_localCache?.removeThread(hostKey, threadId));
       }
@@ -4172,12 +4514,24 @@ class SessionController extends ChangeNotifier {
     return removedTimeline || clearedSelection;
   }
 
-  void _onThreadDeleted(String threadId) {
+  void _onThreadDeleted(
+    String threadId, {
+    bool? preserveDraftAndQueue,
+  }) {
+    _inFlightRefreshLiveUpdates?.remove(threadId);
+    _inFlightRefreshLiveDeletes?.add(threadId);
+    final targetSummary =
+        threadById(threadId) ?? _lastKnownThreadsById[threadId];
+    final effectivePreserve =
+        preserveDraftAndQueue ?? usesArchiveDeleteSemanticsFor(targetSummary);
     final wasSelected = _selectedThreadId == threadId;
     final removed = _threads.any((t) => t.threadId == threadId);
     _threads =
         _threads.where((t) => t.threadId != threadId).toList(growable: false);
-    final cleaned = _cleanupDeletedThreadState(threadId);
+    final cleaned = _cleanupDeletedThreadState(
+      threadId,
+      preserveDraftAndQueue: effectivePreserve,
+    );
     if (wasSelected && _selectedWorkspaceId != null) {
       final activeWsId = _selectedWorkspaceId!;
       if (_workspaces.any((w) => w.workspaceId == activeWsId)) {
@@ -4196,6 +4550,8 @@ class SessionController extends ChangeNotifier {
   }
 
   void _upsertThread(ThreadSummary summary) {
+    _inFlightRefreshLiveDeletes?.remove(summary.threadId);
+    _inFlightRefreshLiveUpdates?[summary.threadId] = summary;
     final next = <ThreadSummary>[
       summary,
       ..._threads.where((t) => t.threadId != summary.threadId),
@@ -4215,6 +4571,8 @@ class SessionController extends ChangeNotifier {
   /// of the previous client so reconnect/disconnect never stalls on a dead socket.
   void _detachCurrentClient() {
     _probingNetwork = false;
+    _switchingEngine = false;
+    _switchEngineEpoch += 1;
     _subscribedThreads.clear();
     _loadingOlderHistoryTokens.clear();
     _loadingThreadTokens.clear();
@@ -4252,4 +4610,14 @@ class SessionController extends ChangeNotifier {
     unawaited(_completionAlertsCtrl.close());
     super.dispose();
   }
+}
+
+class _RaceConnectException implements Exception {
+  const _RaceConnectException(this.cause, this.transport);
+
+  final Object cause;
+  final ActiveTransportKind transport;
+
+  @override
+  String toString() => cause.toString();
 }

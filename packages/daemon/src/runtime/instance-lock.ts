@@ -48,7 +48,7 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
-export type FocusAttemptStatus = "focused" | "connection_refused" | "failed";
+export type FocusAttemptStatus = "focused" | "connection_refused" | "wrong_service" | "failed";
 
 function readLockSnapshot(lockPath: string): {
   record: InstanceLockRecord | null;
@@ -177,7 +177,16 @@ export function requestExistingInstanceFocusDetailed(
       },
       (res) => {
         res.resume();
-        finish(res.statusCode === 200 ? "focused" : "failed");
+        const code = res.statusCode ?? 0;
+        if (code === 200) {
+          finish("focused");
+        } else if (code === 400 || code === 401 || code === 403 || code === 404 || code === 405) {
+          // Port is occupied by another HTTP service (or a different Kiteon instance with a
+          // different ipcSecret) rather than the instance described by this stale lock.
+          finish("wrong_service");
+        } else {
+          finish("failed");
+        }
       },
     );
     req.on("timeout", () => {
@@ -209,6 +218,7 @@ export async function acquireInstanceLock(
   options?: {
     ipcSecret?: string;
     focusTimeoutMs?: number;
+    startupWaitMaxMs?: number;
     isAliveFn?: (pid: number) => boolean;
     focusFn?: (consolePort: number, ipcSecret: string) => Promise<boolean | FocusAttemptStatus>;
   },
@@ -295,15 +305,23 @@ export async function acquireInstanceLock(
 
       let existing = snap.record;
       if (existing.pid !== process.pid && checkAlive(existing.pid)) {
-        // If the first instance just started (<4s ago) and has not published consolePort yet,
-        // wait briefly so rapid double-clicks hand off focus cleanly instead of failing.
-        if (existing.consolePort <= 0 && Date.now() - existing.startedAt < 4_000) {
-          for (let wait = 0; wait < 10; wait++) {
+        // If the first instance is still starting up (e.g., managed-server reconcile can take
+        // up to 15s) and has not published consolePort yet, wait cleanly while the PID stays alive
+        // so rapid relaunches hand off focus instead of aborting.
+        const maxStartupWaitMs = options?.startupWaitMaxMs ?? 20_000;
+        if (existing.consolePort <= 0 && Date.now() - existing.startedAt < maxStartupWaitMs) {
+          const waitDeadline = Math.min(existing.startedAt + maxStartupWaitMs, Date.now() + maxStartupWaitMs);
+          while (Date.now() < waitDeadline) {
             await delayMs(150);
+            if (!checkAlive(existing.pid)) break;
             const refreshed = readExistingLock(lockPath);
             if (!refreshed || refreshed.pid !== existing.pid) break;
             existing = refreshed;
             if (existing.consolePort > 0) break;
+          }
+          if (!checkAlive(existing.pid)) {
+            safeUnlinkIfUnchanged(lockPath, snap.rawText, snap.stat);
+            continue;
           }
         }
         if (existing.consolePort > 0) {
@@ -317,12 +335,15 @@ export async function acquireInstanceLock(
             };
           }
           // If the old lock already published a console port (>5s ago) yet nothing is
-          // listening on 127.0.0.1:<consolePort> (ECONNREFUSED), the OS likely recycled
-          // that stale PID to an unrelated process — confirm once and safely reclaim.
-          if (focusStatus === "connection_refused" && Date.now() - existing.startedAt > 5_000) {
+          // listening on 127.0.0.1:<consolePort> (ECONNREFUSED) OR an unrelated service/instance
+          // now owns that port (400/401/403/404/405), the OS likely recycled that stale PID —
+          // confirm once and safely reclaim the stale lockfile.
+          const isReclaimableMismatch =
+            focusStatus === "connection_refused" || focusStatus === "wrong_service";
+          if (isReclaimableMismatch && Date.now() - existing.startedAt > 5_000) {
             await delayMs(100);
             const confirmStatus = await focusExisting(existing.consolePort, existing.ipcSecret);
-            if (confirmStatus === "connection_refused") {
+            if (confirmStatus === "connection_refused" || confirmStatus === "wrong_service") {
               safeUnlinkIfUnchanged(lockPath, snap.rawText, snap.stat);
               continue;
             }

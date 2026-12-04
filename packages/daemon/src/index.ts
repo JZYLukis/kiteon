@@ -12,6 +12,7 @@ export * from "./server/session-router.js";
 export * from "./server/ws-server.js";
 export * from "./server/relay-uplink.js";
 export * from "./runtime/log-hub.js";
+export * from "./runtime/child-env.js";
 export * from "./runtime/host-config.js";
 export * from "./runtime/discovery.js";
 export * from "./runtime/backend-factory.js";

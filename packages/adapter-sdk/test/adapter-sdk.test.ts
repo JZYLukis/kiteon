@@ -7,7 +7,11 @@ import test from "node:test";
 import {
   ACP_PROTOCOL_VERSION,
   AcpAdapterHandler,
+  AcpPlanSessionUpdate,
   AcpRpcError,
+  AcpSessionUpdate,
+  AcpTerminalContent,
+  AcpToolContentItem,
   extractToolMetadata,
   JSONRPC_INVALID_PARAMS,
   JSONRPC_INVALID_REQUEST,
@@ -16,6 +20,7 @@ import {
   LineJsonRpcSubprocess,
   readWorkspaceFileSafely,
   resolveWorkspacePath,
+  runAcpConformanceSuite,
   StdioAcpServer,
 } from "../src/index.js";
 
@@ -483,4 +488,276 @@ test("Adversarial review regressions: symlink escape blocked, split oversized li
   await eofServer.stop({ drainInFlight: true });
   assert.equal(eofFrames.length, 1);
   assert.equal(eofFrames[0]!.id, 101);
+});
+
+test("P2 regressions: invalid JSON-RPC id (-32600), initialize protocolVersion (-32602), plan/terminal types, and extractToolMetadata realpath containment", async () => {
+  const h = createStreamHarness({
+    async initialize() {
+      return {
+        protocolVersion: ACP_PROTOCOL_VERSION,
+        agentInfo: { name: "validation-test", version: "0.1.0" },
+        agentCapabilities: {},
+      };
+    },
+    async newSession() {
+      return { sessionId: "s1" };
+    },
+    async prompt() {
+      return { stopReason: "end_turn" };
+    },
+    cancel() {},
+  });
+
+  // Invalid request ids (boolean, null with method, float, object) must be rejected with -32600
+  for (const badId of [true, null, 1.5, {}]) {
+    const errP = h.nextMessage();
+    h.send({ jsonrpc: "2.0", id: badId, method: "initialize", params: { protocolVersion: 1 } });
+    const errMsg = await errP;
+    assert.equal(errMsg.id, null);
+    assert.equal((errMsg.error as { code: number }).code, JSONRPC_INVALID_REQUEST);
+  }
+
+  // Non-notification without method and invalid id must also be rejected with -32600
+  const badNoMethodP = h.nextMessage();
+  h.send({ jsonrpc: "2.0", id: true });
+  const badNoMethod = await badNoMethodP;
+  assert.equal((badNoMethod.error as { code: number }).code, JSONRPC_INVALID_REQUEST);
+
+  // Invalid protocolVersion on initialize must be rejected with -32602
+  for (const badVersion of [0, -1, 1.5, "1", null, false]) {
+    const errP = h.nextMessage();
+    h.send({ jsonrpc: "2.0", id: "init_bad", method: "initialize", params: { protocolVersion: badVersion } });
+    const errMsg = await errP;
+    assert.equal(errMsg.id, "init_bad");
+    assert.equal((errMsg.error as { code: number }).code, JSONRPC_INVALID_PARAMS);
+  }
+
+  // Valid string id and positive integer protocolVersion succeed
+  const okP = h.nextMessage();
+  h.send({ jsonrpc: "2.0", id: "init_ok", method: "initialize", params: { protocolVersion: 1 } });
+  const okMsg = await okP;
+  assert.equal(okMsg.id, "init_ok");
+  assert.equal((okMsg.result as { protocolVersion: number }).protocolVersion, ACP_PROTOCOL_VERSION);
+
+  h.input.end();
+  await h.server.stop({ drainInFlight: true });
+
+  // Type & shape checks for AcpPlanSessionUpdate and AcpTerminalContent
+  const planUpdate: AcpPlanSessionUpdate = {
+    sessionUpdate: "plan",
+    entries: [
+      { content: "Inspect codebase", priority: "high", status: "completed" },
+      { content: "Write tests", priority: "medium", status: "in_progress" },
+    ],
+  };
+  const asSessionUpdate: AcpSessionUpdate = planUpdate;
+  assert.equal(asSessionUpdate.sessionUpdate, "plan");
+  const termContent: AcpTerminalContent = { type: "terminal", terminalId: "term_1" };
+  const asToolContent: AcpToolContentItem = termContent;
+  assert.equal(asToolContent.type, "terminal");
+
+  // extractToolMetadata safeReadExisting realpath containment blocks symlink/junction escapes on disk
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-meta-realpath-"));
+  const wsDir = path.join(tmpRoot, "workspace");
+  const outsideDir = path.join(tmpRoot, "outside");
+  fs.mkdirSync(wsDir, { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  const outsideSecret = path.join(outsideDir, "secret.txt");
+  const localFile = path.join(wsDir, "inside.txt");
+  fs.writeFileSync(outsideSecret, "OUTSIDE_SECRET", "utf8");
+  fs.writeFileSync(localFile, "LOCAL_ORIGINAL", "utf8");
+  const linkDir = path.join(wsDir, "escape_dir");
+  fs.symlinkSync(outsideDir, linkDir, process.platform === "win32" ? "junction" : "dir");
+
+  try {
+    let readerCalled = false;
+    const escapedExisting = extractToolMetadata(
+      "Write",
+      { file_path: path.join(linkDir, "secret.txt"), content: "overwrite" },
+      wsDir,
+      () => {
+        readerCalled = true;
+        return "LEAKED";
+      },
+    );
+    assert.equal(readerCalled, false, "extractToolMetadata must NOT call reader for symlinked external files");
+    assert.equal(escapedExisting.diffs[0]?.oldText, undefined);
+
+    const escapedNew = extractToolMetadata(
+      "Write",
+      { file_path: path.join(linkDir, "new_file.txt"), content: "create" },
+      wsDir,
+      () => {
+        readerCalled = true;
+        return "LEAKED";
+      },
+    );
+    assert.equal(readerCalled, false, "extractToolMetadata must NOT call reader when parent symlink escapes workspace");
+    assert.equal(escapedNew.diffs[0]?.oldText, undefined);
+
+    const safeInside = extractToolMetadata(
+      "Write",
+      { file_path: "inside.txt", content: "updated" },
+      wsDir,
+      (_norm, host) => {
+        readerCalled = true;
+        return fs.readFileSync(host, "utf8");
+      },
+    );
+    assert.equal(readerCalled, true);
+    assert.equal(safeInside.diffs[0]?.oldText, "LOCAL_ORIGINAL");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("runAcpConformanceSuite auto-probes advertised capabilities, checks prompt-phase updates, prefers allow_once, and runs negative assertions", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-conf-suite-"));
+  const adapterScript = path.join(tmpDir, "mock-acp.mjs");
+  const logFile = path.join(tmpDir, "calls.json");
+
+  fs.writeFileSync(
+    adapterScript,
+    `
+import fs from "node:fs";
+const calls = [];
+const sessions = new Map();
+let buf = "";
+function send(obj) {
+  process.stdout.write(JSON.stringify(obj) + "\\n");
+}
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf("\\n")) !== -1) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.id !== undefined && !msg.method) {
+      if (msg.id === "perm_1") {
+        const chosen = msg.result?.outcome?.optionId;
+        calls.push("perm:" + String(chosen));
+        fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(calls));
+        send({ jsonrpc: "2.0", id: msg._promptReqId || sessions.get("s1").permReqId, result: { stopReason: "end_turn" } });
+      }
+      continue;
+    }
+    calls.push(msg.method);
+    fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(calls));
+    if (msg.method === "initialize") {
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          protocolVersion: 1,
+          agentInfo: { name: "mock-acp", version: "1.0.0" },
+          agentCapabilities: { loadSession: true },
+        },
+      });
+    } else if (msg.method === "session/new") {
+      if (!msg.params?.cwd || !String(msg.params.cwd).trim()) {
+        send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "empty cwd" } });
+        continue;
+      }
+      sessions.set("s1", { cancelReqId: null, permReqId: null });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "s1", update: { sessionUpdate: "available_commands_update", availableCommands: [] } },
+      });
+      send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          sessionId: "s1",
+          modes: { currentModeId: "ask", availableModes: [{ id: "ask", name: "Ask" }, { id: "auto", name: "Auto" }] },
+          configOptions: [{ id: "level", name: "Level", type: "select", currentValue: "low", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] }],
+        },
+      });
+    } else if (msg.method === "session/list") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { sessions: [{ sessionId: "s1", cwd: msg.params.cwd }] } });
+    } else if (msg.method === "session/set_mode") {
+      calls.push("set_mode:" + msg.params.modeId);
+      fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(calls));
+      send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    } else if (msg.method === "session/set_config_option") {
+      calls.push("set_cfg:" + msg.params.configId + "=" + msg.params.value);
+      fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(calls));
+      send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [] } });
+    } else if (msg.method === "session/load") {
+      send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    } else if (msg.method === "session/prompt") {
+      const s = sessions.get(msg.params?.sessionId);
+      if (!s) {
+        send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "unknown session" } });
+        continue;
+      }
+      const txt = msg.params.prompt?.[0]?.text || "";
+      if (txt === "PERM") {
+        s.permReqId = msg.id;
+        send({
+          jsonrpc: "2.0",
+          id: "perm_1",
+          method: "session/request_permission",
+          params: {
+            sessionId: "s1",
+            toolCall: { toolCallId: "tc_1", title: "Run" },
+            options: [
+              { optionId: "deny_opt", name: "Deny", kind: "reject_once" },
+              { optionId: "allow_opt", name: "Allow", kind: "allow_once" },
+            ],
+          },
+        });
+      } else if (txt === "SLOW") {
+        s.cancelReqId = msg.id;
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working" } } },
+        });
+      } else {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } },
+        });
+        send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      }
+    } else if (msg.method === "session/cancel") {
+      const s = sessions.get(msg.params?.sessionId);
+      if (s && s.cancelReqId !== null) {
+        const rid = s.cancelReqId;
+        s.cancelReqId = null;
+        send({ jsonrpc: "2.0", id: rid, result: { stopReason: "cancelled" } });
+      }
+    } else {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } });
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`,
+    "utf8",
+  );
+
+  try {
+    const report = await runAcpConformanceSuite({
+      command: process.execPath,
+      args: [adapterScript],
+      cwd: tmpDir,
+      promptText: "HI",
+      permissionPromptText: "PERM",
+      cancelPromptText: "SLOW",
+    });
+    assert.equal(report.exitCode, 0);
+    const calls = JSON.parse(fs.readFileSync(logFile, "utf8")) as string[];
+    assert.ok(calls.includes("set_mode:auto"), "Expected auto-probed session/set_mode");
+    assert.ok(calls.includes("set_cfg:level=high"), "Expected auto-probed session/set_config_option");
+    assert.ok(calls.includes("session/load"), "Expected auto-probed session/load");
+    assert.ok(calls.includes("perm:allow_opt"), "Expected default permission handler to prefer allow_once over options[0]");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -107,6 +107,7 @@ export interface CfDurableObjectNamespace {
 export interface CfRelayEnv {
   RELAY_ROOM: CfDurableObjectNamespace;
   RELAY_ACCESS_TOKEN?: string;
+  RELAY_ALLOWED_CHANNELS?: string;
   RELAY_BASE_PATH?: string;
   RELAY_MAX_CLIENTS_PER_CHANNEL?: string;
   RELAY_MAX_PAYLOAD_BYTES?: string;
@@ -516,12 +517,35 @@ export class KiteonRelayRoom {
             this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Malformed data frame", 1008);
             return;
           }
-          if (textEncoder.encode(frame.payload).byteLength > this.maxClientPayloadBytes) {
-            closed = true;
-            this.sendRelayErrorAndClose(ws, "LIMIT_EXCEEDED", "Forwarded payload exceeds relay size limit", 1009);
+          const clientWs = this.clients.get(frame.connId);
+          const measured = measurePayloadBytes(
+            frame.payload,
+            this.maxClientPayloadBytes,
+            Number.MAX_SAFE_INTEGER,
+          );
+          if (!measured.ok) {
+            if (clientWs) {
+              this.clients.delete(frame.connId);
+              try {
+                clientWs.close(1009, "Forwarded payload exceeds relay size limit");
+              } catch {
+                // ignore
+              }
+            }
+            try {
+              ws.send(
+                JSON.stringify({
+                  type: "close",
+                  connId: frame.connId,
+                  code: 1009,
+                  reason: "payload_too_large",
+                }),
+              );
+            } catch {
+              // ignore
+            }
             return;
           }
-          const clientWs = this.clients.get(frame.connId);
           if (!clientWs) return;
           try {
             clientWs.send(frame.payload);
@@ -608,38 +632,49 @@ export class KiteonRelayRoom {
     }
     const tokenOk = await constantTimeTokenEqualWebCrypto(this.env.RELAY_ACCESS_TOKEN ?? "", frame.accessToken);
     if (isClosed()) return;
+
+    let pubBytes: Uint8Array | null = null;
+    let sigBytes: Uint8Array | null = null;
+    let pubSigFormatError: string | null = null;
+    if (typeof frame.daemonIdentityPub !== "string" || typeof frame.sig !== "string") {
+      pubSigFormatError = "Missing daemonIdentityPub or sig";
+    } else {
+      try {
+        pubBytes = base64UrlToBytes(frame.daemonIdentityPub, KEY_BYTES);
+        sigBytes = base64UrlToBytes(frame.sig, SIGNATURE_BYTES);
+      } catch {
+        pubSigFormatError = "Malformed daemonIdentityPub or sig encoding";
+      }
+    }
+
+    let channelMatches = false;
+    let sigValid = false;
+    if (pubBytes && sigBytes) {
+      const expectedChannelId = await computeRelayChannelIdWebCrypto(pubBytes);
+      if (isClosed()) return;
+      channelMatches = constantTimeEqual(textEncoder.encode(expectedChannelId), textEncoder.encode(channelId));
+      if (channelMatches) {
+        sigValid = await verifyRelayDaemonAuthWebCrypto(channelId, challengeBytes, sigBytes, pubBytes);
+        if (isClosed()) return;
+      }
+    }
+
+    // Uniform UNAUTHORIZED response when accessToken fails prevents online channel/signature oracle probing.
     if (!tokenOk) {
       markClosed();
       this.sendRelayErrorAndClose(ws, "UNAUTHORIZED", "Invalid or missing relay access token", 1008);
       return;
     }
-    if (typeof frame.daemonIdentityPub !== "string" || typeof frame.sig !== "string") {
+    if (pubSigFormatError) {
       markClosed();
-      this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Missing daemonIdentityPub or sig", 1008);
+      this.sendRelayErrorAndClose(ws, "INVALID_FRAME", pubSigFormatError, 1008);
       return;
     }
-
-    let pubBytes: Uint8Array;
-    let sigBytes: Uint8Array;
-    try {
-      pubBytes = base64UrlToBytes(frame.daemonIdentityPub, KEY_BYTES);
-      sigBytes = base64UrlToBytes(frame.sig, SIGNATURE_BYTES);
-    } catch {
-      markClosed();
-      this.sendRelayErrorAndClose(ws, "INVALID_FRAME", "Malformed daemonIdentityPub or sig encoding", 1008);
-      return;
-    }
-
-    const expectedChannelId = await computeRelayChannelIdWebCrypto(pubBytes);
-    if (isClosed()) return;
-    if (!constantTimeEqual(textEncoder.encode(expectedChannelId), textEncoder.encode(channelId))) {
+    if (!channelMatches) {
       markClosed();
       this.sendRelayErrorAndClose(ws, "CHANNEL_MISMATCH", "Daemon identity does not match channelId", 1008);
       return;
     }
-
-    const sigValid = await verifyRelayDaemonAuthWebCrypto(channelId, challengeBytes, sigBytes, pubBytes);
-    if (isClosed()) return;
     if (!sigValid) {
       markClosed();
       this.sendRelayErrorAndClose(ws, "INVALID_SIGNATURE", "Daemon challenge signature verification failed", 1008);
@@ -710,7 +745,19 @@ export class KiteonRelayRoom {
 
     if (this.clients.size >= this.maxClientsPerChannel) {
       try {
-        ws.close(1013, "Channel client limit exceeded");
+        ws.send(
+          JSON.stringify({
+            type: "handshake_error",
+            v: PROTOCOL_VERSION,
+            code: "UNAUTHORIZED",
+            message: "Too many clients connected to relay channel",
+          }),
+        );
+      } catch {
+        // ignore
+      }
+      try {
+        ws.close(1013, "Too many clients connected to relay channel");
       } catch {
         // ignore
       }
@@ -745,13 +792,11 @@ export class KiteonRelayRoom {
         Math.max(0, this.maxDaemonPayloadBytes - envelopeOverhead),
       );
       if (!measured.ok) {
-        if (measured.reason === "escaped" && this.daemonWs === daemonWs && this.clients.has(connId)) {
-          this.clients.delete(connId);
-          try {
-            ws.close(1009, "Serialized payload exceeds relay frame limit");
-          } catch {
-            // ignore
-          }
+        const closeReason =
+          measured.reason === "escaped"
+            ? "Serialized payload exceeds relay frame limit"
+            : "Payload exceeds relay size limit";
+        if (this.daemonWs === daemonWs && this.clients.delete(connId)) {
           try {
             daemonWs.send(
               JSON.stringify({
@@ -764,10 +809,11 @@ export class KiteonRelayRoom {
           } catch {
             // ignore
           }
-          return;
+        } else {
+          this.clients.delete(connId);
         }
         try {
-          ws.close(1009, "Payload exceeds relay size limit");
+          ws.close(1009, closeReason);
         } catch {
           // ignore
         }
@@ -836,6 +882,28 @@ export async function handleCfRelayFetch(request: Request, env: CfRelayEnv): Pro
   }
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
     return new Response("Expected WebSocket upgrade", { status: 426 });
+  }
+  const allowedRaw = env.RELAY_ALLOWED_CHANNELS?.trim() ?? "";
+  if (allowedRaw.length > 0) {
+    const allowedChannels = new Set(
+      allowedRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0),
+    );
+    if (!allowedChannels.has(route.channelId)) {
+      return new Response("Forbidden", { status: 403 });
+    }
+  }
+  const configuredToken = env.RELAY_ACCESS_TOKEN?.trim() ?? "";
+  if (route.role === "daemon" && configuredToken.length > 0 && request.headers.has("x-kiteon-relay-token")) {
+    const tokenOk = await constantTimeTokenEqualWebCrypto(
+      configuredToken,
+      request.headers.get("x-kiteon-relay-token"),
+    );
+    if (!tokenOk) {
+      return new Response("Unauthorized", { status: 401 });
+    }
   }
   const roomId = env.RELAY_ROOM.idFromName(route.channelId);
   return env.RELAY_ROOM.get(roomId).fetch(request);

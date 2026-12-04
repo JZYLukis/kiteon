@@ -108,6 +108,9 @@ export interface AggregateBackendOptions {
   connectors: AggregateConnectorSpec[];
   defaultConnectorId?: string;
   recoveryIntervalMs?: number;
+  slotStartTimeoutMs?: number;
+  fanoutRpcTimeoutMs?: number;
+  slotFailureThreshold?: number;
   allowAllOffline?: boolean;
   onLog?: (level: "info" | "warn" | "error", message: string) => void;
 }
@@ -122,9 +125,59 @@ interface ConnectorSlot {
   lastCapabilities?: BackendCapabilitiesSnapshot;
   cachedEngines?: EngineListResult;
   cachedWorkspaces?: WorkspaceDirectorySnapshot;
+  cachedThreads: Map<string, ThreadSummary>;
+  consecutiveFailures: number;
   broadcastProxy: ClientSubscriber | null;
   threadProxies: Map<ClientSubscriber, { proxy: ClientSubscriber; threads: Set<string> }>;
 }
+
+const DEFAULT_SLOT_START_TIMEOUT_MS = 15_000;
+const DEFAULT_FANOUT_RPC_TIMEOUT_MS = 8_000;
+const DEFAULT_SLOT_FAILURE_THRESHOLD = 2;
+
+const TRANSPORT_FAILURE_RE =
+  /timed out|econnrefused|econnreset|etimedout|epipe|ehostunreach|enetunreach|socket hang up|not connected|connection closed|broken pipe|disconnected|offline|unavailable|shutting down/i;
+
+function withTimeout<T>(valueOrPromise: T | Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  const promise = Promise.resolve(valueOrPromise);
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return promise;
+  }
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function isFatalTransportError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (
+    typeof code === "string" &&
+    (code === "CONNECTOR_OFFLINE" ||
+      code === "ECONNREFUSED" ||
+      code === "ECONNRESET" ||
+      code === "ETIMEDOUT" ||
+      code === "EPIPE" ||
+      code === "ERR_IPC_CHANNEL_CLOSED")
+  ) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return TRANSPORT_FAILURE_RE.test(msg);
+}
+
+const UNDECLARED_CAPABILITY_REASON = "Capability not explicitly declared by backend";
 
 function defaultOfflineCapabilities(spec: AggregateConnectorSpec): BackendCapabilitiesMap {
   const offlineReason = `${spec.displayName} is currently offline.`;
@@ -134,7 +187,7 @@ function defaultOfflineCapabilities(spec: AggregateConnectorSpec): BackendCapabi
     turnStreaming: { level: "unsupported", reason: offlineReason },
     losslessSync: { level: "unsupported", reason: offlineReason },
     liveDesktopContinuity: {
-      level: spec.continuityMode === "live_desktop" ? "unsupported" : "unsupported",
+      level: "unsupported",
       reason: offlineReason,
     },
     processTransparency: { level: "unsupported", reason: offlineReason },
@@ -163,23 +216,30 @@ function defaultFallbackCapabilities(
     deleteSemantics: spec.deleteSemantics,
     ...(spec.verificationTier ? { verificationTier: spec.verificationTier } : {}),
     capabilities: {
-      compliantAccess: { level: "native" },
-      sessionCrud: { level: "native" },
-      turnStreaming: { level: "native" },
-      losslessSync: { level: "native" },
+      compliantAccess: { level: "partial", reason: UNDECLARED_CAPABILITY_REASON },
+      sessionCrud: { level: "partial", reason: UNDECLARED_CAPABILITY_REASON },
+      turnStreaming: { level: "partial", reason: UNDECLARED_CAPABILITY_REASON },
+      losslessSync: { level: "partial", reason: UNDECLARED_CAPABILITY_REASON },
       liveDesktopContinuity: {
-        level: spec.continuityMode === "live_desktop" ? "native" : "unsupported",
+        level: spec.continuityMode === "live_desktop" ? "partial" : "unsupported",
+        reason: UNDECLARED_CAPABILITY_REASON,
       },
-      processTransparency: { level: "native" },
-      structuredDiff: { level: "native" },
-      permissionApproval: { level: "native" },
-      runtimeControls: { level: "native" },
-      imageAttachments: { level: "unsupported" },
-      historyPagination: { level: "unsupported" },
-      commandsAndContext: { level: "unsupported" },
-      workspaceHierarchy: { level: backend.listWorkspaces ? "native" : "unsupported" },
-      crossEngineHandoff: { level: "unsupported" },
-      providerUsage: { level: backend.getUsage ? "partial" : "unsupported" },
+      processTransparency: { level: "partial", reason: UNDECLARED_CAPABILITY_REASON },
+      structuredDiff: { level: "partial", reason: UNDECLARED_CAPABILITY_REASON },
+      permissionApproval: { level: "partial", reason: UNDECLARED_CAPABILITY_REASON },
+      runtimeControls: { level: "partial", reason: UNDECLARED_CAPABILITY_REASON },
+      imageAttachments: { level: "partial", reason: UNDECLARED_CAPABILITY_REASON },
+      historyPagination: { level: "partial", reason: UNDECLARED_CAPABILITY_REASON },
+      commandsAndContext: { level: "partial", reason: UNDECLARED_CAPABILITY_REASON },
+      workspaceHierarchy: {
+        level: backend.listWorkspaces ? "partial" : "unsupported",
+        reason: UNDECLARED_CAPABILITY_REASON,
+      },
+      crossEngineHandoff: { level: "partial", reason: UNDECLARED_CAPABILITY_REASON },
+      providerUsage: {
+        level: backend.getUsage ? "partial" : "unsupported",
+        reason: UNDECLARED_CAPABILITY_REASON,
+      },
     },
   };
 }
@@ -205,6 +265,9 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
   private readonly connections = new Set<ClientSubscriber>();
   private readonly defaultConnectorId: string;
   private readonly recoveryIntervalMs: number;
+  private readonly slotStartTimeoutMs: number;
+  private readonly fanoutRpcTimeoutMs: number;
+  private readonly slotFailureThreshold: number;
   private readonly onLog?: (level: "info" | "warn" | "error", message: string) => void;
   private recoveryTimer: NodeJS.Timeout | null = null;
   private recoveryInFlight: Promise<void> | null = null;
@@ -213,6 +276,9 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
   private constructor(options: AggregateBackendOptions) {
     this.identityHost = options.identityHost;
     this.recoveryIntervalMs = options.recoveryIntervalMs ?? 15_000;
+    this.slotStartTimeoutMs = options.slotStartTimeoutMs ?? DEFAULT_SLOT_START_TIMEOUT_MS;
+    this.fanoutRpcTimeoutMs = options.fanoutRpcTimeoutMs ?? DEFAULT_FANOUT_RPC_TIMEOUT_MS;
+    this.slotFailureThreshold = Math.max(1, options.slotFailureThreshold ?? DEFAULT_SLOT_FAILURE_THRESHOLD);
     this.onLog = options.onLog;
 
     if (options.connectors.length === 0) {
@@ -234,6 +300,8 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
         displayName: spec.displayName,
         backend: null,
         status: "offline",
+        cachedThreads: new Map(),
+        consecutiveFailures: 0,
         broadcastProxy: null,
         threadProxies: new Map(),
       };
@@ -275,8 +343,28 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
 
   private async tryStartSlot(slot: ConnectorSlot): Promise<boolean> {
     if (this.shuttingDown || slot.status === "online") return false;
+    let createdBackend: KiteonSessionBackend | null = null;
+    let createTimedOut = false;
     try {
-      const backend = await slot.spec.create();
+      const createPromise = Promise.resolve().then(() => slot.spec.create());
+      // If create() resolves after a timeout or shutdown, ensure the late backend is shut down cleanly.
+      createPromise.then(
+        (lateBackend) => {
+          if (createTimedOut || this.shuttingDown) {
+            void lateBackend.shutdown().catch(() => undefined);
+          }
+        },
+        () => undefined,
+      );
+      const backend = await withTimeout(
+        createPromise,
+        this.slotStartTimeoutMs,
+        `connector "${slot.connectorId}" create()`,
+      ).catch((err) => {
+        createTimedOut = true;
+        throw err;
+      });
+      createdBackend = backend;
       if (this.shuttingDown) {
         await backend.shutdown().catch(() => undefined);
         return false;
@@ -286,11 +374,16 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       let nextDisplayName = slot.spec.displayName;
       if (backend.getCapabilities) {
         try {
-          const cap = await backend.getCapabilities();
+          const cap = await withTimeout(
+            Promise.resolve(backend.getCapabilities()),
+            this.fanoutRpcTimeoutMs,
+            `connector "${slot.connectorId}" getCapabilities()`,
+          );
           nextCapabilities = cap;
           nextDisplayName = cap.displayName || slot.spec.displayName;
-        } catch {
-          nextCapabilities = defaultFallbackCapabilities(slot.spec, backend);
+        } catch (capErr) {
+          // Never fabricate all-native capabilities when getCapabilities() explicitly fails (ADR 0007).
+          throw capErr;
         }
       } else {
         nextCapabilities = defaultFallbackCapabilities(slot.spec, backend);
@@ -304,7 +397,11 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       slot.lastCapabilities = nextCapabilities;
       let primedEngines: EngineListResult | undefined;
       try {
-        const engRes = await backend.listEngines();
+        const engRes = await withTimeout(
+          backend.listEngines(),
+          this.fanoutRpcTimeoutMs,
+          `connector "${slot.connectorId}" listEngines()`,
+        );
         primedEngines = {
           engines: engRes.engines.map((e) => this.rewriteEngine(slot, e)),
           defaultEngineId: engRes.defaultEngineId,
@@ -315,7 +412,11 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       let primedWorkspaces: WorkspaceDirectorySnapshot | undefined;
       if (backend.listWorkspaces) {
         try {
-          const wsRes = await backend.listWorkspaces();
+          const wsRes = await withTimeout(
+            backend.listWorkspaces(),
+            this.fanoutRpcTimeoutMs,
+            `connector "${slot.connectorId}" listWorkspaces()`,
+          );
           primedWorkspaces = {
             supported: wsRes.supported,
             projects: wsRes.projects.map((p) => this.rewriteProject(slot, p)),
@@ -324,6 +425,16 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
         } catch {
           // best effort
         }
+      }
+      try {
+        const initialThreads = await withTimeout(
+          backend.listThreads(),
+          this.fanoutRpcTimeoutMs,
+          `connector "${slot.connectorId}" listThreads()`,
+        );
+        this.replaceCachedThreads(slot, initialThreads);
+      } catch {
+        // best effort
       }
 
       if (this.shuttingDown) {
@@ -342,17 +453,69 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       slot.backend = backend;
       slot.broadcastProxy = sharedProxy;
       slot.lastError = undefined;
+      slot.consecutiveFailures = 0;
       backend.registerConnection(sharedProxy);
       slot.status = "online";
 
       this.log("info", `Connector "${slot.connectorId}" (${slot.displayName}) is online`);
       return true;
     } catch (err) {
+      if (createdBackend && slot.backend !== createdBackend) {
+        void createdBackend.shutdown().catch(() => undefined);
+      }
       slot.backend = null;
       slot.status = "offline";
       slot.lastError = sanitizeErrorText(err);
       this.log("warn", `Connector "${slot.connectorId}" offline: ${slot.lastError}`);
       return false;
+    }
+  }
+
+  private replaceCachedThreads(slot: ConnectorSlot, rawThreads: ThreadSummary[]): void {
+    const next = new Map<string, ThreadSummary>();
+    for (const t of rawThreads) {
+      const rewritten = this.rewriteThread(slot, t);
+      next.set(rewritten.threadId, rewritten);
+    }
+    slot.cachedThreads = next;
+  }
+
+  private markSlotOffline(slot: ConnectorSlot, err: unknown): void {
+    if (this.shuttingDown || slot.status !== "online") return;
+    const prevBackend = slot.backend;
+    const prevBroadcast = slot.broadcastProxy;
+    slot.status = "offline";
+    slot.lastError = sanitizeErrorText(err);
+    slot.backend = null;
+    slot.broadcastProxy = null;
+    slot.threadProxies.clear();
+    slot.consecutiveFailures = 0;
+    this.log("warn", `Connector "${slot.connectorId}" transitioned offline: ${slot.lastError}`);
+    if (prevBackend && prevBroadcast) {
+      try {
+        prevBackend.unregisterConnection(prevBroadcast);
+      } catch {
+        // ignore
+      }
+    }
+    if (prevBackend) {
+      void prevBackend.shutdown().catch(() => undefined);
+    }
+    if (this.connections.size > 0) {
+      const mergedEngines = this.mergeCachedEngines();
+      this.broadcastAll({
+        type: "engines_updated",
+        engines: mergedEngines.engines,
+        defaultEngineId: mergedEngines.defaultEngineId,
+      });
+    }
+  }
+
+  private recordSlotFailure(slot: ConnectorSlot, err: unknown): void {
+    if (this.shuttingDown || slot.status !== "online") return;
+    slot.consecutiveFailures += 1;
+    if (isFatalTransportError(err) || slot.consecutiveFailures >= this.slotFailureThreshold) {
+      this.markSlotOffline(slot, err);
     }
   }
 
@@ -367,16 +530,17 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
     if (offline.length === 0) return;
 
     this.recoveryInFlight = (async () => {
-      let recoveredAny = false;
       const newlyOnline: ConnectorSlot[] = [];
-      for (const slot of offline) {
-        if (this.shuttingDown) break;
-        const ok = await this.tryStartSlot(slot);
-        if (ok) {
-          recoveredAny = true;
-          newlyOnline.push(slot);
-        }
-      }
+      await Promise.allSettled(
+        offline.map(async (slot) => {
+          if (this.shuttingDown) return;
+          const ok = await this.tryStartSlot(slot);
+          if (ok) {
+            newlyOnline.push(slot);
+          }
+        }),
+      );
+      const recoveredAny = newlyOnline.length > 0;
       if (!recoveredAny || this.shuttingDown || this.connections.size === 0) return;
 
       // Broadcast refreshed engines, workspaces, and threads from recovered connectors.
@@ -405,11 +569,16 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       for (const slot of newlyOnline) {
         if (!slot.backend) continue;
         try {
-          const threads = await slot.backend.listThreads();
-          for (const t of threads) {
+          const threads = await withTimeout(
+            slot.backend.listThreads(),
+            this.fanoutRpcTimeoutMs,
+            `connector "${slot.connectorId}" listThreads()`,
+          );
+          this.replaceCachedThreads(slot, threads);
+          for (const t of slot.cachedThreads.values()) {
             this.broadcastAll({
               type: "thread_updated",
-              thread: this.rewriteThread(slot, t),
+              thread: t,
             });
           }
         } catch {
@@ -604,18 +773,25 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       send: (msg: DaemonMessage) => {
         if (this.shuttingDown) return;
         switch (msg.type) {
-          case "thread_updated":
+          case "thread_updated": {
+            const rewritten = this.rewriteThread(slot, msg.thread);
+            slot.cachedThreads.set(rewritten.threadId, rewritten);
             this.broadcastAll({
               type: "thread_updated",
-              thread: this.rewriteThread(slot, msg.thread),
+              thread: rewritten,
             });
             return;
-          case "thread_deleted":
+          }
+          case "thread_deleted": {
+            const extId = encodeNamespacedId(slot.connectorId, msg.threadId);
+            slot.cachedThreads.delete(extId);
+            this.pruneThreadFromProxies(slot, msg.threadId);
             this.broadcastAll({
               type: "thread_deleted",
-              threadId: encodeNamespacedId(slot.connectorId, msg.threadId),
+              threadId: extId,
             });
             return;
+          }
           case "engines_updated": {
             slot.cachedEngines = {
               engines: msg.engines.map((e) => this.rewriteEngine(slot, e)),
@@ -649,6 +825,15 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
         }
       },
     };
+  }
+
+  private pruneThreadFromProxies(slot: ConnectorSlot, rawThreadId: string): void {
+    for (const [sub, entry] of slot.threadProxies.entries()) {
+      entry.threads.delete(rawThreadId);
+      if (entry.threads.size === 0) {
+        slot.threadProxies.delete(sub);
+      }
+    }
   }
 
   private getOrCreateThreadProxyEntry(
@@ -770,14 +955,21 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
     await Promise.allSettled(
       this.slots.map(async (slot) => {
         if (slot.status !== "online" || !slot.backend) return;
+        const backend = slot.backend;
         try {
-          const res = await slot.backend.listEngines();
+          const res = await withTimeout(
+            backend.listEngines(),
+            this.fanoutRpcTimeoutMs,
+            `connector "${slot.connectorId}" listEngines()`,
+          );
+          slot.consecutiveFailures = 0;
           slot.cachedEngines = {
             engines: res.engines.map((e) => this.rewriteEngine(slot, e)),
             defaultEngineId: res.defaultEngineId,
           };
         } catch (err) {
           this.log("warn", `listEngines failed on "${slot.connectorId}": ${sanitizeErrorText(err)}`);
+          this.recordSlotFailure(slot, err);
         }
       }),
     );
@@ -815,14 +1007,21 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
     await Promise.allSettled(
       this.slots.map(async (slot) => {
         if (slot.status !== "online" || !slot.backend) return;
+        const backend = slot.backend;
         try {
-          const res = await slot.backend.probeEngineModels(options);
+          const res = await withTimeout(
+            backend.probeEngineModels(options),
+            this.fanoutRpcTimeoutMs,
+            `connector "${slot.connectorId}" probeEngineModels()`,
+          );
+          slot.consecutiveFailures = 0;
           slot.cachedEngines = {
             engines: res.engines.map((e) => this.rewriteEngine(slot, e)),
             defaultEngineId: res.defaultEngineId,
           };
         } catch (err) {
           this.log("warn", `probeEngineModels failed on "${slot.connectorId}": ${sanitizeErrorText(err)}`);
+          this.recordSlotFailure(slot, err);
         }
       }),
     );
@@ -833,14 +1032,32 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
     const aggregated: ThreadSummary[] = [];
     await Promise.allSettled(
       this.slots.map(async (slot) => {
-        if (slot.status !== "online" || !slot.backend) return;
+        if (slot.status !== "online" || !slot.backend) {
+          // Preserve last-known cached threads for offline connectors so mobile clients
+          // never mistake temporary connector downtime for permanent thread deletion.
+          for (const cached of slot.cachedThreads.values()) {
+            aggregated.push(cached);
+          }
+          return;
+        }
+        const backend = slot.backend;
         try {
-          const items = await slot.backend.listThreads();
-          for (const t of items) {
-            aggregated.push(this.rewriteThread(slot, t));
+          const items = await withTimeout(
+            backend.listThreads(),
+            this.fanoutRpcTimeoutMs,
+            `connector "${slot.connectorId}" listThreads()`,
+          );
+          slot.consecutiveFailures = 0;
+          this.replaceCachedThreads(slot, items);
+          for (const t of slot.cachedThreads.values()) {
+            aggregated.push(t);
           }
         } catch (err) {
           this.log("warn", `listThreads failed on "${slot.connectorId}": ${sanitizeErrorText(err)}`);
+          for (const cached of slot.cachedThreads.values()) {
+            aggregated.push(cached);
+          }
+          this.recordSlotFailure(slot, err);
         }
       }),
     );
@@ -930,18 +1147,24 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       modelId,
       rawWorkspaceId,
     );
-    return this.rewriteThread(targetSlot, created);
+    const rewritten = this.rewriteThread(targetSlot, created);
+    targetSlot.cachedThreads.set(rewritten.threadId, rewritten);
+    return rewritten;
   }
 
   async renameThread(threadId: string, titleInput: string): Promise<ThreadSummary> {
     const { slot, backend, rawThreadId } = this.resolveThreadRoute(threadId);
     const updated = await backend.renameThread(rawThreadId, titleInput);
-    return this.rewriteThread(slot, updated);
+    const rewritten = this.rewriteThread(slot, updated);
+    slot.cachedThreads.set(rewritten.threadId, rewritten);
+    return rewritten;
   }
 
   async deleteThread(threadId: string): Promise<{ deleted: true; threadId: string }> {
-    const { backend, rawThreadId } = this.resolveThreadRoute(threadId);
+    const { slot, backend, rawThreadId } = this.resolveThreadRoute(threadId);
     await backend.deleteThread(rawThreadId);
+    slot.cachedThreads.delete(threadId);
+    this.pruneThreadFromProxies(slot, rawThreadId);
     return { deleted: true, threadId };
   }
 
@@ -949,12 +1172,18 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
     await Promise.allSettled(
       this.slots.map(async (slot) => {
         if (slot.status !== "online" || !slot.backend) return;
-        if (!slot.backend.listWorkspaces) {
+        const backend = slot.backend;
+        if (!backend.listWorkspaces) {
           slot.cachedWorkspaces = { supported: false, projects: [], workspaces: [] };
           return;
         }
         try {
-          const dir = await slot.backend.listWorkspaces();
+          const dir = await withTimeout(
+            backend.listWorkspaces(),
+            this.fanoutRpcTimeoutMs,
+            `connector "${slot.connectorId}" listWorkspaces()`,
+          );
+          slot.consecutiveFailures = 0;
           slot.cachedWorkspaces = {
             supported: dir.supported,
             projects: dir.projects.map((p) => this.rewriteProject(slot, p)),
@@ -962,6 +1191,7 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
           };
         } catch (err) {
           this.log("warn", `listWorkspaces failed on "${slot.connectorId}": ${sanitizeErrorText(err)}`);
+          this.recordSlotFailure(slot, err);
         }
       }),
     );
@@ -1030,8 +1260,10 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       rawEngineId = parsedEng.rawEngineId;
     }
     const res = await backend.switchEngine(rawThreadId, rawEngineId, options);
+    const rewrittenThread = this.rewriteThread(slot, res.thread);
+    slot.cachedThreads.set(rewrittenThread.threadId, rewrittenThread);
     return {
-      thread: this.rewriteThread(slot, res.thread),
+      thread: rewrittenThread,
       segment: this.rewriteSegment(slot, res.segment),
       config: res.config,
     };
@@ -1063,6 +1295,10 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       entry.threads.delete(rawThreadId);
       if (entry.threads.size === 0 && slot.threadProxies.get(sub) === entry) {
         slot.threadProxies.delete(sub);
+      }
+      await Promise.resolve(backend.unsubscribeThread(rawThreadId, entry.proxy)).catch(() => undefined);
+      if (isFatalTransportError(err)) {
+        this.recordSlotFailure(slot, err);
       }
       throw err;
     }
@@ -1145,9 +1381,15 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
     await Promise.allSettled(
       this.slots.map(async (slot) => {
         if (slot.status !== "online" || !slot.backend) return;
+        const backend = slot.backend;
         try {
-          if (slot.backend.getUsage) {
-            const snap = await slot.backend.getUsage(options);
+          if (backend.getUsage) {
+            const snap = await withTimeout(
+              backend.getUsage(options),
+              this.fanoutRpcTimeoutMs,
+              `connector "${slot.connectorId}" getUsage()`,
+            );
+            slot.consecutiveFailures = 0;
             for (const p of snap.providers) {
               providers.push({
                 ...p,
@@ -1161,7 +1403,12 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
               byEngine[key] = (byEngine[key] ?? 0) + count;
             }
           } else {
-            const threads = await slot.backend.listThreads();
+            const threads = await withTimeout(
+              backend.listThreads(),
+              this.fanoutRpcTimeoutMs,
+              `connector "${slot.connectorId}" listThreads()`,
+            );
+            slot.consecutiveFailures = 0;
             totalThreads += threads.length;
             for (const t of threads) {
               if (t.status === "running" || t.status === "waiting_permission") {
@@ -1173,6 +1420,7 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
           }
         } catch (err) {
           this.log("warn", `getUsage failed on "${slot.connectorId}": ${sanitizeErrorText(err)}`);
+          this.recordSlotFailure(slot, err);
         }
       }),
     );
@@ -1190,48 +1438,73 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
   }
 
   async getCapabilities(): Promise<BackendCapabilitiesSnapshot> {
+    const perSlotResults = await Promise.all(
+      this.slots.map(async (slot): Promise<{ summary: ConnectorCapabilitySummary; onlineCap?: BackendCapabilitiesSnapshot }> => {
+        if (slot.status === "online" && slot.backend) {
+          const backend = slot.backend;
+          let cap: BackendCapabilitiesSnapshot | null = null;
+          if (backend.getCapabilities) {
+            try {
+              cap = await withTimeout(
+                Promise.resolve(backend.getCapabilities()),
+                this.fanoutRpcTimeoutMs,
+                `connector "${slot.connectorId}" getCapabilities()`,
+              );
+              slot.consecutiveFailures = 0;
+              slot.lastCapabilities = cap;
+              slot.displayName = cap.displayName || slot.spec.displayName;
+            } catch (err) {
+              this.log("warn", `getCapabilities failed on "${slot.connectorId}": ${sanitizeErrorText(err)}`);
+              this.recordSlotFailure(slot, err);
+              if ((slot.status as "online" | "offline") === "online" && slot.lastCapabilities) {
+                cap = slot.lastCapabilities;
+              }
+            }
+          } else {
+            cap = defaultFallbackCapabilities(slot.spec, backend);
+          }
+
+          if ((slot.status as "online" | "offline") === "online" && cap) {
+            const onlineTier = cap.verificationTier ?? slot.spec.verificationTier;
+            return {
+              onlineCap: cap,
+              summary: {
+                connectorId: slot.connectorId,
+                displayName: cap.displayName,
+                status: "online",
+                continuityMode: cap.continuityMode,
+                protocolSummary: cap.protocolSummary,
+                deleteSemantics: cap.deleteSemantics,
+                ...(onlineTier ? { verificationTier: onlineTier } : {}),
+                capabilities: cap.capabilities,
+              },
+            };
+          }
+        }
+
+        const offlineTier = slot.lastCapabilities?.verificationTier ?? slot.spec.verificationTier;
+        return {
+          summary: {
+            connectorId: slot.connectorId,
+            displayName: slot.displayName,
+            status: "offline",
+            ...(slot.lastError ? { error: slot.lastError } : {}),
+            continuityMode: slot.spec.continuityMode,
+            protocolSummary: slot.spec.protocolSummary,
+            deleteSemantics: slot.spec.deleteSemantics,
+            ...(offlineTier ? { verificationTier: offlineTier } : {}),
+            capabilities: slot.lastCapabilities?.capabilities ?? defaultOfflineCapabilities(slot.spec),
+          },
+        };
+      }),
+    );
+
     const connectorSummaries: ConnectorCapabilitySummary[] = [];
     const onlineCaps: BackendCapabilitiesSnapshot[] = [];
-
-    for (const slot of this.slots) {
-      if (slot.status === "online" && slot.backend) {
-        let cap: BackendCapabilitiesSnapshot;
-        if (slot.backend.getCapabilities) {
-          try {
-            cap = await slot.backend.getCapabilities();
-            slot.lastCapabilities = cap;
-            slot.displayName = cap.displayName || slot.spec.displayName;
-          } catch {
-            cap = slot.lastCapabilities ?? defaultFallbackCapabilities(slot.spec, slot.backend);
-          }
-        } else {
-          cap = defaultFallbackCapabilities(slot.spec, slot.backend);
-        }
-        onlineCaps.push(cap);
-        const onlineTier = cap.verificationTier ?? slot.spec.verificationTier;
-        connectorSummaries.push({
-          connectorId: slot.connectorId,
-          displayName: cap.displayName,
-          status: "online",
-          continuityMode: cap.continuityMode,
-          protocolSummary: cap.protocolSummary,
-          deleteSemantics: cap.deleteSemantics,
-          ...(onlineTier ? { verificationTier: onlineTier } : {}),
-          capabilities: cap.capabilities,
-        });
-      } else {
-        const offlineTier = slot.lastCapabilities?.verificationTier ?? slot.spec.verificationTier;
-        connectorSummaries.push({
-          connectorId: slot.connectorId,
-          displayName: slot.displayName,
-          status: "offline",
-          ...(slot.lastError ? { error: slot.lastError } : {}),
-          continuityMode: slot.spec.continuityMode,
-          protocolSummary: slot.spec.protocolSummary,
-          deleteSemantics: slot.spec.deleteSemantics,
-          ...(offlineTier ? { verificationTier: offlineTier } : {}),
-          capabilities: slot.lastCapabilities?.capabilities ?? defaultOfflineCapabilities(slot.spec),
-        });
+    for (const item of perSlotResults) {
+      connectorSummaries.push(item.summary);
+      if (item.onlineCap) {
+        onlineCaps.push(item.onlineCap);
       }
     }
 

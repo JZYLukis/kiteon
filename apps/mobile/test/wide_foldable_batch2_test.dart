@@ -640,5 +640,94 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'Companion Inspector side-by-side IME lifecycle preserves EditableText identity, inspector bottom bar, and in-pane search with zero overflow',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final ctrl = await _bootInspectorController();
+        final prefs = UiPrefsController(InMemoryBlobStore());
+        addTearDown(() {
+          ctrl.dispose();
+          prefs.dispose();
+        });
+        await ctrl.selectThread('th_insp_1');
+        await prefs.setDualPaneCollapsed(true);
+
+        tester.view.physicalSize = const Size(760, 820);
+        await tester.pumpWidget(KiteonApp(controller: ctrl, uiPrefs: prefs));
+        await _pump(tester);
+
+        // Open docked Right Companion Inspector.
+        await tester.tap(find.byKey(const Key('open_inspector_edge_handle')));
+        await _pump(tester);
+        expect(find.byKey(const Key('companion_inspector_pane')), findsOneWidget);
+
+        // Focus left ConversationPane composer and capture EditableTextState.
+        final promptEditableFinder = find.descendant(
+          of: find.byKey(const Key('prompt_input_field')),
+          matching: find.byType(EditableText),
+        );
+        await tester.tap(find.byKey(const Key('prompt_input_field')));
+        await _pump(tester);
+        final editableBefore =
+            tester.state<EditableTextState>(promptEditableFinder);
+        expect(editableBefore.widget.focusNode.hasFocus, isTrue);
+
+        tester.testTextInput.log.clear();
+        for (final inset in const <double>[24, 64, 180, 320]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump();
+        }
+        await _pump(tester);
+
+        // EditableText must stay mounted & focused with zero IME hide bounce.
+        final editableAfter =
+            tester.state<EditableTextState>(promptEditableFinder);
+        expect(identical(editableAfter, editableBefore), isTrue);
+        expect(editableBefore.mounted, isTrue);
+        expect(editableAfter.widget.focusNode.hasFocus, isTrue);
+        expect(
+          tester.testTextInput.log.where(
+            (m) =>
+                m.method == 'TextInput.hide' ||
+                m.method == 'TextInput.clearClient',
+          ),
+          isEmpty,
+        );
+
+        // Inspector bottom bar stays visible above the 320dp keyboard (y <= 500).
+        expect(find.byKey(const Key('inspector_tab_diff')), findsOneWidget);
+        expect(find.byKey(const Key('inspector_tab_subagent')), findsOneWidget);
+        expect(find.byKey(const Key('inspector_tab_plan')), findsOneWidget);
+        expect(
+          tester.getRect(find.byKey(const Key('inspector_tab_diff'))).bottom,
+          lessThanOrEqualTo(500.5),
+        );
+        expect(tester.takeException(), isNull);
+
+        // Repeat tightest wide width (600x740) with IME + in-pane search open.
+        tester.view.physicalSize = const Size(600, 740);
+        await _pump(tester);
+        expect(find.byKey(const Key('companion_inspector_pane')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(find.byKey(const Key('toggle_search_btn')));
+        await _pump(tester);
+        expect(find.byKey(const Key('conv_search_field')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // Dismiss IME and close search cleanly.
+        tester.view.viewInsets = FakeViewPadding.zero;
+        await _pump(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _pump(tester);
+        expect(find.byKey(const Key('conv_search_field')), findsNothing);
+        expect(find.byKey(const Key('companion_inspector_pane')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

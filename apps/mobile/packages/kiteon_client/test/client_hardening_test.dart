@@ -1279,6 +1279,99 @@ void main() {
     expect(coalesceState.entries.single.status, equals('completed'));
     expect(coalesceState.entries.single.subagent?.status, equals('completed'));
     expect(coalesceState.entries.single.subagent?.steps.length, equals(3));
+
+    // 5. Case-insensitive PascalCase rawInput/rawOutput synthesis for ACP invoke_subagent & swarm add
+    final agyState = ThreadTimelineState(threadId: 'thr_agy_sub');
+    agyState.applyEvent(const EventRecord(
+      seq: 1,
+      ts: 3000,
+      threadId: 'thr_agy_sub',
+      segmentId: 'seg_1',
+      kind: 'tool_call',
+      payload: {
+        'toolCallId': 'call_inv_1',
+        'name': 'invoke_subagent',
+        'title': 'invoke_subagent',
+        'kind': 'other',
+        'status': 'in_progress',
+        'rawInput': {
+          'TypeName': 'research',
+          'Role': 'Codebase Researcher',
+          'Prompt': 'Inspect all subagent call sites.',
+        },
+      },
+    ));
+    agyState.applyEvent(const EventRecord(
+      seq: 2,
+      ts: 3500,
+      threadId: 'thr_agy_sub',
+      segmentId: 'seg_1',
+      kind: 'tool_call_update',
+      payload: {
+        'toolCallId': 'call_inv_1',
+        'status': 'completed',
+        'rawOutput': {'Output': 'Launched research subagent.'},
+      },
+    ));
+    final invEntry = agyState.entries.single;
+    expect(invEntry.subagent?.agentType, equals('research'));
+    expect(invEntry.subagent?.description, equals('Codebase Researcher'));
+    expect(invEntry.subagent?.prompt, equals('Inspect all subagent call sites.'));
+    expect(invEntry.subagent?.result, equals('Launched research subagent.'));
+    expect(invEntry.subagent?.status, equals('completed'));
+
+    // swarm(action: add) synthesizes subagent and preserves identity across rawInput-free updates;
+    // swarm(action: status) stays a normal non-subagent tool call.
+    agyState.applyEvent(const EventRecord(
+      seq: 3,
+      ts: 4000,
+      threadId: 'thr_agy_sub',
+      segmentId: 'seg_1',
+      kind: 'tool_call',
+      payload: {
+        'toolCallId': 'call_swarm_add',
+        'name': 'swarm',
+        'kind': 'other',
+        'status': 'in_progress',
+        'rawInput': {
+          'action': 'add',
+          'name': 'reviewer',
+          'brief': 'Audit authentication module.',
+        },
+      },
+    ));
+    agyState.applyEvent(const EventRecord(
+      seq: 4,
+      ts: 4200,
+      threadId: 'thr_agy_sub',
+      segmentId: 'seg_1',
+      kind: 'tool_call_update',
+      payload: {
+        'toolCallId': 'call_swarm_add',
+        'status': 'completed',
+        'rawOutput': 'Worker reviewer started.',
+      },
+    ));
+    agyState.applyEvent(const EventRecord(
+      seq: 5,
+      ts: 4300,
+      threadId: 'thr_agy_sub',
+      segmentId: 'seg_1',
+      kind: 'tool_call',
+      payload: {
+        'toolCallId': 'call_swarm_status',
+        'name': 'swarm',
+        'kind': 'other',
+        'status': 'completed',
+        'rawInput': {'action': 'status'},
+      },
+    ));
+    final swarmAdd = agyState.entries[1];
+    expect(swarmAdd.subagent?.agentType, equals('reviewer'));
+    expect(swarmAdd.subagent?.prompt, equals('Audit authentication module.'));
+    expect(swarmAdd.subagent?.result, equals('Worker reviewer started.'));
+    expect(swarmAdd.subagent?.status, equals('completed'));
+    expect(agyState.entries[2].subagent, isNull);
   });
 
   test(
@@ -3233,5 +3326,140 @@ void main() {
     final thoughtEntry = tl2.entries.firstWhere((e) => e.kind == TimelineEntryKind.assistantTurn);
     expect(thoughtEntry.thoughtEndedAt, equals(2000));
     expect(thoughtEntry.stopReason, equals('end_turn'));
+  });
+
+  test('P2 client & timeline hardening: bounded streaming text/thought and send-queue generation isolation across reconnect', () async {
+    // 1. ThreadTimelineState caps runaway streaming assistant text and thought chunks
+    final tl = ThreadTimelineState(threadId: 'thr_cap');
+    final bigChunk = 'A' * 65536;
+    for (var i = 1; i <= 12; i++) {
+      tl.applyEvent(EventRecord(
+        seq: i,
+        ts: 1000 + i,
+        threadId: 'thr_cap',
+        segmentId: 'seg_1',
+        kind: 'thought_chunk',
+        payload: {'text': bigChunk},
+      ));
+    }
+    for (var i = 13; i <= 26; i++) {
+      tl.applyEvent(EventRecord(
+        seq: i,
+        ts: 1000 + i,
+        threadId: 'thr_cap',
+        segmentId: 'seg_1',
+        kind: 'message_chunk',
+        payload: {'text': bigChunk},
+      ));
+    }
+    expect(tl.entries.length, equals(1));
+    final turn = tl.entries.single;
+    expect(turn.thought.length, lessThanOrEqualTo(256 * 1024 + 8));
+    expect(turn.thought, endsWith('\n…'));
+    expect(turn.text.length, lessThanOrEqualTo(512 * 1024 + 8));
+    expect(turn.text, endsWith('\n…'));
+
+    // 2. Sending an RPC queued while disconnecting must fail on stale generation
+    //    rather than leaking onto a newly reconnected socket.
+    final srv = await _startWsServer();
+    final clientId = await generateIdentityKeyPair();
+    final daemonId = await generateIdentityKeyPair();
+    var connectionCount = 0;
+    final secondConnReceivedTypes = <String>[];
+
+    srv.sockets.listen((ws) {
+      final connNum = ++connectionCount;
+      EncryptedChannel? enc;
+      ws.listen((raw) async {
+        final msg = jsonDecode(raw as String) as Map<String, Object?>;
+        if (msg['type'] == 'client_hello') {
+          final daemonEph = await generateEphemeralKeyPair();
+          final daemonNonce = randomBytes(kiteonNonceBytes);
+          final th = await computeHandshakeTranscript(
+            clientIdentityPub: fromBase64Url(msg['clientIdentityPub']! as String),
+            daemonIdentityPub: daemonId.publicKey,
+            clientEphPub: fromBase64Url(msg['clientEphPub']! as String),
+            daemonEphPub: daemonEph.publicKey,
+            clientNonce: fromBase64Url(msg['clientNonce']! as String),
+            daemonNonce: daemonNonce,
+            clientId: msg['clientId']! as String,
+            clientLabel: msg['clientLabel'] as String? ?? '',
+          );
+          final shared = await computeSharedSecret(
+            daemonEph.privateKey,
+            fromBase64Url(msg['clientEphPub']! as String),
+          );
+          final keys = await deriveTransportKeys(shared, th);
+          enc = EncryptedChannel(isClient: false, keys: keys);
+          final sig = await signHandshake('server', th, daemonId.privateKey);
+          ws.add(jsonEncode({
+            'type': 'server_hello',
+            'v': 1,
+            'daemonIdentityPub': daemonId.publicKeyBase64Url,
+            'daemonEphPub': daemonEph.publicKeyBase64Url,
+            'daemonNonce': toBase64Url(daemonNonce),
+            'serverSig': toBase64Url(sig),
+          }));
+        } else if (msg['type'] == 'client_auth') {
+          ws.add(jsonEncode({
+            'type': 'server_ready',
+            'v': 1,
+            'daemonId': 'd_gen',
+            'daemonName': 'Gen Host',
+            'paired': true,
+          }));
+        } else if (msg['type'] == 'enc' && enc != null) {
+          final dec = await enc!.decryptJson(EncryptedEnvelope.fromJson(msg));
+          final type = dec['type'] as String? ?? '';
+          if (connNum == 2) {
+            secondConnReceivedTypes.add(type);
+          }
+          if (type == 'ping') {
+            final reply = await enc!.encryptJson({
+              'type': 'pong',
+              'reqId': dec['reqId'],
+              'ts': dec['ts'],
+              'serverTs': DateTime.now().millisecondsSinceEpoch,
+            });
+            ws.add(jsonEncode(reply.toJson()));
+          } else if (type == 'list_threads') {
+            final reply = await enc!.encryptJson({
+              'type': 'threads_list',
+              'reqId': dec['reqId'],
+              'threads': <Object?>[],
+            });
+            ws.add(jsonEncode(reply.toJson()));
+          }
+        }
+      });
+    });
+
+    final client = KiteonClient(KiteonClientOptions(
+      url: srv.wsUri.toString(),
+      clientId: 'cli_gen',
+      clientLabel: 'Gen',
+      clientIdentity: clientId,
+      pinnedDaemonIdentityPub: daemonId.publicKeyBase64Url,
+      bootstrap: const KiteonBootstrapOptions(
+        fetchThreads: false,
+        fetchEngines: false,
+        fetchWorkspaces: false,
+      ),
+    ));
+    try {
+      await client.connect().timeout(const Duration(seconds: 3));
+      // Queue a listThreads RPC right before disconnect + reconnect
+      final staleFuture = client.listThreads();
+      await client.disconnect();
+      await expectLater(staleFuture, throwsA(isA<KiteonClientException>()));
+
+      // Reconnect cleanly on generation 2 and verify no stale list_threads leaked
+      await client.connect().timeout(const Duration(seconds: 3));
+      await client.ping().timeout(const Duration(seconds: 3));
+      expect(secondConnReceivedTypes, orderedEquals(['ping']));
+    } finally {
+      await client.dispose();
+      await srv.server.close(force: true);
+    }
   });
 }

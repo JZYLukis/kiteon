@@ -8,7 +8,10 @@ import {
   computeRelayChannelId,
   EngineDescriptor,
   EngineRuntimeCapabilities,
+  fromBase64Url,
+  KEY_BYTES,
   PROTOCOL_VERSION,
+  toBase64Url,
   VerificationTier,
 } from "@kiteon/protocol";
 import { KiteonSessionBackend } from "../core/backend.js";
@@ -254,6 +257,7 @@ export class DaemonHub {
     this.sharedJournal = new EventJournal(this.dataDir);
     this.logHub = new DaemonLogHub();
     this.managedServers = new ManagedServerSupervisor({
+      dataDir: this.dataDir,
       env: this.env,
       logHub: this.logHub,
       ...(options.managedServerOptions ?? {}),
@@ -449,14 +453,15 @@ export class DaemonHub {
     if (!trimmed) {
       throw new Error("clientIdentityPub is required");
     }
-    const revoked = this.identityHost.identityStore.revokePairedClient(trimmed);
+    const canonicalPub = toBase64Url(fromBase64Url(trimmed, KEY_BYTES));
+    const revoked = this.identityHost.identityStore.revokePairedClient(canonicalPub);
     const disconnectedCount = this.wsServer
-      ? this.wsServer.sessionRouter.disconnectClientByIdentityPub(trimmed, "Device revoked by host")
+      ? this.wsServer.sessionRouter.disconnectClientByIdentityPub(canonicalPub, "Device revoked by host")
       : 0;
     if (revoked || disconnectedCount > 0) {
       this.logHub.warn(
         "security",
-        `Revoked paired device (${trimmed.slice(0, 12)}…; disconnected ${disconnectedCount} active session(s))`,
+        `Revoked paired device (${canonicalPub.slice(0, 12)}…; disconnected ${disconnectedCount} active session(s))`,
       );
       this.notifyStateChange();
     }
@@ -1199,6 +1204,7 @@ export class DaemonHub {
       this.switchable = null;
       await sw.shutdown().catch(() => undefined);
     }
+    this.sharedJournal.close();
     await this.managedServers.stopAll().catch(() => undefined);
   }
 }

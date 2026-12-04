@@ -9,12 +9,15 @@ import {
   EngineDescriptor,
   EngineSegment,
   EventRecord,
+  extractKiteonToolMeta,
+  isSubagentToolCall,
   normalizeAgentPath,
   PendingPermission,
   PermissionOption,
   PromptImageAttachment,
   SessionConfigSnapshot,
   SlashCommandInfo,
+  synthesizeSubagentSnapshot,
   ThreadEventKind,
   ThreadHistoryPage,
   ThreadSummary,
@@ -37,6 +40,7 @@ import {
 } from "@kiteon/daemon";
 import {
   DEFAULT_QWEN_SERVER_URL,
+  QwenHealthResponse,
   QwenHttpClient,
   QwenHttpError,
   QwenSessionRecord,
@@ -52,6 +56,16 @@ export interface QwenBridgeOptions {
   allowInsecureRemote?: boolean;
   defaultEngineId?: string;
   requestTimeoutMs?: number;
+  sseReconnectBaseMs?: number;
+  sseHealthyDurationMs?: number;
+}
+
+interface PendingUserChunk {
+  text: string;
+  messageId?: string;
+  ts: number;
+  emitLive: boolean;
+  timer?: NodeJS.Timeout;
 }
 
 interface QwenThreadState {
@@ -61,6 +75,8 @@ interface QwenThreadState {
   loadingPromise?: Promise<void>;
   segments: EngineSegment[];
   events: EventRecord[];
+  eventByteSizes: number[];
+  retainedBytes: number;
   evictedUpToSeq: number;
   subscribers: Set<ClientSubscriber>;
   pendingPermissions: Map<string, PendingPermission>;
@@ -74,16 +90,85 @@ interface QwenThreadState {
   lastEventId?: string;
   seenUpstreamEventIds: Set<string>;
   hydratingSseBuffer?: Array<{ env: QwenSseEnvelope; sseId?: string }>;
+  pendingUserChunk?: PendingUserChunk;
   sseHandle: { stop: () => void } | null;
+  sseConnected: boolean;
+  lastSseDisconnectReason?: string;
 }
 
-const MAX_CACHED_EVENTS_PER_THREAD = 800;
-const MAX_SEEN_EVENT_IDS = 2000;
+const MAX_RETAINED_EVENTS_PER_THREAD = 8_000;
+const MAX_RETAINED_BYTES_PER_THREAD = 16 * 1024 * 1024;
+const MAX_INITIAL_SYNC_BATCH_EVENTS = 400;
+const MAX_HISTORY_PAGE_EVENTS = 400;
+const MAX_SEEN_EVENT_IDS = 10_000;
 const MAX_HYDRATING_SSE_BUFFER = 4000;
+const USER_CHUNK_COALESCE_MS = 25;
 const MAX_TOOL_OUTPUT_CHARS = 65_536;
 const MAX_SYNC_BATCH_BYTES = 2 * 1024 * 1024;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const QWEN_ENGINE_ID = "qwen";
+
+function clipTextBounded(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  return `${value.slice(0, maxChars)}\n... [truncated]`;
+}
+
+function compactOversizedEvent(ev: EventRecord, maxBytes: number): EventRecord {
+  const payload: Record<string, unknown> = { ...ev.payload, truncated: true };
+  if (typeof payload.text === "string") payload.text = clipTextBounded(payload.text, 4096);
+  if (typeof payload.rawOutput === "string") payload.rawOutput = clipTextBounded(payload.rawOutput, 4096);
+  if ("rawInput" in payload) payload.rawInput = { truncated: true };
+  if ("content" in payload) delete payload.content;
+  if (Array.isArray(payload.diffs)) {
+    payload.diffs = payload.diffs.slice(0, 2).map((d) =>
+      d && typeof d === "object"
+        ? {
+            path: typeof (d as Record<string, unknown>).path === "string" ? (d as Record<string, unknown>).path : "",
+            ...(typeof (d as Record<string, unknown>).oldText === "string"
+              ? { oldText: clipTextBounded((d as Record<string, unknown>).oldText as string, 2048) }
+              : {}),
+            newText:
+              typeof (d as Record<string, unknown>).newText === "string"
+                ? clipTextBounded((d as Record<string, unknown>).newText as string, 2048)
+                : "",
+          }
+        : d,
+    );
+  }
+  const compacted: EventRecord = { ...ev, payload };
+  if (Buffer.byteLength(JSON.stringify(compacted), "utf8") <= maxBytes) {
+    return compacted;
+  }
+  return {
+    ...ev,
+    payload: {
+      truncated: true,
+      ...(typeof ev.payload.toolCallId === "string" ? { toolCallId: ev.payload.toolCallId } : {}),
+      ...(typeof ev.payload.title === "string" ? { title: clipTextBounded(ev.payload.title, 256) } : {}),
+      ...(typeof ev.payload.status === "string" ? { status: ev.payload.status } : {}),
+      ...(typeof ev.payload.text === "string" ? { text: clipTextBounded(ev.payload.text, 1024) } : {}),
+    },
+  };
+}
+
+function boundTailEvents(events: EventRecord[], maxBytes: number): EventRecord[] {
+  let byteBudget = 0;
+  const boundedRev: EventRecord[] = [];
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    let ev = events[i]!;
+    let evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8");
+    if (evBytes > maxBytes) {
+      ev = compactOversizedEvent(ev, Math.max(2048, maxBytes));
+      evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8");
+    }
+    if (boundedRev.length > 0 && byteBudget + evBytes > maxBytes) {
+      break;
+    }
+    byteBudget += evBytes;
+    boundedRev.push(ev);
+  }
+  return boundedRev.reverse();
+}
 
 const DEFAULT_PERMISSION_OPTIONS: PermissionOption[] = [
   { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
@@ -272,15 +357,12 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       token: options.qwenToken,
       allowInsecureRemote: options.allowInsecureRemote,
       timeoutMs: options.requestTimeoutMs,
+      sseReconnectBaseMs: options.sseReconnectBaseMs,
+      sseHealthyDurationMs: options.sseHealthyDurationMs,
     });
   }
 
-  async start(): Promise<void> {
-    if (this.started) return;
-    const health = await this.httpClient.getHealth();
-    if (health.ok === false || health.status === "unhealthy") {
-      throw new Error(`Qwen Code server at ${this.httpClient.baseUrl} reported unhealthy`);
-    }
+  private applyHealthSnapshot(health: QwenHealthResponse): void {
     this.serverVersion = asString(health.version);
     const firstWorkspace =
       asString(health.workspace) ??
@@ -312,9 +394,19 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
         verificationTier: "contract_verified",
         ...(models.length > 0 ? { models } : {}),
         ...(defaultModelId ? { defaultModelId } : {}),
+        modelsUpdatedAt: Date.now(),
       },
     ];
     this.defaultEngineId = QWEN_ENGINE_ID;
+  }
+
+  async start(): Promise<void> {
+    if (this.started) return;
+    const health = await this.httpClient.getHealth();
+    if (health.ok === false || health.status === "unhealthy") {
+      throw new Error(`Qwen Code server at ${this.httpClient.baseUrl} reported unhealthy`);
+    }
+    this.applyHealthSnapshot(health);
 
     await this.refreshSessions();
     this.started = true;
@@ -361,7 +453,11 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
   unregisterConnection(sub: ClientSubscriber): void {
     this.connections.delete(sub);
     for (const state of this.threads.values()) {
-      state.subscribers.delete(sub);
+      if (state.subscribers.delete(sub) && state.subscribers.size === 0 && !state.loadingPromise) {
+        state.sseHandle?.stop();
+        state.sseHandle = null;
+        state.sseConnected = false;
+      }
     }
   }
 
@@ -450,6 +546,8 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       loaded: false,
       segments: [initialSegment],
       events: [],
+      eventByteSizes: [],
+      retainedBytes: 0,
       evictedUpToSeq: 0,
       subscribers: new Set(),
       pendingPermissions: new Map(),
@@ -460,6 +558,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       activeTurnCompleted: false,
       seenUpstreamEventIds: new Set(),
       sseHandle: null,
+      sseConnected: false,
     };
     this.threads.set(id, state);
     if (broadcast) {
@@ -478,13 +577,34 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     for (const existingId of Array.from(this.threads.keys())) {
       if (!seenIds.has(existingId)) {
         const removed = this.threads.get(existingId);
-        removed?.sseHandle?.stop();
-        this.threads.delete(existingId);
-        if (options?.broadcast) {
-          this.broadcastAll({ type: "thread_deleted", threadId: existingId });
+        if (removed) {
+          this.clearPendingUserChunk(removed);
+          removed.sseHandle?.stop();
+          removed.sseHandle = null;
+          removed.sseConnected = false;
         }
+        this.threads.delete(existingId);
+        this.broadcastAll({ type: "thread_deleted", threadId: existingId });
       }
     }
+  }
+
+  private clearPendingUserChunk(state: QwenThreadState): void {
+    if (state.pendingUserChunk?.timer) {
+      clearTimeout(state.pendingUserChunk.timer);
+    }
+    state.pendingUserChunk = undefined;
+  }
+
+  private flushPendingUserChunk(state: QwenThreadState): void {
+    const pending = state.pendingUserChunk;
+    if (!pending) return;
+    if (pending.timer) {
+      clearTimeout(pending.timer);
+    }
+    state.pendingUserChunk = undefined;
+    if (!pending.text) return;
+    this.appendEvent(state, "user_message", { text: pending.text }, pending.ts, pending.emitLive);
   }
 
   private appendEvent(
@@ -503,14 +623,18 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       kind,
       payload,
     };
+    const evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8");
     state.events.push(ev);
-    if (state.events.length > MAX_CACHED_EVENTS_PER_THREAD) {
-      const overflow = state.events.length - MAX_CACHED_EVENTS_PER_THREAD;
-      const dropped = state.events.splice(0, overflow);
-      const lastDropped = dropped[dropped.length - 1];
-      if (lastDropped) {
-        state.evictedUpToSeq = Math.max(state.evictedUpToSeq, lastDropped.seq);
-      }
+    state.eventByteSizes.push(evBytes);
+    state.retainedBytes += evBytes;
+    while (
+      state.events.length > MAX_RETAINED_EVENTS_PER_THREAD ||
+      (state.events.length > 1 && state.retainedBytes > MAX_RETAINED_BYTES_PER_THREAD)
+    ) {
+      const dropped = state.events.shift()!;
+      const droppedBytes = state.eventByteSizes.shift() ?? 0;
+      state.retainedBytes = Math.max(0, state.retainedBytes - droppedBytes);
+      state.evictedUpToSeq = Math.max(state.evictedUpToSeq, dropped.seq);
     }
     state.summary = {
       ...state.summary,
@@ -601,16 +725,81 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     const handle = this.httpClient.connectSessionEventStream(state.summary.threadId, {
       getLastEventId: () => state.lastEventId,
       onEvent: (env, sseId) => this.handleSessionSseEvent(state, env, sseId),
-      onSessionMissing: () => {
+      onConnected: () => {
+        state.sseConnected = true;
+        state.lastSseDisconnectReason = undefined;
+      },
+      onDisconnected: (reason) => {
+        state.sseConnected = false;
+        state.lastSseDisconnectReason = reason;
+      },
+      onError: (err) => {
         if (state.sseHandle === handle) {
           state.sseHandle = null;
         }
-        if (this.threads.delete(state.summary.threadId)) {
-          this.broadcastAll({ type: "thread_deleted", threadId: state.summary.threadId });
+        state.sseConnected = false;
+        state.lastSseDisconnectReason = err.message;
+        const errCode = (err as { code?: string }).code ?? "SSE_ERROR";
+        this.appendEvent(state, "error", { code: errCode, message: err.message });
+        if (state.summary.status === "running") {
+          this.setThreadStatus(state, "error");
+        }
+      },
+      onSessionMissing: async () => {
+        if (state.sseHandle === handle) {
+          state.sseHandle = null;
+        }
+        state.sseConnected = false;
+        if (this.shuttingDown) return;
+        const sessions = await this.httpClient.listSessions().catch(() => null);
+        if (this.shuttingDown || sessions === null) return;
+        const stillExists = sessions.some(
+          (s) => (asString(s.id) ?? asString(s.sessionId)) === state.summary.threadId,
+        );
+        if (!stillExists) {
+          this.clearPendingUserChunk(state);
+          if (this.threads.delete(state.summary.threadId)) {
+            this.broadcastAll({ type: "thread_deleted", threadId: state.summary.threadId });
+          }
         }
       },
     });
     state.sseHandle = handle;
+  }
+
+  private extractLoadItems(loaded: unknown): unknown[] {
+    if (Array.isArray(loaded)) return loaded;
+    const rec = asRecord(loaded);
+    if (!rec) return [];
+    if (Array.isArray(rec.events)) return rec.events;
+    if (Array.isArray(rec.data)) return rec.data;
+    if (Array.isArray(rec.messages)) return rec.messages;
+    return [];
+  }
+
+  private extractMessageText(rec: Record<string, unknown>): string {
+    if (typeof rec.text === "string") return rec.text;
+    if (typeof rec.content === "string") return rec.content;
+    const contentObj = asRecord(rec.content);
+    if (contentObj && typeof contentObj.text === "string") return contentObj.text;
+    const parts = Array.isArray(rec.parts)
+      ? rec.parts
+      : Array.isArray(rec.content)
+        ? rec.content
+        : null;
+    if (parts) {
+      const texts: string[] = [];
+      for (const p of parts) {
+        if (typeof p === "string") {
+          texts.push(p);
+          continue;
+        }
+        const pRec = asRecord(p);
+        if (pRec && typeof pRec.text === "string") texts.push(pRec.text);
+      }
+      return texts.join("");
+    }
+    return "";
   }
 
   private async ensureLoaded(state: QwenThreadState): Promise<void> {
@@ -628,25 +817,83 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       state.hydratingSseBuffer = [];
       this.ensureSessionStream(state);
       try {
-        const loaded = await this.httpClient.loadSession(state.summary.threadId);
-        const rec = asRecord(loaded);
-        if (rec && Array.isArray(rec.events)) {
-          for (const rawEv of rec.events) {
-            const evRec = asRecord(rawEv);
-            if (!evRec) continue;
-            const evId = sanitizeUpstreamEventId(evRec.id);
-            const type = asString(evRec.type) ?? "session_update";
+        let loaded: unknown;
+        try {
+          loaded = await this.httpClient.loadSession(state.summary.threadId);
+        } catch (err) {
+          if (err instanceof QwenHttpError && err.statusCode === 404) {
+            const sessions = await this.httpClient.listSessions().catch(() => null);
+            const missingOnServer =
+              sessions !== null &&
+              !sessions.some((s) => (asString(s.id) ?? asString(s.sessionId)) === state.summary.threadId);
+            if (missingOnServer) {
+              this.clearPendingUserChunk(state);
+              state.sseHandle?.stop();
+              state.sseHandle = null;
+              if (this.threads.delete(state.summary.threadId)) {
+                this.broadcastAll({ type: "thread_deleted", threadId: state.summary.threadId });
+              }
+              throw createDaemonError("THREAD_NOT_FOUND", `Unknown Qwen session: ${state.summary.threadId}`);
+            }
+            if (sessions === null) {
+              throw err;
+            }
+            loaded = undefined;
+          } else {
+            throw err;
+          }
+        }
+        const rawItems = this.extractLoadItems(loaded);
+        for (const rawEv of rawItems) {
+          const evRec = asRecord(rawEv);
+          if (!evRec) continue;
+          const evId = sanitizeUpstreamEventId(evRec.id);
+          const explicitType = asString(evRec.type);
+          if (explicitType) {
             const dataObj = asRecord(evRec.data) ?? evRec;
             this.handleSessionSseEvent(
               state,
-              { ...(evId ? { id: evId } : {}), type, data: dataObj },
+              { ...(evId ? { id: evId } : {}), type: explicitType, data: dataObj },
               evId,
               false,
             );
+            continue;
+          }
+          const sessionUpdate = asString(evRec.sessionUpdate);
+          if (sessionUpdate) {
+            this.handleSessionSseEvent(
+              state,
+              { ...(evId ? { id: evId } : {}), type: "session_update", data: evRec },
+              evId,
+              false,
+            );
+            continue;
+          }
+          const role = asString(evRec.role)?.toLowerCase();
+          if (role === "user" || role === "assistant") {
+            const msgText = this.extractMessageText(evRec);
+            if (msgText) {
+              this.handleSessionSseEvent(
+                state,
+                {
+                  ...(evId ? { id: evId } : {}),
+                  type: "session_update",
+                  data: {
+                    sessionUpdate: role === "user" ? "user_message_chunk" : "agent_message_chunk",
+                    ...(evId ? { messageId: evId } : {}),
+                    content: { type: "text", text: msgText },
+                  },
+                },
+                evId,
+                false,
+              );
+            }
           }
         }
+        this.flushPendingUserChunk(state);
         state.loaded = true;
       } catch (err) {
+        this.clearPendingUserChunk(state);
         state.hydratingSseBuffer = undefined;
         state.sseHandle?.stop();
         state.sseHandle = null;
@@ -657,6 +904,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       for (const item of buffered) {
         this.handleSessionSseEvent(state, item.env, item.sseId, true);
       }
+      this.flushPendingUserChunk(state);
     })().finally(() => {
       state.loadingPromise = undefined;
     });
@@ -693,6 +941,9 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     }
 
     const data = env.data;
+    if (env.type !== "session_update" && env.type !== "session/update") {
+      this.flushPendingUserChunk(state);
+    }
     switch (env.type) {
       case "session_update":
       case "session/update": {
@@ -794,6 +1045,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       }
 
       case "session_closed": {
+        this.clearPendingUserChunk(state);
         state.sseHandle?.stop();
         state.sseHandle = null;
         if (this.threads.delete(state.summary.threadId)) {
@@ -815,6 +1067,9 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     const update = asRecord(data.update) ?? data;
     const kind = asString(update.sessionUpdate);
     if (!kind) return;
+    if (kind !== "user_message_chunk") {
+      this.flushPendingUserChunk(state);
+    }
 
     const extractText = (): string => {
       const content = asRecord(update.content);
@@ -849,15 +1104,42 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       case "user_message_chunk": {
         const text = extractText();
         if (!text) return;
-        this.appendEvent(state, "user_message", { text }, Date.now(), emitLive);
+        const messageId = asString(update.messageId) ?? asString(update.messageID);
+        const ts = Date.now();
+        const existing = state.pendingUserChunk;
+        if (
+          existing &&
+          existing.emitLive === emitLive &&
+          (messageId === undefined || existing.messageId === undefined || existing.messageId === messageId)
+        ) {
+          existing.text += text;
+          if (!existing.messageId && messageId) existing.messageId = messageId;
+          return;
+        }
+        this.flushPendingUserChunk(state);
+        const next: PendingUserChunk = {
+          text,
+          ...(messageId ? { messageId } : {}),
+          ts,
+          emitLive,
+        };
+        if (emitLive) {
+          next.timer = setTimeout(() => {
+            if (!this.shuttingDown && this.threads.has(state.summary.threadId)) {
+              this.flushPendingUserChunk(state);
+            }
+          }, USER_CHUNK_COALESCE_MS);
+          next.timer.unref?.();
+        }
+        state.pendingUserChunk = next;
         return;
       }
 
       case "tool_call":
       case "tool_call_update": {
         const toolCallId = asString(update.toolCallId) ?? `tc_${Date.now()}`;
-        const title = asString(update.title) ?? asString(update.kind) ?? "Tool";
-        const toolKind = asString(update.kind) ?? "other";
+        const rawTitle = asString(update.title) ?? asString(update.kind) ?? "Tool";
+        const rawToolKind = asString(update.kind) ?? "other";
         const rawStatus = asString(update.status) ?? "in_progress";
         const locations = extractLocationsFromAcp(update.locations);
         const diffs = extractDiffsFromAcpContent(update.content);
@@ -877,27 +1159,61 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
             }
           }
         }
+        const kiteonMeta = extractKiteonToolMeta(update._meta);
+        const effectiveName = asString(update.name) ?? kiteonMeta?.toolName;
+        const rawInputObj = asRecord(update.rawInput) ?? undefined;
+        const contentJoined = contentTextParts.length > 0 ? contentTextParts.join("\n") : undefined;
+        const explicitSubagent = asRecord(update.subagent) ?? kiteonMeta?.subagent;
+        const fromKiteonMetaSubagent = !asRecord(update.subagent) && Boolean(kiteonMeta?.subagent);
+        const synthesizedSubagent =
+          !explicitSubagent &&
+          isSubagentToolCall({
+            name: effectiveName,
+            title: rawTitle,
+            kind: rawToolKind,
+            rawInput: rawInputObj,
+          })
+            ? synthesizeSubagentSnapshot({
+                name: effectiveName,
+                title: rawTitle,
+                status: rawStatus,
+                rawInput: rawInputObj,
+                rawOutput: update.rawOutput ?? contentJoined,
+              })
+            : undefined;
+        const effectiveSubagent = explicitSubagent ?? synthesizedSubagent?.subagent;
+        const effectiveTitle = synthesizedSubagent?.title ?? rawTitle;
+        const effectiveKind = effectiveSubagent ? "subagent" : rawToolKind;
         const effectiveRawOutput =
           update.rawOutput !== undefined
             ? boundToolOutput(update.rawOutput)
-            : contentTextParts.length > 0
-              ? boundToolOutput(contentTextParts.join("\n"))
-              : undefined;
+            : fromKiteonMetaSubagent && explicitSubagent
+              ? typeof explicitSubagent.result === "string" && explicitSubagent.result.trim().length > 0
+                ? boundToolOutput(explicitSubagent.result)
+                : undefined
+              : synthesizedSubagent?.fromFoldedTranscript
+                ? synthesizedSubagent.cleanOutput !== undefined
+                  ? boundToolOutput(synthesizedSubagent.cleanOutput)
+                  : undefined
+                : contentJoined !== undefined
+                  ? boundToolOutput(contentJoined)
+                  : undefined;
         state.activeTurnCompleted = false;
         this.appendEvent(
           state,
           kind === "tool_call" ? "tool_call" : "tool_call_update",
           {
             toolCallId,
-            ...(asString(update.name) ? { name: asString(update.name) } : {}),
-            title,
-            kind: toolKind,
+            ...(effectiveName ? { name: effectiveName } : {}),
+            title: effectiveTitle,
+            kind: effectiveKind,
             status: rawStatus,
             ...(locations.length > 0 ? { locations } : {}),
-            ...(asRecord(update.rawInput) ? { rawInput: update.rawInput } : {}),
+            ...(rawInputObj ? { rawInput: rawInputObj } : {}),
             ...(effectiveRawOutput !== undefined ? { rawOutput: effectiveRawOutput } : {}),
             ...(contentItems.length > 0 ? { content: contentItems } : {}),
             ...(diffs.length > 0 ? { diffs } : {}),
+            ...(effectiveSubagent ? { subagent: effectiveSubagent } : {}),
           },
           Date.now(),
           emitLive,
@@ -1000,7 +1316,19 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
   }
 
   async probeEngineModels(): Promise<EngineListResult> {
-    return this.listEngines();
+    this.assertReady();
+    const health = await this.httpClient.getHealth();
+    if (health.ok === false || health.status === "unhealthy") {
+      throw createDaemonError("BACKEND_UNAVAILABLE", `Qwen Code server at ${this.httpClient.baseUrl} reported unhealthy`);
+    }
+    this.applyHealthSnapshot(health);
+    const result = await this.listEngines();
+    this.broadcastAll({
+      type: "engines_updated",
+      engines: result.engines,
+      defaultEngineId: result.defaultEngineId,
+    });
+    return result;
   }
 
   async listThreads(): Promise<ThreadSummary[]> {
@@ -1072,8 +1400,12 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       }
     }
     const existing = this.threads.get(threadId);
-    existing?.sseHandle?.stop();
-    if (existing) existing.sseHandle = null;
+    if (existing) {
+      this.clearPendingUserChunk(existing);
+      existing.sseHandle?.stop();
+      existing.sseHandle = null;
+      existing.sseConnected = false;
+    }
     this.threads.delete(threadId);
     this.broadcastAll({ type: "thread_deleted", threadId });
     return { deleted: true, threadId };
@@ -1126,6 +1458,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       throw createDaemonError("THREAD_NOT_FOUND", `Unknown Qwen session: ${threadId}`);
     }
     await this.ensureLoaded(state);
+    this.flushPendingUserChunk(state);
     state.subscribers.add(sub);
 
     const evictedGap = afterSeq > 0 && afterSeq < state.evictedUpToSeq;
@@ -1136,19 +1469,34 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     const effectiveAfterSeq = epochMismatch ? 0 : Math.max(0, afterSeq);
     const matching = state.events.filter((ev) => ev.seq > effectiveAfterSeq);
 
-    let byteBudget = 0;
-    const boundedRev: EventRecord[] = [];
-    for (let i = matching.length - 1; i >= 0; i -= 1) {
-      const ev = matching[i]!;
-      const evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8");
-      if (boundedRev.length > 0 && byteBudget + evBytes > MAX_SYNC_BATCH_BYTES) {
-        break;
-      }
-      byteBudget += evBytes;
-      boundedRev.push(ev);
-    }
-    const events = boundedRev.reverse();
-    const fullReset = epochMismatch || events.length < matching.length;
+    const config = this.buildConfigSnapshot(state);
+    const pendingPermissions = Array.from(state.pendingPermissions.values());
+    const baseOverheadBytes = Buffer.byteLength(
+      JSON.stringify({
+        type: "sync_batch",
+        threadId,
+        thread: state.summary,
+        segments: state.segments,
+        events: [],
+        latestSeq: state.summary.latestSeq,
+        pendingPermissions,
+        config,
+        syncEpoch: state.syncEpoch,
+        fullReset: true,
+        hasOlder: true,
+        historyCursor: String(state.summary.latestSeq),
+      }),
+      "utf8",
+    );
+    const eventBudgetBytes = Math.max(64 * 1024, MAX_SYNC_BATCH_BYTES - baseOverheadBytes);
+    const windowed =
+      effectiveAfterSeq === 0 && matching.length > MAX_INITIAL_SYNC_BATCH_EVENTS
+        ? matching.slice(-MAX_INITIAL_SYNC_BATCH_EVENTS)
+        : matching;
+    const events = boundTailEvents(windowed, eventBudgetBytes);
+    const truncatedByWindowOrSize = events.length < matching.length;
+    const hasOlder = truncatedByWindowOrSize && events.length > 0;
+    const fullReset = epochMismatch || (effectiveAfterSeq > 0 && truncatedByWindowOrSize);
 
     return {
       type: "sync_batch",
@@ -1157,29 +1505,67 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       segments: state.segments.map((s) => ({ ...s })),
       events,
       latestSeq: state.summary.latestSeq,
-      pendingPermissions: Array.from(state.pendingPermissions.values()),
-      config: this.buildConfigSnapshot(state),
+      pendingPermissions,
+      config,
       syncEpoch: state.syncEpoch,
       ...(fullReset ? { fullReset: true } : {}),
-      hasOlder: false,
+      ...(hasOlder ? { hasOlder: true, historyCursor: String(events[0]!.seq) } : { hasOlder: false }),
     };
   }
 
-  getThreadHistory(threadId: string): ThreadHistoryPage {
+  getThreadHistory(
+    threadId: string,
+    historyCursor: string,
+    clientSyncEpoch?: string,
+  ): ThreadHistoryPage {
+    this.assertReady();
     const state = this.threads.get(threadId);
     if (!state) {
       throw createDaemonError("THREAD_NOT_FOUND", `Unknown Qwen session: ${threadId}`);
     }
+    if (clientSyncEpoch !== undefined && clientSyncEpoch !== state.syncEpoch) {
+      throw createDaemonError("SYNC_EPOCH_CHANGED", "Timeline changed while reading older history");
+    }
+    const beforeSeq = Number(historyCursor);
+    if (!Number.isSafeInteger(beforeSeq) || beforeSeq <= 0 || historyCursor !== String(beforeSeq)) {
+      throw createDaemonError("INVALID_HISTORY_CURSOR", "Invalid Qwen history cursor");
+    }
+    const olderMatching = state.events.filter((ev) => ev.seq < beforeSeq);
+    const windowed =
+      olderMatching.length > MAX_HISTORY_PAGE_EVENTS
+        ? olderMatching.slice(-MAX_HISTORY_PAGE_EVENTS)
+        : olderMatching;
+    const overheadBytes = Buffer.byteLength(
+      JSON.stringify({
+        threadId,
+        events: [],
+        hasOlder: true,
+        nextCursor: String(beforeSeq),
+        syncEpoch: state.syncEpoch,
+      }),
+      "utf8",
+    );
+    const eventBudgetBytes = Math.max(64 * 1024, MAX_SYNC_BATCH_BYTES - overheadBytes);
+    const events = boundTailEvents(windowed, eventBudgetBytes);
+    const hasOlder = events.length < olderMatching.length;
     return {
       threadId,
-      events: [],
-      hasOlder: false,
+      events,
+      hasOlder,
+      ...(hasOlder && events.length > 0 ? { nextCursor: String(events[0]!.seq) } : {}),
       syncEpoch: state.syncEpoch,
     };
   }
 
   unsubscribeThread(threadId: string, sub: ClientSubscriber): void {
-    this.threads.get(threadId)?.subscribers.delete(sub);
+    const state = this.threads.get(threadId);
+    if (!state) return;
+    state.subscribers.delete(sub);
+    if (state.subscribers.size === 0 && !state.loadingPromise) {
+      state.sseHandle?.stop();
+      state.sseHandle = null;
+      state.sseConnected = false;
+    }
   }
 
   async sendPrompt(
@@ -1282,7 +1668,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
             resolvedByClientId: "qwen_host_stale",
           });
           if (state.pendingPermissions.size === 0 && state.summary.status === "waiting_permission") {
-            this.setThreadStatus(state, "running");
+            this.setThreadStatus(state, state.activeTurnCompleted ? "idle" : "running");
           }
         }
       }
@@ -1297,7 +1683,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
         resolvedByClientId,
       });
       if (state.pendingPermissions.size === 0 && state.summary.status === "waiting_permission") {
-        this.setThreadStatus(state, "running");
+        this.setThreadStatus(state, state.activeTurnCompleted ? "idle" : "running");
       }
     }
     return { resolved: true };
@@ -1339,7 +1725,10 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     if (configId === "mode") {
       return this.setMode(threadId, value);
     }
-    if (configId === "model") {
+    if (configId !== "model") {
+      throw createDaemonError("INVALID_CONFIG_OPTION", `Unknown config option "${configId}" in Qwen bridge`);
+    }
+    {
       const cleaned = value.trim();
       if (cleaned) {
         const applied = await this.httpClient.setSessionModel(threadId, cleaned);
@@ -1440,10 +1829,13 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
     for (const state of this.threads.values()) {
+      this.clearPendingUserChunk(state);
       state.sseHandle?.stop();
       state.sseHandle = null;
+      state.sseConnected = false;
       state.subscribers.clear();
     }
+    this.httpClient.abortAll();
     this.connections.clear();
     this.threads.clear();
   }

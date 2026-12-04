@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+import '../core/breakpoints.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
@@ -514,7 +515,7 @@ class _MountedConnectorsSection extends StatelessWidget {
         const SizedBox(height: 6),
         WideTwoColumnGrid(
           key: const Key('mounted_connectors_grid'),
-          minTwoColumnWidth: 520.0,
+          minTwoColumnWidth: kiteonTwoColumnSheetBreakpoint,
           rowSpacing: 8,
           children: [
             for (final conn in connectors)
@@ -631,7 +632,9 @@ class _TierSection extends StatelessWidget {
         const SizedBox(height: 6),
         LayoutBuilder(
           builder: (context, constraints) {
-            final useTwoCols = constraints.maxWidth >= 520.0 && rows.length >= 2;
+            final useTwoCols =
+                constraints.maxWidth >= kiteonTwoColumnSheetBreakpoint &&
+                    rows.length >= 2;
             if (!useTwoCols) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -644,7 +647,7 @@ class _TierSection extends StatelessWidget {
               );
             }
             return WideTwoColumnGrid(
-              minTwoColumnWidth: 520.0,
+              minTwoColumnWidth: kiteonTwoColumnSheetBreakpoint,
               columnSpacing: 14,
               rowSpacing: 8,
               children: [

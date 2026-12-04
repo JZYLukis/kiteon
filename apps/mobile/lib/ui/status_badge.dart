@@ -11,6 +11,11 @@ import 'motion.dart';
   KiteonStrings strings,
   String status,
 ) {
+  final isLight = colors.card.computeLuminance() > 0.5;
+  final errorColor = isLight ? const Color(0xFFB71C1C) : colors.destructive;
+  final completedUnreadColor =
+      isLight ? const Color(0xFF11632D) : colors.success;
+
   return switch (status) {
     'running' => (
         color: colors.running,
@@ -23,12 +28,12 @@ import 'motion.dart';
         label: strings.statusWaiting,
       ),
     'error' => (
-        color: colors.destructive,
+        color: errorColor,
         surface: colors.destructive.withValues(alpha: AppAlpha.light),
         label: strings.statusError,
       ),
     'completed_unread' => (
-        color: colors.success,
+        color: completedUnreadColor,
         surface: colors.success.withValues(alpha: AppAlpha.light),
         label: strings.statusCompleted,
       ),

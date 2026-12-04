@@ -145,6 +145,15 @@ class KiteonStrings {
   String get retry => isZh ? '重试' : 'Retry';
   String get retryScannedQr => isZh ? '重试刚才扫码的配对' : 'Retry Scanned QR';
   String get removeHostTooltip => isZh ? '移除此主机' : 'Remove host';
+  String get removeHostConfirmTitle => isZh ? '移除已配对主机？' : 'Remove saved host?';
+  String removeHostConfirmBody(String name, {required bool isActive}) => isActive
+      ? (isZh
+          ? '移除“$name”将断开当前连接，并清除该主机的本地配对密钥、草稿与待发送队列。'
+          : 'Removing "$name" will disconnect the active session and clear its local pairing key, drafts, and pending queue.')
+      : (isZh
+          ? '将移除“$name”的本地配对密钥、草稿与待发送队列，后续需重新扫码配对。'
+          : 'This removes "$name" along with its local pairing key, drafts, and pending queue. You will need to pair again to reconnect.');
+  String get removeHostAction => isZh ? '移除' : 'Remove';
   String get hostSwitcherSemantics =>
       isZh ? '切换或管理已配对电脑' : 'Switch or manage paired hosts';
   String get notConnectedError =>
@@ -153,6 +162,16 @@ class KiteonStrings {
   String get copyCode => isZh ? '复制代码' : 'Copy code';
   String get codeCopied => isZh ? '代码已复制' : 'Code copied';
   String linkCopied(String url) => isZh ? '已复制链接：$url' : 'Copied link: $url';
+  String get loadExternalImage => isZh ? '加载外部图片' : 'Load external image';
+  String get remoteImageLoadFailed =>
+      isZh ? '远程图片加载失败（点按重试）' : 'Failed to load image (tap to retry)';
+  String get autoLoadRemoteImagesSettingLabel =>
+      isZh ? '自动加载 Markdown 远程图片' : 'Auto-load Markdown remote images';
+  String get autoLoadRemoteImagesSettingSubtitle => isZh
+      ? '开启后自动显示消息中的 HTTPS 图片；关闭时点击占位卡片即可加载（始终拦截本地文件与明文自动请求）'
+      : 'Automatically display HTTPS images in messages; when off, tap the placeholder once to load (local files and cleartext auto-loads are always blocked)';
+  String get blockedImageLabel =>
+      isZh ? '已拦截不安全或本地图片' : 'Blocked local or unsafe image';
   String get fullDiffTitle => isZh ? '变更对比' : 'File Changes';
   String get openFullDiff => isZh ? '全屏对比' : 'Full Diff';
   String get noFileDiffs =>
@@ -1001,4 +1020,24 @@ class KiteonStrings {
       isZh ? '在分屏中打开' : 'Open in split pane';
   String multiPaneSlotBadge(int index) =>
       isZh ? '窗格 $index' : 'Pane $index';
+
+  // P2 UI Hardening strings
+  String get undoAction => isZh ? '撤销' : 'Undo';
+  String draftReplacedUndoNotice(String preview) =>
+      isZh ? '已替换草稿「$preview」' : 'Replaced draft "$preview"';
+  String get emptyWorkspacePathError =>
+      isZh ? '请输入电脑端工作区路径' : 'Please enter a host workspace path';
+  String get operationInProgressError =>
+      isZh ? '当前有操作正在进行中，请稍候' : 'Another operation is in progress';
+  String get createThreadFailedError =>
+      isZh ? '创建会话失败，请重试。' : 'Failed to create thread. Please try again.';
+  String get sendPromptFailedError =>
+      isZh ? '发送失败，请检查连接后重试。' : 'Failed to send message. Check connection and retry.';
+  String get queueEditAttachmentsUnsupportedError => isZh
+      ? '当前会话不可用或不支持图片附件，已保留排队消息。'
+      : 'This thread is unavailable or does not support image attachments; queued message kept.';
+  String clipboardPairingRelayHost(String host) =>
+      isZh ? '中继: $host' : 'Relay: $host';
+  String clipboardPairingFingerprint(String fp) =>
+      isZh ? '指纹: $fp' : 'Key: $fp';
 }

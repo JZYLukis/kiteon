@@ -16,7 +16,10 @@ abstract class NotificationBackend {
     required String channelId,
     required String channelName,
     String? payload,
+    bool privateVisibility = false,
   });
+  Future<void> cancel(int id);
+  Future<String?> getLaunchNotificationPayload();
 }
 
 @immutable
@@ -27,6 +30,7 @@ class RecordedNotification {
     required this.body,
     required this.channelId,
     this.payload,
+    this.privateVisibility = false,
   });
 
   final int id;
@@ -34,10 +38,14 @@ class RecordedNotification {
   final String body;
   final String channelId;
   final String? payload;
+  final bool privateVisibility;
 }
 
 class InMemoryNotificationBackend implements NotificationBackend {
   final List<RecordedNotification> sent = [];
+  final List<int> cancelledIds = [];
+  final Set<int> activeIds = {};
+  String? launchPayload;
   void Function(String? payload)? _onTap;
   bool initialized = false;
   int permissionRequests = 0;
@@ -61,15 +69,27 @@ class InMemoryNotificationBackend implements NotificationBackend {
     required String channelId,
     required String channelName,
     String? payload,
+    bool privateVisibility = false,
   }) async {
+    activeIds.add(id);
     sent.add(RecordedNotification(
       id: id,
       title: title,
       body: body,
       channelId: channelId,
       payload: payload,
+      privateVisibility: privateVisibility,
     ));
   }
+
+  @override
+  Future<void> cancel(int id) async {
+    cancelledIds.add(id);
+    activeIds.remove(id);
+  }
+
+  @override
+  Future<String?> getLaunchNotificationPayload() async => launchPayload;
 
   void simulateTap(String? payload) {
     _onTap?.call(payload);
@@ -137,6 +157,7 @@ class FlutterLocalNotificationBackend implements NotificationBackend {
     required String channelId,
     required String channelName,
     String? payload,
+    bool privateVisibility = false,
   }) async {
     if (!_initialized) return;
     try {
@@ -146,6 +167,7 @@ class FlutterLocalNotificationBackend implements NotificationBackend {
           channelName,
           importance: Importance.high,
           priority: Priority.high,
+          visibility: privateVisibility ? NotificationVisibility.private : null,
         ),
         iOS: const DarwinNotificationDetails(presentAlert: true, presentSound: true),
         macOS: const DarwinNotificationDetails(presentAlert: true, presentSound: true),
@@ -160,6 +182,29 @@ class FlutterLocalNotificationBackend implements NotificationBackend {
     } catch (_) {
       // Best-effort notification delivery
     }
+  }
+
+  @override
+  Future<void> cancel(int id) async {
+    if (!_initialized) return;
+    try {
+      await _plugin.cancel(id: id);
+    } catch (_) {
+      // Best-effort notification cancellation
+    }
+  }
+
+  @override
+  Future<String?> getLaunchNotificationPayload() async {
+    try {
+      final details = await _plugin.getNotificationAppLaunchDetails();
+      if (details != null && details.didNotificationLaunchApp) {
+        return details.notificationResponse?.payload;
+      }
+    } catch (_) {
+      // Best-effort launch details lookup
+    }
+    return null;
   }
 }
 
@@ -210,13 +255,18 @@ class NotificationService {
   bool _enabled = true;
   bool _isForeground = true;
   bool _isZh = false;
+  bool _privateMode = false;
   bool _permissionsRequested = false;
   final Set<String> _notifiedKeys = {};
+  final Map<String, Set<int>> _activePermIdsByThread = {};
+  final Map<String, Set<int>> _activeTurnIdsByThread = {};
+  final Map<String, int> _activeIdByPermission = {};
   void Function(NotificationTarget target)? _onSelectTarget;
 
   bool get isForeground => _isForeground;
   bool get isEnabled => _enabled;
   bool get isZh => _isZh;
+  bool get isPrivateMode => _privateMode;
 
   Future<void> initialize({void Function(NotificationTarget target)? onSelectTarget}) async {
     _onSelectTarget = onSelectTarget;
@@ -233,6 +283,9 @@ class NotificationService {
       await requestPermissionsIfNeeded();
     }
   }
+
+  Future<String?> getLaunchNotificationPayload() =>
+      _backend.getLaunchNotificationPayload();
 
   Future<void> requestPermissionsIfNeeded() async {
     if (!_initialized || _permissionsRequested) return;
@@ -255,6 +308,10 @@ class NotificationService {
     _isZh = isZh;
   }
 
+  void setPrivateMode(bool privateMode) {
+    _privateMode = privateMode;
+  }
+
   void setOnSelectTarget(void Function(NotificationTarget target)? handler) {
     _onSelectTarget = handler;
   }
@@ -267,6 +324,56 @@ class NotificationService {
       hash = (hash * 0x01000193) & 0x7fffffff;
     }
     return hash == 0 ? 1 : hash;
+  }
+
+  static int permissionNotificationId(String threadId, String requestId) =>
+      _stableId('perm:$threadId:$requestId');
+
+  static int turnNotificationId(String threadId) =>
+      _stableId('turn:$threadId');
+
+  Future<void> cancel(int id) async {
+    _activeIdByPermission.removeWhere((_, v) => v == id);
+    for (final ids in _activePermIdsByThread.values) {
+      ids.remove(id);
+    }
+    for (final ids in _activeTurnIdsByThread.values) {
+      ids.remove(id);
+    }
+    await _backend.cancel(id);
+  }
+
+  Future<void> cancelPermissionNotification(
+      String threadId, String requestId) async {
+    if (threadId.isEmpty || requestId.isEmpty) return;
+    final key = '$threadId::$requestId';
+    final id = _activeIdByPermission.remove(key) ??
+        permissionNotificationId(threadId, requestId);
+    _activePermIdsByThread[threadId]?.remove(id);
+    await _backend.cancel(id);
+  }
+
+  Future<void> cancelThreadPermissionNotifications(String threadId) async {
+    if (threadId.isEmpty) return;
+    final ids = _activePermIdsByThread.remove(threadId);
+    _activeIdByPermission.removeWhere((k, _) => k.startsWith('$threadId::'));
+    if (ids == null || ids.isEmpty) return;
+    for (final id in ids) {
+      await _backend.cancel(id);
+    }
+  }
+
+  Future<void> cancelThreadNotifications(String threadId) async {
+    if (threadId.isEmpty) return;
+    final ids = <int>{
+      turnNotificationId(threadId),
+      ...?_activePermIdsByThread.remove(threadId),
+      ...?_activeTurnIdsByThread.remove(threadId),
+    };
+    _activeIdByPermission.removeWhere((k, _) => k.startsWith('$threadId::'));
+    for (final id in ids) {
+      await _backend.cancel(id);
+    }
   }
 
   Future<void> notifyPermissionRequired({
@@ -283,21 +390,33 @@ class NotificationService {
         : requestId;
     final dedupKey = 'perm:${hostKey ?? ''}:$token';
     if (!_rememberKey(dedupKey)) return;
+    final id = permissionNotificationId(threadId, requestId);
+    _activeIdByPermission['$threadId::$requestId'] = id;
+    _activePermIdsByThread.putIfAbsent(threadId, () => <int>{}).add(id);
+
     final cleanThread =
         threadTitle.trim().isEmpty ? 'Kiteon' : threadTitle.trim();
-    final cleanPerm = permissionTitle.trim().isEmpty
-        ? (_isZh ? '等待你的确认' : 'Approval requested')
-        : permissionTitle.trim();
+    // Never leak raw command arguments, file paths, or sensitive thread titles
+    // onto lock-screen / OS notifications.
+    final title = _privateMode
+        ? (_isZh ? 'Kiteon · 需要确认' : 'Kiteon · Approval required')
+        : (_isZh
+            ? '需要确认 · $cleanThread'
+            : 'Approval required · $cleanThread');
+    final body = _privateMode
+        ? (_isZh
+            ? '解锁应用以查看待处理审批。'
+            : 'Unlock app to review pending approval.')
+        : (_isZh ? '等待你的确认' : 'Approval requested');
     await _backend.show(
-      id: _stableId(dedupKey),
-      title: _isZh
-          ? '需要确认 · $cleanThread'
-          : 'Approval required · $cleanThread',
-      body: cleanPerm,
+      id: id,
+      title: title,
+      body: body,
       channelId: 'kiteon_approvals',
       channelName: _isZh ? '权限审批' : 'Permission Approvals',
       payload:
           NotificationTarget(threadId: threadId, hostKey: hostKey).encode(),
+      privateVisibility: _privateMode,
     );
   }
 
@@ -317,20 +436,30 @@ class NotificationService {
         : '$seq';
     final dedupKey = 'turn:${hostKey ?? ''}:$threadId:$token';
     if (!_rememberKey(dedupKey)) return;
+    final id = turnNotificationId(threadId);
+    _activeTurnIdsByThread.putIfAbsent(threadId, () => <int>{}).add(id);
+
     final cleanThread =
         threadTitle.trim().isEmpty ? 'Kiteon' : threadTitle.trim();
+    final title = _privateMode
+        ? (_isZh ? 'Kiteon · 任务已完成' : 'Kiteon · Task completed')
+        : (_isZh
+            ? '任务已完成 · $cleanThread'
+            : 'Task completed · $cleanThread');
+    final body = _privateMode
+        ? (_isZh ? '解锁应用以查看结果。' : 'Unlock app to view the result.')
+        : (_isZh
+            ? 'Agent 已完成本轮处理，点击查看结果。'
+            : 'Agent finished its turn and is ready for review.');
     await _backend.show(
-      id: _stableId(dedupKey),
-      title: _isZh
-          ? '任务已完成 · $cleanThread'
-          : 'Task completed · $cleanThread',
-      body: _isZh
-          ? 'Agent 已完成本轮处理，点击查看结果。'
-          : 'Agent finished its turn and is ready for review.',
+      id: id,
+      title: title,
+      body: body,
       channelId: 'kiteon_updates',
       channelName: _isZh ? '任务动态' : 'Task Updates',
       payload:
           NotificationTarget(threadId: threadId, hostKey: hostKey).encode(),
+      privateVisibility: _privateMode,
     );
   }
 

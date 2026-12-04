@@ -16,7 +16,7 @@ Design invariants (per Founding Rules 1–3):
 1. **Zero developer-operated servers**: Zero hardcoded relay domains in code; users self-host via one-click **Cloudflare Workers** or a single **Docker** command, or provide any existing `wss://` reverse-proxy/tunnel URL.
 2. **Strict zero-knowledge**: The relay must never receive private keys, raw pairing tokens, session keys, or decrypted application payloads, and must never persist traffic.
 3. **Zero client crypto changes**: Existing `kiteon-e2ee-v1` client handshakes and framing must work identically across LAN and blind relay transports.
-4. **Minimal permissive footprint**: Core relay logic stays ~200 lines with zero proprietary or GPL/AGPL dependencies (`ws` [MIT] for Node/Docker; WebCrypto + Durable Objects API for Cloudflare Workers).
+4. **Minimal permissive footprint**: Core relay logic stays strictly zero-business-logic with zero proprietary or GPL/AGPL dependencies (`ws` [MIT] for Node/Docker; WebCrypto + Durable Objects API for Cloudflare Workers; initially ~200 lines in prototype, hardened to ~2,200 lines across both runtimes).
 
 ---
 

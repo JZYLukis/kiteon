@@ -1,0 +1,13 @@
+.git
+scratch
+apps
+docs
+tools
+node_modules
+**/node_modules
+dist
+**/dist
+.env*
+.privacy-local-patterns*
+*.log
+*.local

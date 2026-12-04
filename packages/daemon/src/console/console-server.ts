@@ -22,7 +22,7 @@ import {
   isJsonContentType,
   isValidLoopbackHostHeader,
   isValidLoopbackOriginHeader,
-  parseCookieHeader,
+  parseCookieValues,
   stripForbiddenObjectKeys,
   timingSafeStringEqual,
 } from "./security.js";
@@ -32,6 +32,8 @@ export interface KiteonConsoleServerOptions {
   port?: number;
   explicitPort?: boolean;
   ipcSecret?: string;
+  sessionIdleTtlMs?: number;
+  sessionMaxTtlMs?: number;
   onFocusRequest?: (targetTab?: "pairing") => void;
   onRequestQuit?: () => void;
   getShortcuts?: () => Promise<DesktopShortcutStatus>;
@@ -77,6 +79,8 @@ export class KiteonConsoleServer {
   private readonly hub: DaemonHub;
   private readonly requestedPort: number;
   private readonly explicitPort: boolean;
+  private readonly sessionIdleTtlMs: number;
+  private readonly sessionMaxTtlMs: number;
   private readonly onFocusRequest?: (targetTab?: "pairing") => void;
   private readonly onRequestQuit?: () => void;
   private readonly getShortcuts: () => Promise<DesktopShortcutStatus>;
@@ -96,6 +100,8 @@ export class KiteonConsoleServer {
     this.hub = options.hub;
     this.requestedPort = options.port ?? DEFAULT_CONSOLE_PORT;
     this.explicitPort = options.explicitPort === true;
+    this.sessionIdleTtlMs = Math.max(10, options.sessionIdleTtlMs ?? SESSION_IDLE_TTL_MS);
+    this.sessionMaxTtlMs = Math.max(10, options.sessionMaxTtlMs ?? SESSION_MAX_TTL_MS);
     this.ipcSecret = options.ipcSecret ?? crypto.randomBytes(32).toString("base64url");
     this.onFocusRequest = options.onFocusRequest;
     this.onRequestQuit = options.onRequestQuit;
@@ -254,7 +260,7 @@ export class KiteonConsoleServer {
 
   private pruneExpiredSessions(now = Date.now()): void {
     for (const [k, s] of this.sessions.entries()) {
-      if (now - s.lastSeenAt > SESSION_IDLE_TTL_MS || now - s.createdAt > SESSION_MAX_TTL_MS) {
+      if (now - s.lastSeenAt > this.sessionIdleTtlMs || now - s.createdAt > this.sessionMaxTtlMs) {
         this.sessions.delete(k);
       }
     }
@@ -285,13 +291,15 @@ export class KiteonConsoleServer {
   private isAuthenticatedSession(req: IncomingMessage): boolean {
     const now = Date.now();
     this.pruneExpiredSessions(now);
-    const cookies = parseCookieHeader(req.headers.cookie);
-    const candidate = cookies[CONSOLE_COOKIE_NAME];
-    if (!candidate || candidate.length > 256) return false;
+    const candidates = parseCookieValues(req.headers.cookie, CONSOLE_COOKIE_NAME);
+    if (candidates.length === 0) return false;
     let matchedKey: string | null = null;
-    for (const key of this.sessions.keys()) {
-      if (timingSafeStringEqual(key, candidate)) {
-        matchedKey = key;
+    for (const candidate of candidates) {
+      if (!candidate || candidate.length > 256) continue;
+      for (const key of this.sessions.keys()) {
+        if (timingSafeStringEqual(key, candidate)) {
+          matchedKey = key;
+        }
       }
     }
     if (!matchedKey) return false;
@@ -610,9 +618,10 @@ export class KiteonConsoleServer {
           const shortcuts = await this.getShortcuts();
           this.sendJson(res, 200, { ok: true, shortcuts });
         } catch (err) {
+          const safeError = this.hub.logHub.redactText(err instanceof Error ? err.message : String(err));
           this.sendJson(res, 500, {
             ok: false,
-            error: err instanceof Error ? err.message : String(err),
+            error: safeError,
           });
         }
         return;
@@ -765,7 +774,7 @@ export class KiteonConsoleServer {
           return;
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = this.hub.logHub.redactText(err instanceof Error ? err.message : String(err));
         this.hub.logHub.warn("console", `API ${pathname} rejected: ${message}`);
         this.sendJson(res, 400, { ok: false, error: message });
         return;

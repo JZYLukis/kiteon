@@ -78,6 +78,7 @@ Every bridge connecting to a local or remote host MUST enforce:
 4. **Bounded response & stream buffers**: Cap JSON response sizes and SSE line/event buffers so a misbehaving upstream server cannot exhaust memory.
 5. **Secret hygiene**: Pass credentials only via explicit options / environment variables (`resolveEffectiveSecrets`), never log secrets, and register all password/token fields in `DaemonHub.syncRedactedSecrets()`.
 6. **Symlink-safe paths & normalized diffs**: Pass file paths through `normalizeAgentPath()` and diff bodies through `compactDiffTexts()` from `@kiteon/protocol`.
+7. **Universal subagent visibility for hosted agents**: Desktop aggregator hubs frequently host multiple underlying ACP or native agents whose subagent tool shapes vary (`Agent`, `Task`, `invoke_subagent`, `swarm`, MCP `create_agent`, strict ACP `kind: "other"` with folded plain-text transcripts, or PascalCase/camelCase/snake_case inputs). Always pass tool calls through `extractKiteonToolMeta()`, `isSubagentToolCall()`, and `synthesizeSubagentSnapshot()` from `@kiteon/protocol` so hosted agents automatically surface dedicated `SubagentRow` cards, structured steps, and the wide-screen Subagent Companion Inspector without hub-specific hacks.
 
 ### Step 5 — Multi-Backend Aggregation Compatibility ([ADR 0008](adr/0008-single-daemon-multi-backend-aggregation.md))
 

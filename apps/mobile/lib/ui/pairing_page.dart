@@ -52,8 +52,17 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   // retry a scanned QR or connect from clipboard without leaking the one-time token.
   String? _lastFailedScannedUri;
   String? _clipboardPairingUri;
+  String? _clipboardHostUrl;
+  String? _clipboardRelayHost;
+  String? _clipboardPubFingerprint;
   bool _clipboardHasRelay = false;
   String? _dismissedClipboardUri;
+
+  static String _shortPubFingerprint(String pub) {
+    final trimmed = pub.trim();
+    if (trimmed.length <= 14) return trimmed;
+    return '${trimmed.substring(0, 8)}…${trimmed.substring(trimmed.length - 4)}';
+  }
 
   @override
   void initState() {
@@ -104,6 +113,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (_clipboardPairingUri != null) {
         setState(() {
           _clipboardPairingUri = null;
+          _clipboardHostUrl = null;
+          _clipboardRelayHost = null;
+          _clipboardPubFingerprint = null;
           _clipboardHasRelay = false;
         });
       }
@@ -114,9 +126,20 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       final parsed = parsePairingUri(trimmed);
       if (!mounted) return;
       final hasRelay = parsed.relayUrl != null && parsed.relayUrl!.isNotEmpty;
-      if (_clipboardPairingUri != trimmed || _clipboardHasRelay != hasRelay) {
+      final relayHost =
+          hasRelay ? (Uri.tryParse(parsed.relayUrl!)?.host ?? '') : '';
+      final hostUrl = parsed.url;
+      final pubFp = _shortPubFingerprint(parsed.daemonIdentityPub);
+      if (_clipboardPairingUri != trimmed ||
+          _clipboardHasRelay != hasRelay ||
+          _clipboardHostUrl != hostUrl ||
+          _clipboardRelayHost != relayHost ||
+          _clipboardPubFingerprint != pubFp) {
         setState(() {
           _clipboardPairingUri = trimmed;
+          _clipboardHostUrl = hostUrl;
+          _clipboardRelayHost = relayHost.isNotEmpty ? relayHost : null;
+          _clipboardPubFingerprint = pubFp;
           _clipboardHasRelay = hasRelay;
         });
       }
@@ -124,6 +147,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       if (_clipboardPairingUri != null) {
         setState(() {
           _clipboardPairingUri = null;
+          _clipboardHostUrl = null;
+          _clipboardRelayHost = null;
+          _clipboardPubFingerprint = null;
           _clipboardHasRelay = false;
         });
       }
@@ -216,6 +242,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
     if (ok) {
       _lastFailedScannedUri = null;
       _clipboardPairingUri = null;
+      _clipboardHostUrl = null;
+      _clipboardRelayHost = null;
+      _clipboardPubFingerprint = null;
       if (clearFieldOnSuccess) {
         _uriController.clear();
       }
@@ -237,6 +266,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
         if (!isRetryable && rawUri == _clipboardPairingUri) {
           _dismissedClipboardUri = _clipboardPairingUri;
           _clipboardPairingUri = null;
+          _clipboardHostUrl = null;
+          _clipboardRelayHost = null;
+          _clipboardPubFingerprint = null;
           _clipboardHasRelay = false;
         }
       });
@@ -387,6 +419,29 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                                                 : s.clipboardPairingLanHint,
                                             style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
                                           ),
+                                          if (_clipboardHostUrl != null &&
+                                              _clipboardHostUrl!.isNotEmpty) ...[
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              [
+                                                _clipboardHostUrl!,
+                                                if (_clipboardRelayHost != null &&
+                                                    _clipboardRelayHost!.isNotEmpty)
+                                                  s.clipboardPairingRelayHost(_clipboardRelayHost!),
+                                                if (_clipboardPubFingerprint != null &&
+                                                    _clipboardPubFingerprint!.isNotEmpty)
+                                                  s.clipboardPairingFingerprint(_clipboardPubFingerprint!),
+                                              ].join(' · '),
+                                              key: const Key('clipboard_pair_preview'),
+                                              maxLines: 3,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: AppType.uiXs,
+                                                fontFamily: 'monospace',
+                                                color: c.foregroundSubtle,
+                                              ),
+                                            ),
+                                          ],
                                         ],
                                       ),
                                     ),
@@ -400,6 +455,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
                                         setState(() {
                                           _dismissedClipboardUri = _clipboardPairingUri;
                                           _clipboardPairingUri = null;
+                                          _clipboardHostUrl = null;
+                                          _clipboardRelayHost = null;
+                                          _clipboardPubFingerprint = null;
                                         });
                                       },
                                     ),

@@ -559,7 +559,15 @@ test("parseDaemonCliArgs parses --backend paseo, env overrides, and rejects inva
   assert.equal(parseDaemonCliArgs(["--local-only"], {}).host, "127.0.0.1");
   assert.equal(parseDaemonCliArgs([], { KITEON_LOCAL_ONLY: "1" }).host, "127.0.0.1");
   assert.equal(parseDaemonCliArgs(["--local-only", "--host", "::1"], {}).host, "::1");
-  assert.equal(parseDaemonCliArgs(["--host", "0.0.0.0"], { KITEON_LOCAL_ONLY: "1" }).host, "0.0.0.0");
+  assert.equal(parseDaemonCliArgs(["--host", "::1"], { KITEON_LOCAL_ONLY: "1" }).host, "::1");
+  assert.throws(
+    () => parseDaemonCliArgs(["--host", "0.0.0.0"], { KITEON_LOCAL_ONLY: "1" }),
+    /Cannot combine --local-only/,
+  );
+  assert.throws(
+    () => parseDaemonCliArgs(["--host", "192.168.1.20"], { KITEON_LOCAL_ONLY: "1" }),
+    /Cannot combine --local-only/,
+  );
   assert.throws(
     () => parseDaemonCliArgs(["--local-only", "--host", "0.0.0.0"], {}),
     /Cannot combine --local-only/,

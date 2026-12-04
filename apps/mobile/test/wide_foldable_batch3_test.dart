@@ -12,10 +12,13 @@ import 'package:kiteon_mobile/state/host_store.dart';
 import 'package:kiteon_mobile/state/send_queue_store.dart';
 import 'package:kiteon_mobile/state/session_controller.dart';
 import 'package:kiteon_mobile/state/ui_prefs.dart';
+import 'package:kiteon_mobile/ui/conversation_pane.dart';
 import 'package:kiteon_mobile/ui/kiteon_app.dart';
 
 class _MultiPaneFakeClient extends KiteonClient {
-  _MultiPaneFakeClient(super.options);
+  _MultiPaneFakeClient(super.options, {this.withRuntimeConfig = false});
+
+  final bool withRuntimeConfig;
 
   bool _connected = false;
   final StreamController<EventRecord> _ev =
@@ -222,6 +225,37 @@ class _MultiPaneFakeClient extends KiteonClient {
           ]
         : const <PendingPermission>[];
 
+    final config = withRuntimeConfig
+        ? const SessionConfigSnapshot(
+            currentModelId: 'claude-sonnet-4',
+            currentModeId: 'code',
+            configOptions: [
+              ConfigOption(
+                id: 'mode',
+                name: 'Mode',
+                category: 'mode',
+                currentValue: 'code',
+                options: [
+                  ConfigOptionValue(value: 'code', name: 'Code'),
+                  ConfigOptionValue(value: 'plan', name: 'Plan'),
+                ],
+              ),
+              ConfigOption(
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                currentValue: 'claude-sonnet-4',
+                options: [
+                  ConfigOptionValue(
+                      value: 'claude-sonnet-4', name: 'Claude Sonnet 4'),
+                  ConfigOptionValue(
+                      value: 'claude-opus-4', name: 'Claude Opus 4'),
+                ],
+              ),
+            ],
+          )
+        : const SessionConfigSnapshot();
+
     final batch = SyncBatch(
       threadId: threadId,
       thread: t,
@@ -230,7 +264,7 @@ class _MultiPaneFakeClient extends KiteonClient {
       fullReset: afterSeq == 0,
       latestSeq: t.latestSeq,
       pendingPermissions: pendingPerms,
-      config: const SessionConfigSnapshot(),
+      config: config,
     );
     _sync.add(batch);
     return batch;
@@ -305,6 +339,7 @@ Future<
     })> _createConnectedMultiPaneEnv({
   List<_MultiPaneFakeClient>? createdClients,
   Locale? locale,
+  bool withRuntimeConfig = false,
 }) async {
   late _MultiPaneFakeClient latestClient;
   final kv = InMemoryKeyValueStore();
@@ -332,7 +367,8 @@ Future<
     draftStore: drafts,
     sendQueueStore: queue,
     clientFactory: (opts) {
-      latestClient = _MultiPaneFakeClient(opts);
+      latestClient =
+          _MultiPaneFakeClient(opts, withRuntimeConfig: withRuntimeConfig);
       createdClients?.add(latestClient);
       return latestClient;
     },
@@ -885,8 +921,10 @@ void main() {
     expect(find.byKey(const Key('multi_pane_cell_3')), findsNothing);
     tester.view.viewInsets = FakeViewPadding.zero;
     await _pump(tester);
-    await tester.tap(find.byKey(const Key('multi_pane_reply_collapse_btn')));
-    await _pump(tester);
+    // Dismissing the soft keyboard automatically collapses the reply dock and
+    // restores the full 2x2 grid.
+    expect(find.byKey(const Key('multi_pane_idle_workspace')), findsOneWidget);
+    expect(find.byKey(const Key('multi_pane_grid_grid4')), findsOneWidget);
 
     // P0 #3B: At 600dp in 2x2, tapping left sidebar handle opens overlay drawer cleanly without corrupting uiPrefs.
     tester.view.physicalSize = const Size(600, 740);
@@ -899,6 +937,32 @@ void main() {
     expect(env.prefs.dualPaneCollapsed, collapsedPrefBefore);
     // Scrim tap dismisses overlay drawer
     await tester.tapAt(const Offset(560, 400));
+    await _pump(tester);
+    expect(find.byKey(const Key('multi_pane_sidebar_overlay_drawer')),
+        findsNothing);
+
+    // Short pull-right on collapsed handle opens overlay drawer cleanly (no
+    // 18-42dp dead zone) and diagonal thumb-arc left swipe dismisses it.
+    final mpHandleCenter =
+        tester.getCenter(find.byKey(const Key('toggle_pane_expanded_btn')));
+    final mpPull = await tester.startGesture(mpHandleCenter);
+    await mpPull.moveBy(const Offset(13, 0));
+    await tester.pump(const Duration(milliseconds: 40));
+    await mpPull.moveBy(const Offset(13, 0));
+    await tester.pump(const Duration(milliseconds: 120));
+    await mpPull.up();
+    await _pump(tester);
+    expect(find.byKey(const Key('multi_pane_sidebar_overlay_drawer')),
+        findsOneWidget);
+
+    final drawerCenter = tester
+        .getCenter(find.byKey(const Key('multi_pane_sidebar_overlay_drawer')));
+    final mpDiagDismiss = await tester.startGesture(drawerCenter);
+    await mpDiagDismiss.moveBy(const Offset(-12, 22));
+    await tester.pump(const Duration(milliseconds: 30));
+    await mpDiagDismiss.moveBy(const Offset(-72, 6));
+    await tester.pump(const Duration(milliseconds: 120));
+    await mpDiagDismiss.up();
     await _pump(tester);
     expect(find.byKey(const Key('multi_pane_sidebar_overlay_drawer')),
         findsNothing);
@@ -921,6 +985,559 @@ void main() {
     await _pump(tester);
     expect(find.byKey(const Key('multi_pane_grid_grid4')), findsNothing);
     expect(find.byKey(const Key('wide_sidebar_swipe_region')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Foldable 4-pane IME regressions: top-row IME animation keeps EditableText mounted & focused, bottom-row IME dismiss restores 4-pane grid, and composer modal preserves dock',
+      (tester) async {
+    // 760x820 crosses both the 48dp IME threshold AND the 460dp availH
+    // threshold during keyboard animation (body shrinks from 768dp -> 448dp).
+    tester.view.physicalSize = const Size(760, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final env = await _createConnectedMultiPaneEnv();
+    addTearDown(() {
+      env.controller.dispose();
+      env.prefs.dispose();
+      env.drafts.dispose();
+      env.queue.dispose();
+    });
+
+    await tester
+        .pumpWidget(KiteonApp(controller: env.controller, uiPrefs: env.prefs));
+    await _pump(tester);
+
+    // Enter 4-pane (2x2) grid.
+    await tester.tap(find.byKey(const Key('multi_pane_layout_btn')));
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('multi_pane_mode_grid4')));
+    await _pump(tester);
+    expect(find.byKey(const Key('multi_pane_grid_grid4')), findsOneWidget);
+
+    // Regression ①: Pane 0 (top-left) is already focused on entering grid4.
+    // Expand global reply dock.
+    await tester.tap(find.byKey(const Key('multi_pane_reply_strip')));
+    await _pump(tester);
+
+    final promptEditableFinder = find.descendant(
+      of: find.byKey(const Key('prompt_input_field')),
+      matching: find.byType(EditableText),
+    );
+    final editableBefore =
+        tester.state<EditableTextState>(promptEditableFinder);
+    expect(editableBefore.widget.focusNode.hasFocus, isTrue);
+
+    // Clear prior TextInput calls so we detect any spurious clearClient/hide
+    // triggered while the soft keyboard animates across the 48dp threshold.
+    tester.testTextInput.log.clear();
+
+    // Animate IME opening across the 48dp threshold (0 -> 24 -> 64 -> 320).
+    for (final inset in const <double>[24, 64, 180, 320]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: inset);
+      await tester.pump();
+    }
+    await _pump(tester);
+
+    // The exact same EditableTextState must stay mounted and focused (no
+    // Stack->Column unmount oscillation or TextInput.hide/clearClient bounce).
+    final editableAfter =
+        tester.state<EditableTextState>(promptEditableFinder);
+    expect(identical(editableAfter, editableBefore), isTrue);
+    expect(editableBefore.mounted, isTrue);
+    expect(editableAfter.widget.focusNode.hasFocus, isTrue);
+    expect(
+      tester.testTextInput.log.where(
+        (m) =>
+            m.method == 'TextInput.hide' || m.method == 'TextInput.clearClient',
+      ),
+      isEmpty,
+    );
+    expect(find.byKey(const Key('multi_pane_cell_2')), findsNothing);
+    expect(find.byKey(const Key('multi_pane_cell_3')), findsNothing);
+
+    // Dismissing the soft keyboard on top-row focus restores the full 2x2 grid.
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await _pump(tester);
+    expect(find.byKey(const Key('multi_pane_idle_workspace')), findsOneWidget);
+    expect(find.byKey(const Key('multi_pane_grid_grid4')), findsOneWidget);
+    for (var i = 0; i < 4; i++) {
+      expect(find.byKey(Key('multi_pane_cell_$i')), findsOneWidget);
+    }
+
+    // Regression ②: Focus bottom-left pane (Pane 2), expand reply dock with
+    // soft keyboard open, then dismiss soft keyboard -> MUST restore all 4 panes
+    // (never stranded showing only the 2 bottom panes).
+    await tester.tap(find.byKey(const Key('multi_pane_cell_header_2')));
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('multi_pane_reply_strip')));
+    await _pump(tester);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await _pump(tester);
+
+    expect(find.byKey(const Key('multi_pane_composer_bottom_focus_layout')),
+        findsOneWidget);
+    expect(find.byKey(const Key('multi_pane_cell_0')), findsNothing);
+    expect(find.byKey(const Key('multi_pane_cell_2')), findsOneWidget);
+    expect(find.byKey(const Key('multi_pane_cell_3')), findsOneWidget);
+
+    // Dismiss soft keyboard (simulating Android IME hide button / first Back).
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await _pump(tester);
+
+    expect(find.byKey(const Key('multi_pane_idle_workspace')), findsOneWidget);
+    expect(find.byKey(const Key('multi_pane_grid_grid4')), findsOneWidget);
+    for (var i = 0; i < 4; i++) {
+      expect(find.byKey(Key('multi_pane_cell_$i')), findsOneWidget);
+    }
+
+    // Guard: Opening a composer-launched modal sheet (Add menu) while IME is
+    // open must NOT auto-collapse the expanded composer when IME hides for the sheet.
+    await tester.tap(find.byKey(const Key('multi_pane_reply_strip')));
+    await _pump(tester);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('composer_add_btn')));
+    await _pump(tester);
+    expect(find.byKey(const Key('composer_add_sheet')), findsOneWidget);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await _pump(tester);
+    // Close the add sheet -> expanded composer must remain open.
+    await tester.tapAt(const Offset(20, 20));
+    await _pump(tester);
+    expect(find.byKey(const Key('composer_add_sheet')), findsNothing);
+    expect(find.byKey(const Key('multi_pane_expanded_composer')), findsOneWidget);
+
+    // Tall foldable check (800x900 where body height stays >= 460dp even with
+    // 320dp IME open): verifies imeBottomInset passed from above Scaffold drives
+    // both top-row isolation and IME-dismiss 4-pane restoration.
+    await tester.tap(find.byKey(const Key('multi_pane_reply_collapse_btn')));
+    await _pump(tester);
+    tester.view.physicalSize = const Size(800, 900);
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('multi_pane_cell_header_0')));
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('multi_pane_reply_strip')));
+    await _pump(tester);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await _pump(tester);
+    expect(find.byKey(const Key('multi_pane_cell_2')), findsNothing);
+    expect(find.byKey(const Key('multi_pane_cell_3')), findsNothing);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await _pump(tester);
+    expect(find.byKey(const Key('multi_pane_idle_workspace')), findsOneWidget);
+    expect(find.byKey(const Key('multi_pane_grid_grid4')), findsOneWidget);
+    expect(find.byKey(const Key('multi_pane_cell_3')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Multi-pane split3TopTwo, split3BottomTwo, and split2 IME lifecycle preserves EditableText identity and auto-restores layout on dismiss',
+      (tester) async {
+    tester.view.physicalSize = const Size(760, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final env = await _createConnectedMultiPaneEnv();
+    addTearDown(() {
+      env.controller.dispose();
+      env.prefs.dispose();
+      env.drafts.dispose();
+      env.queue.dispose();
+    });
+
+    await tester
+        .pumpWidget(KiteonApp(controller: env.controller, uiPrefs: env.prefs));
+    await _pump(tester);
+
+    final promptEditableFinder = find.descendant(
+      of: find.byKey(const Key('prompt_input_field')),
+      matching: find.byType(EditableText),
+    );
+
+    Future<void> verifyImeCycle({
+      required String modeKey,
+      required Key expectedGridOrCellKey,
+      required int focusCellIndex,
+      required bool alreadyFocused,
+    }) async {
+      await tester.tap(find.byKey(const Key('multi_pane_layout_btn')));
+      await _pump(tester);
+      await tester.tap(find.byKey(Key(modeKey)));
+      await _pump(tester);
+      expect(find.byKey(expectedGridOrCellKey), findsOneWidget);
+
+      if (!alreadyFocused) {
+        await tester
+            .tap(find.byKey(Key('multi_pane_cell_header_$focusCellIndex')));
+        await _pump(tester);
+      }
+
+      await tester.tap(find.byKey(const Key('multi_pane_reply_strip')));
+      await _pump(tester);
+
+      final before = tester.state<EditableTextState>(promptEditableFinder);
+      expect(before.widget.focusNode.hasFocus, isTrue);
+      tester.testTextInput.log.clear();
+
+      for (final inset in const <double>[24, 64, 180, 320]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        await tester.pump();
+      }
+      await _pump(tester);
+
+      final after = tester.state<EditableTextState>(promptEditableFinder);
+      expect(identical(after, before), isTrue);
+      expect(before.mounted, isTrue);
+      expect(after.widget.focusNode.hasFocus, isTrue);
+      expect(
+        tester.testTextInput.log.where(
+          (m) =>
+              m.method == 'TextInput.hide' ||
+              m.method == 'TextInput.clearClient',
+        ),
+        isEmpty,
+      );
+      expect(tester.takeException(), isNull);
+
+      // Dismiss soft keyboard -> auto-restores full idle topology.
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await _pump(tester);
+      expect(find.byKey(const Key('multi_pane_idle_workspace')), findsOneWidget);
+      expect(find.byKey(expectedGridOrCellKey), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+
+    // 1. split3TopTwo (top-row focus & bottom-row focus).
+    await verifyImeCycle(
+      modeKey: 'multi_pane_mode_split3TopTwo',
+      expectedGridOrCellKey: const Key('multi_pane_grid_split3TopTwo'),
+      focusCellIndex: 0,
+      alreadyFocused: true,
+    );
+    await verifyImeCycle(
+      modeKey: 'multi_pane_mode_split3TopTwo',
+      expectedGridOrCellKey: const Key('multi_pane_grid_split3TopTwo'),
+      focusCellIndex: 2,
+      alreadyFocused: false,
+    );
+
+    // 2. split3BottomTwo (top-row focus & bottom-row focus).
+    await verifyImeCycle(
+      modeKey: 'multi_pane_mode_split3BottomTwo',
+      expectedGridOrCellKey: const Key('multi_pane_grid_split3BottomTwo'),
+      focusCellIndex: 0,
+      alreadyFocused: false,
+    );
+    await verifyImeCycle(
+      modeKey: 'multi_pane_mode_split3BottomTwo',
+      expectedGridOrCellKey: const Key('multi_pane_grid_split3BottomTwo'),
+      focusCellIndex: 2,
+      alreadyFocused: false,
+    );
+
+    // 3. split2 (side-by-side full height). Switching from split3BottomTwo with
+    // cell 2 (th_mp_3) focused maps the focused thread into split2, so tap cell 0
+    // explicitly if it is not already focused.
+    await verifyImeCycle(
+      modeKey: 'multi_pane_mode_split2',
+      expectedGridOrCellKey: const Key('multi_pane_cell_1'),
+      focusCellIndex: 0,
+      alreadyFocused: false,
+    );
+  });
+
+  testWidgets(
+      'Active-IME multi-pane transitions: sibling pane tap swaps draft cleanly, Mode/Model/Photo modals preserve dock, focused thread delete & fold/unfold mid-IME stay clean',
+      (tester) async {
+    tester.view.physicalSize = const Size(760, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final env = await _createConnectedMultiPaneEnv(withRuntimeConfig: true);
+    addTearDown(() {
+      env.controller.dispose();
+      env.prefs.dispose();
+      env.drafts.dispose();
+      env.queue.dispose();
+    });
+
+    const tinyPngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0s0AAAAASUVORK5CYII=';
+    final pickCompleter = Completer<PickedImageData?>();
+    var pickCalls = 0;
+
+    await tester.pumpWidget(
+      KiteonApp(
+        controller: env.controller,
+        uiPrefs: env.prefs,
+        onPickImage: () {
+          pickCalls++;
+          return pickCompleter.future;
+        },
+      ),
+    );
+    await _pump(tester);
+
+    // Enter 4-pane grid.
+    await tester.tap(find.byKey(const Key('multi_pane_layout_btn')));
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('multi_pane_mode_grid4')));
+    await _pump(tester);
+
+    // Expand reply dock on Pane 0 (th_mp_1) and open IME.
+    await tester.tap(find.byKey(const Key('multi_pane_reply_strip')));
+    await _pump(tester);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await _pump(tester);
+
+    final promptEditableFinder = find.descendant(
+      of: find.byKey(const Key('prompt_input_field')),
+      matching: find.byType(EditableText),
+    );
+    final editableBefore =
+        tester.state<EditableTextState>(promptEditableFinder);
+    await tester.enterText(
+        find.byKey(const Key('prompt_input_field')), 'Draft on pane 0');
+    await _pump(tester);
+
+    // Tap sibling Pane 1 (top-right) while IME is open: EditableText stays
+    // mounted, Pane 0's draft is preserved, and composer targets th_mp_2.
+    await tester.tap(find.byKey(const Key('multi_pane_cell_header_1')));
+    await _pump(tester);
+    final editableAfterSwap =
+        tester.state<EditableTextState>(promptEditableFinder);
+    expect(identical(editableAfterSwap, editableBefore), isTrue);
+    expect(
+      env.drafts.draftFor(env.controller.activeHostKey!, 'th_mp_1'),
+      'Draft on pane 0',
+    );
+    expect(env.controller.selectedThreadId, 'th_mp_2');
+
+    // Modal guard 1: Mode picker opened while IME is open -> IME drops to 0 ->
+    // dismissing sheet keeps expanded composer open.
+    await tester.tap(find.byKey(const Key('mode_picker_btn')));
+    await _pump(tester);
+    expect(find.byKey(const Key('mode_picker_grid')), findsOneWidget);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await _pump(tester);
+    await tester.tapAt(const Offset(20, 20));
+    await _pump(tester);
+    expect(find.byKey(const Key('mode_picker_grid')), findsNothing);
+    expect(find.byKey(const Key('multi_pane_expanded_composer')), findsOneWidget);
+
+    // Modal guard 2: Model picker (SessionControlsSheet) opened while IME is open.
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('composer_model_chip')));
+    await _pump(tester);
+    expect(find.byKey(const ValueKey('session_model_list_model')), findsOneWidget);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await _pump(tester);
+    await tester.tapAt(const Offset(20, 20));
+    await _pump(tester);
+    expect(find.byKey(const ValueKey('session_model_list_model')), findsNothing);
+    expect(find.byKey(const Key('multi_pane_expanded_composer')), findsOneWidget);
+
+    // Modal guard 3: Add sheet -> Photo picker while IME is open.
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('composer_add_btn')));
+    await _pump(tester);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('attach_image_btn')));
+    await _pump(tester);
+    expect(pickCalls, 1);
+    pickCompleter.complete(
+      PickedImageData(
+        bytes: base64Decode(tinyPngBase64),
+        mimeType: 'image/png',
+        fileName: 'shot.png',
+      ),
+    );
+    await _pump(tester);
+    expect(find.byKey(const Key('multi_pane_expanded_composer')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('multi_pane_expanded_composer')),
+        matching: find.byType(Image),
+      ),
+      findsOneWidget,
+    );
+
+    // Dismissing IME after re-opening restores full 4-pane grid cleanly.
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await _pump(tester);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await _pump(tester);
+    expect(find.byKey(const Key('multi_pane_idle_workspace')), findsOneWidget);
+    expect(find.byKey(const Key('multi_pane_grid_grid4')), findsOneWidget);
+
+    // Focused thread deleted mid-IME stays crash-free.
+    await tester.tap(find.byKey(const Key('multi_pane_cell_header_2')));
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('multi_pane_reply_strip')));
+    await _pump(tester);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await _pump(tester);
+    env.client.emitThreadDeleted('th_mp_3');
+    await _pump(tester);
+    expect(tester.takeException(), isNull);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await _pump(tester);
+
+    // Focus live Pane 0 (th_mp_1), re-open IME, then fold to narrow cover
+    // screen (< 600dp) while IME is open: transitions cleanly to narrow
+    // conversation and resets multi-pane reply dock so unfolding restores idle grid.
+    await tester.tap(find.byKey(const Key('multi_pane_cell_header_0')));
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('multi_pane_reply_strip')));
+    await _pump(tester);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await _pump(tester);
+    tester.view.physicalSize = const Size(390, 820);
+    await _pump(tester);
+    expect(find.byKey(const Key('narrow_conversation_pane')), findsOneWidget);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    tester.view.physicalSize = const Size(760, 820);
+    await _pump(tester);
+    expect(find.byKey(const Key('multi_pane_idle_workspace')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      '4-pane embedded question Other TextField, wide overlay search, and create-thread dialog survive 320dp IME with zero overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(760, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final env = await _createConnectedMultiPaneEnv();
+    addTearDown(() {
+      env.controller.dispose();
+      env.prefs.dispose();
+      env.drafts.dispose();
+      env.queue.dispose();
+    });
+
+    await tester
+        .pumpWidget(KiteonApp(controller: env.controller, uiPrefs: env.prefs));
+    await _pump(tester);
+
+    // Enter 4-pane grid.
+    await tester.tap(find.byKey(const Key('multi_pane_layout_btn')));
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('multi_pane_mode_grid4')));
+    await _pump(tester);
+
+    // Emit an ask_question tool call on bottom-right Pane 4 (th_mp_4, latestSeq=1 -> seq=2).
+    env.client.emitEvent(
+      const EventRecord(
+        seq: 2,
+        ts: 1763000500000,
+        threadId: 'th_mp_4',
+        segmentId: 'seg_4',
+        kind: 'tool_call',
+        payload: {
+          'toolCallId': 'tc_ask_mp4',
+          'name': 'ask_question',
+          'title': 'Choose target branch',
+          'status': 'completed',
+          'rawInput': {
+            'questions': [
+              {
+                'header': 'Branch',
+                'question': 'Which branch should receive this patch?',
+                'options': [
+                  {'label': 'main', 'description': 'Default branch'},
+                  {'label': 'release', 'description': 'Release branch'},
+                ],
+              },
+            ],
+          },
+        },
+      ),
+    );
+    env.client.emitEvent(
+      const EventRecord(
+        seq: 3,
+        ts: 1763000501000,
+        threadId: 'th_mp_4',
+        segmentId: 'seg_4',
+        kind: 'turn_completed',
+        payload: {'stopReason': 'end_turn'},
+      ),
+    );
+    await _pump(tester);
+
+    // Expand "Other" option inside the 4-pane cell and focus its TextField.
+    final otherOpt = find.byKey(const Key('question_other_opt_0'));
+    expect(otherOpt, findsOneWidget);
+    await tester.ensureVisible(otherOpt);
+    await tester.tap(otherOpt);
+    await _pump(tester);
+
+    final otherInput = find.byKey(const Key('question_other_input_0'));
+    expect(otherInput, findsOneWidget);
+    await tester.ensureVisible(otherInput);
+    await tester.tap(otherInput);
+    await _pump(tester);
+
+    final otherEditableFinder = find.descendant(
+      of: otherInput,
+      matching: find.byType(EditableText),
+    );
+    final editableBefore =
+        tester.state<EditableTextState>(otherEditableFinder);
+    tester.testTextInput.log.clear();
+
+    // Animate 320dp IME while all 4 panes are visible in idle grid.
+    for (final inset in const <double>[24, 64, 180, 320]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: inset);
+      await tester.pump();
+    }
+    await _pump(tester);
+
+    final editableAfter = tester.state<EditableTextState>(otherEditableFinder);
+    expect(identical(editableAfter, editableBefore), isTrue);
+    expect(
+      tester.testTextInput.log.where(
+        (m) =>
+            m.method == 'TextInput.hide' || m.method == 'TextInput.clearClient',
+      ),
+      isEmpty,
+    );
+    await tester.enterText(otherInput, 'hotfix/foldable');
+    await _pump(tester);
+    expect(tester.takeException(), isNull);
+
+    // Dismiss IME -> all 4 panes remain intact.
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await _pump(tester);
+    expect(find.byKey(const Key('multi_pane_grid_grid4')), findsOneWidget);
+
+    // Wide overlay search in multi-pane mode under 320dp IME -> zero overflow.
+    await tester.tap(find.byKey(const Key('home_search_toggle_btn')));
+    await _pump(tester);
+    expect(
+        find.byKey(const Key('multi_pane_sidebar_overlay_drawer')), findsOneWidget);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await _pump(tester);
+    expect(tester.takeException(), isNull);
+
+    // Close overlay search and open Create Thread dialog under 320dp IME.
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await _pump(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('pane_swap_btn_0')));
+    await _pump(tester);
+    await tester.tap(find.byKey(const Key('pane_picker_new_thread_btn')));
+    await _pump(tester);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await _pump(tester);
     expect(tester.takeException(), isNull);
   });
 }

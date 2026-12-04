@@ -38,6 +38,7 @@ export interface KiteonNodeClientOptions {
   pinnedDaemonIdentityPub: string; // canonical base64url(32B Ed25519 pubkey)
   pairingToken?: string; // raw 32B base64url token from QR URI (never transmitted raw!)
   connectTimeoutMs?: number;
+  requestTimeoutMs?: number;
 }
 
 /**
@@ -51,7 +52,11 @@ export class KiteonNodeClient extends EventEmitter {
   private nextReqId = 1;
   private readonly pendingReqs = new Map<
     string,
-    { resolve: (msg: Extract<DaemonMessage, { type: "response" }>) => void; reject: (err: Error) => void }
+    {
+      resolve: (msg: Extract<DaemonMessage, { type: "response" }>) => void;
+      reject: (err: Error) => void;
+      timer: NodeJS.Timeout;
+    }
   >();
 
   constructor(opts: KiteonNodeClientOptions) {
@@ -82,6 +87,10 @@ export class KiteonNodeClient extends EventEmitter {
       const failConnect = (err: Error) => {
         clearTimeout(connectTimer);
         phase = "closed";
+        pendingChannel?.dispose();
+        pendingChannel = null;
+        this.channel?.dispose();
+        this.channel = null;
         if (!settled) {
           settled = true;
           reject(err);
@@ -116,12 +125,17 @@ export class KiteonNodeClient extends EventEmitter {
       ws.on("close", (code, reason) => {
         clearTimeout(connectTimer);
         phase = "closed";
+        pendingChannel?.dispose();
+        pendingChannel = null;
+        this.channel?.dispose();
+        this.channel = null;
         const msg = `Connection closed (${code}: ${reason.toString("utf8")})`;
         if (!settled) {
           settled = true;
           reject(new Error(msg));
         }
         for (const [id, p] of this.pendingReqs.entries()) {
+          clearTimeout(p.timer);
           this.pendingReqs.delete(id);
           p.reject(new Error(msg));
         }
@@ -171,9 +185,15 @@ export class KiteonNodeClient extends EventEmitter {
               return;
             }
 
-            const sharedSecret = computeSharedSecret(clientEph.privateKey, daemonEphPub);
-            const keys = deriveTransportKeys(sharedSecret, transcriptHash);
-            pendingChannel = new EncryptedChannel("client", keys);
+            let sharedSecret: Uint8Array | null = null;
+            try {
+              sharedSecret = computeSharedSecret(clientEph.privateKey, daemonEphPub);
+              const keys = deriveTransportKeys(sharedSecret, transcriptHash);
+              pendingChannel = new EncryptedChannel("client", keys);
+            } finally {
+              sharedSecret?.fill(0);
+              clientEph.privateKey.fill(0);
+            }
 
             const clientSig = signHandshake("client", transcriptHash, this.opts.clientIdentity.privateKey);
             const pairingProof = pairingTokenBytes
@@ -215,6 +235,7 @@ export class KiteonNodeClient extends EventEmitter {
             if (msg.type === "response") {
               const p = this.pendingReqs.get(msg.reqId);
               if (p) {
+                clearTimeout(p.timer);
                 this.pendingReqs.delete(msg.reqId);
                 p.resolve(msg);
               }
@@ -305,6 +326,7 @@ export class KiteonNodeClient extends EventEmitter {
       | { type: "set_config_option"; threadId: string; configId: string; value: string }
       | { type: "get_usage"; forceRefresh?: boolean }
       | { type: "get_capabilities" },
+    options?: { timeoutMs?: number },
   ): Promise<Extract<DaemonMessage, { type: "response" }>> {
     if (!this.ws || !this.channel || this.ws.readyState !== WebSocket.OPEN) {
       throw new Error("Client not connected");
@@ -312,12 +334,19 @@ export class KiteonNodeClient extends EventEmitter {
     const reqId = `req_${this.nextReqId++}`;
     const full = { ...msgWithoutReqId, reqId } as ClientMessage;
     const envelope = this.channel.encryptJson(full);
+    const timeoutMs = Math.max(50, options?.timeoutMs ?? this.opts.requestTimeoutMs ?? 30_000);
 
     return new Promise((resolve, reject) => {
-      this.pendingReqs.set(reqId, { resolve, reject });
+      const timer = setTimeout(() => {
+        this.pendingReqs.delete(reqId);
+        reject(new Error(`Request timeout (${timeoutMs}ms): ${msgWithoutReqId.type}`));
+      }, timeoutMs);
+      timer.unref?.();
+      this.pendingReqs.set(reqId, { resolve, reject, timer });
       try {
         this.ws!.send(JSON.stringify(envelope));
       } catch (err) {
+        clearTimeout(timer);
         this.pendingReqs.delete(reqId);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
@@ -325,13 +354,23 @@ export class KiteonNodeClient extends EventEmitter {
   }
 
   async close(): Promise<void> {
-    if (!this.ws) return;
+    if (!this.ws) {
+      this.channel?.dispose();
+      this.channel = null;
+      return;
+    }
     const ws = this.ws;
     this.ws = null;
-    if (ws.readyState === WebSocket.CLOSED) return;
+    if (ws.readyState === WebSocket.CLOSED) {
+      this.channel?.dispose();
+      this.channel = null;
+      return;
+    }
     await new Promise<void>((resolve) => {
       ws.once("close", () => resolve());
       ws.close(1000, "Client closing");
     });
+    this.channel?.dispose();
+    this.channel = null;
   }
 }

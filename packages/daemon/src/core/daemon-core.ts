@@ -12,9 +12,11 @@ import {
   EngineRuntimeCapabilities,
   EngineSegment,
   EventRecord,
+  extractKiteonToolMeta,
   InteractionQuestion,
   InteractionQuestionOption,
   InteractionType,
+  isSubagentToolCall,
   normalizeAgentPath,
   PendingPermission,
   PermissionOption,
@@ -22,6 +24,7 @@ import {
   PromptImageAttachment,
   SessionConfigSnapshot,
   SlashCommandInfo,
+  synthesizeSubagentSnapshot,
   ThreadEventKind,
   ThreadHistoryPage,
   ThreadSummary,
@@ -34,6 +37,7 @@ import { MAX_SANDBOX_FILE_BYTES, SandboxFsError, WorkspaceFsSandbox } from "../a
 import { EventJournal, IdentityAndTrustStore } from "../store/event-journal.js";
 import {
   ClientSubscriber,
+  createDaemonError,
   KiteonSessionBackend,
   PermissionReplyExtra,
   ThreadSyncBatchMessage,
@@ -46,6 +50,7 @@ export type { ClientSubscriber, IssuedPairingToken };
 interface PendingPermissionEntry {
   info: PendingPermission;
   resolve: (outcome: AcpPermissionOutcome) => void;
+  timer?: NodeJS.Timeout;
 }
 
 interface ThreadRuntime {
@@ -56,6 +61,8 @@ interface ThreadRuntime {
   client: AcpClient;
   inFlightTurn: boolean;
   detached?: boolean;
+  cancelGraceTimer?: NodeJS.Timeout;
+  activePlanToolId?: string;
   pendingPermissions: Map<string, PendingPermissionEntry>;
   config: SessionConfigSnapshot;
 }
@@ -67,6 +74,101 @@ export interface DaemonCoreOptions {
   defaultEngineId?: string;
   identityHost?: KiteonDaemonIdentityHost;
   journal?: EventJournal;
+  cancelGraceTimeoutMs?: number;
+  pendingPermissionTimeoutMs?: number;
+}
+
+const MAX_PENDING_PERMISSIONS_PER_THREAD = 16;
+const DEFAULT_CANCEL_GRACE_TIMEOUT_MS = 8_000;
+const DEFAULT_PENDING_PERMISSION_TIMEOUT_MS = 30 * 60_000;
+const MAX_EARLY_NOTIFICATIONS = 512;
+const MAX_EARLY_NOTIFICATION_BYTES = 4 * 1024 * 1024;
+const MAX_THREAD_TITLE_CHARS = 160;
+const DIFF_PREVIEW_TRUNC_MARKER = "\n... [truncated]";
+
+function sanitizeThreadTitle(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
+  if (!cleaned) return undefined;
+  if (cleaned.length <= MAX_THREAD_TITLE_CHARS) return cleaned;
+  let end = MAX_THREAD_TITLE_CHARS;
+  const prev = cleaned.charCodeAt(end - 1);
+  if (prev >= 0xd800 && prev <= 0xdbff) {
+    end -= 1;
+  }
+  const clipped = cleaned.slice(0, end).trim();
+  return clipped.length > 0 ? clipped : undefined;
+}
+
+class EarlyNotificationBuffer {
+  private readonly items: Array<{
+    notif: JsonRpcNotification;
+    bytes: number;
+    sessionUpdate?: string;
+    isConfig: boolean;
+  }> = [];
+  private totalBytes = 0;
+
+  push(notif: JsonRpcNotification): void {
+    let bytes = 256;
+    try {
+      bytes = Buffer.byteLength(JSON.stringify(notif), "utf8");
+    } catch {
+      return;
+    }
+    if (bytes > MAX_EARLY_NOTIFICATION_BYTES) {
+      return;
+    }
+    const su =
+      notif.method === "session/update" && notif.params?.update && typeof notif.params.update === "object"
+        ? (notif.params.update as Record<string, unknown>).sessionUpdate
+        : undefined;
+    const sessionUpdate = typeof su === "string" ? su : undefined;
+    const isConfig =
+      sessionUpdate === "config_option_update" ||
+      sessionUpdate === "current_mode_update" ||
+      sessionUpdate === "available_commands_update";
+
+    // Coalesce repeated mode/commands updates to retain only the latest state.
+    if (sessionUpdate === "current_mode_update" || sessionUpdate === "available_commands_update") {
+      for (let i = this.items.length - 1; i >= 0; i -= 1) {
+        if (this.items[i]!.sessionUpdate === sessionUpdate) {
+          this.totalBytes = Math.max(0, this.totalBytes - this.items[i]!.bytes);
+          this.items.splice(i, 1);
+        }
+      }
+    }
+
+    while (
+      this.items.length >= MAX_EARLY_NOTIFICATIONS ||
+      this.totalBytes + bytes > MAX_EARLY_NOTIFICATION_BYTES
+    ) {
+      const dropIdx = this.items.findIndex((item) => !item.isConfig);
+      if (dropIdx >= 0) {
+        const [dropped] = this.items.splice(dropIdx, 1);
+        this.totalBytes = Math.max(0, this.totalBytes - dropped!.bytes);
+        continue;
+      }
+      if (!isConfig) {
+        return;
+      }
+      const dropped = this.items.shift();
+      if (!dropped) break;
+      this.totalBytes = Math.max(0, this.totalBytes - dropped.bytes);
+    }
+
+    this.items.push({ notif, bytes, sessionUpdate, isConfig });
+    this.totalBytes += bytes;
+  }
+
+  values(): JsonRpcNotification[] {
+    return this.items.map((item) => item.notif);
+  }
+
+  clear(): void {
+    this.items.length = 0;
+    this.totalBytes = 0;
+  }
 }
 
 export const DEFAULT_AGY_ENGINE: AcpEngineConfig = {
@@ -113,7 +215,7 @@ export async function probeAcpEngineConfig(
   fs.mkdirSync(probeCwd, { recursive: true, mode: 0o700 });
 
   const acp = new AcpClient(engineConfig, probeCwd);
-  const earlyNotifications: JsonRpcNotification[] = [];
+  const earlyNotifications = new EarlyNotificationBuffer();
   const onNotif = (notif: JsonRpcNotification) => {
     earlyNotifications.push(notif);
   };
@@ -150,7 +252,7 @@ export async function probeAcpEngineConfig(
     try {
       const newRes = await withTimeout(acp.newSession(probeCwd), "session/new");
       const config = extractInitialConfig(newRes);
-      mergeEarlyConfigNotifications(config, earlyNotifications);
+      mergeEarlyConfigNotifications(config, earlyNotifications.values());
       const extracted = extractEngineModelCatalog(config, newRes);
       const finalCaps: EngineRuntimeCapabilities = {
         ...initCaps,
@@ -216,14 +318,21 @@ export class DaemonCore implements KiteonSessionBackend {
   private readonly probingEngines = new Map<string, Promise<void>>();
   private readonly startingClients = new Set<AcpClient>();
   private readonly configQueues = new Map<string, Promise<void>>();
-  private readonly pendingPromptTokens = new Map<string, { cancelled: boolean }>();
+  private readonly pendingPromptTokens = new Map<string, Set<{ cancelled: boolean }>>();
   private readonly deletingThreads = new Set<string>();
+  private readonly cancelGraceTimeoutMs: number;
+  private readonly pendingPermissionTimeoutMs: number;
   private shuttingDown = false;
   private readonly subscribers = new Map<string, Set<ClientSubscriber>>();
   private readonly allSubscribers = new Set<ClientSubscriber>();
 
   constructor(options: DaemonCoreOptions) {
     this.dataDir = options.dataDir;
+    this.cancelGraceTimeoutMs = Math.max(50, options.cancelGraceTimeoutMs ?? DEFAULT_CANCEL_GRACE_TIMEOUT_MS);
+    this.pendingPermissionTimeoutMs = Math.max(
+      50,
+      options.pendingPermissionTimeoutMs ?? DEFAULT_PENDING_PERMISSION_TIMEOUT_MS,
+    );
     this.identityHost =
       options.identityHost ?? new DaemonIdentityHost(options.dataDir, options.daemonName ?? "Kiteon Host");
     this.identityStore = this.identityHost.identityStore;
@@ -430,12 +539,24 @@ export class DaemonCore implements KiteonSessionBackend {
           ...(compacted.oldText !== undefined ? { oldText: compacted.oldText } : {}),
           newText: compacted.newText,
         };
-        const title = existing.existed
+        const contentBytes = Buffer.byteLength(params.content, "utf8");
+        const isPreviewTruncated =
+          compacted.newText.endsWith(DIFF_PREVIEW_TRUNC_MARKER) ||
+          (compacted.oldText?.endsWith(DIFF_PREVIEW_TRUNC_MARKER) ?? false);
+        const baseTitle = existing.existed
           ? `Write file: ${existing.relativePath}`
           : `Create file: ${existing.relativePath}`;
+        const sizeKb = Math.max(1, Math.ceil(contentBytes / 1024));
+        const title = isPreviewTruncated
+          ? `${baseTitle} (${contentBytes} bytes / ~${sizeKb} KiB — [truncated preview])`
+          : baseTitle;
+        const description = isPreviewTruncated
+          ? `Approval diff preview was truncated; full write payload is ${contentBytes} bytes (~${sizeKb} KiB).`
+          : undefined;
 
         const outcome = await this.requestLocalPermission(runtime, {
           title,
+          ...(description ? { description } : {}),
           kind: "edit",
           locations: [normalizedPath],
           diffs: [diffEntry],
@@ -454,16 +575,44 @@ export class DaemonCore implements KiteonSessionBackend {
           throw new SandboxFsError(-32000, "File write rejected by user");
         }
 
-        sandbox.commitWriteTextFile(params.path, params.content);
+        sandbox.commitWriteTextFile(params.path, params.content, {
+          expectedExisted: existing.existed,
+          ...(existing.sha256 ? { expectedSha256: existing.sha256 } : {}),
+        });
         return null;
       },
     });
+  }
+
+  private armPermissionTimeout(runtime: ThreadRuntime, requestId: string): NodeJS.Timeout {
+    const timer = setTimeout(() => {
+      const entry = runtime.pendingPermissions.get(requestId);
+      if (!entry) return;
+      runtime.pendingPermissions.delete(requestId);
+      entry.resolve({ outcome: "cancelled", message: "Permission request timed out" });
+      if (!runtime.detached && !this.shuttingDown && this.journal.getThread(runtime.threadId)) {
+        this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "permission_resolved", {
+          requestId,
+          outcome: "cancelled",
+          reason: "timeout",
+        });
+        if (runtime.pendingPermissions.size === 0) {
+          const updated = this.journal.updateThread(runtime.threadId, {
+            status: runtime.inFlightTurn ? "running" : "idle",
+          });
+          this.broadcastThreadUpdated(updated);
+        }
+      }
+    }, this.pendingPermissionTimeoutMs);
+    timer.unref?.();
+    return timer;
   }
 
   private requestLocalPermission(
     runtime: ThreadRuntime,
     spec: {
       title: string;
+      description?: string;
       kind: string;
       locations: string[];
       diffs: DiffContent[];
@@ -472,6 +621,11 @@ export class DaemonCore implements KiteonSessionBackend {
   ): Promise<AcpPermissionOutcome> {
     if (runtime.detached || this.shuttingDown) {
       return Promise.resolve({ outcome: "cancelled" });
+    }
+    if (runtime.pendingPermissions.size >= MAX_PENDING_PERMISSIONS_PER_THREAD) {
+      return Promise.reject(
+        new SandboxFsError(-32000, `Too many pending permission requests on thread (max ${MAX_PENDING_PERMISSIONS_PER_THREAD})`),
+      );
     }
     return new Promise<AcpPermissionOutcome>((resolve) => {
       const requestId = `perm_${crypto.randomBytes(6).toString("hex")}`;
@@ -482,12 +636,14 @@ export class DaemonCore implements KiteonSessionBackend {
         title: spec.title,
         kind: spec.kind,
         interactionType: "permission",
+        ...(spec.description ? { description: spec.description } : {}),
         ...(spec.locations.length > 0 ? { locations: spec.locations } : {}),
         ...(spec.diffs.length > 0 ? { diffs: spec.diffs } : {}),
         options: spec.options,
         createdAt: Date.now(),
       };
-      runtime.pendingPermissions.set(requestId, { info, resolve });
+      const timer = this.armPermissionTimeout(runtime, requestId);
+      runtime.pendingPermissions.set(requestId, { info, resolve, timer });
       const waitingThread = this.journal.updateThread(runtime.threadId, { status: "waiting_permission" });
       this.broadcastThreadUpdated(waitingThread);
       this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "permission_request", {
@@ -554,7 +710,7 @@ export class DaemonCore implements KiteonSessionBackend {
     if (this.shuttingDown) return;
     const acp = new AcpClient(engineConfig, probeCwd);
     this.startingClients.add(acp);
-    const earlyNotifications: JsonRpcNotification[] = [];
+    const earlyNotifications = new EarlyNotificationBuffer();
     const onEarlyNotif = (notif: JsonRpcNotification) => {
       earlyNotifications.push(notif);
     };
@@ -568,7 +724,7 @@ export class DaemonCore implements KiteonSessionBackend {
         if (this.shuttingDown) return;
         this.recordEngineCapabilities(engineConfig.id, acp, { requiresAuth: false });
         const config = extractInitialConfig(newRes);
-        mergeEarlyConfigNotifications(config, earlyNotifications);
+        mergeEarlyConfigNotifications(config, earlyNotifications.values());
         this.recordEngineCatalog(engineConfig.id, config, newRes, { updateDefault: true });
       } catch (sessionErr) {
         if (isLikelyAuthError(sessionErr)) {
@@ -666,7 +822,14 @@ export class DaemonCore implements KiteonSessionBackend {
     engineId?: string,
     title?: string,
     modelId?: string,
+    workspaceId?: string,
   ): Promise<ThreadSummary> {
+    if (typeof workspaceId === "string" && workspaceId.trim().length > 0) {
+      throw createDaemonError(
+        "UNSUPPORTED_BY_BACKEND",
+        "Native ACP does not support workspaceId; create threads by cwd instead",
+      );
+    }
     const chosenEngineId = engineId ?? this.defaultEngineId;
     const engineConfig = this.engines.get(chosenEngineId);
     if (!engineConfig) {
@@ -686,7 +849,7 @@ export class DaemonCore implements KiteonSessionBackend {
     let activeRuntime: ThreadRuntime | null = null;
     this.installWorkspaceFsHandlers(acp, hostCwd, () => activeRuntime);
     this.startingClients.add(acp);
-    const earlyNotifications: JsonRpcNotification[] = [];
+    const earlyNotifications = new EarlyNotificationBuffer();
     const onEarlyNotif = (notif: JsonRpcNotification) => {
       earlyNotifications.push(notif);
     };
@@ -727,8 +890,9 @@ export class DaemonCore implements KiteonSessionBackend {
     }
 
     const now = Date.now();
+    const earlyList = earlyNotifications.values();
     const initialConfig = extractInitialConfig(newRes);
-    mergeEarlyConfigNotifications(initialConfig, earlyNotifications);
+    mergeEarlyConfigNotifications(initialConfig, earlyList);
     await this.applyInitialRequestedModel(acp, engineSessionId, chosenEngineId, initialConfig, newRes, modelId);
     if (this.shuttingDown) {
       acp.off("notification", onEarlyNotif);
@@ -749,7 +913,7 @@ export class DaemonCore implements KiteonSessionBackend {
 
     const summary: ThreadSummary = {
       threadId,
-      title: title?.trim() || pathLeaf(canonicalCwd),
+      title: sanitizeThreadTitle(title) || sanitizeThreadTitle(pathLeaf(canonicalCwd)) || "Workspace",
       cwd: canonicalCwd,
       activeSegmentId: segmentId,
       activeEngineId: chosenEngineId,
@@ -792,7 +956,7 @@ export class DaemonCore implements KiteonSessionBackend {
     }
 
     // Replay non-config early notifications emitted during session/new (e.g. available_commands_update)
-    for (const notif of earlyNotifications) {
+    for (const notif of earlyList) {
       const su = (notif.params?.update as Record<string, unknown> | undefined)?.sessionUpdate;
       if (su === "config_option_update" || su === "current_mode_update") continue;
       this.dispatchNotification(runtime, notif);
@@ -920,7 +1084,7 @@ export class DaemonCore implements KiteonSessionBackend {
     let recoveredRuntime: ThreadRuntime | null = null;
     this.installWorkspaceFsHandlers(acp, hostCwd, () => recoveredRuntime);
     this.startingClients.add(acp);
-    const earlyNotifications: JsonRpcNotification[] = [];
+    const earlyNotifications = new EarlyNotificationBuffer();
     const onEarlyNotif = (notif: JsonRpcNotification) => {
       earlyNotifications.push(notif);
     };
@@ -942,13 +1106,13 @@ export class DaemonCore implements KiteonSessionBackend {
       let loaded = false;
       if (supportsLoad && engineSessionId) {
         try {
-          earlyNotifications.length = 0;
+          earlyNotifications.clear();
           await acp.loadSession(engineSessionId, hostCwd);
           if (this.shuttingDown) throw new Error("Daemon is shutting down");
           loaded = true;
           // Preserve config/command notifications emitted during session/load while dropping
           // historical replay text/thought/tool chunks (EventJournal is the source of truth).
-          for (const notif of earlyNotifications) {
+          for (const notif of earlyNotifications.values()) {
             const su = (notif.params?.update as Record<string, unknown> | undefined)?.sessionUpdate;
             if (
               su === "available_commands_update" ||
@@ -958,7 +1122,7 @@ export class DaemonCore implements KiteonSessionBackend {
               loadConfigNotifications.push(notif);
             }
           }
-          earlyNotifications.length = 0;
+          earlyNotifications.clear();
         } catch (err) {
           if (this.shuttingDown) throw err;
           loaded = false;
@@ -966,7 +1130,7 @@ export class DaemonCore implements KiteonSessionBackend {
       }
 
       if (!loaded) {
-        earlyNotifications.length = 0;
+        earlyNotifications.clear();
         const newRes = await acp.newSession(hostCwd);
         if (this.shuttingDown) throw new Error("Daemon is shutting down");
         engineSessionId = typeof newRes.sessionId === "string" ? newRes.sessionId : "";
@@ -975,7 +1139,7 @@ export class DaemonCore implements KiteonSessionBackend {
         }
         segmentId = `seg_${crypto.randomBytes(6).toString("hex")}`;
         runtimeConfig = extractInitialConfig(newRes);
-        mergeEarlyConfigNotifications(runtimeConfig, earlyNotifications);
+        mergeEarlyConfigNotifications(runtimeConfig, earlyNotifications.values());
         await this.applyInitialRequestedModel(
           acp,
           engineSessionId,
@@ -1042,7 +1206,7 @@ export class DaemonCore implements KiteonSessionBackend {
       if (runtimeConfig.configOptions.length > 0) {
         this.appendAndBroadcast(threadId, segmentId, "config_update", { ...runtimeConfig });
       }
-      for (const notif of earlyNotifications) {
+      for (const notif of earlyNotifications.values()) {
         this.dispatchNotification(runtime, notif);
       }
       const updated = this.journal.getThread(threadId)!;
@@ -1195,139 +1359,161 @@ export class DaemonCore implements KiteonSessionBackend {
     attachments?: PromptImageAttachment[],
   ): Promise<{ accepted: true }> {
     const preToken = { cancelled: false };
-    this.pendingPromptTokens.set(threadId, preToken);
-    let runtime: ThreadRuntime;
-    try {
-      while (this.configQueues.has(threadId)) {
-        await this.configQueues.get(threadId);
-      }
-      if (this.shuttingDown || this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
-        const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
-        err.code = "THREAD_NOT_FOUND";
-        throw err;
-      }
-      if (preToken.cancelled) {
-        return { accepted: true };
-      }
-      runtime = await this.ensureRuntime(threadId);
-      if (
-        runtime.detached ||
-        this.shuttingDown ||
-        this.deletingThreads.has(threadId) ||
-        !this.journal.getThread(threadId)
-      ) {
-        const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
-        err.code = "THREAD_NOT_FOUND";
-        throw err;
-      }
-      if (preToken.cancelled) {
-        return { accepted: true };
-      }
-      if (runtime.inFlightTurn) {
-        const err = new Error("A turn is already in progress on this thread") as Error & { code?: string };
-        err.code = "TURN_IN_PROGRESS";
-        throw err;
-      }
-      if (
-        attachments &&
-        attachments.length > 0 &&
-        this.journal.getEngineCatalog(runtime.engineId)?.capabilities?.supportsImages === false
-      ) {
-        const err = new Error(
-          `Image attachments are not supported by engine "${runtime.engineId}"`,
-        ) as Error & { code?: string };
-        err.code = "UNSUPPORTED_CAPABILITY";
-        throw err;
-      }
-      runtime.inFlightTurn = true;
-    } finally {
-      if (this.pendingPromptTokens.get(threadId) === preToken) {
-        this.pendingPromptTokens.delete(threadId);
-      }
+    let tokenSet = this.pendingPromptTokens.get(threadId);
+    if (!tokenSet) {
+      tokenSet = new Set();
+      this.pendingPromptTokens.set(threadId, tokenSet);
     }
+    tokenSet.add(preToken);
 
-    const runningThread = this.journal.updateThread(threadId, { status: "running" });
-    this.broadcastThreadUpdated(runningThread);
-
-    const attachmentSummaries: PromptAttachmentSummary[] = (attachments ?? []).map((att) => {
-      const pad = att.data.endsWith("==") ? 2 : att.data.endsWith("=") ? 1 : 0;
-      const sizeBytes = Math.max(0, Math.floor((att.data.length * 3) / 4) - pad);
-      return {
-        mimeType: att.mimeType,
-        ...(att.fileName ? { fileName: att.fileName } : {}),
-        sizeBytes,
-      };
-    });
-
-    this.appendAndBroadcast(threadId, runtime.segmentId, "user_message", {
-      text,
-      ...(attachmentSummaries.length > 0 ? { attachments: attachmentSummaries } : {}),
-      ...(clientMessageId ? { clientMessageId } : {}),
-    });
-
-    const pendingHandoff = this.journal.getPendingHandoffContext(threadId);
-    const effectivePromptText =
-      pendingHandoff && pendingHandoff.length > 0
-        ? (text.length > 0 ? `${pendingHandoff}\n\n[User message]\n${text}` : pendingHandoff)
-        : text;
-
-    void runtime.client
-      .prompt(runtime.engineSessionId, effectivePromptText, attachments)
-      .then((res) => {
-        runtime.inFlightTurn = false;
-        if (runtime.detached || this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
-          this.cancelAllPendingPermissions(runtime, true);
-          return;
+    return this.runSerializedConfig(threadId, async () => {
+      try {
+        if (this.shuttingDown || this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
+          const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+          err.code = "THREAD_NOT_FOUND";
+          throw err;
         }
-        this.cancelAllPendingPermissions(runtime);
-        if (pendingHandoff) {
-          this.journal.setPendingHandoffContext(threadId, undefined);
+        if (preToken.cancelled) {
+          return { accepted: true };
         }
-        this.appendAndBroadcast(threadId, runtime.segmentId, "turn_completed", {
-          stopReason: typeof res.stopReason === "string" ? res.stopReason : "end_turn",
-          ...(res.usage && typeof res.usage === "object" ? { usage: res.usage } : {}),
+        const runtime = await this.ensureRuntime(threadId);
+        if (
+          runtime.detached ||
+          this.shuttingDown ||
+          this.deletingThreads.has(threadId) ||
+          !this.journal.getThread(threadId)
+        ) {
+          const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+          err.code = "THREAD_NOT_FOUND";
+          throw err;
+        }
+        if (preToken.cancelled) {
+          return { accepted: true };
+        }
+        if (runtime.inFlightTurn) {
+          const err = new Error("A turn is already in progress on this thread") as Error & { code?: string };
+          err.code = "TURN_IN_PROGRESS";
+          throw err;
+        }
+        if (
+          attachments &&
+          attachments.length > 0 &&
+          this.journal.getEngineCatalog(runtime.engineId)?.capabilities?.supportsImages === false
+        ) {
+          const err = new Error(
+            `Image attachments are not supported by engine "${runtime.engineId}"`,
+          ) as Error & { code?: string };
+          err.code = "UNSUPPORTED_CAPABILITY";
+          throw err;
+        }
+        runtime.inFlightTurn = true;
+        runtime.activePlanToolId = undefined;
+
+        const runningThread = this.journal.updateThread(threadId, { status: "running" });
+        this.broadcastThreadUpdated(runningThread);
+
+        const attachmentSummaries: PromptAttachmentSummary[] = (attachments ?? []).map((att) => {
+          const pad = att.data.endsWith("==") ? 2 : att.data.endsWith("=") ? 1 : 0;
+          const sizeBytes = Math.max(0, Math.floor((att.data.length * 3) / 4) - pad);
+          return {
+            mimeType: att.mimeType,
+            ...(att.fileName ? { fileName: att.fileName } : {}),
+            sizeBytes,
+          };
         });
-        // Refresh cached engine model catalog after an actual conversation turn completes.
-        this.recordEngineCatalog(runtime.engineId, runtime.config);
-        const idleThread = this.journal.updateThread(threadId, { status: "idle" });
-        this.broadcastThreadUpdated(idleThread);
-      })
-      .catch((err: unknown) => {
-        runtime.inFlightTurn = false;
-        if (runtime.detached || this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
-          this.cancelAllPendingPermissions(runtime, true);
-          return;
-        }
-        this.cancelAllPendingPermissions(runtime);
-        if (this.shuttingDown) {
-          // Clean daemon shutdown must not corrupt active threads into permanent "error" state
-          const idleThread = this.journal.updateThread(threadId, { status: "idle" });
-          this.broadcastThreadUpdated(idleThread);
-          return;
-        }
-        // Send cancel if prompt timed out while ACP subprocess is still running
-        runtime.client.cancel(runtime.engineSessionId);
-        const msg = err instanceof Error ? err.message : String(err);
-        this.appendAndBroadcast(threadId, runtime.segmentId, "error", {
-          code: "PROMPT_FAILED",
-          message: msg,
-        });
-        const errThread = this.journal.updateThread(threadId, { status: "error" });
-        this.broadcastThreadUpdated(errThread);
-      });
 
-    return { accepted: true };
+        this.appendAndBroadcast(threadId, runtime.segmentId, "user_message", {
+          text,
+          ...(attachmentSummaries.length > 0 ? { attachments: attachmentSummaries } : {}),
+          ...(clientMessageId ? { clientMessageId } : {}),
+        });
+
+        const pendingHandoff = this.journal.getPendingHandoffContext(threadId);
+        const effectivePromptText =
+          pendingHandoff && pendingHandoff.length > 0
+            ? (text.length > 0 ? `${pendingHandoff}\n\n[User message]\n${text}` : pendingHandoff)
+            : text;
+
+        void runtime.client
+          .prompt(runtime.engineSessionId, effectivePromptText, attachments)
+          .then((res) => {
+            if (runtime.cancelGraceTimer) {
+              clearTimeout(runtime.cancelGraceTimer);
+              runtime.cancelGraceTimer = undefined;
+            }
+            runtime.inFlightTurn = false;
+            if (runtime.detached || this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
+              this.cancelAllPendingPermissions(runtime, true);
+              return;
+            }
+            this.cancelAllPendingPermissions(runtime);
+            if (pendingHandoff) {
+              this.journal.setPendingHandoffContext(threadId, undefined);
+            }
+            this.appendAndBroadcast(threadId, runtime.segmentId, "turn_completed", {
+              stopReason: typeof res.stopReason === "string" ? res.stopReason : "end_turn",
+              ...(res.usage && typeof res.usage === "object" ? { usage: res.usage } : {}),
+            });
+            // Refresh cached engine model catalog after an actual conversation turn completes.
+            this.recordEngineCatalog(runtime.engineId, runtime.config);
+            const idleThread = this.journal.updateThread(threadId, { status: "idle" });
+            this.broadcastThreadUpdated(idleThread);
+          })
+          .catch((err: unknown) => {
+            if (runtime.cancelGraceTimer) {
+              clearTimeout(runtime.cancelGraceTimer);
+              runtime.cancelGraceTimer = undefined;
+            }
+            runtime.inFlightTurn = false;
+            if (runtime.detached || this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
+              this.cancelAllPendingPermissions(runtime, true);
+              return;
+            }
+            this.cancelAllPendingPermissions(runtime);
+            if (this.shuttingDown) {
+              // Clean daemon shutdown must not corrupt active threads into permanent "error" state
+              const idleThread = this.journal.updateThread(threadId, { status: "idle" });
+              this.broadcastThreadUpdated(idleThread);
+              return;
+            }
+            // Send cancel if prompt timed out while ACP subprocess is still running
+            runtime.client.cancel(runtime.engineSessionId);
+            const msg = err instanceof Error ? err.message : String(err);
+            this.appendAndBroadcast(threadId, runtime.segmentId, "error", {
+              code: "PROMPT_FAILED",
+              message: msg,
+            });
+            const errThread = this.journal.updateThread(threadId, { status: "error" });
+            this.broadcastThreadUpdated(errThread);
+          });
+
+        return { accepted: true };
+      } finally {
+        const set = this.pendingPromptTokens.get(threadId);
+        if (set) {
+          set.delete(preToken);
+          if (set.size === 0) {
+            this.pendingPromptTokens.delete(threadId);
+          }
+        }
+      }
+    });
   }
 
   cancelTurn(threadId: string): { cancelled: boolean } {
-    const preToken = this.pendingPromptTokens.get(threadId);
-    if (preToken && !preToken.cancelled) {
-      preToken.cancelled = true;
-      return { cancelled: true };
+    let cancelledPre = false;
+    const preTokens = this.pendingPromptTokens.get(threadId);
+    if (preTokens) {
+      for (const token of preTokens) {
+        if (!token.cancelled) {
+          token.cancelled = true;
+          cancelledPre = true;
+        }
+      }
     }
     const runtime = this.runtimes.get(threadId);
     if (!runtime || (!runtime.inFlightTurn && runtime.pendingPermissions.size === 0)) {
-      return { cancelled: false };
+      return { cancelled: cancelledPre };
     }
     const hadPending = runtime.pendingPermissions.size > 0;
     this.cancelAllPendingPermissions(runtime);
@@ -1338,7 +1524,32 @@ export class DaemonCore implements KiteonSessionBackend {
       this.broadcastThreadUpdated(updated);
     }
     const sent = runtime.inFlightTurn ? runtime.client.cancel(runtime.engineSessionId) : false;
-    return { cancelled: sent || hadPending };
+    if (runtime.inFlightTurn && !runtime.cancelGraceTimer && !this.shuttingDown) {
+      runtime.cancelGraceTimer = setTimeout(() => {
+        runtime.cancelGraceTimer = undefined;
+        if (
+          runtime.detached ||
+          !runtime.inFlightTurn ||
+          this.shuttingDown ||
+          this.runtimes.get(threadId) !== runtime
+        ) {
+          return;
+        }
+        runtime.inFlightTurn = false;
+        this.runtimes.delete(threadId);
+        this.detachRuntime(runtime);
+        void runtime.client.close().catch(() => undefined);
+        if (!this.deletingThreads.has(threadId) && this.journal.getThread(threadId)) {
+          this.appendAndBroadcast(threadId, runtime.segmentId, "turn_completed", {
+            stopReason: "cancelled",
+          });
+          const idleThread = this.journal.updateThread(threadId, { status: "idle" });
+          this.broadcastThreadUpdated(idleThread);
+        }
+      }, this.cancelGraceTimeoutMs);
+      runtime.cancelGraceTimer.unref?.();
+    }
+    return { cancelled: sent || hadPending || cancelledPre };
   }
 
   replyPermission(
@@ -1396,6 +1607,10 @@ export class DaemonCore implements KiteonSessionBackend {
       }
     }
 
+    if (pending.timer) {
+      clearTimeout(pending.timer);
+      pending.timer = undefined;
+    }
     runtime.pendingPermissions.delete(requestId);
     pending.resolve({
       outcome,
@@ -1504,7 +1719,7 @@ export class DaemonCore implements KiteonSessionBackend {
       let switchedRuntime: ThreadRuntime | null = null;
       this.installWorkspaceFsHandlers(newAcp, hostCwd, () => switchedRuntime);
       this.startingClients.add(newAcp);
-      const earlyNotifications: JsonRpcNotification[] = [];
+      const earlyNotifications = new EarlyNotificationBuffer();
       const onEarlyNotif = (notif: JsonRpcNotification) => {
         earlyNotifications.push(notif);
       };
@@ -1544,8 +1759,9 @@ export class DaemonCore implements KiteonSessionBackend {
         throw new Error(`ACP session/new for ${targetEngineId} did not return a sessionId`);
       }
 
+      const earlyList = earlyNotifications.values();
       const newConfig = extractInitialConfig(newRes);
-      mergeEarlyConfigNotifications(newConfig, earlyNotifications);
+      mergeEarlyConfigNotifications(newConfig, earlyList);
       await this.applyInitialRequestedModel(
         newAcp,
         engineSessionId,
@@ -1563,15 +1779,34 @@ export class DaemonCore implements KiteonSessionBackend {
         throw err;
       }
 
+      const currentRuntime = this.runtimes.get(threadId);
+      if (currentRuntime?.inFlightTurn) {
+        newAcp.off("notification", onEarlyNotif);
+        this.startingClients.delete(newAcp);
+        await newAcp.close();
+        const err = new Error("Cannot switch engine while a turn is in progress") as Error & { code?: string };
+        err.code = "TURN_IN_PROGRESS";
+        throw err;
+      }
+      if (this.deletingThreads.has(threadId) || !this.journal.getThread(threadId)) {
+        newAcp.off("notification", onEarlyNotif);
+        this.startingClients.delete(newAcp);
+        await newAcp.close();
+        const err = new Error(`Thread not found: ${threadId}`) as Error & { code?: string };
+        err.code = "THREAD_NOT_FOUND";
+        throw err;
+      }
+
       // Now commit switch atomically: detach & close old runtime FIRST, then re-verify shutdown
-      if (oldRuntime) {
+      const runtimeToDetach = currentRuntime ?? oldRuntime;
+      if (runtimeToDetach) {
         this.runtimes.delete(threadId);
-        this.detachRuntime(oldRuntime);
-        this.startingClients.add(oldRuntime.client);
+        this.detachRuntime(runtimeToDetach);
+        this.startingClients.add(runtimeToDetach.client);
         try {
-          await oldRuntime.client.close();
+          await runtimeToDetach.client.close();
         } finally {
-          this.startingClients.delete(oldRuntime.client);
+          this.startingClients.delete(runtimeToDetach.client);
         }
       }
 
@@ -1632,7 +1867,7 @@ export class DaemonCore implements KiteonSessionBackend {
         ...newRuntime.config,
       });
 
-      for (const notif of earlyNotifications) {
+      for (const notif of earlyList) {
         const su = (notif.params?.update as Record<string, unknown> | undefined)?.sessionUpdate;
         if (su === "config_option_update" || su === "current_mode_update") continue;
         this.dispatchNotification(newRuntime, notif);
@@ -1705,6 +1940,10 @@ export class DaemonCore implements KiteonSessionBackend {
     this.shuttingDown = true;
     const closes: Promise<void>[] = [];
     for (const runtime of this.runtimes.values()) {
+      if (runtime.cancelGraceTimer) {
+        clearTimeout(runtime.cancelGraceTimer);
+        runtime.cancelGraceTimer = undefined;
+      }
       this.cancelAllPendingPermissions(runtime);
       closes.push(runtime.client.close());
     }
@@ -1713,7 +1952,13 @@ export class DaemonCore implements KiteonSessionBackend {
     }
     this.startingClients.clear();
     await Promise.allSettled(closes);
+    for (const thread of this.journal.listThreads()) {
+      if (thread.status === "running" || thread.status === "waiting_permission") {
+        this.journal.updateThread(thread.threadId, { status: "idle" });
+      }
+    }
     this.runtimes.clear();
+    this.journal.close();
     this.journal.flush();
   }
 
@@ -1723,6 +1968,10 @@ export class DaemonCore implements KiteonSessionBackend {
 
   private detachRuntime(runtime: ThreadRuntime, silent = false): void {
     runtime.detached = true;
+    if (runtime.cancelGraceTimer) {
+      clearTimeout(runtime.cancelGraceTimer);
+      runtime.cancelGraceTimer = undefined;
+    }
     this.cancelAllPendingPermissions(runtime, silent);
     runtime.client.removeAllListeners("notification");
     runtime.client.setPermissionHandler(async () => ({ outcome: "cancelled" }));
@@ -1733,6 +1982,14 @@ export class DaemonCore implements KiteonSessionBackend {
     runtime.client.setPermissionHandler((params) => {
       if (runtime.detached || this.shuttingDown) {
         return Promise.resolve<AcpPermissionOutcome>({ outcome: "cancelled" });
+      }
+      if (runtime.pendingPermissions.size >= MAX_PENDING_PERMISSIONS_PER_THREAD) {
+        return Promise.reject(
+          new SandboxFsError(
+            -32000,
+            `Too many pending permission requests on thread (max ${MAX_PENDING_PERMISSIONS_PER_THREAD})`,
+          ),
+        );
       }
       return new Promise<AcpPermissionOutcome>((resolve) => {
         const requestId = `perm_${crypto.randomBytes(6).toString("hex")}`;
@@ -1799,7 +2056,8 @@ export class DaemonCore implements KiteonSessionBackend {
           createdAt: Date.now(),
         };
 
-        runtime.pendingPermissions.set(requestId, { info, resolve });
+        const timer = this.armPermissionTimeout(runtime, requestId);
+        runtime.pendingPermissions.set(requestId, { info, resolve, timer });
         const waitingThread = this.journal.updateThread(runtime.threadId, { status: "waiting_permission" });
         this.broadcastThreadUpdated(waitingThread);
         this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "permission_request", {
@@ -1814,6 +2072,10 @@ export class DaemonCore implements KiteonSessionBackend {
     });
 
     runtime.client.on("exit", () => {
+      if (runtime.cancelGraceTimer) {
+        clearTimeout(runtime.cancelGraceTimer);
+        runtime.cancelGraceTimer = undefined;
+      }
       this.cancelAllPendingPermissions(runtime);
       if (this.runtimes.get(runtime.threadId) === runtime) {
         this.runtimes.delete(runtime.threadId);
@@ -1857,23 +2119,83 @@ export class DaemonCore implements KiteonSessionBackend {
         const diffs = extractNormalizedDiffs(update.content);
         const contentText = extractToolContentText(update.content);
         const rawTitle = typeof update.title === "string" ? update.title : undefined;
-        const effectiveRawOutput =
-          update.rawOutput !== undefined ? boundToolIoValue(update.rawOutput) : contentText;
+        const rawInputObj =
+          update.rawInput && typeof update.rawInput === "object" && !Array.isArray(update.rawInput)
+            ? (update.rawInput as Record<string, unknown>)
+            : undefined;
+        const kiteonMeta = extractKiteonToolMeta(update._meta);
+        const effectiveName =
+          typeof update.name === "string" && update.name.trim().length > 0
+            ? update.name.trim()
+            : kiteonMeta?.toolName;
+        const hasDirectSubagent = Boolean(
+          update.subagent && typeof update.subagent === "object" && !Array.isArray(update.subagent),
+        );
+        const fromKiteonMetaSubagent = !hasDirectSubagent && Boolean(kiteonMeta?.subagent);
+        const explicitRawSubagent = hasDirectSubagent
+          ? (update.subagent as Record<string, unknown>)
+          : fromKiteonMetaSubagent
+            ? kiteonMeta!.subagent
+            : undefined;
+        const synthesizedSubagent =
+          !explicitRawSubagent &&
+          isSubagentToolCall({
+            name: effectiveName,
+            title: rawTitle,
+            kind: typeof update.kind === "string" ? update.kind : undefined,
+            rawInput: rawInputObj,
+          })
+            ? synthesizeSubagentSnapshot({
+                name: effectiveName,
+                title: rawTitle,
+                status: typeof update.status === "string" ? update.status : undefined,
+                rawInput: rawInputObj,
+                rawOutput: update.rawOutput !== undefined ? update.rawOutput : contentText,
+              })
+            : undefined;
+        const rawSubagent =
+          explicitRawSubagent ??
+          (synthesizedSubagent ? (synthesizedSubagent.subagent as Record<string, unknown>) : undefined);
+        const rawBoundedSubagent = rawSubagent ? boundSubagentPayload(rawSubagent) : undefined;
         const boundedSubagent =
-          update.subagent && typeof update.subagent === "object" && !Array.isArray(update.subagent)
-            ? boundSubagentPayload(update.subagent as Record<string, unknown>)
+          rawBoundedSubagent && Object.keys(rawBoundedSubagent).length > 0
+            ? rawBoundedSubagent
+            : undefined;
+        // When an adapter supplies structured `_meta.kiteon.subagent` or a folded transcript,
+        // plain-text `content` is only a fallback for third-party ACP clients; avoid duplicating
+        // it into `rawOutput` before a structured `subagent.result` is available.
+        const effectiveRawOutput =
+          update.rawOutput !== undefined
+            ? boundToolIoValue(update.rawOutput)
+            : fromKiteonMetaSubagent && boundedSubagent !== undefined
+              ? typeof boundedSubagent.result === "string" && boundedSubagent.result.trim().length > 0
+                ? boundedSubagent.result
+                : undefined
+              : synthesizedSubagent?.fromFoldedTranscript
+                ? synthesizedSubagent.cleanOutput !== undefined
+                  ? boundToolIoValue(synthesizedSubagent.cleanOutput)
+                  : undefined
+                : contentText;
+        const effectiveKind =
+          boundedSubagent !== undefined
+            ? "subagent"
+            : typeof update.kind === "string"
+              ? update.kind
+              : undefined;
+        const effectiveTitle = rawTitle
+          ? normalizeTitlePaths(rawTitle)
+          : synthesizedSubagent?.title
+            ? normalizeTitlePaths(synthesizedSubagent.title)
             : undefined;
         const payload: Record<string, unknown> = {
           toolCallId: String(update.toolCallId ?? ""),
-          ...(typeof update.name === "string" ? { name: update.name } : {}),
-          ...(rawTitle ? { title: normalizeTitlePaths(rawTitle) } : {}),
-          ...(typeof update.kind === "string" ? { kind: update.kind } : {}),
+          ...(effectiveName ? { name: effectiveName } : {}),
+          ...(effectiveTitle ? { title: effectiveTitle } : {}),
+          ...(effectiveKind ? { kind: effectiveKind } : {}),
           ...(typeof update.status === "string" ? { status: update.status } : {}),
           ...(locations.length > 0 ? { locations } : {}),
           ...(diffs.length > 0 ? { diffs } : {}),
-          ...(update.rawInput && typeof update.rawInput === "object"
-            ? { rawInput: boundToolIoValue(update.rawInput) }
-            : {}),
+          ...(rawInputObj ? { rawInput: boundToolIoValue(rawInputObj) } : {}),
           ...(effectiveRawOutput !== undefined ? { rawOutput: effectiveRawOutput } : {}),
           ...(boundedSubagent !== undefined ? { subagent: boundedSubagent } : {}),
         };
@@ -1910,11 +2232,15 @@ export class DaemonCore implements KiteonSessionBackend {
         break;
       }
       case "session_info_update": {
-        if (typeof update.title === "string" && update.title.trim().length > 0) {
-          const title = update.title.trim();
+        if (typeof update.title === "string") {
+          const rawTitle = update.title.trim();
           // Never allow an injected handoff context wrapper or a post-handoff segment
           // to clobber an already-established thread title.
-          if (title.includes("<kiteon_handoff_context>") || title.includes("</kiteon_handoff_context>")) {
+          if (rawTitle.includes("<kiteon_handoff_context>") || rawTitle.includes("</kiteon_handoff_context>")) {
+            break;
+          }
+          const title = sanitizeThreadTitle(rawTitle);
+          if (!title) {
             break;
           }
           if (this.journal.isUserRenamed(runtime.threadId)) {
@@ -1932,6 +2258,62 @@ export class DaemonCore implements KiteonSessionBackend {
           this.appendAndBroadcast(runtime.threadId, runtime.segmentId, "session_info", { title });
           this.broadcastThreadUpdated(updated);
         }
+        break;
+      }
+      case "plan": {
+        const rawEntries = Array.isArray(update.entries) ? update.entries : [];
+        const entries: Array<{ content: string; priority?: string; status?: string }> = [];
+        const lines: string[] = [];
+        let completedCount = 0;
+        for (const rawEntry of rawEntries.slice(0, 64)) {
+          if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) continue;
+          const rec = rawEntry as Record<string, unknown>;
+          const content =
+            typeof rec.content === "string"
+              ? truncateByUtf8Bytes(rec.content.trim(), 1024)
+              : "";
+          if (!content) continue;
+          const status =
+            rec.status === "completed" || rec.status === "in_progress" || rec.status === "pending"
+              ? rec.status
+              : "pending";
+          if (status === "completed") {
+            completedCount += 1;
+          }
+          const priority =
+            rec.priority === "high" || rec.priority === "medium" || rec.priority === "low"
+              ? rec.priority
+              : undefined;
+          entries.push({
+            content,
+            status,
+            ...(priority ? { priority } : {}),
+          });
+          const box = status === "completed" ? "[x]" : status === "in_progress" ? "[~]" : "[ ]";
+          lines.push(`- ${box} ${content}${priority ? ` (${priority})` : ""}`);
+        }
+        if (entries.length === 0) {
+          break;
+        }
+        const isFirst = !runtime.activePlanToolId;
+        const toolCallId =
+          runtime.activePlanToolId ?? `plan_${runtime.segmentId}_${crypto.randomBytes(4).toString("hex")}`;
+        runtime.activePlanToolId = toolCallId;
+        const allCompleted = completedCount === entries.length;
+        this.appendAndBroadcast(
+          runtime.threadId,
+          runtime.segmentId,
+          isFirst ? "tool_call" : "tool_call_update",
+          {
+            toolCallId,
+            name: "plan",
+            kind: "plan",
+            title: `Plan (${completedCount}/${entries.length})`,
+            status: allCompleted ? "completed" : "in_progress",
+            rawInput: { entries },
+            rawOutput: lines.join("\n"),
+          },
+        );
         break;
       }
       case "current_mode_update": {
@@ -1969,6 +2351,10 @@ export class DaemonCore implements KiteonSessionBackend {
 
   private cancelAllPendingPermissions(runtime: ThreadRuntime, silent = false): void {
     for (const [requestId, entry] of runtime.pendingPermissions.entries()) {
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+      }
       runtime.pendingPermissions.delete(requestId);
       entry.resolve({ outcome: "cancelled" });
       if (!silent && this.journal.getThread(runtime.threadId)) {

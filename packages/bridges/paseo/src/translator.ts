@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import {
   assertStrictWebSocketUrl,
   compactDiffTexts,
@@ -6,16 +7,21 @@ import {
   DiffContent,
   EngineDescriptor,
   EventRecord,
+  extractReadableToolOutput,
   InteractionQuestion,
   InteractionQuestionOption,
   InteractionType,
+  isSubagentToolCall,
   normalizeAgentPath,
+  parseFoldedSubagentTranscript,
   PendingPermission,
   PermissionOption,
   ProjectDescriptor,
   ProjectKind,
+  readFirstStringCI,
   SessionConfigSnapshot,
   SlashCommandInfo,
+  synthesizeSubagentSnapshot,
   ThreadEventKind,
   ThreadSummary,
   WorkspaceDescriptor,
@@ -25,10 +31,11 @@ import {
 const MAX_TEXT_CHARS = 32_768;
 const MAX_INPUT_FIELD_CHARS = 4_096;
 const MAX_INPUT_FIELDS = 24;
+export const MAX_SEEN_TOOL_CALL_IDS = 4_000;
+export const MAX_PERMISSION_ID_CHARS = 128;
 const MAX_SUBAGENT_STEPS = 40;
 const MAX_SUBAGENT_STEP_TITLE_CHARS = 200;
 const MAX_SUBAGENT_STEP_TEXT_CHARS = 1_500;
-const MAX_SUBAGENT_PROMPT_CHARS = 4_000;
 const MAX_SUBAGENT_RESULT_CHARS = 6_000;
 // Match DaemonCore's 2 MiB plaintext budget (~2.68 MiB base64 AES-256-GCM) so
 // mobile clients decrypt rapidly and tab switches stay well below socket caps.
@@ -232,7 +239,14 @@ export function isLoopbackHostname(hostname: string): boolean {
  * is explicitly set so local agent traffic and passwords never traverse LAN/WAN unencrypted.
  */
 export function validatePaseoTargetUrl(rawUrl: string, allowInsecureRemote = false): string {
-  const parsed = assertStrictWebSocketUrl(rawUrl.trim(), "paseoUrl");
+  const trimmed = rawUrl.trim();
+  if (trimmed.includes("?") || trimmed.includes("#")) {
+    throw new Error("paseoUrl must not include query strings or hash fragments");
+  }
+  const parsed = assertStrictWebSocketUrl(trimmed, "paseoUrl");
+  if (parsed.search || parsed.hash) {
+    throw new Error("paseoUrl must not include query strings or hash fragments");
+  }
   if (parsed.protocol === "ws:" && !isLoopbackHostname(parsed.hostname) && !allowInsecureRemote) {
     throw new Error(
       `Refusing plaintext ws:// connection to non-loopback Paseo host "${parsed.hostname}". Use wss:// or pass allowInsecureRemote explicitly.`,
@@ -245,6 +259,53 @@ export function parseIsoTimestampMs(value: string | undefined, fallback = Date.n
   if (!value) return fallback;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+export function clipLabelBounded(value: string, maxChars: number): string {
+  const cleaned = value.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  let cut = maxChars;
+  if (cut > 0) {
+    const code = cleaned.charCodeAt(cut - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      cut -= 1;
+    }
+  }
+  if (maxChars > 3 && cut > 3) {
+    let end = cut - 3;
+    if (end > 0) {
+      const code = cleaned.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        end -= 1;
+      }
+    }
+    return `${cleaned.slice(0, end)}...`;
+  }
+  return cleaned.slice(0, cut);
+}
+
+export function aliasPermissionId(rawId: string): string {
+  if (rawId.length <= MAX_PERMISSION_ID_CHARS && !/[\x00-\x1f\x7f]/.test(rawId)) {
+    return rawId;
+  }
+  const hash = crypto.createHash("sha256").update(rawId, "utf8").digest("hex").slice(0, 24);
+  const safePrefix = rawId.replace(/[\x00-\x1f\x7f]/g, "_").slice(0, MAX_PERMISSION_ID_CHARS - 26);
+  return `${safePrefix}__${hash}`;
+}
+
+export function recordSeenToolCallId(
+  seenToolCallIds: Set<string>,
+  callId: string,
+  maxSize = MAX_SEEN_TOOL_CALL_IDS,
+): boolean {
+  const alreadySeen = seenToolCallIds.has(callId);
+  seenToolCallIds.add(callId);
+  while (seenToolCallIds.size > maxSize) {
+    const oldest = seenToolCallIds.values().next().value;
+    if (oldest === undefined) break;
+    seenToolCallIds.delete(oldest);
+  }
+  return alreadySeen;
 }
 
 export function clipStringBounded(value: string, maxChars = MAX_TEXT_CHARS): string {
@@ -397,7 +458,8 @@ export function mapPaseoAgentToThreadSummary(
   const now = Date.now();
   const createdAt = parseIsoTimestampMs(agent.createdAt, now);
   const updatedAt = parseIsoTimestampMs(agent.updatedAt, createdAt);
-  const title = agent.title?.trim() || "Untitled Session";
+  const rawTitle = agent.title?.trim() || "Untitled Session";
+  const title = clipLabelBounded(rawTitle, 160) || "Untitled Session";
   const permCount = pendingPermissionsCount ?? agent.pendingPermissions?.length ?? 0;
   const workspaceId = agent.workspaceId?.trim() || workspace?.workspaceId || undefined;
   const projectId = workspace?.projectId || project?.projectId || undefined;
@@ -672,65 +734,11 @@ function inferToolKindFromName(name: string): string {
 }
 
 function readFirstNonEmptyString(obj: Record<string, unknown> | undefined, keys: readonly string[]): string | undefined {
-  if (!obj) return undefined;
-  for (const key of keys) {
-    const val = obj[key];
-    if (typeof val === "string" && val.trim().length > 0) {
-      return val.trim();
-    }
-  }
-  return undefined;
-}
-
-function firstLineSnippet(text: string | undefined, maxChars = 100): string | undefined {
-  if (!text) return undefined;
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.length > 0) {
-      return clipStringBounded(trimmed, maxChars);
-    }
-  }
-  return undefined;
+  return readFirstStringCI(obj, keys);
 }
 
 function extractReadableOutput(raw: unknown, maxChars = MAX_TEXT_CHARS): string | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw === "string") {
-    return raw.trim().length > 0 ? clipStringBounded(raw, maxChars) : undefined;
-  }
-  if (typeof raw === "object" && !Array.isArray(raw)) {
-    const obj = raw as Record<string, unknown>;
-    for (const key of ["text", "result", "output", "message", "summary"]) {
-      if (typeof obj[key] === "string" && (obj[key] as string).trim().length > 0) {
-        return clipStringBounded(obj[key] as string, maxChars);
-      }
-    }
-    if (typeof obj.content === "string" && obj.content.trim().length > 0) {
-      return clipStringBounded(obj.content, maxChars);
-    }
-    if (Array.isArray(obj.content)) {
-      const parts: string[] = [];
-      for (const item of obj.content) {
-        if (typeof item === "string" && item.trim().length > 0) {
-          parts.push(item);
-        } else if (item && typeof item === "object" && typeof (item as Record<string, unknown>).text === "string") {
-          const t = (item as Record<string, unknown>).text as string;
-          if (t.trim().length > 0) parts.push(t);
-        }
-      }
-      if (parts.length > 0) {
-        return clipStringBounded(parts.join("\n"), maxChars);
-      }
-    }
-  }
-  try {
-    const serialized = JSON.stringify(raw);
-    return serialized && serialized !== "{}" && serialized !== "[]"
-      ? clipStringBounded(serialized, maxChars)
-      : undefined;
-  } catch {
-    return clipStringBounded(String(raw), maxChars);
-  }
+  return extractReadableToolOutput(raw, maxChars);
 }
 
 export function normalizePaseoSubagentStatus(raw: string | undefined): string {
@@ -1001,24 +1009,60 @@ function extractToolDetailMetadata(
       }
     }
     title = buildSubagentTitle(agentType, desc, name || "Subagent");
-    if (logText) output = logText;
-    const lastStepTitle = steps.length > 0 ? steps[steps.length - 1]!.title : undefined;
+    const foldedLog = steps.length === 0 ? parseFoldedSubagentTranscript(logText) : undefined;
+    const effectiveSteps: SubagentStepSummary[] =
+      steps.length > 0 ? steps : (foldedLog?.steps ?? []);
+    const effectiveStepCount =
+      steps.length > 0 ? steps.length : (foldedLog?.stepCount ?? 0);
+    const effectiveResult = foldedLog ? foldedLog.result : logText;
+    if (effectiveResult) output = effectiveResult;
+    const lastStepTitle = effectiveSteps.length > 0 ? effectiveSteps[effectiveSteps.length - 1]!.title : undefined;
     subagent = {
       ...(childId ? { id: childId } : {}),
       ...(agentType ? { agentType: clipStringBounded(agentType, 80) } : {}),
       ...(desc ? { description: clipStringBounded(desc, 200) } : {}),
-      ...(rawStatus ? { status: normalizePaseoSubagentStatus(rawStatus) } : {}),
-      ...(metaActivity || lastStepTitle ? { currentActivity: metaActivity ?? lastStepTitle } : {}),
-      ...(steps.length > 0 ? { stepCount: steps.length, steps } : {}),
-      ...(logText ? { result: logText } : {}),
+      ...(foldedLog?.subtitle ? { subtitle: foldedLog.subtitle } : {}),
+      ...(foldedLog?.status
+        ? { status: foldedLog.status }
+        : rawStatus
+          ? { status: normalizePaseoSubagentStatus(rawStatus) }
+          : {}),
+      ...(metaActivity || foldedLog?.currentActivity || lastStepTitle
+        ? { currentActivity: metaActivity ?? foldedLog?.currentActivity ?? lastStepTitle }
+        : {}),
+      ...(effectiveStepCount > 0 ? { stepCount: effectiveStepCount } : {}),
+      ...(effectiveSteps.length > 0 ? { steps: effectiveSteps } : {}),
+      ...(effectiveResult ? { result: effectiveResult } : {}),
+      ...(foldedLog?.truncated ? { truncated: true } : {}),
     };
   } else if (detailType === "plain_text") {
     const lbl = typeof detail?.label === "string" ? detail.label.trim() : "";
     if (lbl) title = clipStringBounded(lbl, 120);
-    if (typeof detail?.text === "string" && detail.text.length > 0) {
-      output = clipStringBounded(detail.text);
+    const rawText = typeof detail?.text === "string" && detail.text.length > 0 ? detail.text : undefined;
+    const foldedText = parseFoldedSubagentTranscript(rawText);
+    const isPlainSubagent =
+      Boolean(foldedText) ||
+      isSubagentToolCall({
+        name,
+        title: lbl || name,
+        hasSubagentActivity: Boolean(metadata?.subAgentActivity),
+      });
+    if (isPlainSubagent) {
+      kind = "subagent";
+      const synth = synthesizeSubagentSnapshot({
+        name,
+        title: lbl || name,
+        status: rawStatus,
+        rawOutput: rawText,
+        metadata,
+      });
+      title = synth.title;
+      subagent = synth.subagent;
+      output = synth.fromFoldedTranscript ? synth.cleanOutput : rawText ? clipStringBounded(rawText) : undefined;
+    } else {
+      if (rawText) output = clipStringBounded(rawText);
+      kind = inferToolKindFromName(name);
     }
-    kind = inferToolKindFromName(name);
   } else if (detailType === "plan") {
     title = "Plan";
     kind = "todo";
@@ -1033,35 +1077,33 @@ function extractToolDetailMetadata(
     rawInput = sanitizeRawInput(detail?.input);
     output = extractReadableOutput(detail?.output);
     kind = inferToolKindFromName(name);
+    const foldedOut = parseFoldedSubagentTranscript(output);
+    const isGenericSubagent =
+      kind === "subagent" ||
+      Boolean(foldedOut) ||
+      isSubagentToolCall({
+        name,
+        title,
+        kind,
+        rawInput: inputObj,
+        hasSubagentActivity: Boolean(metadata?.subAgentActivity),
+      });
 
-    if (kind === "subagent") {
-      const agentType = readFirstNonEmptyString(inputObj, [
-        "subagent_type",
-        "subAgentType",
-        "role",
-        "type",
-        "provider",
-        "agent",
-      ]);
-      const prompt = readFirstNonEmptyString(inputObj, ["prompt", "initialPrompt", "message", "instruction"]);
-      const desc =
-        readFirstNonEmptyString(inputObj, ["description", "title", "task", "name", "goal"]) ??
-        firstLineSnippet(prompt, 100);
-      const metaActivity =
-        typeof metadata?.subAgentActivity === "string" && metadata.subAgentActivity.trim().length > 0
-          ? clipStringBounded(metadata.subAgentActivity.trim(), 200)
-          : undefined;
-      const childId = readFirstNonEmptyString(inputObj, ["agentId", "sessionId", "childSessionId"]);
-      title = buildSubagentTitle(agentType, desc, name || "Subagent");
-      subagent = {
-        ...(childId ? { id: childId } : {}),
-        ...(agentType ? { agentType: clipStringBounded(agentType, 80) } : {}),
-        ...(desc ? { description: clipStringBounded(desc, 200) } : {}),
-        ...(prompt ? { prompt: clipStringBounded(prompt, MAX_SUBAGENT_PROMPT_CHARS) } : {}),
-        ...(rawStatus ? { status: normalizePaseoSubagentStatus(rawStatus) } : {}),
-        ...(metaActivity ? { currentActivity: metaActivity } : {}),
-        ...(output ? { result: clipStringBounded(output, MAX_SUBAGENT_RESULT_CHARS) } : {}),
-      };
+    if (isGenericSubagent) {
+      kind = "subagent";
+      const synth = synthesizeSubagentSnapshot({
+        name,
+        title,
+        status: rawStatus,
+        rawInput: inputObj,
+        rawOutput: detail?.output,
+        metadata,
+      });
+      title = synth.title;
+      subagent = synth.subagent;
+      if (synth.fromFoldedTranscript) {
+        output = synth.cleanOutput;
+      }
     } else if (kind === "fetch") {
       const url = readFirstNonEmptyString(inputObj, ["url", "uri", "href"]);
       if (url && !isRedundantToolValue(name, url)) {
@@ -1255,7 +1297,7 @@ function extractStructuredQuestionsFromPaseoPermission(perm: PaseoPermissionRequ
         // Only trust an embedded optionId from rawInput if it matches an authoritative Paseo action.
         if (opt.optionId && actionIds.has(opt.optionId)) {
           boundCount += 1;
-          return opt;
+          return { ...opt, optionId: aliasPermissionId(opt.optionId) };
         }
         if (opt.optionId) {
           const { optionId: _ignored, ...rest } = opt;
@@ -1287,7 +1329,7 @@ function extractStructuredQuestionsFromPaseoPermission(perm: PaseoPermissionRequ
         return {
           label: clipStringBounded(label || act.id, 400),
           ...(desc ? { description: clipStringBounded(desc, 1_000) } : {}),
-          optionId: act.id,
+          optionId: aliasPermissionId(act.id),
         };
       });
     if (opts.length > 0) {
@@ -1328,8 +1370,8 @@ export function mapPaseoPermissionToKiteon(
   const hasExplicitActions = Boolean(perm.actions && perm.actions.length > 0);
   const options: PermissionOption[] = hasExplicitActions
     ? perm.actions!.map((act) => ({
-        optionId: act.id,
-        name: act.label?.trim() || act.id,
+        optionId: aliasPermissionId(act.id),
+        name: clipLabelBounded(act.label?.trim() || act.id, 160) || "Option",
         kind: act.behavior === "deny" ? "reject_once" : "allow_once",
       }))
     : interactionType === "question" && questions.length > 0
@@ -1354,10 +1396,10 @@ export function mapPaseoPermissionToKiteon(
   const resolvedKind = interactionType !== "permission" ? interactionType : meta.kind;
 
   return {
-    requestId: perm.id,
+    requestId: aliasPermissionId(perm.id),
     threadId,
     segmentId: segmentIdForAgent(threadId),
-    title: perm.title?.trim() || meta.title || perm.name || "Permission Request",
+    title: clipLabelBounded(perm.title?.trim() || meta.title || perm.name || "Permission Request", 240) || "Permission Request",
     kind: resolvedKind,
     interactionType,
     ...(description ? { description } : {}),
@@ -1513,8 +1555,7 @@ export function mapPaseoTimelineItemToEvent(
       const callId = typeof item.callId === "string" && item.callId.length > 0
         ? item.callId
         : fallbackToolCallId ?? `tc_${seenToolCallIds.size + 1}`;
-      const alreadySeen = seenToolCallIds.has(callId);
-      seenToolCallIds.add(callId);
+      const alreadySeen = recordSeenToolCallId(seenToolCallIds, callId);
       const rawStatus = (item.status ?? "running").toLowerCase();
       const status =
         rawStatus === "completed"

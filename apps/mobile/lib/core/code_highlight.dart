@@ -131,10 +131,68 @@ const Map<String, String> _languageAliases = {
   'powershell': 'powershell',
 };
 
-const int _maxHighlightChars = 120000;
+const int _maxSyncHighlightChars = 24000;
+const int _maxSyncHighlightLines = 1200;
+const int _maxSyncHighlightLineLength = 2000;
+const int _maxSyncNestingDepth = 128;
+const int _maxConsecutiveDelimRun = 64;
+const int _maxPerLineDelims = 160;
 const int _cacheLimit = 64;
 const int _cacheCharBudget = 512000;
 const int _maxLcsMatrixCells = 120000;
+
+/// Single-pass O(N) guard rejecting oversized buffers, minified ultra-long lines,
+/// and pathological bracket/quote/escape runs before invoking `highlight.parse`.
+bool _isSafeToHighlight(String code) {
+  if (code.length > _maxSyncHighlightChars) return false;
+  var lines = 1;
+  var lineLen = 0;
+  var lineDelims = 0;
+  var nestingDepth = 0;
+  var consecutiveDelims = 0;
+
+  for (var i = 0; i < code.length; i++) {
+    final cu = code.codeUnitAt(i);
+    if (cu == 0x0A /* \n */) {
+      lines++;
+      if (lines > _maxSyncHighlightLines) return false;
+      lineLen = 0;
+      lineDelims = 0;
+      consecutiveDelims = 0;
+      continue;
+    }
+    lineLen++;
+    if (lineLen > _maxSyncHighlightLineLength) return false;
+
+    final isOpen = cu == 0x28 /* ( */ || cu == 0x5B /* [ */ || cu == 0x7B /* { */;
+    final isClose = cu == 0x29 /* ) */ || cu == 0x5D /* ] */ || cu == 0x7D /* } */;
+    final isDelimOrQuote = isOpen ||
+        isClose ||
+        cu == 0x3C /* < */ ||
+        cu == 0x3E /* > */ ||
+        cu == 0x22 /* " */ ||
+        cu == 0x27 /* ' */ ||
+        cu == 0x60 /* ` */ ||
+        cu == 0x5C /* \ */;
+
+    if (isOpen) {
+      nestingDepth++;
+      if (nestingDepth > _maxSyncNestingDepth) return false;
+    } else if (isClose && nestingDepth > 0) {
+      nestingDepth--;
+    }
+
+    if (isDelimOrQuote) {
+      consecutiveDelims++;
+      if (consecutiveDelims > _maxConsecutiveDelimRun) return false;
+      lineDelims++;
+      if (lineDelims > _maxPerLineDelims) return false;
+    } else {
+      consecutiveDelims = 0;
+    }
+  }
+  return true;
+}
 
 final Map<String, ({List<InlineSpan> spans, int chars})> _cache = {};
 int _cacheChars = 0;
@@ -245,14 +303,15 @@ List<InlineSpan> _spansOf(
   ];
 }
 
-/// Tokenizes [code] into syntax-colored [InlineSpan]s, with a 120k character
-/// safety cap and 64-entry LRU cache. Returns `null` to fall back to plain text.
+/// Tokenizes [code] into syntax-colored [InlineSpan]s, with O(N) safety
+/// caps (24k chars, bounded line length, nesting/delimiter limits) and a
+/// 64-entry LRU cache. Returns `null` to fall back to plain text.
 List<InlineSpan>? highlightCode(
   String code,
   String? language, {
   required Brightness brightness,
 }) {
-  if (code.length > _maxHighlightChars) return null;
+  if (!_isSafeToHighlight(code)) return null;
   final lang = _normalizeLanguage(language);
   if (lang == null) return null;
 
@@ -290,7 +349,7 @@ List<List<InlineSpan>>? highlightCodeLines(
   String? language, {
   required Brightness brightness,
 }) {
-  if (code.length > _maxHighlightChars) return null;
+  if (!_isSafeToHighlight(code)) return null;
   final lang = _normalizeLanguage(language);
   if (lang == null) return null;
 

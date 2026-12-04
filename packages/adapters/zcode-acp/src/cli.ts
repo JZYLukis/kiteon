@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { StdioAcpServer } from "@kiteon/adapter-sdk";
 import { ZCodeAcpAdapter, ZCodeAcpAdapterOptions } from "./adapter.js";
+import { ZCODE_AVAILABLE_MODES } from "./translator.js";
 
 function requireFlagValue(argv: string[], index: number, flag: string): string {
   const val = argv[index + 1];
@@ -47,7 +48,13 @@ function parseCliArgs(argv: string[]): { options: ZCodeAcpAdapterOptions; debug:
       options.replyLanguage = requireFlagValue(argv, i, flag);
       i += 1;
     } else if (flag === "--default-mode") {
-      options.defaultMode = requireFlagValue(argv, i, flag);
+      const mode = requireFlagValue(argv, i, flag);
+      if (!ZCODE_AVAILABLE_MODES.some((m) => m.id === mode)) {
+        throw new Error(
+          `Invalid --default-mode value "${mode}" (expected one of: ${ZCODE_AVAILABLE_MODES.map((m) => m.id).join(", ")})`,
+        );
+      }
+      options.defaultMode = mode;
       i += 1;
     } else {
       throw new Error(`Unknown option: ${flag} (run with --help for usage)`);

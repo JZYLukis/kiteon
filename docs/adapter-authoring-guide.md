@@ -12,11 +12,11 @@ Because your adapter speaks standard JSON-RPC 2.0 ACP over `stdin`/`stdout`, it 
 
 | Export | Module | Purpose |
 | :--- | :--- | :--- |
-| `StdioAcpServer` | `stdio-server.ts` | Standard ACP JSON-RPC 2.0 NDJSON server over `stdin`/`stdout` (16 MiB line cap, `SIGINT`/`SIGTERM` drain, `session/update` emitter, reverse `session/request_permission` RPC). |
+| `StdioAcpServer` | `stdio-server.ts` | Standard ACP JSON-RPC 2.0 NDJSON server over `stdin`/`stdout` (16 MiB line cap, strict `id` and `protocolVersion` validation, `SIGINT`/`SIGTERM` drain, `session/update` emitter, reverse `session/request_permission` RPC). |
 | `LineJsonRpcSubprocess` | `subprocess-rpc.ts` | Supervises a child CLI process over stdio (supports both `"jsonrpc": "2.0"` and non-`jsonrpc` dialects via `includeJsonRpcVersion: false`, Windows `EPIPE`/`ENOENT` safety, reverse-request handler, clean process-tree shutdown). |
-| `resolveWorkspacePath`, `readWorkspaceFileSafely`, `extractToolMetadata` | `paths.ts` | Normalizes Windows/POSIX paths (`C:\...`, `/C:/...`, `file:///...`) and enforces **symlink-safe workspace containment** before reading files for diffs. |
-| `runAcpConformanceSuite` | `conformance.ts` | Black-box stdio ACP conformance test runner verifying `initialize`, `session/new`, `session/list`, `session/set_mode`, `session/set_config_option`, `session/prompt`, `session/request_permission`, `session/cancel`, and `session/load`. |
-| ACP v1 TypeScript types | `types.ts` | Complete typed contracts for `AcpAdapterHandler`, `AcpSessionUpdate`, `AcpPromptResult`, `AcpPermissionOutcome`, and `AcpRpcError`. |
+| `resolveWorkspacePath`, `readWorkspaceFileSafely`, `extractToolMetadata` | `paths.ts` | Normalizes Windows/POSIX paths (`C:\...`, `/C:/...`, `file:///...`) and enforces **symlink-safe workspace containment** (including realpath containment in `extractToolMetadata`) before reading files for diffs. |
+| `runAcpConformanceSuite` | `conformance.ts` | Black-box stdio ACP conformance test runner verifying `initialize`, `session/new`, `session/list`, auto-probed `session/set_mode`/`session/set_config_option`/`session/load` when advertised, prompt-scoped `session/update` emissions, `allow_once`/`allow_always`-preferring permission round-trip, event-driven `session/cancel`, negative error assertions (`-32601` unknown method, `-32602` empty `cwd`, unknown `sessionId`), and clean EOF shutdown. |
+| ACP v1 TypeScript types | `types.ts` | Complete typed contracts for `AcpAdapterHandler`, `AcpSessionUpdate` (including `AcpPlanSessionUpdate` for `plan` entries), `AcpToolContentItem` (`AcpDiffContent`, `AcpToolCallContent`, `AcpTerminalContent`), `AcpPromptResult`, `AcpPermissionOutcome`, and `AcpRpcError`. |
 
 ---
 
@@ -152,7 +152,7 @@ If your upstream agent runs as a local child process speaking line-delimited JSO
 
 ### Step 5 — Verify with `runAcpConformanceSuite`
 
-Every adapter must ship a deterministic mock-upstream test invoking `runAcpConformanceSuite` from `@kiteon/adapter-sdk`:
+Every adapter must ship a deterministic mock-upstream test invoking `runAcpConformanceSuite` from `@kiteon/adapter-sdk`. The suite automatically probes `session/set_mode`, `session/set_config_option`, and `session/load` when advertised by the adapter, checks prompt-scoped `session/update` emissions, prefers `allow_once`/`allow_always` in the default permission handler, waits for the first `session/update` before `session/cancel`, and asserts negative JSON-RPC error responses (`-32601` unknown method, `-32602` empty `cwd`, and unknown `sessionId`):
 
 ```ts
 import test from "node:test";

@@ -15,8 +15,13 @@ const MAX_LOG_MESSAGE_CHARS = 2048;
 const SECRET_PATTERNS: Array<{ re: RegExp; replacement: string }> = [
   // Pairing URIs and query parameters containing sensitive tokens/passwords
   {
-    re: /([?&](?:token|pairingToken|accessToken|password|secret|key|auth)=)[^&\s"'<>]+/gi,
+    re: /([?&](?:tok|token|pairingToken|accessToken|password|secret|key|auth)=)[^&\s"'<>]+/gi,
     replacement: "$1[REDACTED]",
+  },
+  // URLs with embedded scheme://user:pass@ credentials
+  {
+    re: /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@"'<>:]+:[^/\s@"'<>]+)@/g,
+    replacement: "$1[REDACTED]@",
   },
   // JSON / key-value secret fields
   {

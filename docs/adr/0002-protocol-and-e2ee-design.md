@@ -11,7 +11,7 @@
 Phase 1 delivers the vertical slice connecting `Kiteon Daemon` (hosting standard stdio ACP servers such as `agy acp`) and `Kiteon Mobile` (native Flutter client) over a LAN WebSocket with mandatory application-layer End-to-End Encryption (E2EE) and lossless `seq`-ordered reconnect sync.
 
 We need a stack and cryptographic wire protocol that:
-1. Minimizes language proliferation across host daemon, reusable ACP adapters, protocol schemas, and the future ~200-line Cloudflare Workers / Docker blind relay.
+1. Minimizes language proliferation across host daemon, reusable ACP adapters, protocol schemas, and the Cloudflare Workers / Docker blind relay (initially scoped around a minimal ~200-line core, later hardened to ~2,200 lines across both runtimes while remaining strictly zero-business-logic).
 2. Uses zero proprietary or GPL/AGPL dependencies and avoids brittle native C++ bindings on Windows.
 3. Guarantees mutual authentication (MITM & pairing-token-theft prevention on both untrusted LAN and untrusted blind relays), forward secrecy, replay/reorder protection, and byte-for-byte parity between TypeScript (Node 22+) and Dart (Flutter).
 

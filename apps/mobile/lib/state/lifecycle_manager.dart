@@ -82,6 +82,7 @@ class MobileLifecycleManager with WidgetsBindingObserver {
   void _syncAppLockVisibility() {
     final locked = appLock.isLocked;
     sessionController.setContentLocked(locked);
+    notifications.setPrivateMode(appLock.isEnabled || locked);
     notifications.setForeground(!_isBackgrounded && !locked);
   }
 

@@ -2,6 +2,7 @@ import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { EngineRuntimeCapabilities, PromptImageAttachment, PROTOCOL_VERSION } from "@kiteon/protocol";
 import { resolveSpawnTarget } from "../runtime/win-spawn.js";
+import { buildSanitizedChildEnv } from "../runtime/child-env.js";
 import { SandboxFsError } from "./fs-sandbox.js";
 
 export interface AcpEngineConfig {
@@ -10,6 +11,7 @@ export interface AcpEngineConfig {
   command: string;
   args: string[];
   env?: Record<string, string>;
+  promptTimeoutMs?: number;
 }
 
 export interface JsonRpcRequest {
@@ -121,9 +123,12 @@ export function extractInitializeCapabilities(
 }
 
 interface PendingCall {
+  method: string;
+  timeoutMs: number;
+  activityRefreshed: boolean;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
-  timer: NodeJS.Timeout;
+  timer: NodeJS.Timeout | null;
 }
 
 const DEFAULT_RPC_TIMEOUT_MS = 60_000;
@@ -140,6 +145,8 @@ export class AcpClient extends EventEmitter {
   private closed = false;
   private closePromise: Promise<void> | null = null;
   private exitEmitted = false;
+  private startError: Error | null = null;
+  private activeReverseRequests = 0;
   private readonly pending = new Map<number, PendingCall>();
   private permissionHandler: PermissionRequestHandler | null = null;
   private fsReadHandler: FsReadTextFileHandler | null = null;
@@ -178,17 +185,27 @@ export class AcpClient extends EventEmitter {
 
   start(): void {
     if (this.proc || this.closed) return;
-    const env = { ...process.env, ...(this.config.env ?? {}) };
-    const target = resolveSpawnTarget(this.config.command, this.config.args, { env });
-    const proc = spawn(target.command, target.args, {
-      cwd: this.cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-      shell: false,
-      windowsHide: true,
-      ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-      detached: process.platform !== "win32",
-    });
+    this.startError = null;
+    const env = buildSanitizedChildEnv(process.env, this.config.env);
+    let proc: ChildProcessWithoutNullStreams;
+    try {
+      const target = resolveSpawnTarget(this.config.command, this.config.args, { env });
+      proc = spawn(target.command, target.args, {
+        cwd: this.cwd,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: false,
+        windowsHide: true,
+        ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        detached: process.platform !== "win32",
+      });
+    } catch (err) {
+      const spawnErr = err instanceof Error ? err : new Error(String(err));
+      this.startError = new Error(`Failed to spawn ACP engine (${this.config.id}): ${spawnErr.message}`);
+      this.failAllPending(this.startError);
+      this.emitExitOnce({ code: null, signal: null, error: spawnErr.message });
+      return;
+    }
     this.proc = proc;
 
     // Prevent uncaught EPIPE if child fails to spawn (ENOENT) or exits before stdin write finishes
@@ -285,7 +302,10 @@ export class AcpClient extends EventEmitter {
       const pending = this.pending.get(msg.id);
       if (!pending) return;
       this.pending.delete(msg.id);
-      clearTimeout(pending.timer);
+      if (pending.timer) {
+        clearTimeout(pending.timer);
+        pending.timer = null;
+      }
       if (msg.error && typeof msg.error === "object") {
         const errObj = msg.error as { code?: number; message?: string };
         pending.reject(new Error(`ACP error ${String(errObj.code ?? "")}: ${errObj.message ?? "Unknown error"}`));
@@ -296,16 +316,59 @@ export class AcpClient extends EventEmitter {
     }
 
     if (hasId && hasMethod) {
+      this.touchActivityTimers();
       void this.handleServerRequest(msg as unknown as JsonRpcRequest);
       return;
     }
 
     if (hasMethod) {
+      this.touchActivityTimers();
       this.emit("notification", msg as unknown as JsonRpcNotification);
     }
   }
 
+  private armPendingTimer(id: number, entry: PendingCall): void {
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    if (entry.activityRefreshed && this.activeReverseRequests > 0) {
+      return;
+    }
+    entry.timer = setTimeout(() => {
+      this.pending.delete(id);
+      entry.timer = null;
+      entry.reject(new Error(`ACP RPC timeout (${entry.method}, ${entry.timeoutMs}ms)`));
+    }, entry.timeoutMs);
+  }
+
+  private touchActivityTimers(): void {
+    for (const [id, entry] of this.pending.entries()) {
+      if (!entry.activityRefreshed) continue;
+      this.armPendingTimer(id, entry);
+    }
+  }
+
   private async handleServerRequest(req: JsonRpcRequest): Promise<void> {
+    this.activeReverseRequests += 1;
+    // Pause inactivity timers on active prompts while waiting on human permission or fs I/O
+    for (const entry of this.pending.values()) {
+      if (entry.activityRefreshed && entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+    }
+    try {
+      await this.dispatchServerRequest(req);
+    } finally {
+      this.activeReverseRequests = Math.max(0, this.activeReverseRequests - 1);
+      if (this.activeReverseRequests === 0 && !this.closed) {
+        this.touchActivityTimers();
+      }
+    }
+  }
+
+  private async dispatchServerRequest(req: JsonRpcRequest): Promise<void> {
     if (req.method === "session/request_permission") {
       if (!this.permissionHandler) {
         this.trySendRaw({
@@ -337,7 +400,16 @@ export class AcpClient extends EventEmitter {
           id: req.id,
           result: { outcome: wireOutcome },
         });
-      } catch {
+      } catch (err) {
+        if (this.closed || !this.proc) return;
+        if (err instanceof SandboxFsError) {
+          this.trySendRaw({
+            jsonrpc: "2.0",
+            id: req.id,
+            error: { code: err.code, message: err.message },
+          });
+          return;
+        }
         this.trySendRaw({
           jsonrpc: "2.0",
           id: req.id,
@@ -445,24 +517,26 @@ export class AcpClient extends EventEmitter {
     method: string,
     params?: Record<string, unknown>,
     timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
+    options?: { activityRefreshed?: boolean },
   ): Promise<T> {
     if (!this.proc || this.closed) {
-      return Promise.reject(new Error("ACP subprocess not started"));
+      return Promise.reject(this.startError ?? new Error("ACP subprocess not started"));
     }
     const id = this.nextId;
     this.nextId += 1;
+    const activityRefreshed = options?.activityRefreshed === true;
 
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`ACP RPC timeout (${method}, ${timeoutMs}ms)`));
-      }, timeoutMs);
-
-      this.pending.set(id, {
+      const entry: PendingCall = {
+        method,
+        timeoutMs,
+        activityRefreshed,
         resolve: resolve as (v: unknown) => void,
         reject,
-        timer,
-      });
+        timer: null,
+      };
+      this.pending.set(id, entry);
+      this.armPendingTimer(id, entry);
 
       try {
         this.sendRaw({
@@ -473,7 +547,10 @@ export class AcpClient extends EventEmitter {
         });
       } catch (err) {
         this.pending.delete(id);
-        clearTimeout(timer);
+        if (entry.timer) {
+          clearTimeout(entry.timer);
+          entry.timer = null;
+        }
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
@@ -500,6 +577,15 @@ export class AcpClient extends EventEmitter {
       },
       clientInfo: { name: "kiteon-daemon", version: "1.0.1" },
     });
+    if (res && typeof res === "object" && "protocolVersion" in res && res.protocolVersion !== undefined) {
+      const pv = res.protocolVersion;
+      if (typeof pv !== "number" || !Number.isInteger(pv) || pv !== PROTOCOL_VERSION) {
+        await this.close().catch(() => undefined);
+        throw new Error(
+          `Unsupported ACP protocolVersion: ${String(pv)} (expected ${PROTOCOL_VERSION})`,
+        );
+      }
+    }
     this.lastInitCapabilities = extractInitializeCapabilities(res ?? {});
     return res;
   }
@@ -536,7 +622,8 @@ export class AcpClient extends EventEmitter {
         sessionId,
         prompt: blocks,
       },
-      PROMPT_RPC_TIMEOUT_MS,
+      this.config.promptTimeoutMs ?? PROMPT_RPC_TIMEOUT_MS,
+      { activityRefreshed: true },
     );
   }
 
@@ -628,7 +715,10 @@ export class AcpClient extends EventEmitter {
 
   private failAllPending(err: Error): void {
     for (const [id, entry] of this.pending.entries()) {
-      clearTimeout(entry.timer);
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+      }
       this.pending.delete(id);
       entry.reject(err);
     }

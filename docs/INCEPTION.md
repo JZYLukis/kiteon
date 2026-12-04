@@ -1,6 +1,7 @@
 # Kiteon 立项蓝图与创始开发规则
 
-> 本文档整理自 2026-11-26 项目立项前期调研与讨论，采用自包含写法且遵循**公开面中性口径**（不含任何本机路径、设备型号、序列号或个人环境信息）。
+> **历史背景说明**：本文档整理自 2026-11-26 项目立项前期调研与讨论，采用自包含写法且遵循**公开面中性口径**（不含任何本机路径、设备型号、序列号或个人环境信息）。
+> 后续架构演进中，`apps/desktop`（桌面工作台）已依据 [ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md) 明确暂不排期；不同接入后端在「桌面端实时共生（Live Desktop Continuity）」与「本地无头托管（Headless Local Host）」之间的能力分级以 [docs/backend-capability-matrix.md](backend-capability-matrix.md) 为准；原约 200 行极简中继原型也已在 Cloudflare Workers DO 与 Node 双端硬化至约 2,200 行并采用引导式自部署（[ADR 0003](adr/0003-zero-knowledge-blind-relay-and-transport-racing.md)）。
 > 创始开发规则已同步提炼至项目根目录的 [AGENTS.md](../AGENTS.md)；Gate 0 实测结论与 Gate 1 架构拍板详见 [gate0-protocol-verification.md](gate0-protocol-verification.md) 与 [ADR 0001](adr/0001-architecture-and-modular-boundaries.md)。
 
 ---

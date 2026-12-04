@@ -1,1 +1,5 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (Private) / 报告安全漏洞（私密通道）
+    url: https://github.com/JZYLukis/kiteon/security/advisories/new
+    about: Do not disclose security vulnerabilities in public issues. See SECURITY.md and report privately via GitHub Security Advisories.

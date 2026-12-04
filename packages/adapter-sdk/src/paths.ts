@@ -45,11 +45,11 @@ export function readWorkspaceFileSafely(
   workspaceCwd: string,
 ): { normalizedPath: string; content?: string } {
   const resolved = resolveWorkspacePath(rawPath, workspaceCwd);
-  if (!resolved.insideWorkspace) {
-    return { normalizedPath: resolved.normalizedPath };
-  }
   try {
     const realWorkspace = normalizeAgentPath(fs.realpathSync(toHostOsPath(normalizeAgentPath(workspaceCwd))));
+    if (!resolved.insideWorkspace && !isPathInsideWorkspace(realWorkspace, resolved.normalizedPath)) {
+      return { normalizedPath: resolved.normalizedPath };
+    }
     const realTarget = normalizeAgentPath(fs.realpathSync(resolved.hostPath));
     if (!isPathInsideWorkspace(realWorkspace, realTarget)) {
       return { normalizedPath: resolved.normalizedPath };
@@ -118,6 +118,51 @@ export function extractToolMetadata(
 
   const safeReadExisting = (): string | undefined => {
     if (!readExistingFile || !resolved.insideWorkspace) return undefined;
+    const hostWorkspace = toHostOsPath(normalizeAgentPath(workspaceCwd));
+    let workspaceExists = false;
+    try {
+      fs.lstatSync(hostWorkspace);
+      workspaceExists = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        return undefined;
+      }
+    }
+    if (workspaceExists) {
+      try {
+        const realWorkspace = normalizeAgentPath(fs.realpathSync(hostWorkspace));
+        let probe = resolved.hostPath;
+        let realTargetOrParent: string | undefined;
+        while (true) {
+          try {
+            realTargetOrParent = normalizeAgentPath(fs.realpathSync(probe));
+            break;
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code === "ENOENT" || code === "ENOTDIR") {
+              // Fail closed on dangling symlinks rather than walking past them
+              try {
+                fs.lstatSync(probe);
+                return undefined;
+              } catch {
+                // Path segment does not exist yet; check its nearest existing parent
+              }
+              const parent = path.dirname(probe);
+              if (parent === probe) return undefined;
+              probe = parent;
+              continue;
+            }
+            return undefined;
+          }
+        }
+        if (!realTargetOrParent || !isPathInsideWorkspace(realWorkspace, realTargetOrParent)) {
+          return undefined;
+        }
+      } catch {
+        return undefined;
+      }
+    }
     try {
       return readExistingFile(resolved.normalizedPath, resolved.hostPath);
     } catch {

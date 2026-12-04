@@ -112,11 +112,18 @@ class BuildReleaseApksTests(unittest.TestCase):
                     zf.writestr("AndroidManifest.xml", b"ok")
                     zf.writestr("classes.dex", b"ok")
 
-            # Pre-seed a non-APK portable daemon bundle hash to ensure verify_release_dir
-            # merges cleanly instead of wiping daemon bundle entries from SHA256SUMS.
+            # Pre-seed a real current-semver daemon bundle plus stale/missing entries to verify pruning
+            (out / "kiteon-daemon-1.0.0-portable.zip").write_bytes(b"bundle")
             fake_bundle_hash = "b" * 64
             (out / "SHA256SUMS").write_text(
-                f"{fake_bundle_hash}  kiteon-daemon-1.0.0-portable.zip\n",
+                f"{fake_bundle_hash}  kiteon-daemon-1.0.0-portable.zip\n"
+                + ("d" * 64)
+                + "  kiteon-daemon-0.9.0-portable.zip\n"
+                + ("e" * 64)
+                + "  kiteon-daemon-1.0.0-missing.zip\n"
+                + ("c" * 64)
+                + "  SHA256SUMS\n"
+                + "badhash  stray-file.zip\n",
                 encoding="utf-8",
             )
             fake_cert = "a" * 64
@@ -132,6 +139,10 @@ class BuildReleaseApksTests(unittest.TestCase):
             sums = (out / "SHA256SUMS").read_text(encoding="utf-8")
             self.assertIn("kiteon-1.0.0-arm64-v8a.apk", sums)
             self.assertIn(f"{fake_bundle_hash}  kiteon-daemon-1.0.0-portable.zip", sums)
+            self.assertNotIn("kiteon-daemon-0.9.0-portable.zip", sums)
+            self.assertNotIn("kiteon-daemon-1.0.0-missing.zip", sums)
+            self.assertNotIn("  SHA256SUMS\n", sums)
+            self.assertNotIn("stray-file.zip", sums)
             md = (out / "RELEASE-CHECKSUMS.md").read_text(encoding="utf-8")
             self.assertIn("`kiteon-1.0.0-x86_64.apk`", md)
             self.assertIn(fake_cert, md)
@@ -167,6 +178,71 @@ class BuildReleaseApksTests(unittest.TestCase):
                     "2026120201",
                     verify_sig_fn=lambda _p: (True, fake_cert, "ok"),
                 )
+
+    def test_p2_build_tools_semver_sort_dex_scan_abi_and_unverified_sig_notice(self) -> None:
+        from unittest import mock
+        import io
+        from contextlib import redirect_stdout
+
+        # 1. Numeric build-tools version sorting (37.0.0 > 9.0.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = pathlib.Path(tmp) / "sdk"
+            for ver in ("9.0.0", "35.0.0", "37.0.0", "38.0.0-rc1"):
+                d = sdk / "build-tools" / ver
+                d.mkdir(parents=True)
+                (d / "apksigner").write_text("", encoding="utf-8")
+                (d / "apksigner.bat").write_text("", encoding="utf-8")
+            with mock.patch.dict(
+                "os.environ",
+                {"ANDROID_SDK_ROOT": str(sdk), "HOME": str(tmp), "USERPROFILE": str(tmp)},
+                clear=True,
+            ), mock.patch("shutil.which", return_value=None):
+                picked = rel_tool.find_apksigner()
+            assert picked is not None
+            self.assertIn("38.0.0-rc1", picked)
+            # Confirm 37.0.0 sorts strictly above 9.0.0
+            self.assertGreater(
+                rel_tool._parse_build_tools_version("37.0.0"),
+                rel_tool._parse_build_tools_version("9.0.0"),
+            )
+
+        # 2. DEX Dalvik descriptor scan catches GMS / Firebase / HMS inside classes*.dex
+        with tempfile.TemporaryDirectory() as tmp:
+            dex_apk = pathlib.Path(tmp) / "dex-leak.apk"
+            with zipfile.ZipFile(dex_apk, "w") as zf:
+                zf.writestr("classes2.dex", b"dex\n035\x00Lcom/google/firebase/analytics/FirebaseAnalytics;\x00")
+            hits = rel_tool.scan_apk_forbidden_entries(dex_apk)
+            self.assertTrue(any("classes2.dex:Lcom/google/firebase/" in h for h in hits), hits)
+
+        # 3. Mismatched native lib/ ABI check rejects wrong ABI
+        with tempfile.TemporaryDirectory() as tmp:
+            abi_apk = pathlib.Path(tmp) / "kiteon-1.0.0-arm64-v8a.apk"
+            with zipfile.ZipFile(abi_apk, "w") as zf:
+                zf.writestr("lib/x86_64/libapp.so", b"elf")
+            self.assertIsNotNone(rel_tool.check_apk_abi_libs(abi_apk, "arm64-v8a"))
+
+        # 4. --allow-missing-apksigner prints unverified wording and annotates RELEASE-CHECKSUMS.md
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / "repo"
+            (repo / "apps" / "mobile").mkdir(parents=True)
+            (repo / "apps" / "mobile" / "pubspec.yaml").write_text("version: 1.0.0+2026120201\n", encoding="utf-8")
+            out = pathlib.Path(tmp) / "out"
+            out.mkdir()
+            for abi in rel_tool.TARGET_ABIS:
+                with zipfile.ZipFile(out / rel_tool.canonical_apk_name("1.0.0", abi), "w") as zf:
+                    zf.writestr("AndroidManifest.xml", b"ok")
+                    zf.writestr(f"lib/{abi}/libapp.so", b"ok")
+            buf = io.StringIO()
+            with mock.patch.object(rel_tool, "find_apksigner", return_value=None), redirect_stdout(buf):
+                rc = rel_tool.main([
+                    "--repo-root", str(repo),
+                    "--verify-only", str(out),
+                    "--allow-missing-apksigner",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertIn("signatures NOT verified", buf.getvalue())
+            md = (out / "RELEASE-CHECKSUMS.md").read_text(encoding="utf-8")
+            self.assertIn("NOT verified", md)
 
 
 if __name__ == "__main__":

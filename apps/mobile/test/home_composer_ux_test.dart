@@ -501,17 +501,18 @@ void main() {
       expect(find.byKey(const Key('composer_context_details_card')), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      // P1-3: Add -> Commands preserves existing user draft (does not wipe typed prompt!)
+      // P1-3 + P2 (§4.12-7b): Add -> Commands prepends '/ ' with cursor at 1 so
+      // SlashCommandMenu opens cleanly without gluing onto or overwriting the first word.
       await tester.enterText(find.byKey(const Key('prompt_input_field')), 'audit auth flow');
       await tester.pump();
       await tester.tap(find.byKey(const Key('composer_add_btn')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('add_slash_command_btn')));
       await tester.pumpAndSettle();
-      expect(
-        tester.widget<TextField>(find.byKey(const Key('prompt_input_field'))).controller!.text,
-        equals('/audit auth flow'),
-      );
+      final slashCtrl =
+          tester.widget<TextField>(find.byKey(const Key('prompt_input_field'))).controller!;
+      expect(slashCtrl.text, equals('/ audit auth flow'));
+      expect(slashCtrl.selection.baseOffset, equals(1));
 
       // Already starts with '/' -> Add -> Commands leaves it intact
       await tester.tap(find.byKey(const Key('composer_add_btn')));
@@ -520,7 +521,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester.widget<TextField>(find.byKey(const Key('prompt_input_field'))).controller!.text,
-        equals('/audit auth flow'),
+        equals('/ audit auth flow'),
       );
       await tester.enterText(find.byKey(const Key('prompt_input_field')), '');
       await tester.pump();

@@ -1,8 +1,8 @@
-# Phase 5.6 Retrospective — Pre-Public Depth Expansion (`v2.2` / `v2.3` / `v2.4-blueprint`)
+# Phase 5.6 Retrospective — Pre-Public Depth Expansion (`v2.2`–`v2.5-blueprint`)
 
-- **Phase Window**: `2026-12-02`
-- **Status**: Complete (Batches 5.6-A through 5.6-F delivered & verified; paused awaiting explicit human sign-off for `v1.0.0` tag, public flip, and GitHub Release per Rule 7)
-- **Authoritative Blueprint**: [docs/PROJECT_PLAN.md](../PROJECT_PLAN.md) (`v2.4-blueprint`), [ADR 0007](../adr/0007-universal-mobile-cockpit-and-capability-contract.md), [ADR 0008](../adr/0008-single-daemon-multi-backend-aggregation.md), [docs/backend-capability-matrix.md](../backend-capability-matrix.md)
+- **Phase Window**: `2026-12-02` – `2026-12-03`
+- **Status**: Complete (Batches 5.6-A through 5.6-G delivered & verified; public `v1.0.0` and maintenance `v1.0.1` releases tagged and published per Rule 7)
+- **Authoritative Blueprint**: [docs/PROJECT_PLAN.md](../PROJECT_PLAN.md) (`v2.5-blueprint`), [ADR 0007](../adr/0007-universal-mobile-cockpit-and-capability-contract.md), [ADR 0008](../adr/0008-single-daemon-multi-backend-aggregation.md), [docs/backend-capability-matrix.md](../backend-capability-matrix.md)
 
 ---
 
@@ -42,6 +42,11 @@
 - **3-Step Guided Pairing Wizard & `ManagedServerSupervisor`**: Upgraded the `127.0.0.1` console with a default 3-step Guided Pairing Wizard (Step 1 installed tool picker → Step 2 live handshake self-check via CSRF-protected `POST /api/probe/all` with `authMethods` login hints → Step 3 large QR scan + collapsible cellular relay hint) while keeping the full 4-tab console under a top-right "Advanced Settings" button; fixed a pre-existing template-literal escape bug via `String.raw` + JS syntax unit test; added `ManagedServerSupervisor` for optional `127.0.0.1`-only `opencode serve` and `qwen serve` lifecycle (external server reuse untouched, env-only auth secrets, clean child-tree exit teardown, and next-boot auto-relaunch).
 - **Mobile Dynamic Capabilities & 1% Honesty UI**: Wired `SessionController.supportsImageAttachmentsFor(thread)` to dynamically hide the image picker when an ACP engine probes `supportsImages: false`, added `verificationTier` pills strictly inside `BackendCapabilityCard` and New Thread / Switch Engine pickers (zero badges on Task Home or active Chat headers).
 
+### Batch 5.6-G — Zero-Prerequisite Windows Bundle, Linear Two-Track Onboarding & Minimalist Mobile Pairing (`v2.5-blueprint`)
+- **Zero-Prerequisite Windows x64 Standalone Bundle & Shortcuts**: Delivered `kiteon-daemon-<ver>-win-x64.zip` embedding the official OpenJS-signed MIT Node.js 22 runtime (`app/runtime/node/node.exe` + `LICENSE`) with a clean 3-item root (`Start Kiteon.bat`, `README.txt`, `app/`), silent hidden launcher (`launch-hidden.ps1`), `--foreground` debug flag, and one-click Windows Desktop Shortcut & Start-at-Login helpers in the console and tray.
+- **Strictly Linear Two-Track Desktop Onboarding**: Redesigned first-time unpaired console landing to tuck technical details behind an Advanced Console link and offer Track A (AI Agent One-Click Setup with secret-free prompt + live `config.json` hot-reload) and Track B (Guided Questionnaire separating multi-agent hubs from single CLIs, auto-skipping clean self-checks, minimalist centered QR, and Connected completion screen).
+- **Minimalist Mobile Pairing & Apache-2.0 Gallery QR Import**: Streamlined `PairingPage` around a single Scan QR CTA with native Android photo-gallery QR decoding (ZXing, zero telemetry) and safe one-tap clipboard auto-detection.
+
 ---
 
 ## 2. Independent Adversarial Reviews & Verified Fixes (Rule 6)
@@ -59,11 +64,11 @@ Every implementation batch underwent a dedicated independent adversarial review 
 
 ---
 
-## 3. Handoff to Explicit Human `v1.0.0` Release Sign-Off (Rule 7)
+## 3. Public `v1.0.0` & `v1.0.1` Release Completion (Rule 7)
 
-- **Ready Release Artifacts** (in gitignored `scratch/release-v1.0.0/`):
-  - `kiteon-1.0.0-arm64-v8a.apk`, `kiteon-1.0.0-armeabi-v7a.apk`, `kiteon-1.0.0-x86_64.apk` (signed with persistent release cert SHA-256 `97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0`, zero HMS/telemetry verified)
-  - `kiteon-daemon-1.0.0-win-x64.zip` (zero-prerequisite Windows x64 standalone bundle embedding official OpenJS-signed MIT Node 22 + silent launcher + Desktop Shortcut & Start-at-Login helpers, live zero-`PATH` smoke-verified)
-  - `kiteon-daemon-1.0.0-portable.zip`, `kiteon-daemon-1.0.0-portable.tar.gz` (self-contained Node 22+ bundles including `@kiteon/bridge-paseo` + `@kiteon/bridge-opencode` + `@kiteon/bridge-qwen` + `relay/`, live extract smoke-verified)
-  - Unified `SHA256SUMS` covering all 6 release assets
-- **Next Human Gate (Rule 7)**: Review [docs/release-checklist-v1.0.md](../release-checklist-v1.0.md) Section 4, confirm Private Vulnerability Reporting, flip repository visibility from Private to Public, create/push annotated tag `v1.0.0`, and publish GitHub Release `v1.0.0`.
+- **Published Release Artifacts**:
+  - `kiteon-<ver>-arm64-v8a.apk`, `kiteon-<ver>-armeabi-v7a.apk`, `kiteon-<ver>-x86_64.apk` (signed with persistent release cert SHA-256 `97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0`, zero HMS/telemetry verified)
+  - `kiteon-daemon-<ver>-win-x64.zip` (zero-prerequisite Windows x64 standalone bundle embedding official OpenJS-signed MIT Node 22 + silent launcher + Desktop Shortcut & Start-at-Login helpers, live zero-`PATH` smoke-verified)
+  - `kiteon-daemon-<ver>-portable.zip`, `kiteon-daemon-<ver>-portable.tar.gz` (self-contained Node 22+ bundles including `@kiteon/bridge-paseo` + `@kiteon/bridge-opencode` + `@kiteon/bridge-qwen` + `relay/`, live extract smoke-verified)
+  - Unified `SHA256SUMS` covering all 6 release assets on both `v1.0.0` and maintenance `v1.0.1` (superseding `v1.0.0` with build-tools 37+ verification, `--local-only` mode, and canonical Apache-2.0 `LICENSE` integrity checks).
+- **Release Gate Outcome**: Human sign-off completed via [docs/release-checklist-v1.0.md](../release-checklist-v1.0.md), Private Vulnerability Reporting enabled, repository flipped Public, and `v1.0.0` / `v1.0.1` published with `.github/workflows/release-verify.yml` verifying `v1.0.1` end-to-end. Phase 6 (`v1.1`) continues on `main`.

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -21,6 +22,7 @@ import {
 } from "@kiteon/protocol";
 import { KiteonRelayServer } from "@kiteon/relay";
 import {
+  aliasPermissionId,
   boundSyncBatchEvents,
   buildSessionConfigFromAgent,
   createPaseoBridgeBackend,
@@ -29,6 +31,7 @@ import {
   mapPaseoPermissionToKiteon,
   mapPaseoProvidersToEngines,
   mapPaseoTimelineItemToEvent,
+  MAX_SEEN_TOOL_CALL_IDS,
   PaseoAgentDirectoryObservation,
   PaseoAgentSnapshotLike,
   PaseoBridgeBackend,
@@ -41,6 +44,7 @@ import {
   PaseoTimelineItemLike,
   PaseoWorkspaceDirectoryObservation,
   PaseoWorkspaceLike,
+  recordSeenToolCallId,
   TimelineSnapshotStore,
   validatePaseoTargetUrl,
 } from "../src/index.js";
@@ -1547,11 +1551,12 @@ describe("Batch 2 adversarial review regressions", () => {
     try {
       await client.connect();
 
-      // P2-4: Subscribe with afterSeq=500 > hydrated seq 200 -> latestSeq advances to 500 so next event > 500
+      // Legacy client without syncEpoch and afterSeq=500 > hydrated seq 200 -> forces fullReset without mutating latestSeq!
       const bPromise = waitForMessage(client, (m): m is ThreadSyncBatchMessage => m.type === "sync_batch" && m.threadId === "a-race");
       await client.request({ type: "subscribe_thread", threadId: "a-race", afterSeq: 500 });
       const b = await bPromise;
-      assert.equal(b.latestSeq, 500);
+      assert.equal(b.latestSeq, 200);
+      assert.equal(b.fullReset, true);
 
       // P2-1: Trigger subscription_restored while live seq=205 arrives BEFORE fetchAgentTimeline resolves with 204+205
       mockClient.timelines.get("a-race")!.entries.push(
@@ -1597,7 +1602,7 @@ describe("Batch 2 adversarial review regressions", () => {
         2_000,
         "Live-205 delivered once",
       );
-      assert.ok(ev204.event.seq > 500, "Post-restart event seq must exceed client afterSeq");
+      assert.ok(ev204.event.seq > 200, "Post-resync event seq must exceed base seq");
       assert.ok(ev205.event.seq > ev204.event.seq);
       const count205 = received.filter(
         (m) => m.type === "event" && m.event.payload.text === "Live-205",
@@ -1912,6 +1917,118 @@ describe("Batch 2 adversarial review regressions", () => {
     assert.equal(subPayload.description, "Inspect desktop stream");
     assert.equal(subPayload.prompt, "Find all timeline renderers");
     assert.equal(subPayload.currentActivity, "Reading timeline.tsx");
+
+    // Hub-hosted ACP agents through Paseo:
+    // (a) invoke_subagent with PascalCase TypeName/Role/Prompt
+    const hostedAgy = mapPaseoTimelineItemToEvent(
+      {
+        type: "tool_call",
+        callId: "c-agy-sub",
+        name: "invoke_subagent",
+        status: "completed",
+        detail: {
+          type: "unknown",
+          input: {
+            TypeName: "research",
+            Role: "Codebase Researcher",
+            Prompt: "Locate all bridge translators",
+          },
+          output: { Output: "Found 3 bridges." },
+        },
+      },
+      seenTools,
+    );
+    assert.equal(hostedAgy?.payload.kind, "subagent");
+    assert.equal(hostedAgy?.payload.title, "research: Codebase Researcher");
+    const agySub = hostedAgy?.payload.subagent as Record<string, unknown>;
+    assert.equal(agySub.agentType, "research");
+    assert.equal(agySub.description, "Codebase Researcher");
+    assert.equal(agySub.prompt, "Locate all bridge translators");
+    assert.equal(agySub.result, "Found 3 bridges.");
+
+    // (b) strict ACP adapter (kind: "other", title used as tool name) with folded plain-text transcript
+    const hostedZcodeRunning = mapPaseoTimelineItemToEvent(
+      {
+        type: "tool_call",
+        callId: "c-zcode-sub",
+        name: "Explore: Scan files",
+        status: "running",
+        detail: {
+          type: "unknown",
+          input: {
+            subagent_type: "Explore",
+            description: "Scan files",
+            prompt: "List workspace files",
+          },
+          output: "[Explore: Scan files] running\n[Explore: Scan files] Bash: ls -1",
+        },
+      },
+      seenTools,
+    );
+    assert.equal(hostedZcodeRunning?.payload.kind, "subagent");
+    assert.equal(hostedZcodeRunning?.payload.rawOutput, undefined, "in-progress folded transcript must not duplicate into rawOutput");
+    const zRunSub = hostedZcodeRunning?.payload.subagent as Record<string, unknown>;
+    assert.equal(zRunSub.agentType, "Explore");
+    assert.equal(zRunSub.stepCount, 1);
+    assert.equal((zRunSub.steps as Array<Record<string, unknown>>)?.[0]?.title, "Bash: ls -1");
+
+    const hostedZcodeDone = mapPaseoTimelineItemToEvent(
+      {
+        type: "tool_call",
+        callId: "c-zcode-sub",
+        name: "Explore: Scan files",
+        status: "completed",
+        detail: {
+          type: "unknown",
+          input: {
+            subagent_type: "Explore",
+            description: "Scan files",
+            prompt: "List workspace files",
+          },
+          output: [
+            "[Explore: Scan files] running",
+            "[Explore: Scan files] Bash: ls -1",
+            "[Explore: Scan files] Bash ok: alpha.txt",
+            "[Explore: Scan files] completed (1.5s, 1 tool)",
+            "Subagent final result:",
+            "alpha.txt exists.",
+          ].join("\n"),
+        },
+      },
+      seenTools,
+    );
+    assert.equal(hostedZcodeDone?.payload.kind, "subagent");
+    assert.equal(hostedZcodeDone?.payload.rawOutput, "alpha.txt exists.");
+    const zDoneSub = hostedZcodeDone?.payload.subagent as Record<string, unknown>;
+    assert.equal(zDoneSub.subtitle, "1.5s · 1 tool");
+    assert.equal(zDoneSub.result, "alpha.txt exists.");
+    assert.equal((zDoneSub.steps as Array<Record<string, unknown>>)?.[0]?.status, "completed");
+
+    // (c) swarm(add) -> subagent, swarm(status) -> regular tool
+    const hostedSwarmAdd = mapPaseoTimelineItemToEvent(
+      {
+        type: "tool_call",
+        callId: "c-swarm-add",
+        name: "swarm",
+        status: "running",
+        detail: { type: "unknown", input: { action: "add", name: "auditor", brief: "Check security" } },
+      },
+      seenTools,
+    );
+    const hostedSwarmStatus = mapPaseoTimelineItemToEvent(
+      {
+        type: "tool_call",
+        callId: "c-swarm-status",
+        name: "swarm",
+        status: "completed",
+        detail: { type: "unknown", input: { action: "status" } },
+      },
+      seenTools,
+    );
+    assert.equal(hostedSwarmAdd?.payload.kind, "subagent");
+    assert.equal((hostedSwarmAdd?.payload.subagent as Record<string, unknown>)?.agentType, "auditor");
+    assert.equal(hostedSwarmStatus?.payload.kind, "other");
+    assert.equal(hostedSwarmStatus?.payload.subagent, undefined);
 
     // End-to-end provider_subagents hydration + live streaming + clean shutdown release
     const dataDir = mkTmpDir("kiteon-paseo-subagents-");
@@ -4277,6 +4394,562 @@ describe("Batch 2 adversarial review regressions", () => {
     } finally {
       await bridge.shutdown();
       fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("P1-11: slow hydration + stale snapshot fallback + agent.timeline.error mid-hydration re-attaches timelineSub and delivers live events", async () => {
+    const dataDir = mkTmpDir("kiteon-paseo-p1-11-");
+    try {
+      // Seed snapshot on disk in Run 1 so Run 2 hasSnapshotData = true
+      const mock1 = new MockPaseoDaemonClient();
+      mock1.agents.set("slow-err", {
+        id: "slow-err",
+        provider: "engine_a",
+        cwd: "/repo",
+        status: "idle",
+        title: "Slow Error Thread",
+      });
+      mock1.timelines.set("slow-err", {
+        epoch: "ep-s",
+        entries: [
+          { seqStart: 1, seqEnd: 1, timestamp: "2026-01-01T00:00:01Z", item: { type: "user_message", text: "cached-1" } },
+        ],
+      });
+      const b1 = await createPaseoBridgeBackend({ dataDir, clientFactory: () => mock1 });
+      const s1 = { clientId: "seed", send() {} };
+      b1.registerConnection(s1);
+      await b1.subscribeThread("slow-err", 0, s1);
+      await b1.shutdown();
+
+      // Run 2: slow fetchAgentTimeline #1 + agent.timeline.error mid-hydration
+      const mock2 = new MockPaseoDaemonClient();
+      mock2.agents.set("slow-err", {
+        id: "slow-err",
+        provider: "engine_a",
+        cwd: "/repo",
+        status: "running",
+        title: "Slow Error Thread",
+      });
+      mock2.timelines.set("slow-err", {
+        epoch: "ep-s",
+        entries: [
+          { seqStart: 1, seqEnd: 1, timestamp: "2026-01-01T00:00:01Z", item: { type: "user_message", text: "cached-1" } },
+          { seqStart: 2, seqEnd: 2, timestamp: "2026-01-01T00:00:02Z", item: { type: "assistant_message", text: "delta-2" } },
+        ],
+      });
+      let releaseFirstFetch!: () => void;
+      const firstFetchGate = new Promise<void>((resolve) => {
+        releaseFirstFetch = resolve;
+      });
+      let timelineCalls = 0;
+      let firstFetchStarted = false;
+      mock2.onFetchTimelineHook = async (id) => {
+        if (id !== "slow-err") return;
+        timelineCalls += 1;
+        if (timelineCalls === 1) {
+          firstFetchStarted = true;
+          await firstFetchGate;
+        }
+      };
+
+      const bridge = await createPaseoBridgeBackend({
+        dataDir,
+        staleSnapshotGraceMs: 15,
+        resubscribeRetryMs: 25,
+        enrichmentGraceMs: 10,
+        clientFactory: () => mock2,
+      });
+      const received: DaemonMessage[] = [];
+      const sub = { clientId: "live-sub", send: (m: DaemonMessage) => received.push(m) };
+      bridge.registerConnection(sub);
+      try {
+        const batch = await bridge.subscribeThread("slow-err", 0, sub);
+        assert.equal(batch.events.length, 1, "Should serve 1-event stale snapshot after grace timeout");
+        assert.equal(firstFetchStarted, true);
+        const subsAtInitial = mock2.subscribeTimelineCount;
+
+        // Emit agent.timeline.error while fetchAgentTimeline #1 is still in flight
+        mock2.emitTimeline("slow-err", {
+          type: "agent.timeline.error",
+          payload: { agentId: "slow-err", error: "stream interrupted mid-hydration" },
+        });
+
+        // Wait longer than resubscribeRetryMs (25ms) so resubscribeTimer fires while state.hydrating is STILL truthy
+        await new Promise((r) => setTimeout(r, 60));
+
+        // Now release slow fetchAgentTimeline #1
+        releaseFirstFetch();
+
+        // Wait for timelineSub to re-attach and fetch #2 to deliver delta-2
+        await waitFor(
+          () =>
+            received.find(
+              (m) => m.type === "event" && m.event.payload.text === "delta-2",
+            ),
+          2_000,
+          "authoritative delta-2 after slow hydration + agent.timeline.error",
+        );
+        assert.ok(
+          mock2.subscribeTimelineCount > subsAtInitial,
+          "timelineSub must re-attach after resubscribeTimer fired mid-hydration",
+        );
+
+        // Verify live events on the newly re-attached timelineSub are delivered
+        mock2.emitTimeline("slow-err", {
+          type: "agent_stream",
+          payload: {
+            agentId: "slow-err",
+            epoch: "ep-s",
+            seq: 3,
+            timestamp: "2026-01-01T00:00:03Z",
+            event: { type: "timeline", item: { type: "assistant_message", text: "live-after-reattach-3" } },
+          },
+        });
+        await waitFor(
+          () =>
+            received.find(
+              (m) => m.type === "event" && m.event.payload.text === "live-after-reattach-3",
+            ),
+          2_000,
+          "live event delivered after timelineSub re-attached",
+        );
+      } finally {
+        await bridge.shutdown();
+      }
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("P1-12: stale agent_update pendingPermissions: [] does not blacklist active permissions and replyPermission recovers host-pending requests", async () => {
+    const dataDir = mkTmpDir("kiteon-paseo-p1-12-");
+    const mockClient = new MockPaseoDaemonClient();
+    mockClient.agents.set("ag-perm", {
+      id: "ag-perm",
+      provider: "engine_a",
+      cwd: "/repo",
+      status: "running",
+      title: "Permission Race",
+      updatedAt: "2026-01-01T10:00:02.000Z",
+      pendingPermissions: [],
+    });
+    mockClient.timelines.set("ag-perm", {
+      epoch: "ep-perm",
+      entries: [
+        { seqStart: 1, seqEnd: 1, timestamp: "2026-01-01T10:00:00Z", item: { type: "user_message", text: "Run tool" } },
+      ],
+    });
+    const bridge = await createPaseoBridgeBackend({ dataDir, clientFactory: () => mockClient });
+    const received: DaemonMessage[] = [];
+    const sub = { clientId: "c-perm", send: (m: DaemonMessage) => received.push(m) };
+    bridge.registerConnection(sub);
+    try {
+      await bridge.subscribeThread("ag-perm", 0, sub);
+
+      // 1. Live agent_permission_request arrives
+      mockClient.emitHostPermissionEvent("agent_permission_request", {
+        agentId: "ag-perm",
+        request: {
+          id: "perm-live-race",
+          name: "Bash",
+          title: "Run check",
+          actions: [
+            { id: "allow_once", label: "Allow", behavior: "allow" },
+            { id: "reject_once", label: "Deny", behavior: "deny" },
+          ],
+        },
+        timestamp: "2026-01-01T10:00:05.000Z",
+      });
+      await waitFor(
+        () => received.find((m) => m.type === "event" && m.event.kind === "permission_request" && m.event.payload.requestId === "perm-live-race"),
+        2_000,
+      );
+
+      // 2. Stale agent_update with older updatedAt & pendingPermissions: [] arrives
+      mockClient.emitDirectoryUpdate({
+        type: "agent_update",
+        payload: {
+          kind: "upsert",
+          agent: {
+            id: "ag-perm",
+            provider: "engine_a",
+            cwd: "/repo",
+            status: "running",
+            title: "Permission Race",
+            updatedAt: "2026-01-01T10:00:01.000Z",
+            pendingPermissions: [],
+          },
+        },
+      });
+      // Also emit a stale agent_update with no updatedAt and pendingPermissions: [] within grace window
+      mockClient.emitDirectoryUpdate({
+        type: "agent_update",
+        payload: {
+          kind: "upsert",
+          agent: {
+            id: "ag-perm",
+            provider: "engine_a",
+            cwd: "/repo",
+            status: "running",
+            title: "Permission Race",
+            pendingPermissions: [],
+          },
+        },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(
+        received.some((m) => m.type === "event" && m.event.kind === "permission_resolved" && m.event.payload.requestId === "perm-live-race"),
+        false,
+        "Stale agent_update must not cancel live pending permission",
+      );
+
+      // 3. Verify snapshot-absent removal never blacklists in resolvedPermissionIds:
+      //    If a snapshot-added permission is removed by a subsequent empty agent_update,
+      //    and later fetchAgent reports it is still pending on the host, replyPermission recovers and succeeds!
+      mockClient.emitDirectoryUpdate({
+        type: "agent_update",
+        payload: {
+          kind: "upsert",
+          agent: {
+            id: "ag-perm",
+            provider: "engine_a",
+            cwd: "/repo",
+            status: "running",
+            title: "Permission Race",
+            updatedAt: "2026-01-01T10:00:05.500Z",
+            pendingPermissions: [
+              {
+                id: "perm-snap-flaky",
+                name: "Bash",
+                title: "Flaky snap perm",
+                actions: [
+                  { id: "allow_once", label: "Allow", behavior: "allow" },
+                  { id: "reject_once", label: "Deny", behavior: "deny" },
+                ],
+              },
+            ],
+          },
+        },
+      });
+      await waitFor(
+        () => received.find((m) => m.type === "event" && m.event.kind === "permission_request" && m.event.payload.requestId === "perm-snap-flaky"),
+        2_000,
+      );
+      mockClient.emitDirectoryUpdate({
+        type: "agent_update",
+        payload: {
+          kind: "upsert",
+          agent: {
+            id: "ag-perm",
+            provider: "engine_a",
+            cwd: "/repo",
+            status: "running",
+            title: "Permission Race",
+            updatedAt: "2026-01-01T10:00:05.600Z",
+            pendingPermissions: [],
+          },
+        },
+      });
+      await waitFor(
+        () => received.find((m) => m.type === "event" && m.event.kind === "permission_resolved" && m.event.payload.requestId === "perm-snap-flaky"),
+        2_000,
+      );
+
+      // 4. fetchAgent returns both perm-live-race and perm-snap-flaky as still pending on host -> replyPermission succeeds!
+      mockClient.agents.set("ag-perm", {
+        id: "ag-perm",
+        provider: "engine_a",
+        cwd: "/repo",
+        status: "running",
+        title: "Permission Race",
+        updatedAt: "2026-01-01T10:00:06.000Z",
+        pendingPermissions: [
+          {
+            id: "perm-live-race",
+            name: "Bash",
+            title: "Run check",
+            actions: [
+              { id: "allow_once", label: "Allow", behavior: "allow" },
+              { id: "reject_once", label: "Deny", behavior: "deny" },
+            ],
+          },
+          {
+            id: "perm-snap-flaky",
+            name: "Bash",
+            title: "Flaky snap perm",
+            actions: [
+              { id: "allow_once", label: "Allow", behavior: "allow" },
+              { id: "reject_once", label: "Deny", behavior: "deny" },
+            ],
+          },
+        ],
+      });
+
+      const res1 = await bridge.replyPermission("ag-perm", "perm-live-race", "selected", "allow_once", "c-perm");
+      assert.equal(res1.resolved, true);
+      const res2 = await bridge.replyPermission("ag-perm", "perm-snap-flaky", "selected", "allow_once", "c-perm");
+      assert.equal(res2.resolved, true);
+      assert.equal(mockClient.permissionReplies.length, 2);
+
+      // Explicit resolution still prevents replay
+      await assert.rejects(
+        () => bridge.replyPermission("ag-perm", "perm-live-race", "selected", "allow_once", "c-perm"),
+        { code: "ALREADY_RESOLVED" },
+      );
+    } finally {
+      await bridge.shutdown();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("P2 Part A regressions: pagination truncation, bounded RAM maps, fail-closed cancelTurn, dynamic capabilities, clipping/aliasing, URL & snapshot security, and lifecycle resilience", async () => {
+    // 1. URL validation rejects query strings & hash fragments
+    assert.throws(() => validatePaseoTargetUrl("ws://127.0.0.1:6767/ws?token=secret"), /query strings/i);
+    assert.throws(() => validatePaseoTargetUrl("ws://127.0.0.1:6767/ws?"), /query strings/i);
+    assert.throws(() => validatePaseoTargetUrl("wss://remote.example.test/ws#frag"), /query strings/i);
+
+    // 2. Title clipping & control char stripping + bidirectional permission ID aliasing
+    const longTitle = "Agent\x00\nTitle " + "A".repeat(220);
+    const mappedAgent = mapPaseoAgentToThreadSummary(
+      { id: "ag-clip", provider: "engine_a", cwd: "/repo", title: longTitle, status: "idle" },
+      0,
+    );
+    assert.ok(mappedAgent.title.length <= 160);
+    assert.ok(!/[\x00-\x1f\x7f]/.test(mappedAgent.title));
+
+    const longReqId = "req_" + "r".repeat(200);
+    const longOptId = "opt_" + "o".repeat(200);
+    const mappedPerm = mapPaseoPermissionToKiteon("ag-clip", {
+      id: longReqId,
+      title: "Perm\t\x07 " + "P".repeat(300),
+      actions: [{ id: longOptId, label: "Opt\n\x01 " + "O".repeat(200), behavior: "allow" }],
+    });
+    assert.ok(mappedPerm.requestId.length <= 128);
+    assert.equal(mappedPerm.requestId, aliasPermissionId(longReqId));
+    assert.ok(mappedPerm.title.length <= 240);
+    assert.ok(!/[\x00-\x1f\x7f]/.test(mappedPerm.title));
+    assert.ok(mappedPerm.options[0]!.optionId.length <= 128);
+    assert.equal(mappedPerm.options[0]!.optionId, aliasPermissionId(longOptId));
+    assert.ok(mappedPerm.options[0]!.name.length <= 160);
+    assert.ok(!/[\x00-\x1f\x7f]/.test(mappedPerm.options[0]!.name));
+
+    // 3. seenToolCallIds FIFO bound at MAX_SEEN_TOOL_CALL_IDS (4,000)
+    const seen = new Set<string>();
+    for (let i = 0; i < MAX_SEEN_TOOL_CALL_IDS + 50; i += 1) {
+      recordSeenToolCallId(seen, `tc-${i}`);
+    }
+    assert.equal(seen.size, MAX_SEEN_TOOL_CALL_IDS);
+    assert.equal(seen.has("tc-0"), false);
+    assert.equal(seen.has(`tc-${MAX_SEEN_TOOL_CALL_IDS + 49}`), true);
+
+    // 4. Snapshot store redacts rawInput on permission_request & respects dynamic maxSingleBytes + 256 KiB read guard
+    const snapDir = mkTmpDir("kiteon-paseo-snap-sec-");
+    try {
+      const store = new TimelineSnapshotStore({ dataDir: snapDir, maxSingleBytes: 128 * 1024, debounceMs: 0 });
+      await store.saveNow({
+        v: 1,
+        threadId: "t-sec",
+        savedAt: Date.now(),
+        timelineEpoch: "ep-sec",
+        latestSeq: 1,
+        evictedUpToSeq: 0,
+        maxSeenSeqByEpoch: [["ep-sec", 1]],
+        seenSourceSeqKeys: [],
+        seenToolCallIds: [],
+        commands: [],
+        events: [
+          {
+            seq: 1,
+            ts: 1,
+            threadId: "t-sec",
+            segmentId: "paseo_t-sec",
+            kind: "permission_request",
+            payload: {
+              requestId: "r-1",
+              title: "Run bash",
+              rawInput: { secretToken: "top-secret-value" },
+              options: [],
+            },
+          },
+        ],
+      });
+      const loaded = await store.load("t-sec");
+      assert.ok(loaded);
+      assert.equal("rawInput" in loaded.events[0]!.payload, false, "rawInput must be stripped from persisted permission_request");
+
+      // Write an oversized file > 128 KiB + 256 KiB -> load() must reject it using dynamic this.maxSingleBytes + 256 KiB
+      const cacheSubDir = path.join(snapDir, "paseo-timeline-cache");
+      const hashName = `${crypto.createHash("sha256").update("t-oversize", "utf8").digest("hex").slice(0, 32)}.json`;
+      const overPayload = JSON.stringify({
+        v: 1,
+        threadId: "t-oversize",
+        savedAt: Date.now(),
+        timelineEpoch: "ep",
+        latestSeq: 1,
+        evictedUpToSeq: 0,
+        maxSeenSeqByEpoch: [],
+        seenSourceSeqKeys: [],
+        seenToolCallIds: [],
+        commands: [],
+        events: [{ seq: 1, ts: 1, threadId: "t-oversize", segmentId: "paseo_t-oversize", kind: "message_chunk", payload: { text: "x".repeat(400 * 1024) } }],
+      });
+      fs.writeFileSync(path.join(cacheSubDir, hashName), overPayload, "utf8");
+      const rejectedOversize = await store.load("t-oversize");
+      assert.equal(rejectedOversize, null);
+      await store.flushAndClose();
+    } finally {
+      fs.rmSync(snapDir, { recursive: true, force: true });
+    }
+
+    // 5. Integration checks: startInFlight coalescing, observeEvents single-sub, createThread subscription hiccup resilience,
+    //    fail-closed cancelTurn, pagination truncation protection, 64-entry subagents eviction, dynamic capabilities, and aliased replyPermission
+    const dataDir = mkTmpDir("kiteon-paseo-parta-");
+    const mockClient = new MockPaseoDaemonClient();
+    let connectCalls = 0;
+    const origConnect = mockClient.connect.bind(mockClient);
+    mockClient.connect = async () => {
+      connectCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return origConnect();
+    };
+    let observeEventsCalls = 0;
+    const origObserveEvents = mockClient.observeEvents.bind(mockClient);
+    mockClient.observeEvents = (events) => {
+      observeEventsCalls += 1;
+      return origObserveEvents(events);
+    };
+    mockClient.agents.set("ag-idle", {
+      id: "ag-idle",
+      provider: "engine_a",
+      cwd: "/repo",
+      status: "idle",
+      title: "Idle Thread",
+    });
+    mockClient.agents.set("ag-err", {
+      id: "ag-err",
+      provider: "engine_a",
+      cwd: "/repo",
+      status: "error",
+      title: "Error Thread",
+    });
+    mockClient.agents.set("ag-sub", {
+      id: "ag-sub",
+      provider: "engine_a",
+      cwd: "/repo",
+      status: "running",
+      title: "Subagent Thread",
+    });
+    mockClient.workspaces.set("ws-keep", {
+      id: "ws-keep",
+      workspaceDirectory: "/repo",
+      workspaceKind: "directory",
+      name: "Keep Workspace",
+    });
+
+    const bridge = new PaseoBridgeBackend({ dataDir, clientFactory: () => mockClient });
+    try {
+      // Concurrent start() coalesces into a single connect() + observeEvents()
+      await Promise.all([bridge.start(), bridge.start(), bridge.start()]);
+      assert.equal(connectCalls, 1);
+      assert.equal(observeEventsCalls, 1);
+
+      // Fail-closed cancelTurn on idle & error
+      assert.deepEqual(await bridge.cancelTurn("ag-idle"), { cancelled: false });
+      assert.deepEqual(await bridge.cancelTurn("ag-err"), { cancelled: false });
+      assert.equal(mockClient.cancelAgentCalls.length, 0);
+
+      // createThread survives transient subscribeAgentTimeline failure
+      const origSubTimeline = mockClient.subscribeAgentTimeline.bind(mockClient);
+      let failOnce = true;
+      mockClient.subscribeAgentTimeline = (agentId, onMsg) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("Transient subscribe failure");
+        }
+        return origSubTimeline(agentId, onMsg);
+      };
+      const created = await bridge.createThread("/repo", "engine_a", "Created Despite Sub Error");
+      assert.ok(created.threadId);
+
+      // Bidirectional permission aliasing end-to-end
+      const sub = { clientId: "alias-client", send() {} };
+      bridge.registerConnection(sub);
+      await bridge.subscribeThread("ag-sub", 0, sub);
+      mockClient.emitHostPermissionEvent("agent_permission_request", {
+        agentId: "ag-sub",
+        request: {
+          id: longReqId,
+          name: "Bash",
+          title: "Long Perm",
+          actions: [{ id: longOptId, label: "Allow Long", behavior: "allow" }],
+        },
+        timestamp: "2026-01-01T00:00:05.000Z",
+      });
+      await waitFor(() => mockClient.permissionReplies.length === 0 && (bridge as unknown as { threads: Map<string, { pendingPermissions: Map<string, unknown> }> }).threads.get("ag-sub")?.pendingPermissions.has(aliasPermissionId(longReqId)));
+      await bridge.replyPermission("ag-sub", aliasPermissionId(longReqId), "selected", aliasPermissionId(longOptId), "alias-client");
+      assert.equal(mockClient.permissionReplies.length, 1);
+      assert.equal(mockClient.permissionReplies[0]!.requestId, longReqId);
+      assert.equal(mockClient.permissionReplies[0]!.response.selectedActionId, longOptId);
+
+      // 64-entry subagents map two-pass eviction (all 65 in_progress still stays <= 64)
+      for (let i = 0; i < 66; i += 1) {
+        mockClient.emitProviderSubagentUpdate({
+          kind: "upsert",
+          subagent: {
+            id: `sub-run-${i}`,
+            parentAgentId: "ag-sub",
+            provider: "engine_a",
+            status: "running",
+            createdAt: "2026-01-01T00:00:01Z",
+            updatedAt: "2026-01-01T00:00:02Z",
+          },
+        });
+      }
+      const subMap = (bridge as unknown as { threads: Map<string, { subagents: Map<string, unknown> }> }).threads.get("ag-sub")!.subagents;
+      assert.equal(subMap.size, 64);
+
+      // Pagination truncation (>20 pages with hasMore: true) preserves existing threads & workspaces
+      let agentPage = 0;
+      mockClient.fetchAgents = async () => {
+        agentPage += 1;
+        return {
+          entries: [{ agent: { id: `ag-page-${agentPage}`, provider: "engine_a", cwd: "/repo", status: "idle" } }],
+          pageInfo: { hasMore: true, nextCursor: `c-${agentPage}` },
+        };
+      };
+      let wsPage = 0;
+      mockClient.fetchWorkspaces = async () => {
+        wsPage += 1;
+        return {
+          entries: [{ id: `ws-page-${wsPage}`, workspaceDirectory: "/repo", workspaceKind: "directory", name: "Paged" }],
+          pageInfo: { hasMore: true, nextCursor: `wc-${wsPage}` },
+        };
+      };
+      await (bridge as unknown as { refreshAgentsCache: () => Promise<void> }).refreshAgentsCache();
+      await (bridge as unknown as { refreshWorkspacesCache: () => Promise<void> }).refreshWorkspacesCache();
+      assert.ok((await bridge.listThreads()).some((t) => t.threadId === "ag-idle"), "Truncated fetchAgents must not delete existing threads");
+      assert.ok((await bridge.listWorkspaces()).workspaces.some((w) => w.workspaceId === "ws-keep"), "Truncated fetchWorkspaces must not delete existing workspaces");
+    } finally {
+      await bridge.shutdown();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+
+    // 6. Dynamic getCapabilities() downgrades when host omits workspaces / commands / usage RPCs
+    const minDataDir = mkTmpDir("kiteon-paseo-mincaps-");
+    const minClient = new MockPaseoDaemonClient();
+    (minClient as unknown as Record<string, unknown>).fetchWorkspaces = undefined;
+    (minClient as unknown as Record<string, unknown>).listCommands = undefined;
+    (minClient as unknown as Record<string, unknown>).listUsageReports = undefined;
+    (minClient as unknown as Record<string, unknown>).listProviderUsage = undefined;
+    const minBridge = await createPaseoBridgeBackend({ dataDir: minDataDir, clientFactory: () => minClient });
+    try {
+      const caps = minBridge.getCapabilities();
+      assert.equal(caps.capabilities.workspaceHierarchy.level, "unsupported");
+      assert.equal(caps.capabilities.commandsAndContext.level, "partial");
+      assert.equal(caps.capabilities.providerUsage.level, "partial");
+    } finally {
+      await minBridge.shutdown();
+      fs.rmSync(minDataDir, { recursive: true, force: true });
     }
   });
 });

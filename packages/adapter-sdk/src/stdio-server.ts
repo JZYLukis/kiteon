@@ -48,6 +48,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isValidJsonRpcId(id: unknown): id is JsonRpcId {
+  return typeof id === "string" || (typeof id === "number" && Number.isSafeInteger(id));
+}
+
 /**
  * Standard JSON-RPC 2.0 NDJSON server implementing the Agent Client Protocol
  * (ACP) over stdio (or arbitrary streams for deterministic testing).
@@ -299,17 +303,24 @@ export class StdioAcpServer {
       return;
     }
 
-    const hasId = "id" in parsed && (typeof parsed.id === "number" || typeof parsed.id === "string");
     const hasMethod = typeof parsed.method === "string";
-
-    // Response to our server-initiated reverse RPC (e.g. session/request_permission)
-    if (hasId && !hasMethod) {
-      this.handleReverseResponse(String(parsed.id), parsed);
-      return;
-    }
+    const idProvided = "id" in parsed && parsed.id !== undefined;
 
     // Ignore unsolicited null-id JSON-RPC response/error frames to prevent error loops
     if (!hasMethod && parsed.id === null && ("error" in parsed || "result" in parsed)) {
+      return;
+    }
+
+    if (idProvided && !isValidJsonRpcId(parsed.id)) {
+      this.sendError(null, JSONRPC_INVALID_REQUEST, "Invalid Request: id must be a string or safe integer");
+      return;
+    }
+
+    const hasId = idProvided && isValidJsonRpcId(parsed.id);
+
+    // Response to our server-initiated reverse RPC (e.g. session/request_permission)
+    if (hasId && !hasMethod && ("result" in parsed || "error" in parsed)) {
+      this.handleReverseResponse(String(parsed.id), parsed);
       return;
     }
 
@@ -443,6 +454,17 @@ export class StdioAcpServer {
     try {
       switch (method) {
         case "initialize": {
+          if (
+            params.protocolVersion !== undefined &&
+            (typeof params.protocolVersion !== "number" ||
+              !Number.isSafeInteger(params.protocolVersion) ||
+              params.protocolVersion < 1)
+          ) {
+            throw new AcpRpcError(
+              JSONRPC_INVALID_PARAMS,
+              "initialize protocolVersion must be a finite integer >= 1",
+            );
+          }
           const result = await this.handler.initialize(params as AcpInitializeParams, this.ctx);
           this.sendResult(id, result);
           return;

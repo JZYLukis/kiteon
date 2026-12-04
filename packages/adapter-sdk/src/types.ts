@@ -241,7 +241,23 @@ export interface AcpToolCallContent {
   content: AcpContentBlock;
 }
 
-export type AcpToolContentItem = AcpDiffContent | AcpToolCallContent;
+export interface AcpTerminalContent {
+  type: "terminal";
+  terminalId: string;
+}
+
+export type AcpToolContentItem = AcpDiffContent | AcpToolCallContent | AcpTerminalContent;
+
+export interface AcpPlanEntry {
+  content: string;
+  priority?: "high" | "medium" | "low";
+  status?: "pending" | "in_progress" | "completed";
+}
+
+export interface AcpPlanSessionUpdate {
+  sessionUpdate: "plan";
+  entries: AcpPlanEntry[];
+}
 
 export type AcpSessionUpdate =
   | {
@@ -258,6 +274,8 @@ export type AcpSessionUpdate =
       content?: AcpToolContentItem[];
       rawInput?: Record<string, unknown>;
       rawOutput?: unknown;
+      /** Standard ACP extension metadata bag (ignored by clients that do not recognize keys). */
+      _meta?: Record<string, unknown>;
     }
   | {
       sessionUpdate: "available_commands_update";
@@ -280,7 +298,8 @@ export type AcpSessionUpdate =
   | {
       sessionUpdate: "config_option_update";
       configOptions: AcpConfigOption[];
-    };
+    }
+  | AcpPlanSessionUpdate;
 
 export interface AcpPermissionOption {
   optionId: string;
@@ -298,6 +317,7 @@ export interface AcpPermissionRequestParams {
     locations?: Array<{ path: string; line?: number }>;
     content?: AcpToolContentItem[];
     rawInput?: Record<string, unknown>;
+    _meta?: Record<string, unknown>;
   };
   options: AcpPermissionOption[];
 }

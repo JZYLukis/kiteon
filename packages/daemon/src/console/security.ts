@@ -33,7 +33,13 @@ export function isValidLoopbackHostHeader(
     return false;
   }
   const normalized = hostHeader.toLowerCase();
-  return normalized === `127.0.0.1:${expectedPort}` || normalized === `localhost:${expectedPort}`;
+  if (normalized === `127.0.0.1:${expectedPort}` || normalized === `localhost:${expectedPort}`) {
+    return true;
+  }
+  if (expectedPort === 80 && (normalized === "127.0.0.1" || normalized === "localhost")) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -50,10 +56,19 @@ export function isValidLoopbackOriginHeader(
     return false;
   }
   const normalized = originHeader.toLowerCase();
-  return (
+  if (
     normalized === `http://127.0.0.1:${expectedPort}` ||
     normalized === `http://localhost:${expectedPort}`
-  );
+  ) {
+    return true;
+  }
+  if (
+    expectedPort === 80 &&
+    (normalized === "http://127.0.0.1" || normalized === "http://localhost")
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function isJsonContentType(contentType: string | undefined): boolean {
@@ -87,6 +102,31 @@ export function parseCookieHeader(cookieHeader: string | undefined): Record<stri
     out[name] = val;
   }
   return out;
+}
+
+export function parseCookieValues(cookieHeader: string | undefined, targetName: string): string[] {
+  if (
+    typeof cookieHeader !== "string" ||
+    cookieHeader.length === 0 ||
+    cookieHeader.length > 8192 ||
+    !targetName ||
+    FORBIDDEN_KEYS.has(targetName)
+  ) {
+    return [];
+  }
+  const values: string[] = [];
+  for (const part of cookieHeader.split(";")) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const name = part.slice(0, eqIdx).trim();
+    if (name !== targetName) continue;
+    const val = part.slice(eqIdx + 1).trim();
+    if (val) {
+      values.push(val);
+      if (values.length >= 32) break;
+    }
+  }
+  return values;
 }
 
 export function stripForbiddenObjectKeys(value: unknown, depth = 0): unknown {

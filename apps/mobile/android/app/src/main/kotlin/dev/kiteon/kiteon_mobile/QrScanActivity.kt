@@ -69,7 +69,7 @@ class QrScanActivity : Activity(), LifecycleOwner {
         private const val REQ_PICK_IMAGE = 4103
         private const val KEY_PICKER_LAUNCHED = "pickerLaunched"
         private const val MAX_URI_LENGTH = 4096
-        private const val MAX_GALLERY_DECODE_DIM = 1600
+        private const val MAX_GALLERY_DECODE_DIM = 1200
     }
 
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -287,22 +287,36 @@ class QrScanActivity : Activity(), LifecycleOwner {
         }
     }
 
-    private fun extractPixelsComposited(src: Bitmap, bgColor: Int?): IntArray {
+    private fun extractPixelsComposited(
+        src: Bitmap,
+        bgColor: Int?,
+        reuseBuffer: IntArray? = null,
+    ): IntArray {
         val w = src.width
         val h = src.height
-        val pixels = IntArray(w * h)
+        val needed = w * h
+        val pixels = if (reuseBuffer != null && reuseBuffer.size == needed) {
+            reuseBuffer
+        } else {
+            IntArray(needed)
+        }
         if (bgColor == null || !src.hasAlpha()) {
             src.getPixels(pixels, 0, w, 0, 0, w, h)
             return pixels
         }
-        val flattened = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        var flattened: Bitmap? = null
         try {
+            flattened = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(flattened)
             canvas.drawColor(bgColor)
             canvas.drawBitmap(src, 0f, 0f, null)
             flattened.getPixels(pixels, 0, w, 0, 0, w, h)
         } finally {
-            flattened.recycle()
+            try {
+                flattened?.recycle()
+            } catch (_: Throwable) {
+                // ignore
+            }
         }
         return pixels
     }
@@ -334,23 +348,33 @@ class QrScanActivity : Activity(), LifecycleOwner {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            bitmap = contentResolver.openInputStream(imageUri)?.use { input ->
+            val srcBitmap = contentResolver.openInputStream(imageUri)?.use { input ->
                 BitmapFactory.decodeStream(input, null, decodeOpts)
             } ?: return null
+            bitmap = srcBitmap
 
-            val w = bitmap.width
-            val h = bitmap.height
+            val w = srcBitmap.width
+            val h = srcBitmap.height
             if (w <= 0 || h <= 0) return null
-            val hasAlpha = bitmap.hasAlpha()
-            // Composite transparent PNG/WebP QRs onto white (and fallback black) before recycling bitmap early.
-            val primaryPixels = extractPixelsComposited(bitmap, if (hasAlpha) Color.WHITE else null)
-            val altPixels = if (hasAlpha) extractPixelsComposited(bitmap, Color.BLACK) else null
-            bitmap.recycle()
-            bitmap = null
-
+            val hasAlpha = srcBitmap.hasAlpha()
             val reader = QRCodeReader()
-            decodePixelsWithReader(reader, w, h, primaryPixels)
-                ?: altPixels?.let { decodePixelsWithReader(reader, w, h, it) }
+
+            // Decode primary bitmap pixels first before allocating any compositing bitmap.
+            val pixelBuffer = extractPixelsComposited(srcBitmap, null)
+            if (!hasAlpha) {
+                srcBitmap.recycle()
+                bitmap = null
+            }
+            var decoded = decodePixelsWithReader(reader, w, h, pixelBuffer)
+            if (decoded == null && hasAlpha) {
+                extractPixelsComposited(srcBitmap, Color.WHITE, pixelBuffer)
+                decoded = decodePixelsWithReader(reader, w, h, pixelBuffer)
+                if (decoded == null) {
+                    extractPixelsComposited(srcBitmap, Color.BLACK, pixelBuffer)
+                    decoded = decodePixelsWithReader(reader, w, h, pixelBuffer)
+                }
+            }
+            decoded
         } catch (_: Throwable) {
             null
         } finally {

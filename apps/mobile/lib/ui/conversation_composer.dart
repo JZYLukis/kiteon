@@ -537,6 +537,7 @@ class UnifiedComposerBar extends StatelessWidget {
   final double? maxContentWidth;
 
   void _triggerKeyboardSubmit() {
+    if (sending) return;
     final hasContent = controller.text.trim().isNotEmpty || hasAttachments;
     if (!hasContent) return;
     if (!connected && canQueue) {
@@ -549,7 +550,7 @@ class UnifiedComposerBar extends StatelessWidget {
       onQueue();
       return;
     }
-    if (connected && !running && !sending) {
+    if (connected && !running) {
       unawaited(HapticFeedback.mediumImpact().catchError((Object _) {}));
       onSend();
     }
@@ -624,8 +625,8 @@ class UnifiedComposerBar extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       SizedBox(
-                        width: 34,
-                        height: 34,
+                        width: 36,
+                        height: 36,
                         child: IconButton(
                           key: const Key('composer_status_ring'),
                           padding: EdgeInsets.zero,
@@ -681,11 +682,17 @@ class UnifiedComposerBar extends StatelessWidget {
                             foregroundColor: hasContent ? c.onBrand : c.foregroundSubtlest,
                             shape: const CircleBorder(),
                           ),
-                          onPressed: () {
-                            if (controller.text.trim().isEmpty && !hasAttachments) return;
-                            unawaited(HapticFeedback.mediumImpact().catchError((Object _) {}));
-                            onQueue();
-                          },
+                          onPressed: sending
+                              ? null
+                              : () {
+                                  if (controller.text.trim().isEmpty &&
+                                      !hasAttachments) {
+                                    return;
+                                  }
+                                  unawaited(HapticFeedback.mediumImpact()
+                                      .catchError((Object _) {}));
+                                  onQueue();
+                                },
                           icon: const Icon(Icons.schedule_send_outlined, size: 18),
                         ),
                       ),
@@ -752,10 +759,13 @@ class UnifiedComposerBar extends StatelessWidget {
                                   foregroundColor: c.onBrand,
                                   shape: const CircleBorder(),
                                 ),
-                                onPressed: () {
-                                  unawaited(HapticFeedback.mediumImpact().catchError((Object _) {}));
-                                  onQueue();
-                                },
+                                onPressed: sending
+                                    ? null
+                                    : () {
+                                        unawaited(HapticFeedback.mediumImpact()
+                                            .catchError((Object _) {}));
+                                        onQueue();
+                                      },
                                 icon: const Icon(Icons.arrow_upward, size: 20),
                               ),
                             ),

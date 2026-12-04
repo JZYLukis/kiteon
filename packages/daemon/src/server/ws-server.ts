@@ -15,7 +15,27 @@ export interface KiteonWsServerOptions extends KiteonSessionRouterOptions {
 
 function normalizeRemoteIp(raw: string | undefined): string {
   if (!raw) return "unknown";
-  return raw.startsWith("::ffff:") ? raw.slice("::ffff:".length) : raw;
+  const stripped = raw.startsWith("::ffff:") ? raw.slice("::ffff:".length) : raw;
+  // Normalize non-loopback IPv6 addresses to their /64 prefix so /64 address rotation
+  // cannot bypass per-IP handshake rate limits.
+  if (stripped.includes(":") && stripped !== "::1") {
+    const withoutZone = stripped.split("%")[0] ?? stripped;
+    const parts = withoutZone.split("::");
+    if (parts.length <= 2) {
+      const left = parts[0] ? parts[0].split(":").filter(Boolean) : [];
+      const right = parts.length === 2 && parts[1] ? parts[1].split(":").filter(Boolean) : [];
+      const missing = Math.max(0, 8 - (left.length + right.length));
+      const full = [...left, ...Array<string>(missing).fill("0"), ...right];
+      if (full.length === 8) {
+        const prefix64 = full
+          .slice(0, 4)
+          .map((g) => g.toLowerCase().padStart(4, "0"))
+          .join(":");
+        return `${prefix64}::/64`;
+      }
+    }
+  }
+  return stripped;
 }
 
 function rawDataToUtf8(data: RawData): string {
@@ -104,11 +124,26 @@ export class KiteonWsServer {
       res.writeHead(404);
       res.end();
     });
+    httpServer.maxConnections = 64;
+    httpServer.requestTimeout = 30_000;
+    httpServer.headersTimeout = 10_000;
+    httpServer.keepAliveTimeout = 15_000;
 
     const wss = new WebSocketServer({
       server: httpServer,
       path: "/ws",
       maxPayload: this.maxPayloadBytes,
+      verifyClient: ({ req }, callback) => {
+        const rawOrigin = req.headers.origin;
+        const hasOrigin = Array.isArray(rawOrigin)
+          ? rawOrigin.some((v) => v.trim().length > 0)
+          : typeof rawOrigin === "string" && rawOrigin.trim().length > 0;
+        if (hasOrigin) {
+          callback(false, 403, "Forbidden");
+          return;
+        }
+        callback(true);
+      },
     });
 
     wss.on("connection", (ws, req) => {

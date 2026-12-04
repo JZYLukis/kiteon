@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import {
   ACP_PROTOCOL_VERSION,
   AcpAdapterHandler,
@@ -18,13 +20,14 @@ import {
   AcpSetConfigOptionResult,
   AcpSetModeParams,
   AcpSetModeResult,
+  isPathInsideWorkspace,
   JSONRPC_INTERNAL_ERROR,
   JSONRPC_INVALID_PARAMS,
   normalizeAgentPath,
   readWorkspaceFileSafely,
   toHostOsPath,
 } from "@kiteon/adapter-sdk";
-import { resolveZCodeLaunchSpec, ZCodeDiscoveryOptions } from "./discovery.js";
+import { resolveZCodeDataDir, resolveZCodeLaunchSpec, ZCodeDiscoveryOptions } from "./discovery.js";
 import {
   buildAcpConfigFromSnapshot,
   parseModelConfigValue,
@@ -39,17 +42,25 @@ import {
   translateZCodeUserInputRequest,
 } from "./translator.js";
 import { ZCodeAppServerClient, ZCodeModelRef, ZCodeSessionSnapshot } from "./zcode-client.js";
+import { translateAcpMcpServersToZCode, type ZCodeMcpServer } from "./mcp-servers.js";
 
 export interface ZCodeAcpAdapterOptions extends ZCodeDiscoveryOptions {
   replyLanguage?: string;
   nativeSearchEnhancementsEnabled?: boolean;
   defaultMode?: string;
+  /** Inactivity watchdog timeout (ms) for an active turn. Default: 15 minutes. */
+  turnInactivityTimeoutMs?: number;
+  /** Grace timeout (ms) after cancel() before resolving a wedged turn as cancelled. Default: 8 seconds. */
+  cancelGraceTimeoutMs?: number;
 }
 
 interface ActiveTurnState {
   resolve: (result: AcpPromptResult) => void;
   reject: (err: Error) => void;
   cancelled: boolean;
+  inactivityTimer: NodeJS.Timeout | null;
+  cancelGraceTimer: NodeJS.Timeout | null;
+  settled: boolean;
 }
 
 interface ManagedZCodeSession {
@@ -61,9 +72,76 @@ interface ManagedZCodeSession {
   activeTurn: ActiveTurnState | null;
   needsResume: boolean;
   boundClient: ZCodeAppServerClient | null;
+  /** ACP-provided MCP servers, re-sent whenever ZCode re-opens the session. */
+  mcpServers?: ZCodeMcpServer[];
 }
 
 const ADAPTER_VERSION = "1.0.1";
+const MAX_SUBAGENT_OUTPUT_BYTES = 512 * 1024;
+const DEFAULT_TURN_INACTIVITY_TIMEOUT_MS = 15 * 60_000;
+const DEFAULT_CANCEL_GRACE_TIMEOUT_MS = 8_000;
+
+function isSameNormalizedWorkspace(a: string, b: string): boolean {
+  const normA = normalizeAgentPath(a);
+  const normB = normalizeAgentPath(b);
+  if (!normA || !normB) return false;
+  return isPathInsideWorkspace(normA, normB) && isPathInsideWorkspace(normB, normA);
+}
+
+/**
+ * ZCode stores native-subagent answers under its own data dir:
+ *   <ZCODE_DATA_DIR>/cli/agents/<parentSessionId>/<agentId>/output.txt
+ * Anchors strictly under the resolved ZCode data dir, rejects relative paths
+ * and symlink escapes, and reads via an open file descriptor to avoid TOCTOU.
+ */
+export function readZCodeSubagentOutput(
+  hostPath: string,
+  options: ZCodeDiscoveryOptions = {},
+): string | undefined {
+  try {
+    if (!hostPath || !path.isAbsolute(hostPath)) return undefined;
+    const dataDir = resolveZCodeDataDir(options);
+    if (!dataDir) return undefined;
+
+    const agentsRoot = path.join(dataDir, "cli", "agents");
+    const realAgentsRoot = fs.realpathSync(agentsRoot);
+    const realTarget = fs.realpathSync(hostPath);
+    if (!isPathInsideWorkspace(normalizeAgentPath(realAgentsRoot), normalizeAgentPath(realTarget))) {
+      return undefined;
+    }
+
+    const rel = path.relative(realAgentsRoot, realTarget);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
+    const parts = rel.split(path.sep);
+    if (parts.length !== 3) return undefined;
+    const [parentSessionId, agentId, fileName] = parts;
+    if (
+      !parentSessionId ||
+      !agentId ||
+      parentSessionId === "." ||
+      parentSessionId === ".." ||
+      agentId === "." ||
+      agentId === ".."
+    ) {
+      return undefined;
+    }
+    if (fileName!.toLowerCase() !== "output.txt") return undefined;
+
+    const noFollowFlag = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+    const fd = fs.openSync(realTarget, fs.constants.O_RDONLY | noFollowFlag);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_SUBAGENT_OUTPUT_BYTES) {
+        return undefined;
+      }
+      return fs.readFileSync(fd, "utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Standard ACP adapter bridging `zcode app-server` (ZCode Protocol v1) over stdio.
@@ -80,6 +158,64 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
 
   constructor(options: ZCodeAcpAdapterOptions = {}) {
     this.options = options;
+  }
+
+  private clearTurnTimers(turn: ActiveTurnState): void {
+    if (turn.inactivityTimer) {
+      clearTimeout(turn.inactivityTimer);
+      turn.inactivityTimer = null;
+    }
+    if (turn.cancelGraceTimer) {
+      clearTimeout(turn.cancelGraceTimer);
+      turn.cancelGraceTimer = null;
+    }
+  }
+
+  private settleTurn(
+    session: ManagedZCodeSession,
+    turn: ActiveTurnState,
+    outcome: { resolve: AcpPromptResult } | { reject: Error },
+  ): void {
+    if (turn.settled) return;
+    turn.settled = true;
+    this.clearTurnTimers(turn);
+    if (session.activeTurn === turn) {
+      session.activeTurn = null;
+    }
+    if ("resolve" in outcome) {
+      turn.resolve(outcome.resolve);
+    } else {
+      turn.reject(outcome.reject);
+    }
+  }
+
+  private pauseTurnWatchdog(turn: ActiveTurnState): void {
+    if (turn.inactivityTimer) {
+      clearTimeout(turn.inactivityTimer);
+      turn.inactivityTimer = null;
+    }
+  }
+
+  private refreshTurnWatchdog(session: ManagedZCodeSession, turn: ActiveTurnState): void {
+    if (turn.settled || turn.cancelled) return;
+    this.pauseTurnWatchdog(turn);
+    const timeoutMs = this.options.turnInactivityTimeoutMs ?? DEFAULT_TURN_INACTIVITY_TIMEOUT_MS;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
+    turn.inactivityTimer = setTimeout(() => {
+      if (turn.settled || session.activeTurn !== turn) return;
+      this.ctx?.logStderr(
+        `[zcode-acp] Turn inactivity timeout (${timeoutMs}ms) reached for session ${session.sessionId}`,
+      );
+      if (session.boundClient?.isAlive) {
+        void session.boundClient.stopSession(session.sessionId).catch(() => {});
+      }
+      this.settleTurn(session, turn, {
+        reject: new AcpRpcError(
+          JSONRPC_INTERNAL_ERROR,
+          `zcode turn timed out after ${timeoutMs}ms of inactivity`,
+        ),
+      });
+    }, timeoutMs);
   }
 
   private ensureClient(cwdHost: string, ctx: AcpServerContext): ZCodeAppServerClient {
@@ -123,11 +259,10 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
         session.needsResume = true;
         if (session.activeTurn) {
           const turn = session.activeTurn;
-          session.activeTurn = null;
           if (turn.cancelled || this.shuttingDown) {
-            turn.resolve({ stopReason: "cancelled" });
+            this.settleTurn(session, turn, { resolve: { stopReason: "cancelled" } });
           } else {
-            turn.reject(err);
+            this.settleTurn(session, turn, { reject: err });
           }
         }
       }
@@ -140,16 +275,26 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
           : this.findFirstRunningSessionId();
       const session = sessionId ? this.sessions.get(sessionId) : undefined;
       if (!session || !this.ctx) {
-        return { decision: "deny", behavior: "deny", approved: false };
+        return { decision: "deny" };
       }
-      const acpReq = translateZCodePermissionRequest(
-        session.sessionId,
-        params,
-        session.cwdNormalized,
-        (normPath) => readWorkspaceFileSafely(normPath, session.cwdNormalized).content,
-      );
-      const outcome = await this.ctx.requestPermission(acpReq);
-      return translateAcpOutcomeToZCode(outcome, acpReq.options);
+      const turn = session.activeTurn;
+      if (turn) {
+        this.pauseTurnWatchdog(turn);
+      }
+      try {
+        const acpReq = translateZCodePermissionRequest(
+          session.sessionId,
+          params,
+          session.cwdNormalized,
+          (normPath) => readWorkspaceFileSafely(normPath, session.cwdNormalized).content,
+        );
+        const outcome = await this.ctx.requestPermission(acpReq);
+        return translateAcpOutcomeToZCode(outcome, acpReq.options, params);
+      } finally {
+        if (turn && session.activeTurn === turn) {
+          this.refreshTurnWatchdog(session, turn);
+        }
+      }
     });
 
     client.setUserInputHandler(async (params) => {
@@ -159,11 +304,21 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
           : this.findFirstRunningSessionId();
       const session = sessionId ? this.sessions.get(sessionId) : undefined;
       if (!session || !this.ctx) {
-        return { decision: "deny", behavior: "deny", approved: false, cancelled: true };
+        return { action: "cancel" };
       }
-      const acpReq = translateZCodeUserInputRequest(session.sessionId, params);
-      const outcome = await this.ctx.requestPermission(acpReq);
-      return translateAcpOutcomeToZCodeUserInput(outcome, params, acpReq.options);
+      const turn = session.activeTurn;
+      if (turn) {
+        this.pauseTurnWatchdog(turn);
+      }
+      try {
+        const acpReq = translateZCodeUserInputRequest(session.sessionId, params);
+        const outcome = await this.ctx.requestPermission(acpReq);
+        return translateAcpOutcomeToZCodeUserInput(outcome, params, acpReq.options);
+      } finally {
+        if (turn && session.activeTurn === turn) {
+          this.refreshTurnWatchdog(session, turn);
+        }
+      }
     });
 
     client.start();
@@ -177,7 +332,7 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
   ): Promise<ZCodeAppServerClient> {
     const client = this.ensureClient(session.cwdHost, ctx);
     if (session.needsResume || session.boundClient !== client) {
-      const snapshot = await client.resumeSession(session.sessionId);
+      const snapshot = await client.resumeSession(session.sessionId, session.mcpServers);
       await client.subscribeSession(session.sessionId, "desktop-continuous");
       session.config = buildAcpConfigFromSnapshot(snapshot, session.config);
       session.needsResume = false;
@@ -211,6 +366,10 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
       const session = this.sessions.get(sessionId);
       if (!session) return;
 
+      if (session.activeTurn) {
+        this.refreshTurnWatchdog(session, session.activeTurn);
+      }
+
       const translated = translateZCodeSessionEvent(
         params,
         session.cwdNormalized,
@@ -218,6 +377,7 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
         session.toolTracker,
         session.activeTurn?.cancelled === true,
         (normPath) => readWorkspaceFileSafely(normPath, session.cwdNormalized).content,
+        (hostPath) => readZCodeSubagentOutput(hostPath, this.options),
       );
 
       for (const update of translated.updates) {
@@ -232,11 +392,14 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
 
       if (translated.turnCompleted && session.activeTurn) {
         const turn = session.activeTurn;
-        session.activeTurn = null;
         if (translated.turnCompleted.errorMessage && !turn.cancelled) {
-          turn.reject(new AcpRpcError(JSONRPC_INTERNAL_ERROR, translated.turnCompleted.errorMessage));
+          this.settleTurn(session, turn, {
+            reject: new AcpRpcError(JSONRPC_INTERNAL_ERROR, translated.turnCompleted.errorMessage),
+          });
         } else {
-          turn.resolve({ stopReason: translated.turnCompleted.stopReason });
+          this.settleTurn(session, turn, {
+            resolve: { stopReason: translated.turnCompleted.stopReason },
+          });
         }
       }
       return;
@@ -246,6 +409,9 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
       const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
       const session = this.sessions.get(sessionId);
       if (!session) return;
+      if (session.activeTurn) {
+        this.refreshTurnWatchdog(session, session.activeTurn);
+      }
 
       const patch =
         typeof params.patch === "object" && params.patch !== null && !Array.isArray(params.patch)
@@ -293,6 +459,10 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
           audio: false,
           embeddedContext: false,
         },
+        mcpCapabilities: {
+          http: true,
+          sse: true,
+        },
       },
     };
   }
@@ -301,34 +471,40 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
     const cwdNormalized = normalizeAgentPath(params.cwd);
     const cwdHost = toHostOsPath(cwdNormalized);
     const client = this.ensureClient(cwdHost, ctx);
+    const mcpServers =
+      params.mcpServers === undefined
+        ? undefined
+        : translateAcpMcpServersToZCode(params.mcpServers, (msg) => ctx.logStderr(msg));
 
-    let snapshot = await client.createSession(cwdHost);
+    let snapshot = await client.createSession(cwdHost, mcpServers);
     const sessionId = snapshot.session?.sessionId;
     if (!sessionId) {
       throw new AcpRpcError(JSONRPC_INTERNAL_ERROR, "zcode session/create did not return session.sessionId");
     }
 
     const createdConfig = buildAcpConfigFromSnapshot(snapshot);
-    const config =
-      this.options.defaultMode && snapshot.session?.mode !== this.options.defaultMode
-        ? buildAcpConfigFromSnapshot(await client.setMode(sessionId, this.options.defaultMode), createdConfig)
-        : createdConfig;
-    const managed: ManagedZCodeSession = {
-      sessionId,
-      cwdNormalized,
-      cwdHost,
-      config,
-      toolTracker: { titleById: new Map(), kindById: new Map() },
-      activeTurn: null,
-      needsResume: false,
-      boundClient: client,
-    };
-    this.sessions.set(sessionId, managed);
-
+    let config: TranslatedSessionConfig;
     try {
+      config =
+        this.options.defaultMode && snapshot.session?.mode !== this.options.defaultMode
+          ? buildAcpConfigFromSnapshot(await client.setMode(sessionId, this.options.defaultMode), createdConfig)
+          : createdConfig;
+      const managed: ManagedZCodeSession = {
+        sessionId,
+        cwdNormalized,
+        cwdHost,
+        config,
+        toolTracker: { titleById: new Map(), kindById: new Map() },
+        activeTurn: null,
+        needsResume: false,
+        boundClient: client,
+        ...(mcpServers !== undefined ? { mcpServers } : {}),
+      };
+      this.sessions.set(sessionId, managed);
       await client.subscribeSession(sessionId, "desktop-continuous");
     } catch (err) {
       this.sessions.delete(sessionId);
+      await client.closeSession(sessionId).catch(() => client.stopSession(sessionId).catch(() => {}));
       throw err;
     }
 
@@ -368,7 +544,29 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
     const client = this.ensureClient(cwdHost, ctx);
 
     const existing = this.sessions.get(params.sessionId);
-    const snapshot = await client.resumeSession(params.sessionId);
+    if (existing && !isSameNormalizedWorkspace(existing.cwdNormalized, cwdNormalized)) {
+      throw new AcpRpcError(
+        JSONRPC_INVALID_PARAMS,
+        `session/load cwd "${cwdNormalized}" does not match session workspace "${existing.cwdNormalized}"`,
+      );
+    }
+    // Clients that omit mcpServers on load must keep whatever the session was
+    // created with; an explicit array (even empty) replaces it.
+    const mcpServers =
+      params.mcpServers === undefined
+        ? existing?.mcpServers
+        : translateAcpMcpServersToZCode(params.mcpServers, (msg) => ctx.logStderr(msg));
+    const snapshot = await client.resumeSession(params.sessionId, mcpServers);
+    const persistedWorkspaceRaw = snapshot.session?.workspace?.workspacePath;
+    if (typeof persistedWorkspaceRaw === "string" && persistedWorkspaceRaw.trim().length > 0) {
+      const persistedNorm = normalizeAgentPath(persistedWorkspaceRaw);
+      if (!isSameNormalizedWorkspace(persistedNorm, cwdNormalized)) {
+        throw new AcpRpcError(
+          JSONRPC_INVALID_PARAMS,
+          `session/load cwd "${cwdNormalized}" does not match persisted session workspace "${persistedNorm}"`,
+        );
+      }
+    }
     const config = buildAcpConfigFromSnapshot(snapshot);
     const managed: ManagedZCodeSession = {
       sessionId: params.sessionId,
@@ -379,6 +577,7 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
       activeTurn: null,
       needsResume: false,
       boundClient: client,
+      ...(mcpServers !== undefined ? { mcpServers } : {}),
     };
 
     // Buffer any live notifications arriving during subscribeSession so historical
@@ -394,8 +593,7 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
 
     if (existing?.activeTurn) {
       const prevTurn = existing.activeTurn;
-      existing.activeTurn = null;
-      prevTurn.resolve({ stopReason: "cancelled" });
+      this.settleTurn(existing, prevTurn, { resolve: { stopReason: "cancelled" } });
     }
     this.sessions.set(params.sessionId, managed);
 
@@ -486,27 +684,35 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
     // sendPrompt() never cause an UnhandledPromiseRejection.
     let turnState!: ActiveTurnState;
     const turnPromise = new Promise<AcpPromptResult>((resolve, reject) => {
-      turnState = { resolve, reject, cancelled: false };
+      turnState = {
+        resolve,
+        reject,
+        cancelled: false,
+        inactivityTimer: null,
+        cancelGraceTimer: null,
+        settled: false,
+      };
       session.activeTurn = turnState;
     });
     turnPromise.catch(() => {});
+    this.refreshTurnWatchdog(session, turnState);
 
     try {
       const client = await this.ensureSessionReady(session, ctx);
       if (turnState.cancelled) {
-        if (session.activeTurn === turnState) {
-          session.activeTurn = null;
-        }
+        this.settleTurn(session, turnState, { resolve: { stopReason: "cancelled" } });
         return { stopReason: "cancelled" };
       }
       await client.sendPrompt(session.sessionId, content, attachments);
+      this.refreshTurnWatchdog(session, turnState);
     } catch (err) {
-      if (session.activeTurn === turnState) {
-        session.activeTurn = null;
-      }
       if (turnState.cancelled) {
+        this.settleTurn(session, turnState, { resolve: { stopReason: "cancelled" } });
         return { stopReason: "cancelled" };
       }
+      this.settleTurn(session, turnState, {
+        reject: err instanceof Error ? err : new Error(String(err)),
+      });
       throw err;
     }
 
@@ -516,12 +722,27 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
   async cancel(params: AcpCancelParams): Promise<void> {
     const session = this.sessions.get(params.sessionId);
     if (!session) return;
-    if (session.activeTurn) {
-      session.activeTurn.cancelled = true;
+    const turn = session.activeTurn;
+    if (turn && !turn.settled) {
+      turn.cancelled = true;
+      this.pauseTurnWatchdog(turn);
+      if (!turn.cancelGraceTimer) {
+        const graceMs = this.options.cancelGraceTimeoutMs ?? DEFAULT_CANCEL_GRACE_TIMEOUT_MS;
+        if (Number.isFinite(graceMs) && graceMs > 0) {
+          turn.cancelGraceTimer = setTimeout(() => {
+            if (turn.settled || session.activeTurn !== turn) return;
+            this.ctx?.logStderr(
+              `[zcode-acp] Cancel grace timeout (${graceMs}ms) reached for session ${session.sessionId}; clearing wedged turn`,
+            );
+            this.settleTurn(session, turn, { resolve: { stopReason: "cancelled" } });
+          }, graceMs);
+        }
+      }
     }
-    if (this.client && this.client.isAlive) {
+    const client = session.boundClient;
+    if (client && client.isAlive) {
       try {
-        await this.client.stopSession(session.sessionId);
+        await client.stopSession(session.sessionId);
       } catch {
         // Ignore stop errors if the turn already finished
       }
@@ -633,8 +854,7 @@ export class ZCodeAcpAdapter implements AcpAdapterHandler {
     for (const session of this.sessions.values()) {
       if (session.activeTurn) {
         const turn = session.activeTurn;
-        session.activeTurn = null;
-        turn.resolve({ stopReason: "cancelled" });
+        this.settleTurn(session, turn, { resolve: { stopReason: "cancelled" } });
       }
     }
 

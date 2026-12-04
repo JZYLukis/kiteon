@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// Minimal key-value blob store for non-secret local UI caches, drafts,
@@ -43,14 +44,31 @@ class InMemoryBlobStore implements LocalBlobStore {
 /// Writes go to a sibling `.tmp` file followed by atomic rename, serialized
 /// per key so overlapping updates never race or leave truncated JSON on disk.
 class DirectoryBlobStore implements LocalBlobStore {
-  DirectoryBlobStore({Future<Directory> Function()? directoryProvider})
-      : _directoryProvider = directoryProvider ?? _defaultDirectory;
+  DirectoryBlobStore({
+    Future<Directory> Function()? directoryProvider,
+    @visibleForTesting Future<void> Function(File file, String newPath)? renameFile,
+  })  : _directoryProvider = directoryProvider ?? _defaultDirectory,
+        _renameFile = renameFile ?? _defaultRename;
 
   final Future<Directory> Function() _directoryProvider;
+  final Future<void> Function(File file, String newPath) _renameFile;
   Future<Directory>? _dirFuture;
   final Map<String, Future<void>> _locks = {};
   final Set<String> _activeTempPaths = {};
   int _tmpCounter = 0;
+
+  static Future<void> _defaultRename(File file, String newPath) async {
+    await file.rename(newPath);
+  }
+
+  static bool _isMissingFileError(Object err) {
+    if (err is PathNotFoundException) return true;
+    if (err is FileSystemException) {
+      final code = err.osError?.errorCode;
+      return code == 2 || code == 3;
+    }
+    return false;
+  }
 
   static Future<Directory> _defaultDirectory() async {
     final base = await getApplicationSupportDirectory();
@@ -98,18 +116,37 @@ class DirectoryBlobStore implements LocalBlobStore {
     return completer.future;
   }
 
-  @override
-  Future<String?> read(String key) {
+  /// Reads [key], returning `null` ONLY when the underlying file is genuinely
+  /// missing (`!existsSync()` / ENOENT). Throws on transient I/O errors so
+  /// callers like [LocalCache] never confuse a read failure with an empty store.
+  Future<String?> readStrict(String key) {
     return _serialized(key, () async {
+      final dir = await _dir();
+      final file = File('${dir.path}${Platform.pathSeparator}${safeFileName(key)}');
+      if (!file.existsSync()) {
+        final bak = File('${file.path}.bak');
+        if (bak.existsSync()) {
+          await _renameFile(bak, file.path);
+        } else {
+          return null;
+        }
+      }
       try {
-        final dir = await _dir();
-        final file = File('${dir.path}${Platform.pathSeparator}${safeFileName(key)}');
-        if (!await file.exists()) return null;
         return await file.readAsString();
-      } catch (_) {
-        return null;
+      } catch (err) {
+        if (_isMissingFileError(err)) return null;
+        rethrow;
       }
     });
+  }
+
+  @override
+  Future<String?> read(String key) async {
+    try {
+      return await readStrict(key);
+    } catch (_) {
+      return null;
+    }
   }
 
   @override
@@ -126,16 +163,44 @@ class DirectoryBlobStore implements LocalBlobStore {
         try {
           await tmp.writeAsString(content, flush: true);
           try {
-            await tmp.rename(target.path);
+            await _renameFile(tmp, target.path);
           } on FileSystemException {
-            // Windows rename over an existing file can fail if concurrently indexed; fall back safely.
-            if (await target.exists()) {
-              await target.delete();
+            // Windows rename over an existing file can fail if concurrently indexed;
+            // swap via a .bak backup and restore it if the new rename fails.
+            final bak = File('${target.path}.bak');
+            var movedToBak = false;
+            try {
+              if (await bak.exists()) {
+                await bak.delete();
+              }
+              if (await target.exists()) {
+                await _renameFile(target, bak.path);
+                movedToBak = true;
+              }
+              await _renameFile(tmp, target.path);
+              if (movedToBak && await bak.exists()) {
+                await bak.delete();
+              }
+            } catch (_) {
+              if (movedToBak && !await target.exists() && await bak.exists()) {
+                try {
+                  await _renameFile(bak, target.path);
+                } catch (_) {
+                  // Best-effort restore
+                }
+              }
+              rethrow;
             }
-            await tmp.rename(target.path);
           }
         } finally {
           _activeTempPaths.remove(tmp.path);
+          try {
+            if (await tmp.exists()) {
+              await tmp.delete();
+            }
+          } catch (_) {
+            // ignore
+          }
         }
       } catch (_) {
         // Non-fatal cache/preference IO failure must never crash the UI.
@@ -151,6 +216,10 @@ class DirectoryBlobStore implements LocalBlobStore {
         final file = File('${dir.path}${Platform.pathSeparator}${safeFileName(key)}');
         if (await file.exists()) {
           await file.delete();
+        }
+        final bak = File('${file.path}.bak');
+        if (await bak.exists()) {
+          await bak.delete();
         }
       } catch (_) {
         // ignore

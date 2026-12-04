@@ -26,11 +26,20 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 TARGET_ABIS: Tuple[str, ...] = ("arm64-v8a", "armeabi-v7a", "x86_64")
+EXPECTED_ANDROID_PACKAGE = "dev.kiteon.kiteon_mobile"
 
 # Forbidden proprietary / telemetry / vendor-HMS class or asset paths inside public APKs
 FORBIDDEN_APK_ENTRY_RE = re.compile(
     r"(?:^|/)(?:agconnect|huawei|hms|libml-|mlkit|firebase|crashlytics|com/google/android/gms|com/google/mlkit)",
     re.IGNORECASE,
+)
+FORBIDDEN_DEX_DESCRIPTORS: Tuple[bytes, ...] = (
+    b"Lcom/google/android/gms/",
+    b"Lcom/google/mlkit/",
+    b"Lcom/google/firebase/",
+    b"Lcom/huawei/hms/",
+    b"Lcom/huawei/agconnect/",
+    b"Lcom/crashlytics/",
 )
 
 # Regex extracting SHA-256 certificate digests from `apksigner verify --print-certs`
@@ -71,13 +80,33 @@ def sha256_file(path: Path) -> str:
 
 
 def scan_apk_forbidden_entries(apk_path: Path) -> List[str]:
-    """Return any forbidden telemetry/HMS/proprietary zip entry paths inside an APK."""
+    """Return any forbidden telemetry/HMS/proprietary zip entry paths or DEX descriptors inside an APK."""
     hits: List[str] = []
     with zipfile.ZipFile(apk_path, "r") as zf:
         for name in zf.namelist():
             if FORBIDDEN_APK_ENTRY_RE.search(name):
                 hits.append(name)
+            elif re.fullmatch(r"classes\d*\.dex", name):
+                dex_bytes = zf.read(name)
+                for marker in FORBIDDEN_DEX_DESCRIPTORS:
+                    if marker in dex_bytes:
+                        hits.append(f"{name}:{marker.decode('ascii')}")
     return hits
+
+
+def check_apk_abi_libs(apk_path: Path, expected_abi: str) -> Optional[str]:
+    """When native `lib/` entries exist in a split APK, verify only `lib/<expected_abi>/` is present."""
+    with zipfile.ZipFile(apk_path, "r") as zf:
+        lib_entries = [n for n in zf.namelist() if n.startswith("lib/") and not n.endswith("/")]
+    if not lib_entries:
+        return None
+    abis_found = {n.split("/", 2)[1] for n in lib_entries if len(n.split("/")) >= 3}
+    if abis_found != {expected_abi}:
+        return (
+            f"{apk_path.name} has mismatched native lib/ ABIs {sorted(abis_found)} "
+            f"(expected only {expected_abi!r})"
+        )
+    return None
 
 
 def extract_apksigner_cert_digests(output: str) -> List[str]:
@@ -93,6 +122,15 @@ def extract_apksigner_cert_digests(output: str) -> List[str]:
 def parse_apksigner_sha256(output: str) -> Optional[str]:
     digests = extract_apksigner_cert_digests(output)
     return digests[0] if len(digests) == 1 else None
+
+
+def _parse_build_tools_version(name: str) -> Tuple[Tuple[int, ...], int, str]:
+    m = re.match(r"^(\d+(?:\.\d+)*)(.*)$", name)
+    if not m:
+        return ((0,), 0, name)
+    nums = tuple(int(x) for x in m.group(1).split("."))
+    is_stable = 1 if not m.group(2) else 0
+    return (nums, is_stable, name)
 
 
 def find_apksigner() -> Optional[str]:
@@ -113,13 +151,53 @@ def find_apksigner() -> Optional[str]:
         bt = sdk / "build-tools"
         if not bt.is_dir():
             continue
-        versions = sorted((p for p in bt.iterdir() if p.is_dir()), reverse=True)
+        versions = sorted(
+            (p for p in bt.iterdir() if p.is_dir()),
+            key=lambda p: _parse_build_tools_version(p.name),
+            reverse=True,
+        )
         for ver_dir in versions:
             for cand in ("apksigner.bat", "apksigner"):
                 exe = ver_dir / cand
                 if exe.is_file():
                     return str(exe)
     return None
+
+
+def find_aapt2_alongside(apksigner_bin: Optional[str]) -> Optional[str]:
+    if not apksigner_bin:
+        return None
+    bt_dir = Path(apksigner_bin).resolve().parent
+    for cand in ("aapt2.exe", "aapt2"):
+        exe = bt_dir / cand
+        if exe.is_file():
+            return str(exe)
+    return None
+
+
+def verify_apk_badging(apk_path: Path, aapt2_bin: str, expected_semver: str) -> None:
+    proc = subprocess.run(
+        [aapt2_bin, "dump", "badging", str(apk_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"{apk_path.name} failed aapt2 dump badging: {proc.stderr.strip()}")
+    out = proc.stdout or ""
+    pkg_m = re.search(r"package:\s+name='([^']*)'", out)
+    ver_m = re.search(r"versionName='([^']*)'", out)
+    pkg = pkg_m.group(1) if pkg_m else ""
+    ver = ver_m.group(1) if ver_m else ""
+    if pkg != EXPECTED_ANDROID_PACKAGE:
+        raise RuntimeError(
+            f"{apk_path.name} package name ({pkg!r}) does not match {EXPECTED_ANDROID_PACKAGE!r}"
+        )
+    if ver != expected_semver:
+        raise RuntimeError(
+            f"{apk_path.name} versionName ({ver!r}) does not match expected SemVer ({expected_semver!r})"
+        )
 
 
 def verify_apk_signature(apk_path: Path, apksigner_bin: str) -> Tuple[bool, Optional[str], str]:
@@ -152,6 +230,8 @@ def format_markdown_checksums(
     build_number: Optional[str],
     entries: Sequence[Tuple[str, str]],
     cert_sha256: Optional[str],
+    *,
+    signatures_verified: bool = True,
 ) -> str:
     lines: List[str] = [
         f"### Checksums (`v{semver}`)",
@@ -159,6 +239,11 @@ def format_markdown_checksums(
     ]
     if build_number:
         lines.append(f"Base `versionCode`: `{build_number}`.")
+        lines.append("")
+    if not signatures_verified:
+        lines.append(
+            "> **WARNING**: APK signatures were **NOT verified** (`--allow-missing-apksigner`; checksum & entry scan only)."
+        )
         lines.append("")
     lines.extend(
         [
@@ -237,14 +322,34 @@ def _short_git_head(repo_root: Path) -> Optional[str]:
     return None
 
 
+def _is_git_dirty(repo_root: Path) -> bool:
+    proc = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git status --porcelain failed: {proc.stderr.strip()}")
+    return bool(proc.stdout.strip())
+
+
 def build_split_apks(
     repo_root: Path,
     mobile_dir: Path,
     semver: str,
     build_number: Optional[str],
     out_dir: Path,
+    *,
+    allow_dirty: bool = False,
 ) -> List[Path]:
     check_key_properties(mobile_dir)
+    dirty = _is_git_dirty(repo_root)
+    if dirty and not allow_dirty:
+        raise RuntimeError(
+            "Refusing release APK build on a dirty git working tree. "
+            "Commit/stash changes first or pass --allow-dirty."
+        )
     flutter_bin = shutil.which("flutter.bat") or shutil.which("flutter")
     if not flutter_bin:
         raise FileNotFoundError("flutter executable not found in PATH")
@@ -262,6 +367,8 @@ def build_split_apks(
     ]
     short_sha = _short_git_head(repo_root)
     if short_sha:
+        if dirty:
+            short_sha = f"{short_sha}-dirty"
         cmd.append(f"--dart-define=KITEON_BUILD_SHA={short_sha}")
     if os.name == "nt" and flutter_bin.lower().endswith(".bat"):
         cmd = ["cmd.exe", "/c", *cmd]
@@ -291,9 +398,10 @@ def verify_release_dir(
     expected_cert_sha256: Optional[str] = None,
     require_apksigner: bool = True,
     verify_sig_fn: Optional[Callable[[Path], Tuple[bool, Optional[str], str]]] = None,
+    aapt2_bin: Optional[str] = None,
 ) -> Tuple[List[Tuple[str, str]], Optional[str]]:
-    apks = [out_dir / canonical_apk_name(semver, abi) for abi in TARGET_ABIS]
-    for apk in apks:
+    apks_with_abi = [(abi, out_dir / canonical_apk_name(semver, abi)) for abi in TARGET_ABIS]
+    for _abi, apk in apks_with_abi:
         if not apk.is_file():
             raise FileNotFoundError(f"Expected release APK missing: {apk}")
 
@@ -306,6 +414,10 @@ def verify_release_dir(
             )
         if apksigner_bin:
             verify_sig_fn = lambda p: verify_apk_signature(p, apksigner_bin)
+            if aapt2_bin is None:
+                aapt2_bin = find_aapt2_alongside(apksigner_bin)
+
+    signatures_verified = verify_sig_fn is not None
 
     expected_norm = expected_cert_sha256.strip().lower() if expected_cert_sha256 else None
     if expected_norm and not re.fullmatch(r"[0-9a-f]{64}", expected_norm):
@@ -314,11 +426,18 @@ def verify_release_dir(
     seen_certs: set[str] = set()
     entries: List[Tuple[str, str]] = []
 
-    for apk in apks:
+    for abi, apk in apks_with_abi:
         forbidden = scan_apk_forbidden_entries(apk)
         if forbidden:
             sample = ", ".join(forbidden[:5])
             raise RuntimeError(f"{apk.name} contains forbidden proprietary/telemetry entries: {sample}")
+
+        abi_err = check_apk_abi_libs(apk, abi)
+        if abi_err:
+            raise RuntimeError(abi_err)
+
+        if aapt2_bin:
+            verify_apk_badging(apk, aapt2_bin, semver)
 
         if verify_sig_fn is not None:
             ok, digest, raw_out = verify_sig_fn(apk)
@@ -337,13 +456,22 @@ def verify_release_dir(
 
     cert_sha256 = next(iter(seen_certs), None)
     sums_path = out_dir / "SHA256SUMS"
-    # Preserve existing non-APK entries (e.g., Desktop Daemon portable bundles) so
-    # running build_release_apks.py after build_daemon_bundle.py never drops bundle hashes.
+    # Preserve only existing current-semver Desktop Daemon bundle entries so
+    # stale/missing files are pruned automatically.
     merged: Dict[str, str] = {}
     if sums_path.is_file():
         for raw_line in sums_path.read_text(encoding="utf-8").splitlines():
             parts = raw_line.strip().split()
-            if len(parts) == 2 and not parts[1].endswith(".apk"):
+            if (
+                len(parts) == 2
+                and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0])
+                and parts[1] != "SHA256SUMS"
+                and "/" not in parts[1]
+                and "\\" not in parts[1]
+                and not parts[1].endswith(".apk")
+                and parts[1].startswith(f"kiteon-daemon-{semver}-")
+                and (out_dir / parts[1]).is_file()
+            ):
                 merged[parts[1]] = parts[0].lower()
     for name, digest in entries:
         merged[name] = digest
@@ -352,7 +480,13 @@ def verify_release_dir(
 
     md_path = out_dir / "RELEASE-CHECKSUMS.md"
     md_path.write_text(
-        format_markdown_checksums(semver, build_number, entries, cert_sha256),
+        format_markdown_checksums(
+            semver,
+            build_number,
+            entries,
+            cert_sha256,
+            signatures_verified=signatures_verified,
+        ),
         encoding="utf-8",
         newline="\n",
     )
@@ -379,6 +513,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         action="store_true",
         help="Allow running without apksigner (checksum & artifact scan only)",
     )
+    parser.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="Allow building from a dirty git working tree (appends -dirty to KITEON_BUILD_SHA)",
+    )
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo_root).resolve() if args.repo_root else Path(__file__).resolve().parent.parent
@@ -389,7 +528,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         out_dir = Path(args.verify_only).resolve()
     else:
         out_dir = Path(args.out_dir).resolve() if args.out_dir else (repo_root / "scratch" / f"release-v{semver}")
-        build_split_apks(repo_root, mobile_dir, semver, build_number, out_dir)
+        build_split_apks(
+            repo_root,
+            mobile_dir,
+            semver,
+            build_number,
+            out_dir,
+            allow_dirty=args.allow_dirty,
+        )
 
     entries, cert = verify_release_dir(
         out_dir,
@@ -399,7 +545,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         require_apksigner=not args.allow_missing_apksigner,
     )
 
-    print(f"[release-apk] OK — verified {len(entries)} APK(s) in {out_dir}")
+    if cert is None:
+        print(f"[release-apk] OK (checksum & entry scan ONLY — signatures NOT verified) ({len(entries)} APK(s)) in {out_dir}")
+    else:
+        print(f"[release-apk] OK — verified {len(entries)} APK(s) in {out_dir}")
     for name, digest in entries:
         print(f"  {digest}  {name}")
     if cert:

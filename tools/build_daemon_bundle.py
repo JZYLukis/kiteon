@@ -52,9 +52,15 @@ BUNDLED_WORKSPACES: Tuple[Tuple[str, str], ...] = (
 
 # Forbidden path fragments that must never ship inside a public portable bundle
 FORBIDDEN_BUNDLE_ENTRY_RE = re.compile(
-    r"(?:^|/)(?:\.git|scratch|key\.properties|\.privacy-local-patterns|dist/test|node_modules/typescript|node_modules/@types)(?:/|$)",
+    r"(?:^|/)(?:"
+    r"\.git|scratch|key\.properties|\.privacy-local-patterns[^/]*|"
+    r"dist/test|node_modules/typescript|node_modules/@types|"
+    r"\.env(?:\.[^/]+)?|id_rsa(?:\.pub)?|id_ed25519(?:\.pub)?|"
+    r"[^/]+\.(?:pem|key|p12|pfx|jks|keystore)"
+    r")(?:/|$)",
     re.IGNORECASE,
 )
+WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 
 SKIP_EXT_DEP_DIRS: Set[str] = {
     ".git",
@@ -275,7 +281,7 @@ def _launcher_hidden_ps1(*, is_standalone: bool) -> str:
         "if (-not (Test-Path -LiteralPath $logDir)) {\n"
         "  New-Item -ItemType Directory -Path $logDir -Force | Out-Null\n"
         "}\n"
-        "Get-ChildItem -LiteralPath $logDir -Filter 'daemon-launch-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip 6 | ForEach-Object {\n"
+        "Get-ChildItem -LiteralPath $logDir -Filter 'daemon-launch-*.log' -ErrorAction SilentlyContinue | ForEach-Object {\n"
         "  Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue\n"
         "}\n"
         "$stamp = [DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff') + '-' + $PID\n"
@@ -320,6 +326,8 @@ def _launcher_hidden_ps1(*, is_standalone: bool) -> str:
         "  Show-KiteonError \"Kiteon exited unexpectedly (code $($proc.ExitCode)).`nKiteon 启动异常（退出码 $($proc.ExitCode)）。`n`n$errText\"\n"
         "  exit $proc.ExitCode\n"
         "}\n"
+        "Remove-Item -LiteralPath $stdoutLog -Force -ErrorAction SilentlyContinue\n"
+        "Remove-Item -LiteralPath $stderrLog -Force -ErrorAction SilentlyContinue\n"
         "exit 0\n"
     )
 
@@ -574,7 +582,59 @@ def stage_portable_bundle(repo_root: Path, stage_dir: Path, semver: str) -> Path
     return bundle_root
 
 
-def resolve_local_win_node_runtime(explicit_node_exe: Optional[Path] = None) -> Tuple[Path, Path]:
+def verify_win_node_authenticode(node_exe: Path) -> None:
+    """Verify Windows Authenticode signature on node.exe (Status == Valid, OpenJS Foundation)."""
+    if os.name != "nt":
+        return
+    ps_exe = (
+        Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
+        / "System32"
+        / "WindowsPowerShell"
+        / "v1.0"
+        / "powershell.exe"
+    )
+    ps_cmd = str(ps_exe) if ps_exe.is_file() else "powershell.exe"
+    script = (
+        "$sig = Get-AuthenticodeSignature -LiteralPath $env:KITEON_NODE_EXE; "
+        "if (-not $sig) { throw 'Get-AuthenticodeSignature returned null' }; "
+        "$subj = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { '' }; "
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "Write-Output ('STATUS=' + [string]$sig.Status); "
+        "Write-Output ('SUBJECT=' + $subj)"
+    )
+    res = subprocess.run(
+        [ps_cmd, "-NoProfile", "-NonInteractive", "-Command", script],
+        env={**os.environ, "KITEON_NODE_EXE": str(node_exe)},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=20,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(
+            f"Authenticode check failed for {node_exe} (rc={res.returncode}): {res.stderr.strip()}"
+        )
+    status = ""
+    subject = ""
+    for line in (res.stdout or "").splitlines():
+        if line.startswith("STATUS="):
+            status = line[len("STATUS=") :].strip()
+        elif line.startswith("SUBJECT="):
+            subject = line[len("SUBJECT=") :].strip()
+    if status != "Valid" or "openjs foundation" not in subject.lower():
+        raise RuntimeError(
+            f"Embedded node.exe failed OpenJS Authenticode verification "
+            f"(status={status!r}, subject={subject!r}): {node_exe}"
+        )
+
+
+def resolve_local_win_node_runtime(
+    explicit_node_exe: Optional[Path] = None,
+    *,
+    verify_authenticode: bool = True,
+) -> Tuple[Path, Path]:
     """Locate a verified Windows Node.js 22+ node.exe and its accompanying MIT LICENSE."""
     if explicit_node_exe is not None:
         node_exe = explicit_node_exe.resolve()
@@ -589,13 +649,15 @@ def resolve_local_win_node_runtime(explicit_node_exe: Optional[Path] = None) -> 
     if not node_exe.is_file() or node_exe.suffix.lower() != ".exe":
         raise FileNotFoundError(f"Expected Windows node.exe binary, got: {node_exe}")
 
-    # Verify PE header ('MZ') and, when running on Windows, verify major version >= 22
+    # Verify PE header ('MZ') and, when running on Windows, verify Authenticode & major version >= 22
     with node_exe.open("rb") as f:
         magic = f.read(2)
     if magic != b"MZ":
         raise ValueError(f"File is not a valid Windows PE executable: {node_exe}")
 
     if os.name == "nt":
+        if verify_authenticode:
+            verify_win_node_authenticode(node_exe)
         ver_res = subprocess.run(
             [str(node_exe), "-v"],
             capture_output=True,
@@ -622,8 +684,32 @@ def resolve_local_win_node_runtime(explicit_node_exe: Optional[Path] = None) -> 
     return node_exe, node_license
 
 
-def download_official_win_node_runtime(node_version: str, cache_dir: Path) -> Tuple[Path, Path]:
-    """Download official node-v<ver>-win-x64.zip from nodejs.org, verify SHA-256, and extract node.exe + LICENSE."""
+def _verify_shasums_gpg(sums_path: Path, asc_path: Path) -> None:
+    """Verify SHASUMS256.txt against SHASUMS256.txt.asc using gpg when Node release keys are trusted."""
+    gpg_bin = shutil.which("gpg")
+    if not gpg_bin:
+        raise FileNotFoundError("gpg executable not found on PATH; cannot verify SHASUMS256.txt.asc")
+    res = subprocess.run(
+        [gpg_bin, "--verify", str(asc_path), str(sums_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"GPG verification of {sums_path.name} failed: {res.stderr.strip()}")
+
+
+def download_official_win_node_runtime(
+    node_version: str,
+    cache_dir: Path,
+    *,
+    verify_authenticode: bool = True,
+    verify_gpg: bool = False,
+) -> Tuple[Path, Path]:
+    """Download official node-v<ver>-win-x64.zip from nodejs.org, verify SHASUMS256.txt (and optional GPG .asc / Windows Authenticode), and extract node.exe + LICENSE."""
     clean_ver = node_version.strip().lstrip("v")
     if not re.fullmatch(r"(?:2[2-9]|[3-9]\d)\.\d+\.\d+", clean_ver):
         raise ValueError(f"Unsupported Node.js version for Windows standalone bundle (need 22+): {node_version!r}")
@@ -639,17 +725,32 @@ def download_official_win_node_runtime(node_version: str, cache_dir: Path) -> Tu
     if node_exe.is_file() and node_license.is_file() and verified_marker.is_file():
         expected_cached = verified_marker.read_text(encoding="utf-8").strip().lower()
         if re.fullmatch(r"[0-9a-f]{64}", expected_cached) and sha256_file(node_exe) == expected_cached:
-            return resolve_local_win_node_runtime(node_exe)
+            return resolve_local_win_node_runtime(node_exe, verify_authenticode=verify_authenticode)
 
     with urllib.request.urlopen(f"{base_url}/SHASUMS256.txt", timeout=30) as resp:
-        sums_text = resp.read().decode("utf-8")
+        sums_bytes = resp.read()
+    sums_text = sums_bytes.decode("utf-8")
+
+    # Optional GPG signature check against SHASUMS256.txt.asc when explicitly enabled (requires Node.js release keys in gpg keyring).
+    if verify_gpg:
+        with urllib.request.urlopen(f"{base_url}/SHASUMS256.txt.asc", timeout=30) as resp:
+            asc_bytes = resp.read()
+        tmp_sums = cache_dir / f"SHASUMS256-v{clean_ver}.txt"
+        tmp_asc = cache_dir / f"SHASUMS256-v{clean_ver}.txt.asc"
+        tmp_sums.write_bytes(sums_bytes)
+        tmp_asc.write_bytes(asc_bytes)
+        _verify_shasums_gpg(tmp_sums, tmp_asc)
 
     expected_sha: Optional[str] = None
     for line in sums_text.splitlines():
-        parts = line.strip().split()
-        if len(parts) == 2 and parts[1] == zip_name and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
-            expected_sha = parts[0].lower()
-            break
+        m = re.fullmatch(r"([0-9a-fA-F]{64})\s{2}([^\s/\\]+)", line.strip())
+        if not m:
+            continue
+        digest, fname = m.group(1).lower(), m.group(2)
+        if fname == zip_name:
+            if expected_sha is not None and expected_sha != digest:
+                raise RuntimeError(f"Conflicting SHASUMS256.txt entries for {zip_name}")
+            expected_sha = digest
     if not expected_sha:
         raise RuntimeError(f"Official SHASUMS256.txt at {base_url} did not contain {zip_name}")
 
@@ -677,7 +778,9 @@ def download_official_win_node_runtime(node_version: str, cache_dir: Path) -> Tu
             tmp_out.write_bytes(zf.read(member_rel))
             tmp_out.replace(out_path)
 
-    resolved_exe, resolved_lic = resolve_local_win_node_runtime(node_exe)
+    resolved_exe, resolved_lic = resolve_local_win_node_runtime(
+        node_exe, verify_authenticode=verify_authenticode
+    )
     tmp_marker = verified_marker.with_suffix(".tmp")
     tmp_marker.write_text(sha256_file(resolved_exe) + "\n", encoding="utf-8")
     tmp_marker.replace(verified_marker)
@@ -691,7 +794,7 @@ def stage_win_standalone_bundle(
     node_exe: Path,
     node_license: Path,
 ) -> Path:
-    """Stage a zero-prerequisite Windows x64 bundle with a clean 1-entry root layout."""
+    """Stage a zero-prerequisite Windows x64 bundle with a clean 3-item root layout (Start Kiteon.bat, README.txt, app/)."""
     bundle_root = stage_dir / f"kiteon-{semver}-win-x64"
     if bundle_root.exists():
         shutil.rmtree(bundle_root)
@@ -749,7 +852,7 @@ def stage_win_standalone_bundle(
     shutil.copy2(node_exe, node_dst / "node.exe")
     shutil.copy2(node_license, node_dst / "LICENSE")
 
-    # 5. Stage internal scripts + clean 1-entry root launcher
+    # 5. Stage internal scripts + 3-item root layout (Start Kiteon.bat, README.txt, app/)
     _write_text_file(app_dir / "bin" / "kiteon-daemon.mjs", _launcher_daemon_mjs(), newline="\n")
     _write_text_file(app_dir / "bin" / "zcode-acp.mjs", _launcher_zcode_mjs(), newline="\n")
     _write_text_file(
@@ -795,6 +898,7 @@ def write_deterministic_zip(bundle_root: Path, zip_path: Path) -> None:
             arcname = f"{prefix}/{rel_posix}"
             info = zipfile.ZipInfo(filename=arcname, date_time=FIXED_ZIP_DATE_TIME)
             info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 3
             mode = 0o755 if rel_posix in EXECUTABLE_REL_PATHS else 0o644
             info.external_attr = (0o100000 | mode) << 16
             zf.writestr(info, abs_file.read_bytes())
@@ -827,26 +931,89 @@ def scan_archive_entries(archive_path: Path) -> List[str]:
             for info in zf.infolist():
                 name = info.filename
                 normalized_parts = re.split(r"[/\\]", name)
-                if name.startswith("/") or name.startswith("\\") or ".." in normalized_parts:
+                if (
+                    name.startswith("/")
+                    or name.startswith("\\")
+                    or WINDOWS_DRIVE_PREFIX_RE.match(name)
+                    or ".." in normalized_parts
+                ):
                     issues.append(f"traversal:{name}")
                 # Check Unix symlink mode bits in zip external_attr
                 unix_mode = (info.external_attr >> 16) & 0o170000
                 if unix_mode == 0o120000:
                     issues.append(f"symlink:{name}")
-                if FORBIDDEN_BUNDLE_ENTRY_RE.search(name):
+                if FORBIDDEN_BUNDLE_ENTRY_RE.search(name.replace("\\", "/")):
                     issues.append(f"forbidden:{name}")
     else:
         with tarfile.open(archive_path, "r:gz") as tf:
             for member in tf.getmembers():
                 name = member.name
                 normalized_parts = re.split(r"[/\\]", name)
-                if name.startswith("/") or name.startswith("\\") or ".." in normalized_parts:
+                if (
+                    name.startswith("/")
+                    or name.startswith("\\")
+                    or WINDOWS_DRIVE_PREFIX_RE.match(name)
+                    or ".." in normalized_parts
+                ):
                     issues.append(f"traversal:{name}")
                 if member.issym() or member.islnk():
                     issues.append(f"symlink:{name}")
-                if FORBIDDEN_BUNDLE_ENTRY_RE.search(name):
+                if FORBIDDEN_BUNDLE_ENTRY_RE.search(name.replace("\\", "/")):
                     issues.append(f"forbidden:{name}")
     return issues
+
+
+def verify_archive_structure(archive_path: Path, semver: str) -> None:
+    """Verify required daemon entrypoint files and matching @kiteon/daemon SemVer inside an archive."""
+    is_win = archive_path.name == canonical_win_standalone_name(semver)
+    if is_win:
+        prefix = f"kiteon-{semver}-win-x64"
+        required = (
+            f"{prefix}/Start Kiteon.bat",
+            f"{prefix}/README.txt",
+            f"{prefix}/app/bin/kiteon-daemon.mjs",
+            f"{prefix}/app/bin/launch-hidden.ps1",
+            f"{prefix}/app/runtime/node/node.exe",
+            f"{prefix}/app/runtime/node/LICENSE",
+            f"{prefix}/app/node_modules/@kiteon/daemon/package.json",
+        )
+        pkg_entry = f"{prefix}/app/node_modules/@kiteon/daemon/package.json"
+    else:
+        prefix = f"kiteon-daemon-{semver}"
+        required = (
+            f"{prefix}/bin/kiteon-daemon.mjs",
+            f"{prefix}/node_modules/@kiteon/daemon/package.json",
+        )
+        pkg_entry = f"{prefix}/node_modules/@kiteon/daemon/package.json"
+
+    pkg_raw: bytes = b""
+    if archive_path.suffix == ".zip":
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            names = set(zf.namelist())
+            missing = [req for req in required if req not in names]
+            if missing:
+                raise RuntimeError(f"{archive_path.name} missing required entry: {missing[0]}")
+            pkg_raw = zf.read(pkg_entry)
+    else:
+        with tarfile.open(archive_path, "r:gz") as tf:
+            names = {m.name for m in tf.getmembers()}
+            missing = [req for req in required if req not in names]
+            if missing:
+                raise RuntimeError(f"{archive_path.name} missing required entry: {missing[0]}")
+            member_f = tf.extractfile(pkg_entry)
+            if member_f is None:
+                raise RuntimeError(f"{archive_path.name} unreadable entry: {pkg_entry}")
+            pkg_raw = member_f.read()
+
+    try:
+        pkg_data = json.loads(pkg_raw.decode("utf-8"))
+    except Exception as exc:
+        raise RuntimeError(f"{archive_path.name} invalid {pkg_entry}: {exc}") from exc
+    pkg_ver = str(pkg_data.get("version", "")).strip()
+    if pkg_ver != semver:
+        raise RuntimeError(
+            f"{archive_path.name} @kiteon/daemon package.json version ({pkg_ver!r}) does not match expected ({semver!r})"
+        )
 
 
 def smoke_test_extracted_bundle(zip_path: Path, semver: str) -> None:
@@ -1263,6 +1430,20 @@ def smoke_test_win_standalone_bundle(zip_path: Path, semver: str) -> None:
                     check=False,
                     timeout=10,
                 )
+                wait_exit_deadline = time.monotonic() + 3.0
+                while time.monotonic() < wait_exit_deadline:
+                    chk = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {spawned_pid}", "/FO", "CSV", "/NH"],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        check=False,
+                        timeout=5,
+                    )
+                    if str(spawned_pid) not in (chk.stdout or ""):
+                        break
+                    time.sleep(0.15)
                 time.sleep(0.3)
 
 
@@ -1305,6 +1486,7 @@ def verify_daemon_bundle_dir(
         issues = scan_archive_entries(arc)
         if issues:
             raise RuntimeError(f"{arc.name} failed archive hygiene scan: {', '.join(issues[:5])}")
+        verify_archive_structure(arc, semver)
 
     if run_smoke:
         smoke_test_extracted_bundle(archives[0], semver)
@@ -1325,7 +1507,15 @@ def verify_daemon_bundle_dir(
         if sums_path.is_file():
             for raw_line in sums_path.read_text(encoding="utf-8").splitlines():
                 parts = raw_line.strip().split()
-                if len(parts) == 2 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+                if (
+                    len(parts) == 2
+                    and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0])
+                    and parts[1] != "SHA256SUMS"
+                    and "/" not in parts[1]
+                    and "\\" not in parts[1]
+                    and not parts[1].startswith("kiteon-daemon-")
+                    and (out_dir / parts[1]).is_file()
+                ):
                     combined[parts[1]] = parts[0].lower()
         for name, digest in entries:
             combined[name] = digest

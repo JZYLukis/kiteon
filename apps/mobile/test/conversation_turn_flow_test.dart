@@ -3035,5 +3035,140 @@ void main() {
         expect(find.byKey(const Key('tool_output_fail_ed')), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'ACP invoke_subagent PascalCase metadata & swarm add render as SubagentRow while failed subagent keeps turn open',
+      (tester) async {
+        final state = ThreadTimelineState(threadId: 'thr_acp_sub');
+        state.applyEvent(const EventRecord(
+          seq: 1,
+          ts: 1000,
+          threadId: 'thr_acp_sub',
+          segmentId: 'seg_1',
+          kind: 'user_message',
+          payload: {'text': 'Check subagents'},
+        ));
+        state.applyEvent(const EventRecord(
+          seq: 2,
+          ts: 1100,
+          threadId: 'thr_acp_sub',
+          segmentId: 'seg_1',
+          kind: 'tool_call',
+          payload: {
+            'toolCallId': 'tc_inv',
+            'name': 'invoke_subagent',
+            'title': 'invoke_subagent',
+            'kind': 'other',
+            'status': 'completed',
+            'rawInput': {
+              'TypeName': 'research',
+              'Role': 'Codebase Researcher',
+              'Prompt': 'Inspect router paths',
+            },
+          },
+        ));
+        state.applyEvent(const EventRecord(
+          seq: 3,
+          ts: 1200,
+          threadId: 'thr_acp_sub',
+          segmentId: 'seg_1',
+          kind: 'tool_call',
+          payload: {
+            'toolCallId': 'tc_sw_add',
+            'name': 'swarm',
+            'kind': 'other',
+            'status': 'completed',
+            'rawInput': {
+              'action': 'add',
+              'name': 'auditor',
+              'brief': 'Check security invariants',
+            },
+          },
+        ));
+        state.applyEvent(const EventRecord(
+          seq: 4,
+          ts: 1300,
+          threadId: 'thr_acp_sub',
+          segmentId: 'seg_1',
+          kind: 'tool_call',
+          payload: {
+            'toolCallId': 'tc_sw_status',
+            'name': 'swarm',
+            'kind': 'other',
+            'status': 'completed',
+            'rawInput': {'action': 'status'},
+          },
+        ));
+        state.applyEvent(const EventRecord(
+          seq: 5,
+          ts: 1400,
+          threadId: 'thr_acp_sub',
+          segmentId: 'seg_1',
+          kind: 'tool_call',
+          payload: {
+            'toolCallId': 'tc_sub_fail',
+            'name': 'Agent',
+            'kind': 'subagent',
+            'status': 'completed',
+            'subagent': {
+              'agentType': 'Explore',
+              'description': 'Failing child',
+              'status': 'failed',
+            },
+          },
+        ));
+        state.applyEvent(const EventRecord(
+          seq: 6,
+          ts: 1500,
+          threadId: 'thr_acp_sub',
+          segmentId: 'seg_1',
+          kind: 'message_chunk',
+          payload: {'text': 'Finished.'},
+        ));
+
+        final invEntry = state.entries[1];
+        final swarmAddEntry = state.entries[2];
+        final swarmStatusEntry = state.entries[3];
+        expect(isSubagentEntry(invEntry), isTrue);
+        expect(isSubagentEntry(swarmAddEntry), isTrue);
+        expect(isSubagentEntry(swarmStatusEntry), isFalse);
+
+        final s = const KiteonStrings(false);
+        final invHeader = formatSubagentHeader(invEntry, s);
+        expect(invHeader.badge, equals('research'));
+        expect(invHeader.headline, equals('Codebase Researcher'));
+
+        final swarmHeader = formatSubagentHeader(swarmAddEntry, s);
+        expect(swarmHeader.badge, equals('auditor'));
+        expect(swarmHeader.headline, equals('Check security invariants'));
+
+        final items = buildConversationDisplayItems(state.entries, threadIsRunning: false);
+        final turn = items.whereType<TurnWorkDisplayItem>().single;
+        expect(turn.hasError, isTrue);
+        expect(turn.defaultOpen, isTrue);
+
+        var openInv = true;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildKiteonTheme(Brightness.light),
+            home: Scaffold(
+              body: SubagentRow(
+                entry: invEntry,
+                turnRunning: false,
+                strings: s,
+                codeHighlightEnabled: false,
+                isSearchTarget: false,
+                manualOpen: openInv,
+                onToggle: (v) => openInv = v,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('research'), findsOneWidget);
+        expect(find.text('Codebase Researcher'), findsOneWidget);
+        expect(find.text('Inspect router paths'), findsOneWidget);
+      },
+    );
   });
 }

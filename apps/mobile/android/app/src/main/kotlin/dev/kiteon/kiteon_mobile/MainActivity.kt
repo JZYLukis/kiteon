@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Bundle
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -17,6 +18,8 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     companion object {
         private const val SECURITY_CHANNEL = "dev.kiteon/security"
+        private const val SECURITY_PREFS_NAME = "kiteon_security_prefs"
+        private const val KEY_SCREEN_SECURE_ENABLED = "screen_secure_enabled"
         private const val NETWORK_CHANNEL = "dev.kiteon/network"
         private const val NETWORK_STATE_CHANNEL = "dev.kiteon/network_state"
         private const val QR_SCANNER_CHANNEL = "dev.kiteon/qr_scanner"
@@ -33,6 +36,39 @@ class MainActivity : FlutterActivity() {
     private var screenSecureEnabled: Boolean = false
     private var pendingQrResult: MethodChannel.Result? = null
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        screenSecureEnabled = readPersistedScreenSecure()
+        applyScreenSecureFlag(screenSecureEnabled)
+        super.onCreate(savedInstanceState)
+        applyScreenSecureFlag(screenSecureEnabled)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        screenSecureEnabled = readPersistedScreenSecure()
+        applyScreenSecureFlag(screenSecureEnabled)
+    }
+
+    private fun readPersistedScreenSecure(): Boolean {
+        return getSharedPreferences(SECURITY_PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SCREEN_SECURE_ENABLED, false)
+    }
+
+    private fun persistScreenSecure(secure: Boolean) {
+        getSharedPreferences(SECURITY_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SCREEN_SECURE_ENABLED, secure)
+            .apply()
+    }
+
+    private fun applyScreenSecureFlag(secure: Boolean) {
+        if (secure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SECURITY_CHANNEL)
@@ -41,12 +77,9 @@ class MainActivity : FlutterActivity() {
                     "setScreenSecure" -> {
                         val secure = call.argument<Boolean>("secure") ?: false
                         screenSecureEnabled = secure
+                        persistScreenSecure(secure)
                         runOnUiThread {
-                            if (secure) {
-                                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                            } else {
-                                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                            }
+                            applyScreenSecureFlag(secure)
                         }
                         result.success(null)
                     }

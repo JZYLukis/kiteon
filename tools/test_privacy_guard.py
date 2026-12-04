@@ -1,5 +1,7 @@
 import importlib.util
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -260,6 +262,203 @@ class PrivacyGuardTests(unittest.TestCase):
             (repo / "tracked.txt").write_text("email=" + "bob" + "@" + "gmail.com\n", encoding="utf-8")
             wt_fails2 = guard.scan_worktree(repo, [], [])
             self.assertTrue(any("tracked.txt" in f and "personal email" in f for f in wt_fails2))
+
+    def test_isolated_mode_ignores_shadowing_subprocess_module(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            shutil.copy2(GUARD_PATH, tmp_dir / "privacy-guard.py")
+            (tmp_dir / "subprocess.py").write_text(
+                'print("PWNED")\nraise RuntimeError("PWNED")\n',
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [sys.executable, "-I", "privacy-guard.py", "--help"],
+                cwd=str(tmp_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertNotIn("PWNED", res.stdout + res.stderr)
+            self.assertIn("Kiteon privacy", res.stdout)
+
+    def test_case_insensitive_mixed_slash_and_unc_paths(self) -> None:
+        leaky = [
+            "c:/users/" + "realperson/project",
+            "C:\\users\\" + "realperson\\project",
+            "/users/" + "realperson/dev",
+            "/HOME/" + "realperson/dev",
+            "\\\\fileserver\\Users\\" + "realperson\\docs",
+            "\\\\fileserver\\home\\" + "realperson\\docs",
+        ]
+        for sample in leaky:
+            with self.subTest(leaky=sample):
+                self.assertIsNotNone(guard.check_line("path:1", sample, [], []))
+
+        safe = [
+            "https://example.com/users/" + "alice",
+            "\\\\fileserver\\Users\\<user>\\docs",
+            "\\\\fileserver\\home\\user\\docs",
+            "c:/users/username/project",
+            "/HOME/user/project",
+        ]
+        for sample in safe:
+            with self.subTest(safe=sample):
+                self.assertIsNone(guard.check_line("path:2", sample, [], []))
+
+    def test_utf16_le_be_bom_and_bomless_detection_across_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.name", "tester")
+            _git(repo, "config", "user.email", "12345+tester@users.noreply.github.com")
+
+            # Clean base
+            (repo / "base.txt").write_text("clean\n", encoding="utf-8")
+            (repo / "u16_mod.txt").write_bytes("clean line\n".encode("utf-16"))
+            _git(repo, "add", "base.txt", "u16_mod.txt")
+            _git(repo, "commit", "-m", "base")
+
+            # 1. Untracked UTF-16LE BOM + BOM-less UTF-16BE in worktree
+            (repo / "wt_le_bom.txt").write_bytes(b"\xff\xfe" + ("token=" + "ghp_" + "L" * 24 + "\n").encode("utf-16-le"))
+            (repo / "wt_be_nobom.txt").write_bytes(("key=" + "sk-" + "B" * 24 + "\n").encode("utf-16-be"))
+            wt_fails = guard.scan_worktree(repo, [], [])
+            self.assertTrue(any("wt_le_bom.txt" in f and "GitHub token" in f for f in wt_fails), wt_fails)
+            self.assertTrue(any("wt_be_nobom.txt" in f and "cloud/API key" in f for f in wt_fails), wt_fails)
+
+            # 2. Staged added & modified UTF-16 files
+            (repo / "u16_mod.txt").write_bytes(
+                b"\xff\xfe" + ("clean line\ntoken=" + "ghp_" + "M" * 24 + "\n").encode("utf-16-le")
+            )
+            _git(repo, "add", "wt_le_bom.txt", "wt_be_nobom.txt", "u16_mod.txt")
+            staged_fails, _ = guard.scan_staged(repo, [], [])
+            self.assertTrue(any("wt_le_bom.txt" in f for f in staged_fails), staged_fails)
+            self.assertTrue(any("wt_be_nobom.txt" in f for f in staged_fails), staged_fails)
+            self.assertTrue(any("u16_mod.txt" in f for f in staged_fails), staged_fails)
+
+            # 3. Committed UTF-16 caught by scan_commits and scan_full
+            base_sha = guard.run_git(["rev-parse", "HEAD"], cwd=repo).strip()
+            _git(repo, "commit", "-m", "commit utf16 secrets")
+            head_sha = guard.run_git(["rev-parse", "HEAD"], cwd=repo).strip()
+            commit_fails = guard.scan_range(repo, f"{base_sha}..{head_sha}", [], [])
+            self.assertTrue(any("wt_le_bom.txt" in f for f in commit_fails), commit_fails)
+            self.assertTrue(any("u16_mod.txt" in f for f in commit_fails), commit_fails)
+            full_fails = guard.scan_full(repo, [], [])
+            self.assertTrue(any("wt_be_nobom.txt" in f for f in full_fails), full_fails)
+
+    def test_gitattributes_minus_diff_bypass_blocked_in_staged_and_commits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.name", "tester")
+            _git(repo, "config", "user.email", "12345+tester@users.noreply.github.com")
+
+            (repo / ".gitattributes").write_text("*.secret -diff\n", encoding="utf-8")
+            (repo / "app.secret").write_text("safe=1\n", encoding="utf-8")
+            _git(repo, "add", ".gitattributes", "app.secret")
+            _git(repo, "commit", "-m", "base")
+            base_sha = guard.run_git(["rev-parse", "HEAD"], cwd=repo).strip()
+
+            (repo / "app.secret").write_text("token=" + "ghp_" + "D" * 24 + "\n", encoding="utf-8")
+            _git(repo, "add", "app.secret")
+            staged_fails, _ = guard.scan_staged(repo, [], [])
+            self.assertTrue(any("app.secret" in f and "GitHub token" in f for f in staged_fails), staged_fails)
+
+            _git(repo, "commit", "-m", "sneak past -diff")
+            head_sha = guard.run_git(["rev-parse", "HEAD"], cwd=repo).strip()
+            range_fails = guard.scan_range(repo, f"{base_sha}..{head_sha}", [], [])
+            self.assertTrue(any("app.secret" in f and "GitHub token" in f for f in range_fails), range_fails)
+
+    def test_scan_full_handles_submodule_gitlink_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sub = root / "sub"
+            repo = root / "repo"
+            sub.mkdir()
+            repo.mkdir()
+
+            _git(sub, "init", "-b", "main")
+            _git(sub, "config", "user.name", "tester")
+            _git(sub, "config", "user.email", "12345+tester@users.noreply.github.com")
+            (sub / "lib.txt").write_text("sub clean\n", encoding="utf-8")
+            _git(sub, "add", "lib.txt")
+            _git(sub, "commit", "-m", "sub init")
+            sub_sha = guard.run_git(["rev-parse", "HEAD"], cwd=sub).strip()
+
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.name", "tester")
+            _git(repo, "config", "user.email", "12345+tester@users.noreply.github.com")
+            (repo / "main.txt").write_text("repo clean\n", encoding="utf-8")
+            _git(repo, "add", "main.txt")
+            _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{sub_sha},vendor/sub")
+            _git(repo, "commit", "-m", "add gitlink")
+
+            self.assertEqual(guard.scan_full(repo, [], []), [])
+            self.assertEqual(guard.scan_worktree(repo, [], []), [])
+
+    def test_p2_forbidden_exts_author_name_symlink_target_and_redacted_output(self) -> None:
+        # 1. .mobileprovision and .p8 blocked
+        for blocked in ("ios/dev.mobileprovision", "keys/AuthKey_ABC.p8"):
+            self.assertTrue(guard._is_forbidden_path(blocked), blocked)
+
+        # 2. Sensitive snippets are redacted in check_line & check_git_identity output
+        secret_tok = "ghp_" + "SecretTokenValue999999999"
+        tok_hit = guard.check_line("cfg:1", f"token={secret_tok}", [], [])
+        assert tok_hit is not None
+        self.assertIn("ghp_***", tok_hit)
+        self.assertNotIn("SecretTokenValue", tok_hit)
+
+        pw_hit = guard.check_line("gradle:1", "store" + "Password=SuperSecretPassword123", [], [])
+        assert pw_hit is not None
+        self.assertIn("store" + "Password=***", pw_hit)
+        self.assertNotIn("SuperSecretPassword123", pw_hit)
+
+        home_hit = guard.check_line("doc:1", "C:\\Users\\" + "alice_real\\proj", [], [])
+        assert home_hit is not None
+        self.assertIn("<redacted>", home_hit)
+        self.assertNotIn("alice_real", home_hit)
+
+        email_hit = guard.check_line("mail:1", "alice" + "@" + "gmail.com", [], [])
+        assert email_hit is not None
+        self.assertIn("a***@" + "gmail.com", email_hit)
+        self.assertNotIn("alice@", email_hit)
+
+        # 3. check_git_identity checks user.name against exact/regex/personal-email & redacts email
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.name", "RealAuthorName")
+            _git(repo, "config", "user.email", "bob" + "@" + "gmail.com")
+            id_fails = guard.check_git_identity(repo, exact_terms=["RealAuthorName"])
+            self.assertTrue(any("user.name" in f for f in id_fails), id_fails)
+            self.assertTrue(any(("b***@" + "gmail.com") in f for f in id_fails), id_fails)
+            self.assertFalse(any(("bob@" + "gmail.com") in f for f in id_fails), id_fails)
+
+        # 4. scan_worktree inspects symlink target and emits a stderr note
+        import io
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.name", "tester")
+            _git(repo, "config", "user.email", "12345+tester@users.noreply.github.com")
+            link_path = repo / "ext_link"
+            link_path.write_text("placeholder\n", encoding="utf-8")
+            _git(repo, "add", "ext_link")
+            _git(repo, "commit", "-m", "base")
+
+            err_buf = io.StringIO()
+            with mock.patch.object(Path, "is_symlink", autospec=True, side_effect=lambda p: p.name == "ext_link"), \
+                 mock.patch.object(guard.os, "readlink", return_value="C:\\Users\\" + "realperson\\secret"):
+                with redirect_stderr(err_buf):
+                    wt_fails = guard.scan_worktree(repo, [], [])
+            self.assertIn("skipping symlink ext_link", err_buf.getvalue())
+            self.assertTrue(any("symlink-target" in f and "<redacted>" in f for f in wt_fails), wt_fails)
+            self.assertFalse(any("realperson" in f for f in wt_fails), wt_fails)
 
 
 if __name__ == "__main__":

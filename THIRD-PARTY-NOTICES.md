@@ -3,7 +3,7 @@
 Kiteon is licensed under the [Apache License, Version 2.0](LICENSE).
 This file lists the audited third-party open-source components used across Kiteon's Node.js workspaces, Dart/Flutter mobile client, and Android native layer, together with required upstream notices.
 
-Every dependency is continuously audited by [`tools/license-audit.py`](tools/license-audit.py) as part of [`tools/quality_gate.sh`](tools/quality_gate.sh). **Zero GPL, AGPL, or LGPL dependencies** are included in Kiteon (see the two explicitly audited, non-propagating exceptions in Section 4).
+Every dependency is continuously audited by [`tools/license-audit.py`](tools/license-audit.py) as part of [`tools/quality_gate.sh`](tools/quality_gate.sh). **Zero copyleft-propagating GPL, AGPL, or LGPL dependencies** are included in Kiteon (see the two explicitly audited, non-propagating exceptions in Section 4).
 
 ---
 

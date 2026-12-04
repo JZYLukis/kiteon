@@ -45,6 +45,19 @@ function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+async function waitUntil(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 4_000,
+  intervalMs = 15,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise<void>((r) => setTimeout(r, intervalMs));
+  }
+  assert.equal(await predicate(), true, `Timed out waiting after ${timeoutMs}ms`);
+}
+
 function waitForMessage(
   client: KiteonNodeClient,
   predicate: (msg: DaemonMessage) => boolean,
@@ -567,7 +580,6 @@ test("Crash safety regressions: shutdown during pending permission (P0-3), missi
 
     await client.close();
     await core.shutdown();
-    await new Promise((r) => setTimeout(r, 50));
     assert.equal(unhandled.length, 0, `Expected 0 unhandled rejections, got: ${String(unhandled[0])}`);
   } finally {
     process.off("unhandledRejection", onUnhandled);
@@ -598,7 +610,7 @@ test("Cross-phase audit regressions: shutdown leaves threads idle, per-IP pendin
         stalled2.once("error", rej);
       }),
     ]);
-    await new Promise((r) => setTimeout(r, 30));
+    await waitUntil(() => server.sessionRouter.activeConnectionCount === 2);
 
     const blockedCode = await new Promise<number>((resolve) => {
       const stalled3 = new WebSocket(wsUrl);
@@ -608,7 +620,7 @@ test("Cross-phase audit regressions: shutdown leaves threads idle, per-IP pendin
 
     stalled1.close();
     stalled2.close();
-    await new Promise((r) => setTimeout(r, 40));
+    await waitUntil(() => server.sessionRouter.activeConnectionCount === 0);
 
     // 2. Active turn interrupted by clean core.shutdown() settles thread to "idle" (NOT "error")
     const dpk = core.identityStore.identityPublicKeyBase64Url;
@@ -1220,10 +1232,7 @@ test("Outbound RelayUplinkClient: E2EE pairing over blind relay, LAN+Relay multi
 
     // 6. Relay server bounce -> RelayUplinkClient automatically detects drop, reconnects & paired client resumes
     await relay.stop();
-    const dropDeadline = Date.now() + 2_000;
-    while (uplink.status === "connected" && Date.now() < dropDeadline) {
-      await new Promise((r) => setTimeout(r, 15));
-    }
+    await waitUntil(() => uplink.status !== "connected", 2_000, 15);
     assert.equal(uplink.status, "reconnecting");
     relay = new KiteonRelayServer({
       host: "127.0.0.1",
@@ -1381,7 +1390,7 @@ test("Phase 4 Batch 2 adversarial regressions: P1-3 relay pending isolation, P1-
     const tinyRouter = new KiteonSessionRouter(core, { maxConnections: 0 });
     tinyRouter.handleConnection(stalledSock, "127.0.0.1");
     assert.equal(closeCalled, true);
-    await new Promise((r) => setTimeout(r, 320));
+    await waitUntil(() => terminated, 2_000, 20);
     assert.equal(terminated, true, "Stalled CLOSING socket must be terminated by fallback timer");
 
     // P2-3: Malicious relay sending relay_ready without prior relay_challenge must be rejected (1008)
@@ -1664,13 +1673,7 @@ test("Round 2 audit: bounded PendingPermission.rawInput, UTF-8 live chunk splitt
     core.subscribeThread(tid, 0, { clientId: "obs", send: (m) => liveMsgs.push(m) });
 
     await core.sendPrompt(tid, "[BIG_PERM]");
-    const permDeadline = Date.now() + 3000;
-    while (
-      !liveMsgs.some((m) => m.type === "event" && m.event.kind === "permission_request") &&
-      Date.now() < permDeadline
-    ) {
-      await new Promise((r) => setTimeout(r, 15));
-    }
+    await waitUntil(() => liveMsgs.some((m) => m.type === "event" && m.event.kind === "permission_request"), 3_000, 15);
     const syncWithPerm = core.subscribeThread(tid, 0, { clientId: "obs2", send() {} });
     assert.equal(syncWithPerm.type, "sync_batch");
     if (syncWithPerm.type === "sync_batch") {
@@ -1681,24 +1684,12 @@ test("Round 2 audit: bounded PendingPermission.rawInput, UTF-8 live chunk splitt
       assert.ok(Buffer.byteLength(JSON.stringify(syncWithPerm.pendingPermissions), "utf8") < 16 * 1024);
       core.replyPermission(tid, syncWithPerm.pendingPermissions[0]!.requestId, "selected", "allow", "obs2");
     }
-    const done1Deadline = Date.now() + 3000;
-    while (
-      !liveMsgs.some((m) => m.type === "event" && m.event.kind === "turn_completed") &&
-      Date.now() < done1Deadline
-    ) {
-      await new Promise((r) => setTimeout(r, 15));
-    }
+    await waitUntil(() => liveMsgs.some((m) => m.type === "event" && m.event.kind === "turn_completed"), 3_000, 15);
 
     // 2. Giant multi-byte UTF-8 agent_message_chunk is split into <= 512 KiB UTF-8 chunks with lossless reassembly
     liveMsgs.length = 0;
     await core.sendPrompt(tid, "[BIG_CHUNK]");
-    const done2Deadline = Date.now() + 3000;
-    while (
-      !liveMsgs.some((m) => m.type === "event" && m.event.kind === "turn_completed") &&
-      Date.now() < done2Deadline
-    ) {
-      await new Promise((r) => setTimeout(r, 15));
-    }
+    await waitUntil(() => liveMsgs.some((m) => m.type === "event" && m.event.kind === "turn_completed"), 3_000, 15);
     const chunks = liveMsgs
       .filter(
         (m): m is Extract<DaemonMessage, { type: "event" }> =>
@@ -2325,10 +2316,7 @@ test("Incremental syncEpoch protocol & RelayUplinkClient silent-pong keepalive t
     silentUplink.start();
     await silentUplink.waitUntilConnected(3_000);
 
-    const deadline = Date.now() + 2_000;
-    while ((!sawPing || !closedByTimeout) && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
+    await waitUntil(() => sawPing && closedByTimeout, 2_000, 20);
     assert.equal(sawPing, true, "Expected RelayUplinkClient to send keepalive ping");
     assert.equal(closedByTimeout, true, "Expected dead relay without pong to trigger uplink termination");
   } finally {
@@ -2511,5 +2499,310 @@ test("P2 pipelined fast-start: daemon handles encrypted requests immediately beh
     await core.shutdown();
     fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
     fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
+});
+
+test("DaemonCore + ACP end-to-end: lifts _meta.kiteon toolName & structured subagent without duplicating fallback content", async () => {
+  const dataDir = makeTempDir("kiteon-meta-sub-data-");
+  const wsDir = makeTempDir("kiteon-meta-sub-ws-");
+  const core = new DaemonCore({
+    dataDir,
+    daemonName: "Meta Subagent Host",
+    engines: [{ id: "fake", command: process.execPath, args: [FAKE_AGENT_PATH] }],
+    defaultEngineId: "fake",
+  });
+  const server = new KiteonWsServer(core, { host: "127.0.0.1", port: 0 });
+  const addr = await server.start();
+  const url = `ws://127.0.0.1:${addr.port}${addr.wsPath}`;
+
+  try {
+    const pair = core.issuePairingToken(60_000);
+    const parsed = parsePairingUri(pair.buildUri(url));
+    const client = new KiteonNodeClient({
+      url: parsed.url,
+      clientId: "meta-sub-client",
+      clientIdentity: generateIdentityKeyPair(),
+      pinnedDaemonIdentityPub: parsed.daemonIdentityPub,
+      pairingToken: parsed.pairingToken,
+    });
+    await client.connect();
+
+    const created = await client.request({ type: "create_thread", cwd: wsDir });
+    assert.equal(created.ok, true);
+    const threadId = (created.result!.thread as { threadId: string }).threadId;
+    await client.request({ type: "subscribe_thread", threadId, afterSeq: 0 });
+
+    const collected: EventRecord[] = [];
+    client.on("message", (m: DaemonMessage) => {
+      if (m.type === "event" && m.event.threadId === threadId) {
+        collected.push(m.event);
+      }
+    });
+    const doneP = waitForMessage(client, (m) => m.type === "event" && m.event.kind === "turn_completed");
+    await client.request({ type: "send_prompt", threadId, text: "[META_SUBAGENT] run" });
+    await doneP;
+
+    const toolEvents = collected.filter(
+      (e) => (e.kind === "tool_call" || e.kind === "tool_call_update") && e.payload.toolCallId === "tc_meta_sub_1",
+    );
+    assert.equal(toolEvents.length, 3);
+
+    // 1. Initial tool_call lifts toolName & promotes kind to "subagent"
+    assert.equal(toolEvents[0]!.payload.name, "Agent");
+    assert.equal(toolEvents[0]!.payload.kind, "subagent");
+    assert.equal((toolEvents[0]!.payload.subagent as Record<string, unknown>)?.agentType, "Explore");
+    assert.equal(toolEvents[0]!.payload.rawOutput, undefined);
+
+    // 2. Running update forwards structured steps and does NOT leak fallback plain-text transcript into rawOutput
+    assert.equal(toolEvents[1]!.payload.kind, "subagent");
+    assert.equal(toolEvents[1]!.payload.rawOutput, undefined);
+    const runningSub = toolEvents[1]!.payload.subagent as Record<string, unknown>;
+    assert.equal(runningSub?.stepCount, 1);
+    assert.equal((runningSub?.steps as Array<Record<string, unknown>>)?.[0]?.title, "Bash: ls -1");
+
+    // 3. Final update populates rawOutput cleanly from subagent.result
+    assert.equal(toolEvents[2]!.payload.rawOutput, "Clean.");
+    const doneSub = toolEvents[2]!.payload.subagent as Record<string, unknown>;
+    assert.equal(doneSub?.status, "completed");
+    assert.equal(doneSub?.result, "Clean.");
+
+    await client.close();
+  } finally {
+    await server.close();
+    await core.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
+});
+
+test("P2 daemon hardening: undeclared capabilities partial fallback, /ws Origin 403, TestClient timeout, EventJournal corruption/backup recovery, and sendPrompt vs switchEngine serialization", async () => {
+  const dir = makeTempDir("kiteon-p2-daemon-");
+  const journalDir = path.join(dir, "journal");
+  const wsDir = path.join(dir, "ws");
+  fs.mkdirSync(wsDir, { recursive: true });
+
+  try {
+    // 1. EventJournal: corrupt threads.json quarantine + rebuild from JSONL (no orphan GC during recovery!),
+    //    tool_call coalesced flush, identity.json.bak recovery, and double-corrupt throw
+    const j1 = new EventJournal(journalDir);
+    j1.createThread(
+      {
+        threadId: "thr_rec_1",
+        title: "Recover Me",
+        cwd: wsDir,
+        activeSegmentId: "seg_1",
+        activeEngineId: "fake",
+        status: "idle",
+        latestSeq: 0,
+        createdAt: 100,
+        updatedAt: 100,
+      },
+      { segmentId: "seg_1", engineId: "fake", engineSessionId: "s1", cwd: wsDir, startedAt: 100 },
+    );
+    j1.appendEvent("thr_rec_1", "seg_1", "segment_started", {
+      engineId: "fake",
+      engineSessionId: "s1",
+      cwd: wsDir,
+    });
+    j1.appendEvent("thr_rec_1", "seg_1", "session_info", { title: "Recovered Title" });
+    j1.appendEvent("thr_rec_1", "seg_1", "user_message", { text: "hi" });
+    j1.appendEvent("thr_rec_1", "seg_1", "tool_call", { toolCallId: "tc_1", title: "Burst" });
+    j1.close();
+
+    // Corrupt threads.json + add an extra unindexed JSONL thread file (must be rebuilt, NOT deleted by GC!)
+    fs.writeFileSync(path.join(journalDir, "threads.json"), "{broken json", "utf8");
+    const extraJsonl = path.join(journalDir, "threads", "thr_extra.events.jsonl");
+    fs.writeFileSync(
+      extraJsonl,
+      JSON.stringify({
+        seq: 1,
+        ts: 200,
+        threadId: "thr_extra",
+        segmentId: "seg_x",
+        kind: "segment_started",
+        payload: { engineId: "fake", engineSessionId: "sx", cwd: wsDir },
+      }) + "\n",
+      "utf8",
+    );
+
+    const j2 = new EventJournal(journalDir);
+    const rebuiltThreads = j2.listThreads();
+    assert.equal(rebuiltThreads.length, 2);
+    assert.equal(j2.getThread("thr_rec_1")?.title, "Recovered Title");
+    assert.equal(j2.getThread("thr_rec_1")?.latestSeq, 4);
+    assert.ok(j2.getThread("thr_extra"), "Corrupt recovery must rebuild extra JSONL instead of GCing it");
+    const quarantineFiles = fs.readdirSync(journalDir).filter((f) => f.startsWith("threads.json.corrupt."));
+    assert.equal(quarantineFiles.length, 1);
+
+    // Clean load DOES GC orphan JSONL files
+    fs.writeFileSync(
+      path.join(journalDir, "threads", "thr_orphan.events.jsonl"),
+      JSON.stringify({ seq: 1, ts: 300, threadId: "thr_orphan", segmentId: "seg_o", kind: "user_message", payload: {} }) + "\n",
+      "utf8",
+    );
+    const j3 = new EventJournal(journalDir);
+    assert.equal(fs.existsSync(path.join(journalDir, "threads", "thr_orphan.events.jsonl")), false);
+    j3.close();
+
+    // IdentityAndTrustStore: backup creation, primary corruption recovery from .bak, and double-corruption throw
+    const idDir = path.join(dir, "identity");
+    const { IdentityAndTrustStore } = await import("../src/store/event-journal.js");
+    const id1 = new IdentityAndTrustStore(idDir, "IdHost");
+    const origId = id1.daemonId;
+    const origPub = id1.identityPublicKeyBase64Url;
+    const peerKp = generateIdentityKeyPair();
+    id1.registerPairedClient({
+      clientId: "peer-1",
+      clientIdentityPub: toBase64Url(peerKp.publicKey),
+      label: "Phone",
+      pairedAt: 100,
+    });
+    assert.equal(fs.existsSync(path.join(idDir, "identity.json.bak")), true);
+    assert.equal(id1.revokePairedClient(`  ${toBase64Url(peerKp.publicKey)}  `), true);
+
+    // Corrupt primary identity.json -> recovers cleanly from identity.json.bak
+    fs.writeFileSync(path.join(idDir, "identity.json"), "{truncated", "utf8");
+    const id2 = new IdentityAndTrustStore(idDir, "IdHost");
+    assert.equal(id2.daemonId, origId);
+    assert.equal(id2.identityPublicKeyBase64Url, origPub);
+
+    // Corrupt BOTH primary and .bak -> throws loudly instead of silently generating new key
+    fs.writeFileSync(path.join(idDir, "identity.json"), "{truncated", "utf8");
+    fs.writeFileSync(path.join(idDir, "identity.json.bak"), "{also-corrupt", "utf8");
+    assert.throws(() => new IdentityAndTrustStore(idDir, "IdHost"), /Failed to load daemon identity/i);
+
+    // 2. Undeclared capabilities default to "partial" + /ws Origin 403 + TestClient requestTimeoutMs
+    const { DaemonIdentityHost } = await import("../src/core/identity-host.js");
+    const minDir = path.join(dir, "min-backend");
+    const minIdHost = new DaemonIdentityHost(minDir, "MinHost");
+    const minBackend = {
+      identityStore: minIdHost.identityStore,
+      issuePairingToken: (ttl?: number) => minIdHost.issuePairingToken(ttl),
+      hasValidPairingTokenId: (id: string) => minIdHost.hasValidPairingTokenId(id),
+      verifyAndConsumePairingProof: (id: string, h: Uint8Array, p: Uint8Array) =>
+        minIdHost.verifyAndConsumePairingProof(id, h, p),
+      registerConnection() {},
+      unregisterConnection() {},
+      listEngines: () => ({ engines: [{ id: "m1", name: "Min", isDefault: true }], defaultEngineId: "m1" }),
+      probeEngineModels: async () => ({ engines: [{ id: "m1", name: "Min", isDefault: true }], defaultEngineId: "m1" }),
+      listThreads: async () => new Promise<never>(() => {
+        // Intentionally hang to test TestClient requestTimeoutMs
+      }),
+      createThread: async () => { throw new Error("unused"); },
+      renameThread: async () => { throw new Error("unused"); },
+      deleteThread: async () => ({ deleted: true as const, threadId: "x" }),
+      switchEngine: async () => { throw new Error("unused"); },
+      subscribeThread: async () => { throw new Error("unused"); },
+      getThreadHistory: async () => { throw new Error("unused"); },
+      unsubscribeThread() {},
+      sendPrompt: async () => ({ accepted: true as const }),
+      cancelTurn: () => ({ cancelled: false }),
+      replyPermission: () => ({ resolved: true as const }),
+      setMode: async () => ({ configOptions: [], availableCommands: [] }),
+      setConfigOption: async () => ({ configOptions: [], availableCommands: [] }),
+      shutdown: async () => {},
+    };
+    const wsSrv = new KiteonWsServer(minBackend, { host: "127.0.0.1", port: 0 });
+    const wsAddr = await wsSrv.start();
+    const minUrl = `ws://127.0.0.1:${wsAddr.port}${wsAddr.wsPath}`;
+
+    try {
+      // Non-empty Origin on /ws upgrade rejected with 403 Forbidden
+      const originStatus = await new Promise<number>((resolve, reject) => {
+        const wsEvil = new WebSocket(minUrl, { headers: { Origin: "https://evil.example" } });
+        wsEvil.once("unexpected-response", (_req, res) => {
+          resolve(res.statusCode ?? 0);
+          wsEvil.terminate();
+        });
+        wsEvil.once("open", () => reject(new Error("Should not accept /ws with Origin")));
+        wsEvil.once("error", () => {});
+      });
+      assert.equal(originStatus, 403);
+
+      const tok = minIdHost.issuePairingToken(60_000).token;
+      const cli = new KiteonNodeClient({
+        url: minUrl,
+        clientId: "min-client",
+        clientIdentity: generateIdentityKeyPair(),
+        pinnedDaemonIdentityPub: minIdHost.identityStore.identityPublicKeyBase64Url,
+        pairingToken: tok,
+        requestTimeoutMs: 120,
+      });
+      await cli.connect();
+
+      const capResp = await cli.request({ type: "get_capabilities" });
+      assert.equal(capResp.ok, true);
+      const caps = (capResp.result as { capabilities: { capabilities: Record<string, { level: string; reason?: string }> } }).capabilities.capabilities;
+      assert.equal(caps.sessionCrud?.level, "partial");
+      assert.match(caps.sessionCrud?.reason ?? "", /not explicitly declared/i);
+      for (const item of Object.values(caps)) {
+        assert.notEqual(item.level, "native");
+      }
+
+      await assert.rejects(() => cli.request({ type: "list_threads" }), /Request timeout \(120ms\): list_threads/);
+      await cli.close();
+    } finally {
+      await wsSrv.close();
+    }
+
+    // 3. sendPrompt vs switchEngine serialization prevents race during cold rehydration
+    const slowRaceScript = path.join(dir, "race-agent.cjs");
+    fs.writeFileSync(
+      slowRaceScript,
+      `
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } }) + "\\n");
+    }, 80);
+  } else if (msg.method === "session/new") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "race_" + Math.random() } }) + "\\n");
+  } else if (msg.method === "session/prompt") {
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+    }, 100);
+  }
+});
+`,
+      "utf8",
+    );
+    const raceDataDir = path.join(dir, "race-data");
+    const core1 = new DaemonCore({
+      dataDir: raceDataDir,
+      engines: [
+        { id: "e1", command: process.execPath, args: [slowRaceScript] },
+        { id: "e2", command: process.execPath, args: [slowRaceScript] },
+      ],
+      defaultEngineId: "e1",
+    });
+    const thr = await core1.createThread(wsDir, "e1");
+    await core1.shutdown();
+
+    const core2 = new DaemonCore({
+      dataDir: raceDataDir,
+      engines: [
+        { id: "e1", command: process.execPath, args: [slowRaceScript] },
+        { id: "e2", command: process.execPath, args: [slowRaceScript] },
+      ],
+      defaultEngineId: "e1",
+    });
+    try {
+      // Trigger cold sendPrompt and immediate concurrent switchEngine -> switchEngine must wait for serialized queue and see TURN_IN_PROGRESS
+      const pPrompt = core2.sendPrompt(thr.threadId, "hello");
+      const pSwitch = core2.switchEngine(thr.threadId, "e2");
+      const [promptRes, switchOutcome] = await Promise.allSettled([pPrompt, pSwitch]);
+      assert.equal(promptRes.status, "fulfilled");
+      assert.equal(switchOutcome.status, "rejected");
+      assert.equal((switchOutcome.reason as { code?: string })?.code, "TURN_IN_PROGRESS");
+      await waitUntil(() => core2.journal.getThread(thr.threadId)?.status === "idle", 4_000, 15);
+    } finally {
+      await core2.shutdown();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });

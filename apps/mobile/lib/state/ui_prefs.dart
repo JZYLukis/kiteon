@@ -19,6 +19,7 @@ class UiPrefsController extends ChangeNotifier {
     Locale initialLocale = const Locale('en'),
     ThemeMode initialThemeMode = ThemeMode.system,
     bool initialCodeHighlight = true,
+    bool initialAutoLoadRemoteImages = false,
     bool initialFollowStreamingOutput = true,
     ToolDetailsDisplayMode initialToolDetailsDisplayMode =
         ToolDetailsDisplayMode.smart,
@@ -33,6 +34,7 @@ class UiPrefsController extends ChangeNotifier {
   })  : _locale = initialLocale,
         _themeMode = initialThemeMode,
         _codeHighlightEnabled = initialCodeHighlight,
+        _autoLoadRemoteImages = initialAutoLoadRemoteImages,
         _followStreamingOutput = initialFollowStreamingOutput,
         _toolDetailsDisplayMode = initialToolDetailsDisplayMode,
         _groupConsecutiveTools = initialGroupConsecutiveTools,
@@ -52,6 +54,7 @@ class UiPrefsController extends ChangeNotifier {
   Locale _locale;
   ThemeMode _themeMode;
   bool _codeHighlightEnabled;
+  bool _autoLoadRemoteImages;
   bool _followStreamingOutput;
   ToolDetailsDisplayMode _toolDetailsDisplayMode;
   bool _groupConsecutiveTools;
@@ -72,6 +75,7 @@ class UiPrefsController extends ChangeNotifier {
   Locale get locale => _locale;
   ThemeMode get themeMode => _themeMode;
   bool get codeHighlightEnabled => _codeHighlightEnabled;
+  bool get autoLoadRemoteImages => _autoLoadRemoteImages;
   bool get followStreamingOutput => _followStreamingOutput;
   ToolDetailsDisplayMode get toolDetailsDisplayMode => _toolDetailsDisplayMode;
   bool get groupConsecutiveTools => _groupConsecutiveTools;
@@ -123,6 +127,10 @@ class UiPrefsController extends ChangeNotifier {
       if (!_dirtyFields.contains('codeHighlightEnabled') &&
           decoded['codeHighlightEnabled'] is bool) {
         _codeHighlightEnabled = decoded['codeHighlightEnabled']! as bool;
+      }
+      if (!_dirtyFields.contains('autoLoadRemoteImages') &&
+          decoded['autoLoadRemoteImages'] is bool) {
+        _autoLoadRemoteImages = decoded['autoLoadRemoteImages']! as bool;
       }
       if (!_dirtyFields.contains('followStreamingOutput') &&
           decoded['followStreamingOutput'] is bool) {
@@ -253,6 +261,14 @@ class UiPrefsController extends ChangeNotifier {
     await _persist();
   }
 
+  Future<void> setAutoLoadRemoteImages(bool enabled) async {
+    if (_autoLoadRemoteImages == enabled) return;
+    _dirtyFields.add('autoLoadRemoteImages');
+    _autoLoadRemoteImages = enabled;
+    _safeNotify();
+    await _persist();
+  }
+
   Future<void> setFollowStreamingOutput(bool enabled) async {
     if (_followStreamingOutput == enabled) return;
     _dirtyFields.add('followStreamingOutput');
@@ -377,6 +393,7 @@ class UiPrefsController extends ChangeNotifier {
         'locale': _locale.languageCode == 'zh' ? 'zh' : 'en',
         'themeMode': modeStr,
         'codeHighlightEnabled': _codeHighlightEnabled,
+        'autoLoadRemoteImages': _autoLoadRemoteImages,
         'followStreamingOutput': _followStreamingOutput,
         'toolDetailsDisplayMode': _toolDetailsDisplayMode.name,
         'groupConsecutiveTools': _groupConsecutiveTools,
@@ -404,4 +421,23 @@ class UiPrefsController extends ChangeNotifier {
     _disposed = true;
     super.dispose();
   }
+}
+
+/// Exposes [UiPrefsController] to descendant widgets (such as
+/// [KiteonMarkdownView]) without threading preference flags through every
+/// intermediate layout widget.
+class KiteonUiPrefsScope extends InheritedNotifier<UiPrefsController> {
+  const KiteonUiPrefsScope({
+    super.key,
+    required UiPrefsController super.notifier,
+    required super.child,
+  });
+
+  static UiPrefsController? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<KiteonUiPrefsScope>()
+      ?.notifier;
+
+  static UiPrefsController? readOf(BuildContext context) => context
+      .getInheritedWidgetOfExactType<KiteonUiPrefsScope>()
+      ?.notifier;
 }

@@ -31,7 +31,7 @@ Finally, we want to deliver daily-driver value fastest by focusing Phases 1–2 
    - **Block 2 — Shared Wire & E2EE Contract (`packages/protocol`)**:
      - Pure schema/type contract and parity test vectors shared across TypeScript and Dart.
    - **Block 3 — Stateless E2EE Blind Relay (`packages/relay`)**:
-     - ~200-line zero-business-logic blind relay targeting Cloudflare Workers and Docker, reusable by any E2EE WebSocket app.
+     - Minimal zero-business-logic blind relay targeting Cloudflare Workers and Docker, reusable by any E2EE WebSocket app (initially prototyped as ~200 lines; grew to ~2,200 lines across hardened Cloudflare Workers Durable Object + Node runtimes while remaining strictly zero-business-logic).
    - **Block 4 — UI-Agnostic Mobile Client Package (`apps/mobile/packages/kiteon_client`)**:
      - Encapsulates E2EE framing, pairing, LAN/relay racing, `seq` delta recovery, and session event streams in a pure Dart package cleanly decoupled from Flutter UI widgets.
 

@@ -86,12 +86,27 @@ class ThreadInspectableSummary {
   }
 }
 
+final Expando<({int rev, int entriesLen, int permsLen, ThreadInspectableSummary summary})>
+    _inspectablesMemoExpando = Expando();
+
 /// Extracts live diffs, subagents, and any active plan markdown from [timeline].
+/// Memoized per `(timeline, revision)` so 32ms streaming chunks on unrelated
+/// state or unchanged timelines skip redundant O(entries) scans.
 ThreadInspectableSummary summarizeThreadInspectables(
   ThreadTimelineState? timeline,
 ) {
   if (timeline == null) {
     return const ThreadInspectableSummary(diffs: [], subagents: []);
+  }
+  final rev = timeline.revision;
+  final entriesLen = timeline.entryCount;
+  final permsLen = timeline.pendingPermissions.length;
+  final cached = _inspectablesMemoExpando[timeline];
+  if (cached != null &&
+      cached.rev == rev &&
+      cached.entriesLen == entriesLen &&
+      cached.permsLen == permsLen) {
+    return cached.summary;
   }
   final diffs = <DiffContent>[];
   final subagents = <TimelineEntry>[];
@@ -116,12 +131,19 @@ ThreadInspectableSummary summarizeThreadInspectables(
       planMarkdown = p.description!.trim();
     }
   }
-  return ThreadInspectableSummary(
+  final summary = ThreadInspectableSummary(
     diffs: diffs,
     subagents: subagents,
     activePlanTitle: planTitle,
     activePlanMarkdown: planMarkdown,
   );
+  _inspectablesMemoExpando[timeline] = (
+    rev: rev,
+    entriesLen: entriesLen,
+    permsLen: permsLen,
+    summary: summary,
+  );
+  return summary;
 }
 
 /// Docked Right Companion Inspector pane (ADR 0009 §2.4).

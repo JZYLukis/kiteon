@@ -2,9 +2,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kiteon_mobile/core/l10n.dart';
 import 'package:kiteon_mobile/core/theme.dart';
 import 'package:kiteon_mobile/ui/kiteon_logo.dart';
 import 'package:kiteon_mobile/ui/motion.dart';
+import 'package:kiteon_mobile/ui/status_badge.dart';
 
 /// Alpha-composites [fg] over opaque [bg] for accurate WCAG contrast calculation.
 Color _composite(Color fg, Color bg) {
@@ -87,6 +89,34 @@ void main() {
     expect(_contrastRatio(dc.brandAccentBright, dc.card), greaterThanOrEqualTo(7.0));
     expect(_contrastRatio(dc.brandAccentBright, dc.accent), greaterThanOrEqualTo(7.0));
     expect(_contrastRatio(dc.destructive, dc.card), greaterThanOrEqualTo(4.5));
+  });
+
+  test('Status badge pills meet WCAG AA (>= 4.5:1) alpha-composited on card and sidebar in light and dark themes', () {
+    const strings = KiteonStrings(false);
+    const statuses = [
+      'running',
+      'waiting_permission',
+      'error',
+      'completed_unread',
+      'completed',
+      'idle',
+    ];
+    for (final spec in [AppThemeSpec.light, AppThemeSpec.dark]) {
+      final c = spec.colors;
+      for (final backdrop in [c.card, c.sidebar]) {
+        for (final status in statuses) {
+          final badge = threadStatusBadge(c, strings, status);
+          final compositedBg = _composite(badge.surface, backdrop);
+          final ratio = _contrastRatio(badge.color, compositedBg);
+          expect(
+            ratio,
+            greaterThanOrEqualTo(4.5),
+            reason: 'Status "$status" contrast on ${backdrop == c.card ? "card" : "sidebar"} '
+                '(${spec == AppThemeSpec.light ? "light" : "dark"}) was ${ratio.toStringAsFixed(2)}',
+          );
+        }
+      }
+    }
   });
 
   testWidgets('KiteonLogo renders mark and appIcon cleanly in both light and dark themes', (tester) async {

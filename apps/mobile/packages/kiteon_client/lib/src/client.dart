@@ -333,6 +333,10 @@ class KiteonClient {
     return connectCompleter.future;
   }
 
+  static const int _maxInboundFrameChars =
+      kiteonMaxEncryptedCiphertextChars + 4096;
+  static const int _maxDeferredEventsPerThread = 4096;
+
   Future<void> _runConnectHandshake({
     required int gen,
     required Uri wsUri,
@@ -383,9 +387,20 @@ class KiteonClient {
       final clientEph = await clientEphFuture;
       final pairingTokenId = await pairingTokenIdFuture;
 
+      void wipeHandshakeSecrets({Uint8List? sharedSecret}) {
+        clientEph.privateKey.fillRange(0, clientEph.privateKey.length, 0);
+        if (pairingTokenBytes != null) {
+          pairingTokenBytes.fillRange(0, pairingTokenBytes.length, 0);
+        }
+        if (sharedSecret != null) {
+          sharedSecret.fillRange(0, sharedSecret.length, 0);
+        }
+      }
+
       if (gen != _connectGen ||
           _phase != _HandshakePhase.awaitServerHello ||
           !identical(_ws, ws)) {
+        wipeHandshakeSecrets();
         unawaited(ws.sink.close(1000).catchError((Object _) {}));
         return;
       }
@@ -411,8 +426,18 @@ class KiteonClient {
             try {
               final String text;
               if (raw is String) {
+                if (raw.length > _maxInboundFrameChars) {
+                  throw KiteonClientException(
+                      'Inbound WebSocket frame exceeds maximum size limit',
+                      code: 'FRAME_TOO_LARGE');
+                }
                 text = raw;
               } else if (raw is List<int>) {
+                if (raw.length > _maxInboundFrameChars) {
+                  throw KiteonClientException(
+                      'Inbound WebSocket frame exceeds maximum size limit',
+                      code: 'FRAME_TOO_LARGE');
+                }
                 try {
                   text = utf8.decode(raw);
                 } on FormatException {
@@ -443,6 +468,9 @@ class KiteonClient {
               if ((_phase == _HandshakePhase.awaitServerHello ||
                       _phase == _HandshakePhase.awaitServerReady) &&
                   map['type'] == 'handshake_error') {
+                wipeHandshakeSecrets();
+                pendingEncChannel?.dispose();
+                pendingEncChannel = null;
                 final code = map['code'] is String
                     ? map['code']! as String
                     : 'HANDSHAKE_ERROR';
@@ -455,6 +483,7 @@ class KiteonClient {
 
               if (_phase == _HandshakePhase.awaitServerHello) {
                 if (map['type'] != 'server_hello' ||
+                    map['v'] is! int ||
                     map['v'] != kiteonProtocolVersion) {
                   throw KiteonClientException(
                       'Expected valid server_hello frame',
@@ -526,17 +555,24 @@ class KiteonClient {
                 }
 
                 final sharedSecret = await sharedSecretFuture;
-                final keys =
-                    await deriveTransportKeys(sharedSecret, transcriptHash);
+                final TransportKeys keys;
+                final String? pairingProof;
+                try {
+                  keys =
+                      await deriveTransportKeys(sharedSecret, transcriptHash);
+                  pairingProof = await pairingProofFuture;
+                } finally {
+                  wipeHandshakeSecrets(sharedSecret: sharedSecret);
+                }
                 final enc = EncryptedChannel(isClient: true, keys: keys);
 
                 final clientSig = await clientSigFuture;
-                final pairingProof = await pairingProofFuture;
 
                 // Re-verify generation and phase after async crypto awaits so closed connections never resurrect
                 if (gen != _connectGen ||
                     _phase != _HandshakePhase.awaitServerHello ||
                     !identical(_ws, ws)) {
+                  enc.dispose();
                   return;
                 }
 
@@ -566,6 +602,7 @@ class KiteonClient {
               if (_phase == _HandshakePhase.awaitServerReady &&
                   pendingEncChannel != null) {
                 if (map['type'] != 'server_ready' ||
+                    map['v'] is! int ||
                     map['v'] != kiteonProtocolVersion) {
                   throw KiteonClientException(
                       'Expected valid server_ready frame',
@@ -611,6 +648,9 @@ class KiteonClient {
                     errorState: true,
                     reason: 'Decryption or frame validation failed: $err');
               } else {
+                wipeHandshakeSecrets();
+                pendingEncChannel?.dispose();
+                pendingEncChannel = null;
                 failConnect(err);
               }
             }
@@ -870,9 +910,18 @@ class KiteonClient {
           return;
         }
         if (_syncRecoveryInProgress.contains(event.threadId)) {
-          _deferredEventsDuringRecovery
-              .putIfAbsent(event.threadId, () => <EventRecord>[])
-              .add(event);
+          final bucket = _deferredEventsDuringRecovery.putIfAbsent(
+              event.threadId, () => <EventRecord>[]);
+          if (bucket.length >= _maxDeferredEventsPerThread) {
+            _cancelSyncRecovery(event.threadId);
+            _terminateSocket(
+              errorState: true,
+              reason:
+                  'Deferred live event buffer exceeded $_maxDeferredEventsPerThread during history recovery',
+            );
+            return;
+          }
+          bucket.add(event);
         } else {
           _emitOrBufferPush('event', event);
         }
@@ -1023,29 +1072,42 @@ class KiteonClient {
     WebSocketChannel? expectedWs,
     EncryptedChannel? pipelinedEnc,
   }) {
+    // Bind non-pipelined sends synchronously to the current connection generation
+    // and socket so queued RPCs from an older connection can never execute on a
+    // newer reconnected session.
+    final boundGen = expectedGen ?? _connectGen;
+    final boundWs = expectedWs ?? _ws;
+    if (boundWs == null ||
+        (pipelinedEnc == null &&
+            (_phase != _HandshakePhase.established || _encChannel == null))) {
+      return Future<void>.error(
+        KiteonClientException('Client is not connected', code: 'NOT_CONNECTED'),
+      );
+    }
     final completer = Completer<void>();
     _sendQueue = _sendQueue.then((_) async {
       try {
         final ws = _ws;
+        if (ws == null || boundGen != _connectGen || !identical(boundWs, ws)) {
+          throw KiteonClientException('Client is not connected',
+              code: 'NOT_CONNECTED');
+        }
         final isPipelinedAllowed = pipelinedEnc != null &&
-            expectedGen == _connectGen &&
-            identical(expectedWs, ws) &&
             (_phase == _HandshakePhase.awaitServerReady ||
                 _phase == _HandshakePhase.established);
         final enc = isPipelinedAllowed ? pipelinedEnc : _encChannel;
-        if (ws == null ||
-            enc == null ||
+        if (enc == null ||
             (!isPipelinedAllowed && _phase != _HandshakePhase.established)) {
           throw KiteonClientException('Client is not connected',
               code: 'NOT_CONNECTED');
         }
         final envelope = await enc.encryptJson(payload);
-        final stillValid = isPipelinedAllowed
-            ? (expectedGen == _connectGen &&
-                identical(expectedWs, ws) &&
-                (_phase == _HandshakePhase.awaitServerReady ||
-                    _phase == _HandshakePhase.established))
-            : (_phase == _HandshakePhase.established && identical(_ws, ws));
+        final stillValid = boundGen == _connectGen &&
+            identical(boundWs, _ws) &&
+            (isPipelinedAllowed
+                ? (_phase == _HandshakePhase.awaitServerReady ||
+                    _phase == _HandshakePhase.established)
+                : _phase == _HandshakePhase.established);
         if (!stillValid) {
           throw KiteonClientException('Connection closed while encrypting',
               code: 'NOT_CONNECTED');
@@ -1735,7 +1797,9 @@ class KiteonClient {
     _connectCompleter = null;
 
     _phase = _HandshakePhase.closed;
+    final oldEnc = _encChannel;
     _encChannel = null;
+    oldEnc?.dispose();
     _ws = null;
     _bootstrapHandles = null;
     _holdingBootstrapPushEvents = false;

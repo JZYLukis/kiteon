@@ -20,12 +20,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import difflib
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 MAX_STAGED_BYTES = 2 * 1024 * 1024  # 2 MiB
 
@@ -38,15 +39,22 @@ GENERIC_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:DESKTOP|LAPTOP)-[A-Z0-9]{6,}\b"), "Windows hostname"),
     (PERSONAL_EMAIL_RE, "personal email address"),
     (
-        re.compile(r"[A-Za-z]:\\+Users\\+(?!<|user\b|username\b|name\b|your)[A-Za-z0-9._-]+"),
+        re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+(?!<|user\b|username\b|name\b|your)[A-Za-z0-9._-]+", re.IGNORECASE),
         "Windows user home path",
     ),
     (
-        re.compile(r"(?<![A-Za-z0-9_])[/]Users/(?!<|user\b|username\b|name\b|your)[A-Za-z0-9._-]+"),
+        re.compile(
+            r"\\\\[^\\/\s]+[\\/]+(?:Users|home)[\\/]+(?!<|user\b|username\b|name\b|your)[A-Za-z0-9._-]+",
+            re.IGNORECASE,
+        ),
+        "UNC user home path",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9_:\\/])[/\\]Users[/\\]+(?!<|user\b|username\b|name\b|your)[A-Za-z0-9._-]+", re.IGNORECASE),
         "macOS user home path",
     ),
     (
-        re.compile(r"(?<![A-Za-z0-9_])[/]home/(?!<|user\b|username\b|name\b|your)[A-Za-z0-9._-]+"),
+        re.compile(r"(?<![A-Za-z0-9_:\\/])[/\\]home[/\\]+(?!<|user\b|username\b|name\b|your)[A-Za-z0-9._-]+", re.IGNORECASE),
         "Linux user home path",
     ),
     (re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"), "mobile phone number"),
@@ -70,7 +78,7 @@ GENERIC_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
 )
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
-FORBIDDEN_EXTS = (".raw", ".pcap", ".pcapng", ".jks", ".keystore", ".p12", ".pfx", ".pem", ".key", ".der", ".crt", ".cer", ".env")
+FORBIDDEN_EXTS = (".raw", ".pcap", ".pcapng", ".jks", ".keystore", ".p12", ".pfx", ".pem", ".key", ".der", ".crt", ".cer", ".env", ".mobileprovision", ".p8")
 FORBIDDEN_BASENAMES = frozenset(
     {
         "key.properties",
@@ -105,6 +113,73 @@ def _is_forbidden_path(rel: str) -> bool:
 def _looks_binary_text(text: str) -> bool:
     return "\x00" in text[:8192]
 
+
+def _decode_text_bytes(raw: bytes) -> Optional[str]:
+    """Decode UTF-8 or UTF-16 (BOM or NUL-interleaved LE/BE) text; return None for binary blobs."""
+    if not raw:
+        return ""
+    if (raw.startswith(b"\xff\xfe") and not raw.startswith(b"\xff\xfe\x00\x00")) or raw.startswith(b"\xfe\xff"):
+        text = raw.decode("utf-16", errors="replace")
+        return None if _looks_binary_text(text) else text
+
+    sample = raw[:8192]
+    if b"\x00" in sample and len(sample) >= 4:
+        even = sample[0::2]
+        odd = sample[1::2]
+        even_null_ratio = even.count(0) / len(even)
+        odd_null_ratio = odd.count(0) / len(odd)
+        candidate_enc: Optional[str] = None
+        if odd_null_ratio >= 0.50 and even_null_ratio <= 0.10:
+            candidate_enc = "utf-16-le"
+        elif even_null_ratio >= 0.50 and odd_null_ratio <= 0.10:
+            candidate_enc = "utf-16-be"
+        if candidate_enc is not None:
+            usable_len = len(raw) - (len(raw) % 2)
+            text = raw[:usable_len].decode(candidate_enc, errors="replace")
+            if not _looks_binary_text(text):
+                head = text[:2048]
+                if head:
+                    printable_ratio = sum(1 for ch in head if ch.isprintable() or ch in "\r\n\t") / len(head)
+                    if printable_ratio >= 0.85:
+                        return text
+            return None
+
+    if b"\x00" in sample:
+        return None
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig", errors="replace")
+    return raw.decode("utf-8", errors="replace")
+
+
+def _extract_added_lines_from_blobs(old_raw: Optional[bytes], new_raw: bytes) -> Optional[List[str]]:
+    new_text = _decode_text_bytes(new_raw)
+    if new_text is None:
+        return None
+    new_lines = new_text.splitlines()
+    if old_raw is None:
+        return new_lines
+    old_text = _decode_text_bytes(old_raw)
+    if old_text is None:
+        return new_lines
+    old_lines = old_text.splitlines()
+    return [
+        ln[1:]
+        for ln in difflib.unified_diff(old_lines, new_lines, n=0, lineterm="")
+        if ln.startswith("+") and not ln.startswith("+++")
+    ]
+
+
+def _parse_raw_dst_modes(raw_diff_output: str) -> Dict[str, str]:
+    modes: Dict[str, str] = {}
+    for row in raw_diff_output.splitlines():
+        if "\t" not in row:
+            continue
+        meta, path_part = row.split("\t", 1)
+        fields = meta.lstrip(":").split()
+        if len(fields) >= 2:
+            modes[path_part] = fields[1]
+    return modes
+
 IMAGE_SILENT_PREFIXES = (
     "apps/mobile/assets/",
     "apps/mobile/android/app/src/main/res/",
@@ -115,18 +190,20 @@ IMAGE_SILENT_PREFIXES = (
 )
 
 
-def run_git(args: Sequence[str], cwd: Optional[Path] = None) -> str:
+def run_git_bytes(args: Sequence[str], cwd: Optional[Path] = None) -> bytes:
     result = subprocess.run(
         ["git", "-c", "core.quotepath=false", *args],
         cwd=str(cwd) if cwd else None,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
     )
     if result.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
+        stderr_txt = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"git {' '.join(args)} failed: {stderr_txt}")
     return result.stdout
+
+
+def run_git(args: Sequence[str], cwd: Optional[Path] = None) -> str:
+    return run_git_bytes(args, cwd=cwd).decode("utf-8", errors="replace")
 
 
 def repo_root(cwd: Optional[Path] = None) -> Path:
@@ -163,6 +240,49 @@ def default_local_pattern_paths(root: Path) -> List[Path]:
     ]
 
 
+def _redact_email(email: str) -> str:
+    if "@" not in email:
+        return f"*** (len={len(email)})"
+    local, domain = email.split("@", 1)
+    prefix = local[0] if len(local) > 1 else ""
+    return f"{prefix}***@{domain}"
+
+
+def _redact_match(desc: str, snippet: str) -> str:
+    n = len(snippet)
+    if desc == "personal email address" or ("@" in snippet and "user home path" not in desc):
+        return _redact_email(snippet)
+    if desc in ("GitHub token", "cloud/API key"):
+        prefix = snippet[:4] if len(snippet) > 4 else snippet[:2]
+        return f"{prefix}*** (len={n})"
+    if desc == "credential assignment":
+        if "=" in snippet:
+            key = snippet.split("=", 1)[0].strip()
+            return f"{key}=*** (len={n})"
+        if ":" in snippet:
+            key = snippet.split(":", 1)[0].strip()
+            return f"{key}: *** (len={n})"
+        return f"[redacted] (len={n})"
+    if "user home path" in desc:
+        masked = re.sub(
+            r"([\\/]+(?:Users|home)[\\/]+)[^\\/]+",
+            r"\1<redacted>",
+            snippet,
+            flags=re.IGNORECASE,
+        )
+        if masked.startswith("\\\\"):
+            masked = re.sub(r"^\\\\[^\\/]+", r"\\\\<host>", masked)
+        return masked
+    if desc == "Windows hostname":
+        prefix = snippet.split("-", 1)[0]
+        return f"{prefix}-*** (len={n})"
+    if desc == "mobile phone number":
+        return f"{snippet[:3]}****{snippet[-2:]} (len={n})"
+    if desc == "private key block":
+        return "-----BEGIN *** PRIVATE KEY-----"
+    return f"{snippet[:6]}*** (len={n})"
+
+
 def check_line(
     label: str,
     line: str,
@@ -176,17 +296,19 @@ def check_line(
     for pat, desc in GENERIC_PATTERNS:
         m = pat.search(line)
         if m:
-            snippet = m.group(0)
-            if len(snippet) > 36:
-                snippet = snippet[:33] + "..."
-            return f"{label}: {desc} ({snippet})"
+            preview = _redact_match(desc, m.group(0))
+            return f"{label}: {desc} ({preview})"
     for pat, desc in regex_rules:
         if pat.search(line):
             return f"{label}: matched {desc}"
     return None
 
 
-def check_git_identity(cwd: Optional[Path] = None) -> List[str]:
+def check_git_identity(
+    cwd: Optional[Path] = None,
+    exact_terms: Sequence[str] = (),
+    regex_rules: Sequence[Tuple[re.Pattern[str], str]] = (),
+) -> List[str]:
     fails: List[str] = []
     try:
         email = run_git(["config", "user.email"], cwd=cwd).strip()
@@ -194,12 +316,22 @@ def check_git_identity(cwd: Optional[Path] = None) -> List[str]:
         email = ""
     if not email:
         fails.append("git config user.email is empty; configure a local GitHub noreply email.")
-        return fails
-    lower = email.lower()
-    if PERSONAL_EMAIL_RE.search(email) or not lower.endswith("@users.noreply.github.com"):
-        fails.append(
-            f"git config user.email ({email}) must use a privacy-preserving @users.noreply.github.com address."
-        )
+    else:
+        lower = email.lower()
+        if PERSONAL_EMAIL_RE.search(email) or not lower.endswith("@users.noreply.github.com"):
+            fails.append(
+                f"git config user.email ({_redact_email(email)}) must use a privacy-preserving @users.noreply.github.com address."
+            )
+    try:
+        name = run_git(["config", "user.name"], cwd=cwd).strip()
+    except RuntimeError:
+        name = ""
+    if name:
+        name_hit = check_line("git config user.name", name, exact_terms, regex_rules)
+        if name_hit:
+            fails.append(name_hit)
+        elif PERSONAL_EMAIL_RE.search(name):
+            fails.append("git config user.name contains a personal email address.")
     return fails
 
 
@@ -229,6 +361,9 @@ def scan_staged(
     deleted = set(
         run_git(["diff", "--cached", "--no-renames", "--diff-filter=D", "--name-only"], cwd=root).splitlines()
     )
+    dst_modes = _parse_raw_dst_modes(
+        run_git(["diff", "--cached", "--no-renames", "--raw"], cwd=root)
+    )
 
     for rel in files:
         if rel in deleted:
@@ -236,6 +371,8 @@ def scan_staged(
         path_hit = check_line(f"{rel}:path", rel, exact_terms, regex_rules)
         if path_hit:
             fails.append(path_hit)
+        if dst_modes.get(rel) == "160000":
+            continue
         low = rel.lower()
         if _is_forbidden_path(rel):
             fails.append(f"{rel}: forbidden sensitive/raw artifact path")
@@ -260,16 +397,35 @@ def scan_staged(
             continue
 
         if rel in added:
-            blob_text = run_git(["show", f":{rel}"], cwd=root)
-            if _looks_binary_text(blob_text):
+            blob_bytes = run_git_bytes(["show", f":{rel}"], cwd=root)
+            blob_text = _decode_text_bytes(blob_bytes)
+            if blob_text is None:
                 continue
             lines = blob_text.splitlines()
         else:
-            lines = [
-                ln[1:]
-                for ln in run_git(["diff", "--cached", "-U0", "--", rel], cwd=root).splitlines()
-                if ln.startswith("+") and not ln.startswith("+++")
-            ]
+            patch_bytes = run_git_bytes(["diff", "--cached", "--text", "-U0", "--", rel], cwd=root)
+            if (
+                b"\x00" in patch_bytes
+                or b"\xff\xfe" in patch_bytes
+                or b"\xfe\xff" in patch_bytes
+                or b"Binary files " in patch_bytes
+            ):
+                new_raw = run_git_bytes(["show", f":{rel}"], cwd=root)
+                try:
+                    old_raw: Optional[bytes] = run_git_bytes(["show", f"HEAD:{rel}"], cwd=root)
+                except RuntimeError:
+                    old_raw = None
+                extracted = _extract_added_lines_from_blobs(old_raw, new_raw)
+                if extracted is None:
+                    continue
+                lines = extracted
+            else:
+                patch_text = patch_bytes.decode("utf-8", errors="replace")
+                lines = [
+                    ln[1:]
+                    for ln in patch_text.splitlines()
+                    if ln.startswith("+") and not ln.startswith("+++")
+                ]
 
         for idx, line in enumerate(lines, 1):
             hit = check_line(f"{rel}:{idx}", line, exact_terms, regex_rules)
@@ -299,7 +455,7 @@ def scan_commits(
             clean_email = email.strip().lower()
             if clean_email and not clean_email.endswith("@users.noreply.github.com"):
                 fails.append(
-                    f"{short_sha}:commit-meta: commit email ({email.strip()}) must use @users.noreply.github.com"
+                    f"{short_sha}:commit-meta: commit email ({_redact_email(email.strip())}) must use @users.noreply.github.com"
                 )
 
         # Use `-m --first-parent` so merge commits resolving conflicts are never skipped!
@@ -325,12 +481,20 @@ def scan_commits(
                 cwd=root,
             ).splitlines()
         )
+        dst_modes = _parse_raw_dst_modes(
+            run_git(
+                ["diff-tree", "-m", "--first-parent", "--root", "--no-commit-id", "--no-renames", "-r", "--raw", sha],
+                cwd=root,
+            )
+        )
         for rel in files:
             if rel in deleted:
                 continue
             path_hit = check_line(f"{short_sha}:{rel}:path", rel, exact_terms, regex_rules)
             if path_hit:
                 fails.append(path_hit)
+            if dst_modes.get(rel) == "160000":
+                continue
             low = rel.lower()
             if _is_forbidden_path(rel):
                 fails.append(f"{short_sha}:{rel}: forbidden sensitive/raw artifact in push range")
@@ -344,14 +508,32 @@ def scan_commits(
                 pass
             if low.endswith(BINARY_SKIP_TEXT_EXTS):
                 continue
-            patch_text = run_git(["show", "-m", "--first-parent", "--format=", "-U0", sha, "--", rel], cwd=root)
-            if _looks_binary_text(patch_text):
-                continue
-            lines = [
-                ln[1:]
-                for ln in patch_text.splitlines()
-                if ln.startswith("+") and not ln.startswith("+++")
-            ]
+            patch_bytes = run_git_bytes(
+                ["show", "--text", "-m", "--first-parent", "--format=", "-U0", sha, "--", rel],
+                cwd=root,
+            )
+            if (
+                b"\x00" in patch_bytes
+                or b"\xff\xfe" in patch_bytes
+                or b"\xfe\xff" in patch_bytes
+                or b"Binary files " in patch_bytes
+            ):
+                new_raw = run_git_bytes(["show", f"{sha}:{rel}"], cwd=root)
+                try:
+                    old_raw: Optional[bytes] = run_git_bytes(["show", f"{sha}^:{rel}"], cwd=root)
+                except RuntimeError:
+                    old_raw = None
+                extracted = _extract_added_lines_from_blobs(old_raw, new_raw)
+                if extracted is None:
+                    continue
+                lines = extracted
+            else:
+                patch_text = patch_bytes.decode("utf-8", errors="replace")
+                lines = [
+                    ln[1:]
+                    for ln in patch_text.splitlines()
+                    if ln.startswith("+") and not ln.startswith("+++")
+                ]
             for idx, line in enumerate(lines, 1):
                 hit = check_line(f"{short_sha}:{rel}:{idx}", line, exact_terms, regex_rules)
                 if hit:
@@ -402,7 +584,7 @@ def scan_new_ref(
                 m = re.search(r"<([^>]+)>", line)
                 if m and not m.group(1).strip().lower().endswith("@users.noreply.github.com"):
                     fails.append(
-                        f"{local_sha[:8]}:tag: tagger email ({m.group(1).strip()}) must use @users.noreply.github.com"
+                        f"{local_sha[:8]}:tag: tagger email ({_redact_email(m.group(1).strip())}) must use @users.noreply.github.com"
                     )
 
     exclude_arg = f"--remotes={remote_name}" if remote_name else "--remotes"
@@ -427,19 +609,28 @@ def scan_full(
     except RuntimeError:
         has_head = False
 
+    tracked_entries: List[Tuple[str, str, str]] = []
     if has_head:
-        tracked_files = [
-            rel
-            for rel in run_git(["ls-tree", "-r", "--name-only", "HEAD"], cwd=root).splitlines()
-            if rel.strip()
-        ]
+        for row in run_git(["ls-tree", "-r", "HEAD"], cwd=root).splitlines():
+            if not row.strip() or "\t" not in row:
+                continue
+            meta, rel = row.split("\t", 1)
+            parts = meta.split()
+            if len(parts) < 3:
+                continue
+            tracked_entries.append((parts[0], parts[1], rel))
     else:
-        tracked_files = [rel for rel in run_git(["ls-files"], cwd=root).splitlines() if rel.strip()]
+        for rel in run_git(["ls-files"], cwd=root).splitlines():
+            if rel.strip():
+                tracked_entries.append(("100644", "blob", rel))
 
-    for rel in tracked_files:
+    for mode, obj_type, rel in tracked_entries:
         path_hit = check_line(f"{rel}:path", rel, exact_terms, regex_rules)
         if path_hit:
             fails.append(path_hit)
+        if mode == "160000" or obj_type == "commit":
+            print(f"[privacy-guard] NOTE: skipping submodule gitlink {rel}", file=sys.stderr)
+            continue
         low = rel.lower()
         if _is_forbidden_path(rel):
             fails.append(f"{rel}: forbidden sensitive/raw tracked file")
@@ -455,13 +646,14 @@ def scan_full(
         if low.endswith(BINARY_SKIP_TEXT_EXTS):
             continue
         if has_head:
-            text = run_git(["show", f"HEAD:{rel}"], cwd=root)
+            raw_bytes = run_git_bytes(["show", f"HEAD:{rel}"], cwd=root)
         else:
             full_path = root / rel
             if not full_path.is_file():
                 continue
-            text = full_path.read_text(encoding="utf-8", errors="replace")
-        if _looks_binary_text(text):
+            raw_bytes = full_path.read_bytes()
+        text = _decode_text_bytes(raw_bytes)
+        if text is None:
             continue
         for idx, line in enumerate(text.splitlines(), 1):
             hit = check_line(f"{rel}:{idx}", line, exact_terms, regex_rules)
@@ -488,7 +680,21 @@ def scan_worktree(
             continue
         seen.add(rel)
         full_path = root / rel
-        if not full_path.is_file() or full_path.is_symlink():
+        if full_path.is_symlink():
+            path_hit = check_line(f"{rel}:path", rel, exact_terms, regex_rules)
+            if path_hit:
+                fails.append(path_hit)
+            try:
+                target = os.readlink(full_path)
+            except OSError:
+                target = ""
+            print(f"[privacy-guard] NOTE: skipping symlink {rel}", file=sys.stderr)
+            if target:
+                target_hit = check_line(f"{rel}:symlink-target", target, exact_terms, regex_rules)
+                if target_hit:
+                    fails.append(target_hit)
+            continue
+        if not full_path.is_file():
             continue
         path_hit = check_line(f"{rel}:path", rel, exact_terms, regex_rules)
         if path_hit:
@@ -510,9 +716,9 @@ def scan_worktree(
             raw_bytes = full_path.read_bytes()
         except OSError:
             continue
-        if b"\x00" in raw_bytes[:8192]:
+        text = _decode_text_bytes(raw_bytes)
+        if text is None:
             continue
-        text = raw_bytes.decode("utf-8", errors="replace")
         for idx, line in enumerate(text.splitlines(), 1):
             hit = check_line(f"{rel}:{idx}", line, exact_terms, regex_rules)
             if hit:
@@ -545,7 +751,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     warns: List[str] = []
 
     if args.check_git_identity:
-        fails.extend(check_git_identity(root))
+        fails.extend(check_git_identity(root, exact_terms, regex_rules))
 
     if args.full:
         fails.extend(scan_full(root, exact_terms, regex_rules))

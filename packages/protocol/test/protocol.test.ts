@@ -17,21 +17,25 @@ import {
   ed25519KeyPairFromSeed,
   EncryptedChannel,
   encryptRecord,
+  extractKiteonToolMeta,
   fromBase64,
   fromBase64Url,
   generateEphemeralKeyPair,
   generateIdentityKeyPair,
   isPathInsideWorkspace,
+  isSubagentToolCall,
   isValidRelayChannelId,
   normalizeAgentPath,
   parseBackendCapabilitiesSnapshot,
   parseClientHello,
   parseClientMessage,
+  parseFoldedSubagentTranscript,
   parsePairingUri,
   PROTOCOL_VERSION,
   randomBytes,
   signHandshake,
   signRelayDaemonAuth,
+  synthesizeSubagentSnapshot,
   toBase64Url,
   toHostOsPath,
   verifyHandshake,
@@ -855,7 +859,7 @@ test("ClientMessage strict runtime validation", () => {
       reqId: "r54",
       threadId: "t1",
       afterSeq: 1,
-      syncEpoch: "x".repeat(129),
+      syncEpoch: "x".repeat(257),
     }),
   );
   assert.throws(() =>
@@ -1074,4 +1078,306 @@ test("parseClientMessage validates get_capabilities and parseBackendCapabilities
       ],
     }),
   );
+});
+
+test("Universal subagent contract detects hub-hosted ACP/native subagents, PascalCase inputs, swarm add, and folded transcripts", () => {
+  // 1. Positive & negative detection across direct ACP and desktop hub shapes
+  assert.equal(
+    isSubagentToolCall({
+      name: "Explore: Scan files",
+      kind: "other",
+      rawInput: { subagent_type: "Explore", description: "Scan files", prompt: "List files" },
+    }),
+    true,
+  );
+  assert.equal(
+    isSubagentToolCall({
+      name: "invoke_subagent",
+      kind: "other",
+      rawInput: { TypeName: "research", Role: "Codebase Researcher", Prompt: "Find routes" },
+    }),
+    true,
+  );
+  assert.equal(
+    isSubagentToolCall({ name: "swarm", rawInput: { action: "add", name: "reviewer", brief: "Audit PR" } }),
+    true,
+  );
+  assert.equal(isSubagentToolCall({ name: "swarm", rawInput: { action: "status" } }), false);
+  assert.equal(isSubagentToolCall({ name: "TaskOutput", rawInput: { task_id: "t1" } }), false);
+  assert.equal(
+    isSubagentToolCall({ name: "WebFetch", rawInput: { url: "https://example.com", prompt: "Summarize" } }),
+    false,
+  );
+
+  // 2. PascalCase TypeName + Role pairing keeps short badge and descriptive headline
+  const agySynth = synthesizeSubagentSnapshot({
+    name: "invoke_subagent",
+    title: "invoke_subagent",
+    status: "completed",
+    rawInput: { TypeName: "research", Role: "Codebase Researcher", Prompt: "Inspect auth" },
+    rawOutput: { Output: "Done inspecting auth." },
+  });
+  assert.equal(agySynth.subagent.agentType, "research");
+  assert.equal(agySynth.subagent.description, "Codebase Researcher");
+  assert.equal(agySynth.subagent.prompt, "Inspect auth");
+  assert.equal(agySynth.subagent.result, "Done inspecting auth.");
+  assert.equal(agySynth.title, "research: Codebase Researcher");
+
+  // 3. Folded plain-text subagent transcript (e.g. strict ACP adapter behind desktop hub):
+  //    (a) Running state -> steps + live activity, cleanOutput omitted so Result is not duplicated
+  const runningFolded = synthesizeSubagentSnapshot({
+    name: "Explore: Scan files",
+    status: "in_progress",
+    rawInput: { subagent_type: "Explore", description: "Scan files", prompt: "List files" },
+    rawOutput: "[Explore: Scan files] running\n[Explore: Scan files] Bash: ls -1",
+  });
+  assert.equal(runningFolded.fromFoldedTranscript, true);
+  assert.equal(runningFolded.cleanOutput, undefined);
+  assert.equal(runningFolded.subagent.stepCount, 1);
+  assert.equal(runningFolded.subagent.steps?.[0]?.title, "Bash: ls -1");
+  assert.equal(runningFolded.subagent.steps?.[0]?.toolKind, "execute");
+  assert.equal(runningFolded.subagent.steps?.[0]?.status, "in_progress");
+  assert.equal(runningFolded.subagent.currentActivity, "Bash: ls -1");
+
+  //    (b) Completed state with Markdown bracketed checklist inside final result -> preserved intact
+  const doneTranscript = [
+    "[Explore: Scan files] running",
+    "[Explore: Scan files] Bash: ls -1",
+    "[Explore: Scan files] Bash ok: alpha.txt",
+    "[Explore: Scan files] completed (1.5s, 1 tool)",
+    "Subagent final result:",
+    "Found files:",
+    "[x] completed audit of alpha.txt",
+  ].join("\n");
+  const parsedDone = parseFoldedSubagentTranscript(doneTranscript);
+  assert.ok(parsedDone);
+  assert.equal(parsedDone.status, "completed");
+  assert.equal(parsedDone.subtitle, "1.5s · 1 tool");
+  assert.equal(parsedDone.steps.length, 1);
+  assert.equal(parsedDone.steps[0]?.status, "completed");
+  assert.equal(parsedDone.steps[0]?.text, "alpha.txt");
+  assert.equal(parsedDone.result, "Found files:\n[x] completed audit of alpha.txt");
+
+  //    (c) Ordinary output is NOT misclassified as a folded transcript
+  assert.equal(parseFoldedSubagentTranscript("Regular summary with [note] inline."), undefined);
+
+  // 4. Standard ACP _meta.kiteon extraction
+  const meta = extractKiteonToolMeta({ kiteon: { toolName: "Agent", subagent: { agentType: "Plan" } } });
+  assert.equal(meta?.toolName, "Agent");
+  assert.equal(meta?.subagent?.agentType, "Plan");
+});
+
+test("Edge-case cross-language E2EE golden vectors (64-bit counter, empty & UTF-8 clientLabel, c2d+d2c)", () => {
+  const vectorPath = path.resolve(import.meta.dirname, "../../test-vectors/e2ee-v1-edge-cases.json");
+  const bundle = JSON.parse(fs.readFileSync(vectorPath, "utf8")) as {
+    vectors: Array<{
+      name: string;
+      v: number;
+      clientId: string;
+      clientLabel: string;
+      clientIdentitySeedHex: string;
+      daemonIdentitySeedHex: string;
+      clientEphPrivHex: string;
+      daemonEphPrivHex: string;
+      clientNonceHex: string;
+      daemonNonceHex: string;
+      pairingTokenHex: string;
+      plaintext: string;
+      counter: number;
+      expected: {
+        transcriptHashHex: string;
+        pairingProofHex: string;
+        serverSigHex: string;
+        clientSigHex: string;
+        c2dKeyHex: string;
+        d2cKeyHex: string;
+        c2dNoncePrefixHex: string;
+        d2cNoncePrefixHex: string;
+        c2dCiphertextBase64: string;
+        d2cCiphertextBase64: string;
+      };
+    }>;
+  };
+  assert.equal(bundle.vectors.length, 3);
+  for (const vector of bundle.vectors) {
+    const cId = ed25519KeyPairFromSeed(Buffer.from(vector.clientIdentitySeedHex, "hex"));
+    const dId = ed25519KeyPairFromSeed(Buffer.from(vector.daemonIdentitySeedHex, "hex"));
+    const cEph = x25519KeyPairFromPrivate(Buffer.from(vector.clientEphPrivHex, "hex"));
+    const dEph = x25519KeyPairFromPrivate(Buffer.from(vector.daemonEphPrivHex, "hex"));
+    const cNonce = Buffer.from(vector.clientNonceHex, "hex");
+    const dNonce = Buffer.from(vector.daemonNonceHex, "hex");
+    const pairTok = Buffer.from(vector.pairingTokenHex, "hex");
+
+    const transcript = computeHandshakeTranscript({
+      clientIdentityPub: cId.publicKey,
+      daemonIdentityPub: dId.publicKey,
+      clientEphPub: cEph.publicKey,
+      daemonEphPub: dEph.publicKey,
+      clientNonce: cNonce,
+      daemonNonce: dNonce,
+      clientId: vector.clientId,
+      clientLabel: vector.clientLabel,
+    });
+    assert.equal(Buffer.from(transcript).toString("hex"), vector.expected.transcriptHashHex, vector.name);
+    assert.equal(
+      Buffer.from(computePairingProof(pairTok, transcript)).toString("hex"),
+      vector.expected.pairingProofHex,
+      vector.name,
+    );
+    assert.equal(
+      Buffer.from(signHandshake("server", transcript, dId.privateKey)).toString("hex"),
+      vector.expected.serverSigHex,
+      vector.name,
+    );
+    assert.equal(
+      Buffer.from(signHandshake("client", transcript, cId.privateKey)).toString("hex"),
+      vector.expected.clientSigHex,
+      vector.name,
+    );
+
+    const ss = computeSharedSecret(cEph.privateKey, dEph.publicKey);
+    const keys = deriveTransportKeys(ss, transcript);
+    assert.equal(Buffer.from(keys.c2dKey).toString("hex"), vector.expected.c2dKeyHex, vector.name);
+    assert.equal(Buffer.from(keys.d2cKey).toString("hex"), vector.expected.d2cKeyHex, vector.name);
+    assert.equal(Buffer.from(keys.c2dNoncePrefix).toString("hex"), vector.expected.c2dNoncePrefixHex, vector.name);
+    assert.equal(Buffer.from(keys.d2cNoncePrefix).toString("hex"), vector.expected.d2cNoncePrefixHex, vector.name);
+
+    const encC2d = encryptRecord(keys.c2dKey, keys.c2dNoncePrefix, "c2d", vector.counter, vector.plaintext);
+    assert.equal(encC2d.ct, vector.expected.c2dCiphertextBase64, vector.name);
+    assert.equal(
+      decryptRecord(keys.c2dKey, keys.c2dNoncePrefix, "c2d", vector.counter, encC2d),
+      vector.plaintext,
+      vector.name,
+    );
+
+    const encD2c = encryptRecord(keys.d2cKey, keys.d2cNoncePrefix, "d2c", vector.counter, vector.plaintext);
+    assert.equal(encD2c.ct, vector.expected.d2cCiphertextBase64, vector.name);
+    assert.equal(
+      decryptRecord(keys.d2cKey, keys.d2cNoncePrefix, "d2c", vector.counter, encD2c),
+      vector.plaintext,
+      vector.name,
+    );
+  }
+});
+
+test("Protocol hardening: strict pairing URI parity, dispose key zeroing, recv counter rollback on invalid JSON, and aggregate ID length", () => {
+  const dpk = toBase64Url(randomBytes(32));
+  const tok = toBase64Url(randomBytes(32));
+
+  // Strict pairing URI v, path, userinfo/port/fragment, and ws:///host parity with Dart
+  for (const badV of ["1.0", "1e0", "0x1", "01", "+1", " 1 "]) {
+    assert.throws(
+      () => parsePairingUri(`kiteon://pair?v=${encodeURIComponent(badV)}&url=ws%3A%2F%2F127.0.0.1%3A8765%2Fws&dpk=${dpk}&tok=${tok}`),
+      /Unsupported pairing URI version/,
+      `Expected bad version ${badV} to be rejected`,
+    );
+  }
+  assert.throws(() =>
+    parsePairingUri(`kiteon://pair/extra?v=1&url=ws%3A%2F%2F127.0.0.1%3A8765%2Fws&dpk=${dpk}&tok=${tok}`),
+  );
+  assert.throws(
+    () => parsePairingUri(`kiteon://user@pair?v=1&url=ws%3A%2F%2F127.0.0.1%3A8765%2Fws&dpk=${dpk}&tok=${tok}`),
+  );
+  assert.throws(
+    () => parsePairingUri(`kiteon://pair:8080?v=1&url=ws%3A%2F%2F127.0.0.1%3A8765%2Fws&dpk=${dpk}&tok=${tok}`),
+  );
+  assert.throws(
+    () => parsePairingUri(`kiteon://pair?v=1&url=ws%3A%2F%2F127.0.0.1%3A8765%2Fws&dpk=${dpk}&tok=${tok}#frag`),
+  );
+  assert.throws(() => assertStrictWebSocketUrl("ws:///127.0.0.1:8765/ws", "url"));
+  assert.throws(
+    () =>
+      buildPairingUri({
+        v: 9 as unknown as typeof PROTOCOL_VERSION,
+        url: "ws://127.0.0.1:8765/ws",
+        daemonIdentityPub: dpk,
+        pairingToken: tok,
+      }),
+    /Unsupported pairing URI version/,
+  );
+
+  // client_hello rejects control chars / whitespace-only on clientId and clientLabel
+  const key = toBase64Url(randomBytes(32));
+  assert.throws(() =>
+    parseClientHello({
+      type: "client_hello",
+      v: 1,
+      clientId: "   ",
+      clientIdentityPub: key,
+      clientEphPub: key,
+      clientNonce: key,
+    }),
+  );
+  assert.throws(() =>
+    parseClientHello({
+      type: "client_hello",
+      v: 1,
+      clientId: "cli\x00bad",
+      clientIdentityPub: key,
+      clientEphPub: key,
+      clientNonce: key,
+    }),
+  );
+  assert.throws(() =>
+    parseClientHello({
+      type: "client_hello",
+      v: 1,
+      clientId: "cli-ok",
+      clientLabel: "Phone\nSpoof",
+      clientIdentityPub: key,
+      clientEphPub: key,
+      clientNonce: key,
+    }),
+  );
+
+  // Aggregate namespaced IDs (>128 chars up to 256 chars) are accepted
+  const longThreadId = `conn1::${"a".repeat(180)}`;
+  const longWsId = `conn1::${"w".repeat(180)}`;
+  const longEngineId = `conn1::${"e".repeat(180)}`;
+  const subMsg = parseClientMessage({
+    type: "subscribe_thread",
+    reqId: "req_long_1",
+    threadId: longThreadId,
+    afterSeq: 0,
+  });
+  assert.equal(subMsg.type === "subscribe_thread" && subMsg.threadId, longThreadId);
+  const createMsg = parseClientMessage({
+    type: "create_thread",
+    reqId: "req_long_2",
+    cwd: "/workspace/repo",
+    workspaceId: longWsId,
+    engineId: longEngineId,
+  });
+  assert.equal(createMsg.type === "create_thread" && createMsg.workspaceId, longWsId);
+  assert.equal(createMsg.type === "create_thread" && createMsg.engineId, longEngineId);
+  assert.throws(() =>
+    parseClientMessage({
+      type: "subscribe_thread",
+      reqId: "req_too_long",
+      threadId: "x".repeat(257),
+      afterSeq: 0,
+    }),
+  );
+
+  // TS decryptJson must NOT advance expectedRecvCounter if decrypted plaintext is invalid JSON
+  const keys = {
+    c2dKey: randomBytes(32),
+    d2cKey: randomBytes(32),
+    c2dNoncePrefix: randomBytes(4),
+    d2cNoncePrefix: randomBytes(4),
+  };
+  const daemonChan = new EncryptedChannel("daemon", keys);
+  const badJsonFrame = encryptRecord(keys.c2dKey, keys.c2dNoncePrefix, "c2d", 1, "{not-json");
+  assert.throws(() => daemonChan.decryptJson(badJsonFrame));
+  const goodFrame1 = encryptRecord(keys.c2dKey, keys.c2dNoncePrefix, "c2d", 1, "{\"type\":\"ping\",\"ts\":1}");
+  assert.deepEqual(daemonChan.decryptJson(goodFrame1), { type: "ping", ts: 1 });
+
+  // EncryptedChannel.dispose() wipes key material and rejects subsequent operations
+  daemonChan.dispose();
+  assert.equal(keys.c2dKey.every((b) => b === 0), true);
+  assert.equal(keys.d2cKey.every((b) => b === 0), true);
+  assert.equal(keys.c2dNoncePrefix.every((b) => b === 0), true);
+  assert.equal(keys.d2cNoncePrefix.every((b) => b === 0), true);
+  assert.throws(() => daemonChan.encryptJson({ type: "pong" }), /disposed/);
+  assert.throws(() => daemonChan.decryptJson(goodFrame1), /disposed/);
 });

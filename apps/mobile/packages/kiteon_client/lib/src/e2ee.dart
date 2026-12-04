@@ -19,6 +19,7 @@ const int kiteonNoncePrefixBytes = 4;
 const int kiteonMaxFrameCounter = 9007199254740991; // 2^53 - 1 (JS MAX_SAFE_INTEGER parity)
 const int kiteonMaxPairingUriLength = 4096;
 const int kiteonMaxDaemonNameLength = 80;
+const int kiteonMaxEncryptedCiphertextChars = 16 * 1024 * 1024;
 
 final Uint8List _transcriptDomain = Uint8List.fromList(utf8.encode('kiteon-e2ee-v1-transcript'));
 final Uint8List _serverAuthDomain = Uint8List.fromList(utf8.encode('kiteon-server-auth'));
@@ -174,16 +175,18 @@ class EncryptedEnvelope {
     final v = json['v'];
     final n = json['n'];
     final ct = json['ct'];
-    if (type != 'enc' || v != kiteonProtocolVersion) {
+    if (type != 'enc' || v is! int || v != kiteonProtocolVersion) {
       throw KiteonCryptoException('Unsupported encrypted envelope version');
     }
     if (n is! int || n < 1 || n > kiteonMaxFrameCounter) {
       throw KiteonCryptoException('Invalid encrypted envelope counter');
     }
-    if (ct is! String || ct.isEmpty) {
+    if (ct is! String ||
+        ct.isEmpty ||
+        ct.length > kiteonMaxEncryptedCiphertextChars) {
       throw KiteonCryptoException('Invalid encrypted envelope ciphertext');
     }
-    return EncryptedEnvelope(version: v as int, counter: n, ciphertextBase64: ct);
+    return EncryptedEnvelope(version: v, counter: n, ciphertextBase64: ct);
   }
 }
 
@@ -579,12 +582,16 @@ Future<TransportKeys> deriveTransportKeys(Uint8List sharedSecret, Uint8List tran
     info: _hkdfInfo,
   );
   final okm = Uint8List.fromList(await derived.extractBytes());
-  return TransportKeys(
-    c2dKey: Uint8List.fromList(okm.sublist(0, 32)),
-    d2cKey: Uint8List.fromList(okm.sublist(32, 64)),
-    c2dNoncePrefix: Uint8List.fromList(okm.sublist(64, 68)),
-    d2cNoncePrefix: Uint8List.fromList(okm.sublist(68, 72)),
-  );
+  try {
+    return TransportKeys(
+      c2dKey: Uint8List.fromList(okm.sublist(0, 32)),
+      d2cKey: Uint8List.fromList(okm.sublist(32, 64)),
+      c2dNoncePrefix: Uint8List.fromList(okm.sublist(64, 68)),
+      d2cNoncePrefix: Uint8List.fromList(okm.sublist(68, 72)),
+    );
+  } finally {
+    okm.fillRange(0, okm.length, 0);
+  }
 }
 
 Uint8List _buildGcmNonce(Uint8List prefix, int counter) {
@@ -645,6 +652,10 @@ Future<String> decryptRecord({
   }
   if (envelope.counter != expectedCounter) {
     throw KiteonCryptoException('Frame counter mismatch: expected $expectedCounter, got ${envelope.counter}');
+  }
+  if (envelope.ciphertextBase64.isEmpty ||
+      envelope.ciphertextBase64.length > kiteonMaxEncryptedCiphertextChars) {
+    throw KiteonCryptoException('Encrypted envelope ciphertext exceeds maximum size');
   }
   final combined = fromBase64(envelope.ciphertextBase64);
   if (combined.length < kiteonGcmTagBytes) {
@@ -733,11 +744,24 @@ class EncryptedChannel {
 
   int _sendCounter = 0;
   int _expectedRecvCounter = 1;
+  bool _disposed = false;
   Future<void> _sendLock = Future<void>.value();
   Future<void> _recvLock = Future<void>.value();
 
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _sendKey.fillRange(0, _sendKey.length, 0);
+    _recvKey.fillRange(0, _recvKey.length, 0);
+    _sendPrefix.fillRange(0, _sendPrefix.length, 0);
+    _recvPrefix.fillRange(0, _recvPrefix.length, 0);
+  }
+
   Future<EncryptedEnvelope> encryptJson(Object payload) {
     return _enqueueSend(() async {
+      if (_disposed) {
+        throw KiteonCryptoException('EncryptedChannel has been disposed');
+      }
       if (_sendCounter >= kiteonMaxFrameCounter) {
         throw KiteonCryptoException('Frame counter exhausted; rekey required');
       }
@@ -757,6 +781,9 @@ class EncryptedChannel {
 
   Future<Map<String, Object?>> decryptJson(EncryptedEnvelope envelope) {
     return _enqueueRecv(() async {
+      if (_disposed) {
+        throw KiteonCryptoException('EncryptedChannel has been disposed');
+      }
       final key = _recvKey;
       final prefix = _recvPrefix;
       final dir = _recvDir;
@@ -858,6 +885,9 @@ void _assertStrictWsUrl(String raw, String label) {
   final afterScheme = trimmed.substring(schemeSep + 3);
   final authorityEnd = afterScheme.indexOf(RegExp(r'[/?#]'));
   final rawAuthority = authorityEnd == -1 ? afterScheme : afterScheme.substring(0, authorityEnd);
+  if (rawAuthority.isEmpty) {
+    throw KiteonCryptoException('$label must contain a non-empty host');
+  }
   if (rawAuthority.contains('@')) {
     throw KiteonCryptoException('$label must not contain credentials or "@" in authority');
   }
@@ -900,6 +930,9 @@ String? _sanitizeDaemonName(String? raw) {
 }
 
 String buildPairingUri(PairingUriData data) {
+  if (data.version != kiteonProtocolVersion) {
+    throw KiteonCryptoException('Unsupported pairing URI version: ${data.version}');
+  }
   _assertStrictWsUrl(data.url, 'pairing WebSocket URL');
   final cleanRelay = data.relayUrl?.trim();
   if (cleanRelay != null && cleanRelay.isNotEmpty) {
@@ -928,7 +961,12 @@ PairingUriData parsePairingUri(String rawUri) {
   } on FormatException {
     throw KiteonCryptoException('Invalid pairing URI syntax');
   }
-  if (uri.scheme != 'kiteon' || uri.host != 'pair') {
+  if (uri.scheme != 'kiteon' ||
+      uri.host != 'pair' ||
+      (uri.path.isNotEmpty && uri.path != '/') ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasPort ||
+      uri.hasFragment) {
     throw KiteonCryptoException('Pairing URI must start with kiteon://pair');
   }
   for (final key in const ['v', 'url', 'dpk', 'tok', 'name', 'relay']) {
@@ -937,9 +975,9 @@ PairingUriData parsePairingUri(String rawUri) {
       throw KiteonCryptoException('Duplicate query parameter "$key" in pairing URI');
     }
   }
-  final v = int.tryParse(uri.queryParameters['v'] ?? '');
-  if (v != kiteonProtocolVersion) {
-    throw KiteonCryptoException('Unsupported pairing URI version: ${uri.queryParameters['v']}');
+  final rawV = uri.queryParameters['v'];
+  if (rawV != '$kiteonProtocolVersion') {
+    throw KiteonCryptoException('Unsupported pairing URI version: $rawV');
   }
   final url = (uri.queryParameters['url'] ?? '').trim();
   _assertStrictWsUrl(url, 'pairing WebSocket URL');

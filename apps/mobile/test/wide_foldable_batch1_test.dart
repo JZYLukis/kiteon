@@ -934,5 +934,109 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'Foldable left sidebar touch expand/collapse regressions: steady conversation drag, short edge pull (no 18-42dp dead zone), short & diagonal sidebar left-swipe, divider snap, and vertical scroll guard',
+      (tester) async {
+        tester.view.physicalSize = const Size(760, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final ctrl = await _bootWideController();
+        final prefs = UiPrefsController(
+          InMemoryBlobStore(),
+          initialDualPaneCollapsed: true,
+        );
+        addTearDown(() {
+          ctrl.dispose();
+          prefs.dispose();
+        });
+        await ctrl.selectThread('th_wide_1');
+
+        await tester.pumpWidget(KiteonApp(controller: ctrl, uiPrefs: prefs));
+        await _pump(tester);
+        expect(find.byKey(const Key('toggle_pane_expanded_btn')), findsOneWidget);
+
+        // 1. Short pull-right on collapsed handle (+26dp total, inside the old
+        // 18-42dp tap-vs-drag dead zone) must reliably expand the sidebar.
+        final handleCenter =
+            tester.getCenter(find.byKey(const Key('toggle_pane_expanded_btn')));
+        final shortPull = await tester.startGesture(handleCenter);
+        await shortPull.moveBy(const Offset(13, 0));
+        await tester.pump(const Duration(milliseconds: 40));
+        await shortPull.moveBy(const Offset(13, 0));
+        await tester.pump(const Duration(milliseconds: 120));
+        await shortPull.up();
+        await _pump(tester);
+        expect(find.byKey(const Key('wide_sidebar_resize_divider')),
+            findsOneWidget);
+
+        // 2. Vertical scroll on sidebar must NOT accidentally collapse it.
+        final sidebarCenter =
+            tester.getCenter(find.byKey(const Key('wide_sidebar_swipe_region')));
+        final vertScroll = await tester.startGesture(sidebarCenter);
+        await vertScroll.moveBy(const Offset(-10, -100));
+        await tester.pump(const Duration(milliseconds: 80));
+        await vertScroll.up();
+        await _pump(tester);
+        expect(find.byKey(const Key('wide_sidebar_resize_divider')),
+            findsOneWidget);
+
+        // 3. Moderate steady left-swipe (-62dp total, paused before lift-off so
+        // velocity ~ 0) on expanded sidebar must collapse cleanly (no 18-82dp dead zone).
+        final slowLeft = await tester.startGesture(sidebarCenter);
+        await slowLeft.moveBy(const Offset(-31, 0));
+        await tester.pump(const Duration(milliseconds: 80));
+        await slowLeft.moveBy(const Offset(-31, 0));
+        await tester.pump(const Duration(milliseconds: 140));
+        await slowLeft.up();
+        await _pump(tester);
+        expect(find.byKey(const Key('toggle_pane_expanded_btn')), findsOneWidget);
+
+        // 4. Steady rightward drag (+84dp total, paused before lift-off so
+        // velocity ~ 0) on conversation body must expand collapsed sidebar.
+        final convCenter = tester
+            .getCenter(find.byKey(const Key('wide_conversation_swipe_region')));
+        final steadyRight = await tester.startGesture(convCenter);
+        await steadyRight.moveBy(const Offset(42, 0));
+        await tester.pump(const Duration(milliseconds: 80));
+        await steadyRight.moveBy(const Offset(42, 0));
+        await tester.pump(const Duration(milliseconds: 140));
+        await steadyRight.up();
+        await _pump(tester);
+        expect(find.byKey(const Key('wide_sidebar_resize_divider')),
+            findsOneWidget);
+
+        // 5. Natural slightly diagonal left thumb-arc swipe (vertical slop hit
+        // first by dy=+22 then predominantly horizontal dx=-86, dy=+28) over the
+        // sidebar ListView must still collapse the sidebar instead of stalling.
+        final diagLeft = await tester.startGesture(sidebarCenter);
+        await diagLeft.moveBy(const Offset(-12, 22));
+        await tester.pump(const Duration(milliseconds: 30));
+        await diagLeft.moveBy(const Offset(-74, 6));
+        await tester.pump(const Duration(milliseconds: 120));
+        await diagLeft.up();
+        await _pump(tester);
+        expect(find.byKey(const Key('toggle_pane_expanded_btn')), findsOneWidget);
+
+        // 6. Expand again, then drag divider left past min-width (-80dp from
+        // 258dp -> 178dp, paused before lift) must snap-collapse cleanly.
+        await tester.tap(find.byKey(const Key('toggle_pane_expanded_btn')));
+        await _pump(tester);
+        expect(find.byKey(const Key('wide_sidebar_resize_divider')),
+            findsOneWidget);
+        final divCenter = tester
+            .getCenter(find.byKey(const Key('wide_sidebar_resize_divider')));
+        final divLeft = await tester.startGesture(divCenter);
+        await divLeft.moveBy(const Offset(-40, 0));
+        await tester.pump(const Duration(milliseconds: 60));
+        await divLeft.moveBy(const Offset(-40, 0));
+        await tester.pump(const Duration(milliseconds: 140));
+        await divLeft.up();
+        await _pump(tester);
+        expect(find.byKey(const Key('toggle_pane_expanded_btn')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
