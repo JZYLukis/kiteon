@@ -575,7 +575,7 @@ export class AcpClient extends EventEmitter {
         },
         terminal: false,
       },
-      clientInfo: { name: "kiteon-daemon", version: "1.0.1" },
+      clientInfo: { name: "kiteon-daemon", version: "1.0.2" },
     });
     if (res && typeof res === "object" && "protocolVersion" in res && res.protocolVersion !== undefined) {
       const pv = res.protocolVersion;

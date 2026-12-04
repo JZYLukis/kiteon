@@ -76,7 +76,7 @@ interface ManagedZCodeSession {
   mcpServers?: ZCodeMcpServer[];
 }
 
-const ADAPTER_VERSION = "1.0.1";
+const ADAPTER_VERSION = "1.0.2";
 const MAX_SUBAGENT_OUTPUT_BYTES = 512 * 1024;
 const DEFAULT_TURN_INACTIVITY_TIMEOUT_MS = 15 * 60_000;
 const DEFAULT_CANCEL_GRACE_TIMEOUT_MS = 8_000;

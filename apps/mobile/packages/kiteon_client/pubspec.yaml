@@ -2,7 +2,7 @@ name: kiteon_client
 description: >-
   Standalone, UI-agnostic Dart client for Kiteon Daemon with kiteon-e2ee-v1
   authenticated encryption, pairing URI parsing, and monotonic seq delta sync.
-version: 1.0.1
+version: 1.0.2
 publish_to: none
 
 environment:

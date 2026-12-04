@@ -1,13 +1,13 @@
 {
   "name": "@kiteon/bridge-opencode",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "dependencies": {
-    "@kiteon/daemon": "1.0.1",
-    "@kiteon/protocol": "1.0.1"
+    "@kiteon/daemon": "1.0.2",
+    "@kiteon/protocol": "1.0.2"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

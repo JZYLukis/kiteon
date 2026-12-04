@@ -9,10 +9,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using S
 
 *(Next planned milestone: Phase 6 / `v1.1` per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).)*
 
-### Added & Hardened (on `main`)
+---
 
-- **Large-Screen & Foldable Adaptive Cockpit ([ADR 0009](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md))**: Intent-aware unfolded sidebar collapse, two-column guttered modals, bottom-tabbed Right Companion Inspector (`Diff / Subagent / Plan`) with physical `DisplayFeature` hinge snapping, two-column split `DiffViewerPage`, and `1 / 2 / 3 / 4` multi-pane concurrent sessions with focus-aware bottom reply strip.
-- **Toolchain, Release & Security Hardening**: Hardened `tools/privacy-guard.py` (`.mobileprovision`/`.p8`, symlink target checks, `user.name` check, redacted output), `tools/license-audit.py` (disk `LICENSE` inspection & Commons Clause / Source Available / Non-Commercial rider checks, strict Flutter SDK allowlist), `tools/build_daemon_bundle.py` & `tools/build_release_apks.py` (DEX telemetry descriptor scans, ABI `lib/` verification, `aapt2` badging checks, dirty-tree fail-closed build guard, stale `SHA256SUMS` pruning), Gradle wrapper `distributionSha256Sum` pinning, and CI `--ignore-scripts` + `windows-bundle-smoke`.
+## [1.0.2] - 2026-12-05
+
+Large-screen & foldable adaptive cockpit + full-stack hardening release (`versionCode` base `2026120501`).
+
+### Added & Hardened
+
+- **Large-Screen & Foldable Adaptive Cockpit ([ADR 0009](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md))**:
+  - Intent-aware unfolded sidebar collapse, two-column guttered modals, bottom-tabbed Right Companion Inspector (`Diff / Subagent / Plan`) with physical `DisplayFeature` hinge snapping, two-column split `DiffViewerPage`, and `1 / 2 / 3 / 4` multi-pane concurrent sessions with focus-aware bottom reply strip.
+  - Stabilized multi-pane soft-keyboard (IME) lifecycle: fixed top-row composer layout so `EditableText` never unmounts across IME animations, piped real `viewInsets` from above `Scaffold` so OS keyboard dismissal cleanly restores the full grid (with modal guards for Mode/Model/Add/Image pickers), and floated completion alert banners cleanly above the workspace without layout shift.
+  - Eliminated left-sidebar touch gesture dead zones on wide/foldable viewports (origin-tracked pull/drag from `onHorizontalDragDown`, distance+velocity conversation swipes, diagonal thumb-arc collapse fallback over scrollable lists, wider `16dp` resize divider with `184dp` snap-collapse, and expanded `44×180dp` Android gesture exclusion alignment).
+- **Mobile, Daemon, Bridges, Relay & Toolchain Hardening**:
+  - Added single-tap remote image loading and opt-in HTTPS-only auto-load toggle for mobile Markdown (always blocking `file://` and unsafe schemes).
+  - Hardened multi-backend aggregation offline caching, connector health checks, ACP `fs` sandbox, child env isolation, Windows `.cmd` spawn, `zcode-acp` MCP handling, OpenCode/Qwen/Paseo bridges for long sessions, and Blind Relay pending handshake quotas, rate limits, and channel bounds.
+  - Hardened `tools/privacy-guard.py` (`.mobileprovision`/`.p8`, symlink target checks, `user.name` check, redacted output), `tools/license-audit.py` (disk `LICENSE` inspection & source-available/non-commercial rider checks, strict Flutter SDK allowlist), `tools/build_daemon_bundle.py` & `tools/build_release_apks.py` (DEX telemetry descriptor scans, ABI `lib/` verification, `aapt2` badging checks, dirty-tree fail-closed build guard, stale `SHA256SUMS` pruning), Gradle wrapper `distributionSha256Sum` pinning, and CI `--ignore-scripts` + `windows-bundle-smoke`.
+
+### Release Verification
+
+Signed split Android APKs (`kiteon-1.0.2-{arm64-v8a,armeabi-v7a,x86_64}.apk`), portable & Windows x64 standalone Desktop Daemon bundles (`kiteon-daemon-1.0.2-portable.{zip,tar.gz}`, `kiteon-daemon-1.0.2-win-x64.zip`), and unified `SHA256SUMS` for `v1.0.2` are built locally and independently verified after publication via [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) against signing certificate SHA-256 `97bf5efe8f162aec92fb4d75a2bdb4ab01038d107faf85315a48072f375cbab0`.
 
 ---
 

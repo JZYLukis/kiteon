@@ -1,6 +1,6 @@
 {
   "name": "@kiteon/relay",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -9,7 +9,7 @@
     "kiteon-relay": "./dist/src/cli.js"
   },
   "dependencies": {
-    "@kiteon/protocol": "1.0.1",
+    "@kiteon/protocol": "1.0.2",
     "ws": "^8.18.0"
   },
   "devDependencies": {

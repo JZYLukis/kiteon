@@ -1,6 +1,6 @@
 {
   "name": "@kiteon/daemon",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -9,12 +9,12 @@
     "kiteon-daemon": "./dist/src/cli.js"
   },
   "dependencies": {
-    "@kiteon/protocol": "1.0.1",
+    "@kiteon/protocol": "1.0.2",
     "uqr": "^0.1.3",
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@kiteon/relay": "1.0.1",
+    "@kiteon/relay": "1.0.2",
     "@types/ws": "^8.5.13"
   },
   "scripts": {

@@ -159,8 +159,8 @@ Desktop AI coding tools are evolving fast — you shouldn't have to give up your
 
 ### Option A — Ready-to-Run Desktop Bundle (Recommended, No Git Clone Required)
 
-- **Windows (Zero Prerequisites — No Node.js Required)**: Download `kiteon-daemon-1.0.1-win-x64.zip` from GitHub Releases (includes the official OpenJS-signed MIT Node.js 22 runtime), unzip, and double-click **`Start Kiteon.bat`**. Launches silently in the background with a system tray icon and opens the clean two-track setup page (**One-Click Setup via Your AI Agent** or **Guided Step-by-Step Setup**) — plus 1-click **Desktop Shortcut** and **Start at Windows Login** toggles upon pairing.
-- **macOS / Linux / Lightweight Portable (Node.js 22+)**: Download `kiteon-daemon-1.0.1-portable.tar.gz` (or `kiteon-daemon-1.0.1-portable.zip`), extract, and launch:
+- **Windows (Zero Prerequisites — No Node.js Required)**: Download `kiteon-daemon-1.0.2-win-x64.zip` from GitHub Releases (includes the official OpenJS-signed MIT Node.js 22 runtime), unzip, and double-click **`Start Kiteon.bat`**. Launches silently in the background with a system tray icon and opens the clean two-track setup page (**One-Click Setup via Your AI Agent** or **Guided Step-by-Step Setup**) — plus 1-click **Desktop Shortcut** and **Start at Windows Login** toggles upon pairing.
+- **macOS / Linux / Lightweight Portable (Node.js 22+)**: Download `kiteon-daemon-1.0.2-portable.tar.gz` (or `kiteon-daemon-1.0.2-portable.zip`), extract, and launch:
   - **Windows**: Double-click `Start Kiteon Daemon.bat` (pass `--foreground` for attached terminal logs)
   - **macOS**: Double-click `start-kiteon-daemon.command`
   - **Linux / CLI**: Run `./start-kiteon-daemon.sh` (or `node bin/kiteon-daemon.mjs`)
@@ -231,7 +231,7 @@ You do not need to blindly trust prebuilt downloads — you can verify every rel
    ```bash
    # macOS / Linux (verify downloaded assets listed in SHA256SUMS)
    sha256sum -c --ignore-missing SHA256SUMS
-   apksigner verify --print-certs kiteon-1.0.1-arm64-v8a.apk
+   apksigner verify --print-certs kiteon-1.0.2-arm64-v8a.apk
    ```
 
    ```powershell
