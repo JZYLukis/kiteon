@@ -582,6 +582,20 @@ def stage_portable_bundle(repo_root: Path, stage_dir: Path, semver: str) -> Path
     return bundle_root
 
 
+def _win_ps5_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Build a clean environment for Windows PowerShell 5.1, stripping PSModulePath.
+
+    When invoked from PowerShell 7 (`pwsh`, the default shell on GitHub Actions
+    `windows-latest`), inherited `PSModulePath` points to PowerShell 7 .NET Core
+    modules and breaks Windows PowerShell 5.1 autoloading of built-in modules
+    such as `Microsoft.PowerShell.Security` (`Get-AuthenticodeSignature`).
+    """
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    if extra:
+        env.update(extra)
+    return env
+
+
 def verify_win_node_authenticode(node_exe: Path) -> None:
     """Verify Windows Authenticode signature on node.exe (Status == Valid, OpenJS Foundation)."""
     if os.name != "nt":
@@ -604,7 +618,7 @@ def verify_win_node_authenticode(node_exe: Path) -> None:
     )
     res = subprocess.run(
         [ps_cmd, "-NoProfile", "-NonInteractive", "-Command", script],
-        env={**os.environ, "KITEON_NODE_EXE": str(node_exe)},
+        env=_win_ps5_env({"KITEON_NODE_EXE": str(node_exe)}),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1202,9 +1216,17 @@ def smoke_test_win_standalone_bundle(zip_path: Path, semver: str) -> None:
             return
 
         # Validate launch-hidden.ps1 syntax with PowerShell Parser::ParseFile
+        ps5_exe = (
+            Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
+            / "System32"
+            / "WindowsPowerShell"
+            / "v1.0"
+            / "powershell.exe"
+        )
+        ps5_cmd = str(ps5_exe) if ps5_exe.is_file() else "powershell.exe"
         ps_check = subprocess.run(
             [
-                "powershell.exe",
+                ps5_cmd,
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
@@ -1215,7 +1237,7 @@ def smoke_test_win_standalone_bundle(zip_path: Path, semver: str) -> None:
                     "if ($errs.Count -gt 0) { $errs | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 1 }"
                 ),
             ],
-            env={**os.environ, "KITEON_PS_TEST": str(ps_launcher)},
+            env=_win_ps5_env({"KITEON_PS_TEST": str(ps_launcher)}),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1332,11 +1354,12 @@ def smoke_test_win_standalone_bundle(zip_path: Path, semver: str) -> None:
         ps_exe = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
         ps_cmd = str(ps_exe) if ps_exe.is_file() else "powershell.exe"
         hidden_data = tmp_dir / "hidden-double-launch"
-        hidden_env = {
-            **os.environ,
-            "KITEON_NO_TRAY": "1",
-            "KITEON_NO_DIALOG": "1",
-        }
+        hidden_env = _win_ps5_env(
+            {
+                "KITEON_NO_TRAY": "1",
+                "KITEON_NO_DIALOG": "1",
+            }
+        )
         lock_file = hidden_data / "daemon.lock.json"
         spawned_pid: Optional[int] = None
         try:

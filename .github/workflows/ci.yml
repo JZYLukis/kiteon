@@ -182,7 +182,7 @@ jobs:
             echo "::error::apksigner not found under Android SDK build-tools"
             exit 1
           fi
-          "$APKSIGNER_BIN" verify --print-certs build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk
+          "$APKSIGNER_BIN" verify --print-certs build/app/outputs/flutter-apk/app-debug.apk
       - name: Compile check (unsigned release APK with R8, artifact discarded)
         run: |
           for attempt in 1 2; do

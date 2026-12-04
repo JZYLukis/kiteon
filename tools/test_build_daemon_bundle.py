@@ -212,6 +212,29 @@ class BuildDaemonBundleTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 mod.resolve_local_win_node_runtime(fake_exe)
 
+    def test_win_node_authenticode_survives_polluted_psmodulepath(self) -> None:
+        if os.name != "nt":
+            self.skipTest("Windows Authenticode verification runs on Windows hosts")
+        node_exe, _ = mod.resolve_local_win_node_runtime()
+        with tempfile.TemporaryDirectory(prefix="kiteon-psmod-pollute-") as tmp:
+            # Simulate PowerShell 7 (pwsh) polluting PSModulePath with a broken
+            # Microsoft.PowerShell.Security module ahead of System32 PS 5.1 modules.
+            bogus_mod = Path(tmp) / "Microsoft.PowerShell.Security"
+            bogus_mod.mkdir(parents=True)
+            (bogus_mod / "Microsoft.PowerShell.Security.psd1").write_text(
+                "@{ ModuleVersion = '7.0.0.0'; RootModule = 'nonexistent.dll'; CmdletsToExport = @('Get-AuthenticodeSignature') }\n",
+                encoding="utf-8",
+            )
+            orig = os.environ.get("PSModulePath")
+            try:
+                os.environ["PSModulePath"] = str(Path(tmp))
+                mod.verify_win_node_authenticode(node_exe)
+            finally:
+                if orig is None:
+                    os.environ.pop("PSModulePath", None)
+                else:
+                    os.environ["PSModulePath"] = orig
+
 
 if __name__ == "__main__":
     unittest.main()
