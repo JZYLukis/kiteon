@@ -9,6 +9,8 @@
   - [ADR 0003: Zero-Knowledge Blind Relay & Transport Racing](0003-zero-knowledge-blind-relay-and-transport-racing.md)
   - [ADR 0005: Pluggable Daemon Backend & Paseo Bridge](0005-pluggable-daemon-backend-and-paseo-bridge.md)
   - [ADR 0006: Optional Project/Workspace Hierarchy & Collapsible Tab Switcher](0006-optional-workspace-hierarchy-and-tab-switcher.md)
+  - [ADR 0008: Single-Daemon Multi-Backend Aggregation](0008-single-daemon-multi-backend-aggregation.md)
+  - [ADR 0009: Large-Screen & Foldable Adaptive Cockpit, Companion Inspector & Multi-Pane Sessions](0009-large-screen-foldable-cockpit-and-multi-pane.md)
   - [Standard Backend Capability Template & Compatibility Matrix](../backend-capability-matrix.md)
   - [Project Development Blueprint & Roadmap](../PROJECT_PLAN.md)
 
@@ -36,10 +38,10 @@ During final review ahead of Kiteon's public open-source release, three strategi
 
 ### 2.1 Product Positioning & Role Separation
 
-1. **Primary Identity**: Kiteon is an open-source (Apache-2.0), local-first, zero-telemetry, **end-to-end encrypted universal mobile cockpit for any local AI coding agent** ("Switch desktop tools freely; keep one consistent Kiteon on your phone").
+1. **Primary Identity**: Kiteon is an open-source (Apache-2.0), local-first, zero-telemetry, **end-to-end encrypted universal mobile cockpit for any local AI coding agent — scaling from focused slab phones to foldable & tablet multi-pane supervision** ("Switch desktop tools freely; keep one consistent Kiteon on your phone").
 2. **Clean Two-Tier System Division**:
-   - **`Kiteon Mobile` (Invariant Away-from-Desk Cockpit)**: Connects **exclusively** to `Kiteon Daemon` over `kiteon-e2ee-v1` (LAN head-start + self-hosted blind relay). Focuses relentlessly on daily-driver UX polish (reading, Diff inspection, permission approvals, offline drafts/queue, dual-pane wide layout, reliability). Never embeds protocol-specific host glue or heavy administrative screens.
-   - **`Kiteon Daemon` (Desktop Universal Connection Hub)**: Acts as the single local "connector hub / power strip" on the developer's computer. Owns Ed25519 host identity, pairing trust store, blind relay uplink, monotonic `seq` sync, pluggable backend connectors, capability reporting, diagnostics, and local browser-based administration. Switching backends preserves the same `DaemonIdentityHost` so paired phones reconnect without re-pairing.
+   - **`Kiteon Mobile` (Invariant Away-from-Desk Cockpit)**: Routes all agent sessions, prompts, code diffs, and approvals exclusively through `Kiteon Daemon` over `kiteon-e2ee-v1` (LAN head-start + self-hosted blind relay), with zero telemetry and no silent background outbound calls while cleanly supporting explicitly user-configured or user-triggered mobile utilities (e.g., optional HTTPS quota queries, BYO wake-up alerts, or opening external links/media; see [SECURITY.md](../../SECURITY.md)). Focuses relentlessly on daily-driver UX polish across mobile form factors (reading, Diff inspection, permission approvals, offline drafts/queue, `< 600dp` single-pane and `>= 600dp` wide/foldable dual-pane, plus on `main` / upcoming `v1.1` docked `Diff`/`Subagent`/`Plan` companion inspector, physical hinge alignment, and `1/2/3/4`-pane concurrent sessions per [ADR 0009](0009-large-screen-foldable-cockpit-and-multi-pane.md), reliability). Never embeds protocol-specific host glue or heavy administrative screens.
+   - **`Kiteon Daemon` (Desktop Universal Connection Hub)**: Acts as the single local "connector hub / power strip" on the developer's computer (supporting single or simultaneous connectors via `AggregateSessionBackend` per [ADR 0008](0008-single-daemon-multi-backend-aggregation.md)). Owns Ed25519 host identity, pairing trust store, blind relay uplink (with `--local-only` loopback-only mode for untrusted Wi-Fi), monotonic `seq` sync, pluggable backend connectors, capability reporting, diagnostics, and local browser-based administration. Switching or toggling backends preserves the same `DaemonIdentityHost` so paired phones reconnect without re-pairing.
 3. **Status of `apps/desktop`**: A full native Kiteon Desktop IDE/workbench is **not** a v1.0/v1.1 goal and is retained only as an unscheduled long-term optional direction. Deferring it is a deliberate product choice to avoid competing with users' preferred desktop environments.
 
 ### 2.2 Standard 3-Part Backend Capability Template & Single Source of Truth
@@ -62,10 +64,10 @@ Every current and future backend connector MUST be evaluated and documented usin
      5. **Runtime Controls** (engine/model catalog, mode switching, model/reasoning-depth controls)
    - **L2 (Capability-Negotiated Extensions)**: Image attachments, upward history pagination, slash commands & context-window usage, `Project -> Workspace -> Tab` hierarchy & Git worktree CRUD, same-thread cross-engine handoff (`1 Thread : N Engines`), and provider usage/quota quick view.
 3. **Part 3 — Built-in Kiteon Invariants & Mobile Restraint Red Lines**:
-   - Explicitly separates invariants provided automatically by Kiteon (`kiteon-e2ee-v1`, blind relay, LAN racing, offline send queue, per-thread drafts, in-session search, SWR paint, dual-pane layout, app lock, zero telemetry) from backend responsibilities.
+   - Explicitly separates invariants provided automatically by Kiteon (`kiteon-e2ee-v1`, blind relay, LAN racing, offline send queue, per-thread drafts, in-session search, SWR paint, adaptive single-pane & wide/foldable multi-pane layout, app lock, zero telemetry & no silent background outbound calls) from backend responsibilities.
    - Explicitly codifies **Mobile Out-of-Scope Red Lines**: no mobile code editor / full file-tree IDE, no interactive PTY/xterm terminal emulator, no all-in-one IM/office suite, and no unabstracted single-vendor panels cluttering the primary UI.
 4. **Runtime Single Source of Truth (`BackendCapabilitiesSnapshot`)**:
-   - Each `KiteonSessionBackend` will expose a structured `getCapabilities()` snapshot aligned 1-to-1 with the capability template (wire-additive and backward-compatible). Both the Desktop Daemon Console and (in v1.1) Kiteon Mobile render directly from this snapshot rather than hardcoding backend names.
+   - Each `KiteonSessionBackend` exposes a structured `getCapabilities()` snapshot aligned 1-to-1 with the capability template (wire-additive and backward-compatible). Both the Desktop Daemon Console and Kiteon Mobile (shipped in `v1.0.0`) render directly from this snapshot rather than hardcoding backend names.
 
 ### 2.3 Desktop Host Modification Boundary
 
@@ -84,7 +86,7 @@ When an upstream desktop host's official protocol lacks a capability in L1/L2, K
    - **99% Daily Surfaces (Silent)**: Unsupported L1/L2 controls are hidden cleanly from primary reading/chat surfaces — no disabled-button clutter and no nagging banners.
    - **1% Setup & Inspection Surfaces (Transparent)**:
      - The Desktop Daemon Console renders the complete live **Backend Capability Card** before/during pairing so users know exact capabilities upfront.
-     - Kiteon Mobile (v1.1) shows a single dismissible onboarding summary on first pair / backend switch and keeps the full live **Backend Capability Card** one tap away inside the connection-status details sheet.
+     - Kiteon Mobile (shipped in `v1.0.0`) shows a single dismissible onboarding summary on first pair / backend switch and keeps the full live **Backend Capability Card** one tap away inside the connection-status details sheet.
 2. **Pragmatic Anti-Bloat Gate**:
    - New mobile capabilities are evaluated against two explicit rulers: **(a) real user value in away-from-desk coding workflows** and **(b) visual/cognitive impact on core mobile UI**.
    - Single-vendor or specialized capabilities must never pollute default core chrome; they must be opt-in / capability-gated.

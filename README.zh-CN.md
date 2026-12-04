@@ -13,10 +13,10 @@
 
 **桌面随便换，手机只留一个 Kiteon。**
 
-**Kiteon** 是一个开源（**Apache-2.0**）、本地优先的**端到端加密移动端 AI 编码遥控舱**——就像攥在手里的加密风筝线，AI 编码代理继续在你电脑上运行，你离开工位后随时在手机上掌控。
+**Kiteon** 是一个开源（**Apache-2.0**）、本地优先的**端到端加密移动端 AI 编码遥控舱**——既照顾直板手机的单栏专注体验，也面向平板与折叠屏展开态提供多窗格并发指挥*（多窗格模式当前位于 `main` / 即将随 `v1.1` 发布）*；就像攥在手里的加密风筝线，AI 编码代理继续在你电脑上运行，你离开工位后随时在手机上掌控。
 
 - **Kiteon Daemon（电脑端多连接器中枢）**：运行在你本机电脑上，共享一套 Ed25519 主机身份与同一个配对二维码，可单开或同时挂载官方桌面桥接（`--backend paseo`、`--backend opencode`、`--backend qwen`）与标准 ACP CLI/适配器（`agy acp`、`zcode-acp` 及 10 个开箱即用的国际/国产预设）。
-- **Kiteon Mobile（Flutter 原生客户端）**：仅连接你的 Kiteon Daemon，强制经 **`kiteon-e2ee-v1`** 通过局域网或你自部署的零知识盲中继通信，并根据实时 `BackendCapabilitiesSnapshot` 自动适配界面控件。
+- **Kiteon Mobile（Flutter 原生客户端）**：所有代理会话、代码 Diff 与权限审批均经强制 **`kiteon-e2ee-v1`** 走你的 Kiteon Daemon（局域网直连或个人自部署零知识盲中继；零遥测、无静默后台外连，用户主动配置或触发的外部辅助能力完全可控，详见 [SECURITY.md](SECURITY.md)），并根据实时 `BackendCapabilitiesSnapshot` 自动适配界面控件。
 
 ### 当前验证边界
 
@@ -96,13 +96,13 @@ flowchart LR
 - **单 Daemon 多后端聚合（[ADR 0008](docs/adr/0008-single-daemon-multi-backend-aggregation.md)）**：同一套 Ed25519 主机身份与同一个配对二维码即可同时挂载多个连接器（如 `--backends paseo,opencode,qwen,acp` 或在 `127.0.0.1` 控制台多选启用），支持单连接器故障隔离与后台自动恢复。
 - **按能力自适应的透明移动端体验**：移动端经 E2EE 实时读取 `BackendCapabilitiesSnapshot`——日常界面默认静默隐藏当前后端不支持的控件（如图片附件、跨引擎交接或工作区标签页），同时在连接详情中提供一键可查的**实时后端能力卡片**与一次性透明摘要横幅。
 - **强制应用层端到端加密（`kiteon-e2ee-v1`）**：固定 Ed25519 主机身份公钥 + 临时 X25519 密钥协商 + HKDF-SHA256 + AES-256-GCM 递增 nonce 认证加密。配对令牌仅通过握手摘要 HMAC 证明，绝不明文上行。
-- **零开发者服务器的远程连接（`@kiteon/relay`）**：支持一键部署到个人 **Cloudflare Workers Durable Objects**（免费/付费版通用）或自建 **Docker** 容器。移动端采用局域网 `150 ms` 抢跑 + 盲中继竞速，在家秒走局域网、出门自动切至零知识中继，中继链路零明文泄露。
+- **零开发者服务器的远程连接（`@kiteon/relay`）**：支持按引导自部署到个人 **Cloudflare Workers Durable Objects**（免费/付费版通用）或自建 **Docker** 容器。移动端采用局域网 `150 ms` 抢跑 + 盲中继竞速，在家秒走局域网、出门自动切至零知识中继，中继链路零明文泄露。
 - **同窗跨引擎接力（`1 Thread : N ACP Sessions`）**：在同一会话时间线内无缝切换底层编码代理（如引擎 A 方案规划 → 引擎 B 编码实现 → 引擎 A 最终复核），自动注入高信噪比交接上下文。
 - **日常主力级原生移动端体验**：
   - 浅色优先克制质感视觉基线，WCAG AA 青绿色品牌强调色（`#0F766E` / `#14B8A6`）并随系统自适应深色模式，全量中英双语界面。
   - 按回合聚合的文档流对话视图、可折叠思考与工具卡片、内联/全屏 Diff 查看器、代码高亮 Markdown、会话内搜索、草稿持久化、离线发送队列、图片附件与用量速览。
   - 面向支持工作区层级的后端（如 `--backend paseo`）按能力协商启用 `项目 → 工作区 → 标签页` 导航与默认折叠的页头 Tab 切换器。
-  - 宽屏与折叠屏展开态专属优化（`>= 600dp`）：可拖拽调节与一键收起的双栏侧边栏（含悬浮拉手与紧凑宽屏抽屉）、底部拇指标签式右侧伴随检查器（`Diff / 子代理 / 计划`）与并排 Split Diff、物理竖向折痕自动吸附，以及 `1 / 2 / 3 / 4` 多窗格并发会话与全局焦点感知底部回复栏。
+  - 宽屏与折叠屏展开态专属优化（`>= 600dp`）：可拖拽调节与一键收起的双栏侧边栏（含悬浮拉手与紧凑宽屏抽屉），以及*（当前位于 `main` 分支 / 即将随 `v1.1` 发布）*底部拇指标签式右侧伴随检查器（`Diff / 子代理 / 计划`）与并排 Split Diff、物理竖向折痕自动吸附，以及 `1 / 2 / 3 / 4` 多窗格并发会话与全局焦点感知底部回复栏。
   - 本地 SWR 首帧秒显、`seq` 增量补帧、Android 原生切网事件主动恢复、应用锁（`FLAG_SECURE` / 隐私遮罩）与系统云备份排除。
 
 ---
@@ -112,11 +112,11 @@ flowchart LR
 桌面端 AI 编码工具百花齐放，你不需要放弃自己顺手的桌面工作流，更不该在手机上装五六个体验割裂的配套 App。Kiteon 专注打磨**离开工位后的统一移动端体验**：
 
 - **桌面随便换，手机只用一个 Kiteon**：电脑上插上对应桌面端或 CLI 代理的连接积木，手机端永远保持同一套原生 Flutter 界面、Diff 查看器、权限审批与加密传输通道。
-- **电脑稳定出口执行，手机零厂商账号直连**：所有模型调用、代码读写与本地凭据均严格发生在你固定桌面主机的稳定网络环境中——手机端不登录任何 AI 厂商账号、不从波动的蜂窝/漫游网络直连模型服务，同时严守正门合规（绝不逆向闭源软件）。
-- **零前置局域网 + 不占手机 VPN 的个人免费远程连接**：在家同 Wi-Fi 下零注册零服务器直连（`150 ms` 局域网抢跑；公共 Wi-Fi 下可传 `--local-only` 仅监听 `127.0.0.1` 并改走盲中继）；出门 4G/5G 时可将轻量无状态零知识盲中继（`packages/relay`）一键部署到**你自己名下的免费 Cloudflare Workers 账号**（或自有 Docker），走标准 `wss://` 端到端加密转发——完全不依赖开发者服务器，也不会抢占手机系统 VPN 槽位。
+- **电脑稳定出口执行，手机零厂商账号直连**：所有模型调用、代码读写与本地凭据均严格发生在你固定桌面主机的稳定网络环境中——手机端不登录任何 AI 厂商账号、不从波动的蜂窝/漫游网络直连模型服务（仅用户主动配置或触发的辅助功能，如可选 HTTPS 外部额度查询等，会按需发起外部请求，详见 [SECURITY.md](SECURITY.md)），同时严守正门合规（绝不逆向闭源软件）。
+- **零前置局域网 + 不占手机 VPN 的个人免费远程连接**：在家同 Wi-Fi 下零注册零服务器直连（`150 ms` 局域网抢跑；公共 Wi-Fi 下可传 `--local-only` 仅监听 `127.0.0.1` 并改走盲中继）；出门 4G/5G 时可将轻量无状态零知识盲中继（`packages/relay`）按引导自部署到**你自己名下的免费 Cloudflare Workers 账号**（或自有 Docker），走标准 `wss://` 端到端加密转发——完全不依赖开发者服务器，也不会抢占手机系统 VPN 槽位。
 - **长任务跑起来后放心走开**：在手机上实时查看流式推理与结构化 Diff、审批或拒绝高危工具权限、随时中止跑偏的回合；在支持官方桌面协议的宿主上实现**桌面干活 → 手机接力 → 回桌无缝继续**（详见 [能力兼容矩阵](docs/backend-capability-matrix.md)）。
 - **为弱网与频繁中断而生**：草稿按会话隔离落盘、断网时发出的消息进入本地队列按序补发、重连后按递增 `seq` 精准补帧不丢不跳。
-- **窄屏手机、平板与折叠屏展开态全适配**：`< 600dp` 手机保持紧凑单栏；`>= 600dp` 平板或折叠屏展开态支持可收起双栏、并排伴随 Diff/子代理/计划检查器、折痕吸附分栏，以及最多 `2×2` 四窗格并发监控。
+- **窄屏手机、平板与折叠屏展开态全适配**：`< 600dp` 手机保持紧凑单栏；`>= 600dp` 平板或折叠屏展开态支持可收起双栏，以及*（当前位于 `main` 分支 / 即将随 `v1.1` 发布）*并排伴随 Diff/子代理/计划检查器、折痕吸附分栏和最多 `2×2` 四窗格并发监控。
 
 **边界也要说清楚**：如果你绝大部分时间都在电脑前，只是偶尔拿起手机扫一眼进度，直接用桌面工具就完全够用。Kiteon 真正不可替代的场景只有一个——**人离开工位 + 电脑上的编码代理在跑长任务 + 中途需要你快速看 Diff、做审批或补指令**，同时不想为了换桌面工具在手机上装一堆体验割裂的配套 App。
 
@@ -235,19 +235,24 @@ flutter build apk --split-per-abi
    ```
 
    ```powershell
-   # Windows PowerShell（一键校验当前目录已下载资产）
+   # Windows PowerShell（校验当前目录中已下载的发布资产）
+   $verified = 0
    Get-Content SHA256SUMS | ForEach-Object {
      $line = $_.Trim()
      if (-not $line) { return }
      $h, $f = $line -split '\s+', 2
-     if ($f -and (Test-Path $f)) {
-       $actual = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
-       if ($actual -eq $h.ToLower()) { "OK  $f" } else { throw "MISMATCH $f" }
+     if (-not $f) { return }
+     if (Test-Path -LiteralPath $f -PathType Leaf) {
+       $actual = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower()
+       if ($actual -eq $h.ToLower()) { "OK    $f"; $verified++ } else { throw "MISMATCH $f" }
+     } else {
+       "SKIP  $f (当前目录未找到)"
      }
    }
+   if ($verified -eq 0) { throw "当前目录未找到 SHA256SUMS 中的任何发布文件。" }
    ```
 
-3. **源码与 CI 溯源**：每个 Release 均由本仓库对应 tag 提交构建（APK 的 `versionName` 内嵌构建 commit SHA），并由 [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) 在无私钥环境下独立复验（命名白名单、`SHA256SUMS` 1 对 1 匹配、桌面包卫生扫描、APK 零遥测/HMS 扫描以及 `apksigner` 证书指纹锁定）。维护者本地打包命令：`python tools/build_release_apks.py`。
+3. **源码与 CI 溯源**：自 `v1.0.1+` 起的 GitHub Release 均由本仓库对应 tag 提交构建（短 commit SHA 通过 `KITEON_BUILD_SHA` 内嵌于应用「关于」页，APK 的 `versionName` 与发布 SemVer 一致），并由 [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) 在无私钥环境下独立复验（命名白名单、`SHA256SUMS` 1 对 1 匹配、桌面包卫生扫描、APK 零遥测/HMS 扫描以及 `apksigner` 证书指纹锁定；`v1.0.0` 曾因 build-tools 输出格式修复做过 tag 后补正并已由 `v1.0.1` 取代）。维护者本地打包命令：`python tools/build_release_apks.py`。
 
 ---
 
@@ -296,7 +301,7 @@ flutter build apk --split-per-abi
 - [ADR 0006 — 可选项目/工作区层级与默认折叠 Tab 切换器](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md)
 - [ADR 0007 — 通用移动端遥控舱定位、桌面 Daemon 中枢与标准能力契约](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)
 - [ADR 0008 — 单 Daemon 多后端聚合架构](docs/adr/0008-single-daemon-multi-backend-aggregation.md)
-- [ADR 0009 — 宽屏与折叠屏展开态工作台及多窗格模式](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)
+- [ADR 0009 — 宽屏与折叠屏展开态工作台及多窗格模式](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)*（当前位于 `main` 分支 / 即将随 `v1.1` 发布）*
 
 ---
 

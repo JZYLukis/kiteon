@@ -7,8 +7,8 @@
 
 ## 1. Project Snapshot & Live Status
 
-- **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry, **end-to-end encrypted universal mobile cockpit for any desktop AI coding agent** ("Switch desktop tools freely; keep one consistent Kiteon on your phone"). A lightweight local **Kiteon Daemon** acts as the desktop multi-connector hub (mounting one or multiple connectors simultaneously: official desktop host bridges such as Paseo, OpenCode Server, and Qwen Code Server alongside standard ACP agents/adapters such as `agy acp`, `zcode-acp`, and 10 global/Chinese CLI ACP presets including `dsh --profile acp`), while **Kiteon Mobile** connects exclusively to Kiteon Daemon over `kiteon-e2ee-v1`.
-- **Current Stage**: **`v1.0.0` Released (Public — Entering Phase 6 / `v1.1` per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md))** — Phases 0–5, 5.5 (Batch A/B), and 5.6 (Batches A–G, `v2.5-blueprint`) are all green, tagged `v1.0.0`, and published: protocol/E2EE + `BackendCapabilitiesSnapshot` + `VerificationTier` & `EngineRuntimeCapabilities` TS/Dart parity, capability-adaptive Flutter mobile client with minimalist pairing + Apache-2.0 photo-gallery QR import + safe clipboard auto-detect, single-daemon multi-backend aggregation (`AggregateSessionBackend` + `ADR 0008`), Windows `.cmd` zero-shell shim spawn + workspace-jailed ACP `fs/read_text_file` & Diff-approved `fs/write_text_file` + `authMethods` capture, `zcode-acp`, Paseo bridge (`Live-Verified`), OpenCode Server bridge & Qwen Code Server bridge (`Official-Spec & Contract-Tested`, zero external deps, optional `127.0.0.1` managed server lifecycle), 10 verified global & Chinese ACP CLI presets (including `dsh --profile acp`), blind relay, hardened `127.0.0.1` bilingual Desktop Daemon Console with strictly linear two-track onboarding (AI Agent One-Click Setup with disk hot-reload + Guided Questionnaire separating hubs from single CLIs + minimalist QR + Connected completion screen with Desktop Shortcut & Start-at-Login), zero-binary OS-native tray, per-`--data-dir` single-instance lock, portable & zero-prerequisite standalone Windows x64 Desktop Daemon bundles (embedded OpenJS-signed MIT Node 22 + silent launcher) + signed split Android APKs + unified `SHA256SUMS`, license audit, and 12-step `quality_gate.sh` → Next: Phase 6 (`v1.1`) per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
+- **What is Kiteon**: Open-source (Apache-2.0), local-first, zero-telemetry, **end-to-end encrypted universal mobile cockpit for any desktop AI coding agent — from focused slab phones to foldable & tablet multi-pane supervision** ("Switch desktop tools freely; keep one consistent Kiteon on your phone"). A lightweight local **Kiteon Daemon** acts as the desktop multi-connector hub (mounting one or multiple connectors simultaneously: official desktop host bridges such as Paseo, OpenCode Server, and Qwen Code Server alongside standard ACP agents/adapters such as `agy acp`, `zcode-acp`, and 10 global/Chinese CLI ACP presets including `dsh --profile acp`), while **Kiteon Mobile** routes all agent sessions, code diffs, and approvals exclusively through Kiteon Daemon over `kiteon-e2ee-v1` (zero telemetry and no silent background outbound calls; explicitly user-configured or user-triggered utilities remain under user control per [SECURITY.md](SECURITY.md)), adapting from `< 600dp` single-pane to `>= 600dp` wide/foldable dual-pane and *(on `main` / upcoming `v1.1`)* hinge-aligned `1/2/3/4`-pane concurrent supervision ([ADR 0009](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)).
+- **Current Stage**: **`v1.0.1` Released (Public — Entering Phase 6 / `v1.1` per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md))** — Phases 0–5, 5.5 (Batch A/B), and 5.6 (Batches A–G, `v2.5-blueprint`) are all green, tagged (`v1.0.0`, `v1.0.1`), and published: protocol/E2EE + `BackendCapabilitiesSnapshot` + `VerificationTier` & `EngineRuntimeCapabilities` TS/Dart parity, capability-adaptive Flutter mobile client with minimalist pairing + Apache-2.0 photo-gallery QR import + safe clipboard auto-detect, single-daemon multi-backend aggregation (`AggregateSessionBackend` + `ADR 0008`), Windows `.cmd` zero-shell shim spawn + workspace-jailed ACP `fs/read_text_file` & Diff-approved `fs/write_text_file` + `authMethods` capture, `zcode-acp`, Paseo bridge (`Live-Verified`), OpenCode Server bridge & Qwen Code Server bridge (`Official-Spec & Contract-Tested`, zero external deps, optional `127.0.0.1` managed server lifecycle), 10 verified global & Chinese ACP CLI presets (including `dsh --profile acp`), blind relay, hardened `127.0.0.1` bilingual Desktop Daemon Console with strictly linear two-track onboarding (AI Agent One-Click Setup with disk hot-reload + Guided Questionnaire separating hubs from single CLIs + minimalist QR + Connected completion screen with Desktop Shortcut & Start-at-Login), zero-binary OS-native tray, per-`--data-dir` single-instance lock, portable & zero-prerequisite standalone Windows x64 Desktop Daemon bundles (embedded OpenJS-signed MIT Node 22 + silent launcher) + signed split Android APKs + unified `SHA256SUMS`, license audit, and 13-step `quality_gate.sh` → Next: Phase 6 (`v1.1`, with [ADR 0009](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md) landed on `main`) per [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md).
 - **Key Reference Docs**:
   - [docs/decisions.md](docs/decisions.md) — **Public design decisions digest** (`Problem / Decision / Cost` summary for users & contributors)
   - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — **Authoritative living project blueprint & roadmap** (governed by explicit change-control)
@@ -31,10 +31,11 @@
   - [docs/testing-principles.md](docs/testing-principles.md) — Test layering, red-green regression, and visual baseline rules
   - [docs/retro/phase-1-retro.md](docs/retro/phase-1-retro.md) — Phase 1 delivery summary, adversarial review lessons, and Phase 2 handoff
   - [docs/retro/phase-2-retro.md](docs/retro/phase-2-retro.md) — Phase 2 mobile UX/reliability delivery summary, Batch 1–3 review lessons, and Phase 3 handoff
+  - [docs/retro/phase-3-retro.md](docs/retro/phase-3-retro.md) — Phase 3 `adapter-sdk`, `zcode-acp`, multi-engine handoff & Paseo bridge summary, and Phase 4 handoff
   - [docs/retro/phase-4-retro.md](docs/retro/phase-4-retro.md) — Phase 4 zero-knowledge blind relay delivery summary, adversarial review lessons, and Phase 5 handoff
   - [docs/retro/phase-5-retro.md](docs/retro/phase-5-retro.md) — Phase 5 public open-source release prep, unified quality gate, and v1.0.0 handoff
   - [docs/retro/phase-5.5-retro.md](docs/retro/phase-5.5-retro.md) — Phase 5.5 positioning lock, Desktop Daemon Hub console/tray/bundle delivery, and adversarial review summary
-  - [docs/retro/phase-5.6-retro.md](docs/retro/phase-5.6-retro.md) — Phase 5.6 pre-public depth expansion (Batches A–F), adversarial reviews, and v1.0.0 release sign-off handoff
+  - [docs/retro/phase-5.6-retro.md](docs/retro/phase-5.6-retro.md) — Phase 5.6 pre-public depth expansion (Batches A–G), adversarial reviews, and v1.0.0/v1.0.1 release completion
 
 ---
 
@@ -73,11 +74,12 @@ kiteon/
     ├── build_daemon_bundle.py      # Deterministic cross-platform portable Desktop Daemon bundle builder & smoke verifier
     ├── test_build_daemon_bundle.py # Unit & live extract smoke tests for build_daemon_bundle.py
     ├── build_release_apks.py       # Signed split-per-ABI Android APK builder & verifier
+    ├── test_build_release_apks.py  # Unit tests for build_release_apks.py
     ├── license-audit.py            # Automated Node / Dart / Flutter / Android Gradle license audit
     ├── test_license_audit.py       # Unit tests for license-audit.py
     ├── privacy-guard.py            # Generic pre-commit / range / full / worktree privacy guard
     ├── test_privacy_guard.py       # Unit tests for privacy-guard.py
-    ├── quality_gate.sh             # Unified pre-release & CI quality gate (12 checks)
+    ├── quality_gate.sh             # Unified pre-release & CI quality gate (13 checks)
     └── hooks/                      # Versioned git hooks (pre-commit, pre-push)
 ```
 
@@ -108,7 +110,7 @@ kiteon/
 
 ### Rule 5 — Visual & Dual-Form-Factor Baseline
 - **Aesthetic**: Light-first, crisp monochrome structure, restrained physical surfaces, single brand accent color, meaningful state motion. Dark mode follows system by default; light mode is the design and visual regression baseline.
-- **Responsive layout**: `600dp` breakpoint separates narrow single-pane (portrait primary) from wide dual-pane (compact task list on left + active conversation on right).
+- **Responsive layout**: `600dp` breakpoint separates narrow single-pane (portrait primary) from the `>= 600dp` wide & foldable adaptive cockpit (collapsible dual-pane sidebar, plus on `main` / upcoming `v1.1` docked `Diff`/`Subagent`/`Plan` Companion Inspector, vertical hinge alignment, and `1/2/3/4`-pane concurrent sessions per [ADR 0009](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)).
 
 ### Rule 6 — Testing, Red-Green Regressions, Adversarial Review & Batch Delivery
 - Follow [docs/testing-principles.md](docs/testing-principles.md): automated tests & deterministic state/log assertions come before manual checks.

@@ -9,7 +9,7 @@ Detailed architecture records live in [`docs/adr/`](adr/) (`0001`–`0009`), and
 ## 1. Universal mobile cockpit, not another desktop IDE
 
 **Problem**: Desktop AI coding hosts evolve rapidly across multiple ecosystems. Rebuilding yet another full desktop IDE would duplicate mature tools and split maintenance across two heavy UIs.
-**Decision**: Focus Kiteon on being a universal, encrypted mobile cockpit (**Kiteon Mobile**) paired with a lightweight local desktop connection hub (**Kiteon Daemon** with a hardened `127.0.0.1` setup console and zero-binary OS tray). A standalone native desktop workbench (`apps/desktop`) remains unscheduled ([ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md)).
+**Decision**: Focus Kiteon on being a universal, encrypted mobile cockpit (**Kiteon Mobile** — scaling from focused `< 600dp` phones to `>= 600dp` foldable & tablet multi-pane supervision per [ADR 0009](adr/0009-large-screen-foldable-cockpit-and-multi-pane.md), on `main` / upcoming `v1.1`) paired with a lightweight local desktop connection hub (**Kiteon Daemon** with a hardened `127.0.0.1` setup console and zero-binary OS tray). A standalone native desktop workbench (`apps/desktop`) remains unscheduled ([ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md)).
 **Cost**: Desktop setup uses a local loopback web console rather than a heavyweight native desktop app; power desktop editing remains in whichever desktop IDE or CLI tool you already prefer.
 
 ## 2. Official public entrypoints only — zero reverse-engineering

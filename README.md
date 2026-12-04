@@ -13,10 +13,10 @@ English | [简体中文](README.zh-CN.md)
 
 **Switch desktop AI coding tools freely; keep one consistent, encrypted Kiteon on your phone.**
 
-**Kiteon** is an open-source (**Apache-2.0**), local-first **end-to-end encrypted mobile cockpit** for local desktop AI coding agents — like a kite tether in your pocket while your agents keep running on your desktop machine.
+**Kiteon** is an open-source (**Apache-2.0**), local-first **end-to-end encrypted mobile cockpit** for local desktop AI coding agents — scaling from focused single-pane phones to foldable & tablet multi-pane supervision *(multi-pane cockpit on `main` / upcoming `v1.1`)*, like a kite tether in your pocket while your agents keep running on your desktop machine.
 
 - **Kiteon Daemon (Desktop Hub)**: Runs locally on your computer and mounts one or multiple connectors simultaneously over one Ed25519 host identity and one QR code — official desktop host bridges (`--backend paseo`, `--backend opencode`, `--backend qwen`) and standard ACP CLIs/adapters (`agy acp`, `zcode-acp`, and 10 turnkey presets including `claude-agent-acp`, `codex-acp`, `qwen --acp`, `kimi acp`, `dsh --profile acp`).
-- **Kiteon Mobile (Native Flutter)**: Connects exclusively to your Kiteon Daemon over mandatory **`kiteon-e2ee-v1`** (direct Wi-Fi LAN or your own self-hosted zero-knowledge blind relay), adapting its UI automatically to each backend's live `BackendCapabilitiesSnapshot`.
+- **Kiteon Mobile (Native Flutter)**: Routes all agent sessions, code diffs, and approvals through your Kiteon Daemon over mandatory **`kiteon-e2ee-v1`** (direct Wi-Fi LAN or your own self-hosted zero-knowledge blind relay; zero telemetry and no silent background calls, with user-controlled optional utilities per [SECURITY.md](SECURITY.md)), adapting its UI automatically to each backend's live `BackendCapabilitiesSnapshot`.
 
 ### Verification Scope
 
@@ -102,7 +102,7 @@ flowchart LR
   - Light-first physical surfaces with WCAG AA Teal accent (`#0F766E` / `#14B8A6`) and system dark mode; full English & Simplified Chinese UI.
   - Turn-grouped document-flow timeline, collapsible reasoning & tool cards, inline/full-screen Diff viewer, syntax-highlighted Markdown, in-session search, draft persistence, offline send queue, image attachments, and usage quick view.
   - Optional capability-negotiated `Project → Workspace → Tab` hierarchy and collapsible Tab switcher (active on workspace-capable backends such as `--backend paseo`).
-  - Adaptive wide-screen & foldable cockpit (`>= 600dp`): collapsible resizable dual-pane sidebar (with floating edge handles and overlay drawer), docked bottom-tabbed Right Companion Inspector (`Diff` / `Subagent` / `Plan`) with side-by-side Split Diff, vertical hinge alignment, and `1 / 2 / 3 / 4`-pane concurrent sessions with a global focus-aware bottom reply dock.
+  - Adaptive wide-screen & foldable cockpit (`>= 600dp`): collapsible resizable dual-pane sidebar (with floating edge handles and overlay drawer), plus *(on `main` / upcoming `v1.1`)* docked bottom-tabbed Right Companion Inspector (`Diff` / `Subagent` / `Plan`) with side-by-side Split Diff, vertical hinge alignment, and `1 / 2 / 3 / 4`-pane concurrent sessions with a global focus-aware bottom reply dock.
   - Local SWR instant-paint cache, `seq` delta replay, active Android network-change recovery, `FLAG_SECURE`/privacy veil app lock, and OS backup exclusion.
 
 ---
@@ -112,11 +112,11 @@ flowchart LR
 Desktop AI coding tools are evolving fast — you shouldn't have to give up your favorite desktop workflow, nor install five fragmented companion apps on your phone. Kiteon is built for the real away-from-desk moments:
 
 - **One mobile cockpit for any desktop agent**: Keep your preferred desktop host or CLI agent; plug the matching connector into **Kiteon Daemon** and keep the exact same native Flutter UI, Diff viewer, permission approvals, and encrypted transport on your phone.
-- **Stable desktop execution, zero mobile vendor login**: All model calls, local credentials, and workspace actions execute strictly from your desktop machine's stable network environment — your phone never logs into AI provider accounts or sends direct provider traffic over fluctuating cellular/roaming networks.
+- **Stable desktop execution, zero mobile vendor login**: All model calls, local credentials, and workspace actions execute strictly from your desktop machine's stable network environment — your phone never logs into AI provider accounts or sends direct model traffic over fluctuating cellular/roaming networks (only explicitly user-configured or user-triggered utilities, such as optional HTTPS quota queries, make external requests; see [SECURITY.md](SECURITY.md)).
 - **Zero-prerequisite LAN + free, non-VPN-conflicting remote access**: Works over local Wi-Fi with zero accounts or servers (`150 ms` LAN head-start; pass `--local-only` on untrusted/public Wi-Fi to bind strictly to `127.0.0.1`); for cellular access, deploy the lightweight stateless zero-knowledge blind relay (`packages/relay`) to your own free Cloudflare Workers account (or Docker) over standard `wss://` — zero developer servers and never occupying your phone's system VPN slot.
 - **Step away while long tasks run**: Approve or reject tool permissions, inspect structured diffs, or cancel a runaway turn from your phone — with **live desk ↔ mobile continuity** on supported desktop bridges (see [Capability Matrix](docs/backend-capability-matrix.md)).
 - **Built for flaky mobile networks**: Drafts persist locally per thread, messages typed while offline queue cleanly and flush in order on reconnect, and strictly monotonic `seq` delta sync recovers missed frames with zero duplication or jumpiness.
-- **Phones, tablets & unfolded foldables**: Narrow screens (`< 600dp`) stay focused and single-pane; tablets and unfolded foldables (`>= 600dp`) unlock a collapsible dual-pane layout, docked side-by-side Diff/Subagent/Plan inspector, hinge-aligned splits, and up to `2×2` concurrent agent panes.
+- **Phones, tablets & unfolded foldables**: Narrow screens (`< 600dp`) stay focused and single-pane; tablets and unfolded foldables (`>= 600dp`) unlock a collapsible dual-pane layout, plus *(on `main` / upcoming `v1.1`)* docked side-by-side Diff/Subagent/Plan inspector, hinge-aligned splits, and up to `2×2` concurrent agent panes.
 
 **To be clear about the boundary**: if you spend almost all your time at your desk and only glance at an agent occasionally, your desktop tool alone is plenty. Kiteon is built for one specific workflow — **stepping away from your desk while coding agents keep running and still needing fast human review, diff inspection, or permission approval** without juggling separate mobile apps for each desktop tool.
 
@@ -235,19 +235,24 @@ You do not need to blindly trust prebuilt downloads — you can verify every rel
    ```
 
    ```powershell
-   # Windows PowerShell (verify all downloaded files against SHA256SUMS)
+   # Windows PowerShell (verify downloaded files against SHA256SUMS)
+   $verified = 0
    Get-Content SHA256SUMS | ForEach-Object {
      $line = $_.Trim()
      if (-not $line) { return }
      $h, $f = $line -split '\s+', 2
-     if ($f -and (Test-Path $f)) {
-       $actual = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
-       if ($actual -eq $h.ToLower()) { "OK  $f" } else { throw "MISMATCH $f" }
+     if (-not $f) { return }
+     if (Test-Path -LiteralPath $f -PathType Leaf) {
+       $actual = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower()
+       if ($actual -eq $h.ToLower()) { "OK    $f"; $verified++ } else { throw "MISMATCH $f" }
+     } else {
+       "SKIP  $f (not in current directory)"
      }
    }
+   if ($verified -eq 0) { throw "No release files from SHA256SUMS were found in the current directory." }
    ```
 
-3. **Source & CI provenance**: Every GitHub Release is built from its tagged commit in this repository (embedded in the APK `versionName`) and independently verified by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) in a zero-secret runner (canonical naming, `SHA256SUMS` 1-to-1 bijection, daemon bundle hygiene, zero telemetry/HMS APK scan, and `apksigner` certificate pin). Maintainers build signed split APKs locally with `python tools/build_release_apks.py`.
+3. **Source & CI provenance**: GitHub Releases starting from `v1.0.1+` are built from their tagged commit in this repository (short SHA embedded in the app's **About** screen via `KITEON_BUILD_SHA`, while APK `versionName` matches the release SemVer) and independently verified by [`.github/workflows/release-verify.yml`](.github/workflows/release-verify.yml) in a zero-secret runner (canonical naming, `SHA256SUMS` 1-to-1 bijection, daemon bundle hygiene, zero telemetry/HMS APK scan, and `apksigner` certificate pin; `v1.0.0` had a post-tag build-tools verification format fix superseded by `v1.0.1`). Maintainers build signed split APKs locally with `python tools/build_release_apks.py`.
 
 ---
 
@@ -296,7 +301,7 @@ You do not need to blindly trust prebuilt downloads — you can verify every rel
 - [ADR 0006 — Optional Project/Workspace Hierarchy & Collapsible Tab Switcher](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md)
 - [ADR 0007 — Universal Mobile Cockpit, Desktop Daemon Hub & Capability Contract](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)
 - [ADR 0008 — Single-Daemon Multi-Backend Aggregation](docs/adr/0008-single-daemon-multi-backend-aggregation.md)
-- [ADR 0009 — Large-Screen & Foldable Cockpit and Multi-Pane Mode](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)
+- [ADR 0009 — Large-Screen & Foldable Cockpit and Multi-Pane Mode](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md) *(on `main` / upcoming `v1.1`)*
 
 ---
 
