@@ -651,11 +651,12 @@ test("ManagedServerSupervisor hardens readiness, split-chunk stderr redaction, :
   assert.equal(subpathTarget.baseUrl, "http://127.0.0.1:4096/api/v1");
 
   // 2. Managed spawn refuses non-root subpath cleanly
+  const subPort = await getFreeLoopbackPort();
   const supSub = new ManagedServerSupervisor({ dataDir });
   const subCfg = createDefaultHostConfig("Subpath");
   subCfg.enabledBackends = ["opencode"];
   subCfg.backend = "opencode";
-  subCfg.opencode.url = "http://127.0.0.1:4096/subpath";
+  subCfg.opencode.url = `http://127.0.0.1:${subPort}/subpath`;
   subCfg.opencode.managed = true;
   const subStatus = await supSub.ensureRunning("opencode", subCfg, {
     relayTokenSource: "none",
