@@ -149,10 +149,9 @@ test("property/fuzz: WorkspaceFsSandbox blocks 450+ escape/sensitive vectors and
       // Mixed slash & relative dot-dot variants inside path
       attackVectors.push(`${wsPosix}/src/../../outside-secret.txt`);
     } else if (kind === 3) {
-      // Windows drive tricks & ADS & extended/UNC paths
+      // Windows drive tricks, extended/UNC paths, and (on win32) NTFS alternate data streams
       const tricks = [
         `${drivePrefix}outside-secret.txt`,
-        `${workspaceRoot}\\src\\valid.txt:hiddenstream`,
         "\\\\server\\share\\secret.txt",
         "//server/share/secret.txt",
         "\\\\.\\NUL",
@@ -160,10 +159,17 @@ test("property/fuzz: WorkspaceFsSandbox blocks 450+ escape/sensitive vectors and
         "file://evil/share/secret.txt",
         `Z:${workspaceRoot.slice(2)}\\src\\other.txt`,
       ];
+      if (process.platform === "win32") {
+        tricks.push(`${workspaceRoot}\\src\\valid.txt:hiddenstream`);
+      }
       attackVectors.push(rng.pick(tricks));
     } else if (kind === 4) {
-      // .git case / separator / trailing-dot / trailing-space variants for config & hooks & info
-      const gitSeg = rng.pick([".git", ".GIT", ".Git", ".git.", ".git "]);
+      // .git case / separator variants (plus win32 trailing-dot/space aliases) for config, hooks & info
+      const gitVariants =
+        process.platform === "win32"
+          ? [".git", ".GIT", ".Git", ".git.", ".git "]
+          : [".git", ".GIT", ".Git"];
+      const gitSeg = rng.pick(gitVariants);
       const target = rng.pick([
         "config",
         "CONFIG",

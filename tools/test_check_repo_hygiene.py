@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("check_repo_hygiene", TOOLS_DIR / "check_repo_hygiene.py")
@@ -16,6 +18,19 @@ SPEC.loader.exec_module(hygiene)
 
 
 class CheckRepoHygieneTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Prevent synthetic unit-test fixtures from emitting real ::error::/::warning::
+        # annotations or polluting GITHUB_STEP_SUMMARY when running inside GitHub Actions.
+        self._env_patch = mock.patch.dict(
+            os.environ,
+            {"GITHUB_ACTIONS": "", "GITHUB_STEP_SUMMARY": ""},
+            clear=False,
+        )
+        self._env_patch.start()
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+
     def test_file_size_scan_excludes_tests_and_dist_and_supports_strict(self) -> None:
         with tempfile.TemporaryDirectory(prefix="kiteon-hygiene-") as tmp:
             root = pathlib.Path(tmp)
