@@ -171,10 +171,12 @@ import pathlib, sys
 allowed = {
     "build_daemon_bundle.py",
     "build_release_apks.py",
+    "check_repo_hygiene.py",
     "license-audit.py",
     "privacy-guard.py",
     "test_build_daemon_bundle.py",
     "test_build_release_apks.py",
+    "test_check_repo_hygiene.py",
     "test_license_audit.py",
     "test_privacy_guard.py",
 }
@@ -186,7 +188,17 @@ for p in sorted(pathlib.Path("tools").glob("*.py")):
 }
 
 run_release_tool_tests() {
-  "$PY" -I tools/test_license_audit.py && "$PY" -I tools/test_build_release_apks.py
+  "$PY" -I tools/test_license_audit.py && "$PY" -I tools/test_build_release_apks.py && "$PY" -I tools/test_check_repo_hygiene.py
+}
+
+run_node_coverage_py() {
+  local npm_bin
+  npm_bin="$(command -v npm 2>/dev/null || true)"
+  if [ -n "$npm_bin" ] && is_wsl_mounted_win_tool "$npm_bin" && command -v python.exe >/dev/null 2>&1; then
+    run_win_or_native_in "$REPO_ROOT" python -I tools/check_repo_hygiene.py --run-node-coverage --min-line-pct 75
+    return $?
+  fi
+  "$PY" -I tools/check_repo_hygiene.py --run-node-coverage --min-line-pct 75
 }
 
 # 1. Privacy Guard & Python Isolation (both committed HEAD and current working tree)
@@ -199,8 +211,9 @@ else
 fi
 run_step "Working-tree privacy audit (uncommitted & untracked files)" "$PY" -I tools/privacy-guard.py --worktree
 
-# 2. Dependency License Audit & Release Tool Tests
-run_step "License audit & release tool unit tests" run_release_tool_tests
+# 2. Dependency License Audit, Hygiene & Release Tool Tests
+run_step "License audit, hygiene & release tool unit tests" run_release_tool_tests
+run_step "Source file size hygiene check (warning)" "$PY" -I tools/check_repo_hygiene.py --check-file-sizes
 if [ "$SKIP_MOBILE" -eq 1 ]; then
   run_step "Dependency license audit (Node + Android Gradle)" "$PY" -I tools/license-audit.py --skip-dart
 else
@@ -208,8 +221,9 @@ else
 fi
 
 # 3. Node Workspaces (protocol, adapter-sdk, adapter-zcode, relay, daemon, bridge-paseo, bridge-opencode, bridge-qwen)
+run_step "Node workspaces lint (Biome)" run_npm run lint
 run_step "Node workspaces build & typecheck" run_npm run typecheck
-run_step "Node workspaces unit & integration tests" run_npm run test
+run_step "Node workspaces tests & coverage floor" run_node_coverage_py
 run_step "Portable desktop daemon bundle build & smoke tests" run_bundle_smoke_py
 
 # 4. Dart & Flutter Mobile (static analysis, unit, behavioral, WCAG contrast & 600dp responsive tests)
@@ -234,10 +248,11 @@ if [ "$SKIP_MOBILE" -eq 0 ]; then
   else
     run_step "Flutter mobile analyze" run_flutter_in apps/mobile analyze
     if [ -n "${FLUTTER_TEST_JOBS:-}" ]; then
-      run_step "Flutter mobile unit, behavioral & visual/theme baseline tests (-j ${FLUTTER_TEST_JOBS})" run_flutter_in apps/mobile test -j "${FLUTTER_TEST_JOBS}"
+      run_step "Flutter mobile tests with coverage (-j ${FLUTTER_TEST_JOBS})" run_flutter_in apps/mobile test --coverage -j "${FLUTTER_TEST_JOBS}"
     else
-      run_step "Flutter mobile unit, behavioral & visual/theme baseline tests" run_flutter_in apps/mobile test
+      run_step "Flutter mobile unit, behavioral, property & visual/theme baseline tests (with coverage)" run_flutter_in apps/mobile test --coverage
     fi
+    run_step "Flutter mobile coverage floor check" "$PY" -I tools/check_repo_hygiene.py --check-lcov apps/mobile/coverage/lcov.info --label "Flutter Mobile" --min-line-pct 75
     if [ "$WITH_ANDROID_COMPILE" -eq 1 ]; then
       run_step "Android debug compile check (CI parity)" run_android_debug_compile_check
     fi

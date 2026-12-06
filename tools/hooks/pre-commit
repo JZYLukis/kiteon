@@ -15,10 +15,12 @@ import pathlib, sys
 allowed = {
     "build_daemon_bundle.py",
     "build_release_apks.py",
+    "check_repo_hygiene.py",
     "license-audit.py",
     "privacy-guard.py",
     "test_build_daemon_bundle.py",
     "test_build_release_apks.py",
+    "test_check_repo_hygiene.py",
     "test_license_audit.py",
     "test_privacy_guard.py",
 }

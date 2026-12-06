@@ -3743,7 +3743,6 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     state: ThreadBridgeState,
     msg: { type: string; payload: Record<string, unknown> },
   ): void {
-    const threadId = state.agent.id;
     if (msg.type === "agent.timeline.error") {
       this.handleTimelineSubscriptionError(state);
       return;

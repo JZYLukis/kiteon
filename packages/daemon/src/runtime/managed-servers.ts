@@ -666,7 +666,7 @@ export class ManagedServerSupervisor {
       }
     }
 
-    let spawnTarget;
+    let spawnTarget: ReturnType<typeof resolveSpawnTarget>;
     try {
       spawnTarget = resolveSpawnTarget(baseCmd, serveArgs, { env: childEnv });
     } catch (err) {

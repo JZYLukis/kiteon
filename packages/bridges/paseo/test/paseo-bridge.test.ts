@@ -676,7 +676,7 @@ describe("Paseo bridge pure translators", () => {
     assert.equal(t1?.payload.name, "edit_file");
     assert.equal(t1?.payload.kind, "edit");
     assert.equal(t1?.payload.status, "in_progress");
-    assert.equal((t1?.payload.diffs as Array<{ path: string }>)[0]!.path, "C:/repo/a.ts");
+    assert.equal((t1?.payload.diffs as Array<{ path: string }> | undefined)?.[0]?.path, "C:/repo/a.ts");
 
     const t1Update = mapPaseoTimelineItemToEvent(
       {
@@ -1013,7 +1013,7 @@ describe("PaseoBridgeBackend E2EE integration", () => {
       // 5. set_mode + set_config_option emit flat config_update payloads (not nested under .config)
       const modeRes = await client.request({ type: "set_mode", threadId: "uuid-agent-1", modeId: "plan" });
       assert.equal(modeRes.ok, true);
-      assert.equal((modeRes.result?.config as SessionConfigSnapshot).currentModeId, "plan");
+      assert.equal((modeRes.result?.config as SessionConfigSnapshot | undefined)?.currentModeId, "plan");
 
       const thinkRes = await client.request({
         type: "set_config_option",
@@ -1023,7 +1023,7 @@ describe("PaseoBridgeBackend E2EE integration", () => {
       });
       assert.equal(thinkRes.ok, true);
       assert.equal(
-        (thinkRes.result?.config as SessionConfigSnapshot).configOptions.find((o) => o.id === "thought_level")
+        (thinkRes.result?.config as SessionConfigSnapshot | undefined)?.configOptions.find((o) => o.id === "thought_level")
           ?.currentValue,
         "low",
       );
@@ -1035,10 +1035,10 @@ describe("PaseoBridgeBackend E2EE integration", () => {
         value: "model-beta",
       });
       assert.equal(modelRes.ok, true);
-      assert.equal((modelRes.result?.config as SessionConfigSnapshot).currentModelId, "model-beta");
+      assert.equal((modelRes.result?.config as SessionConfigSnapshot | undefined)?.currentModelId, "model-beta");
       // model-beta has no thinkingOptions, so thought_level is cleanly omitted
       assert.equal(
-        (modelRes.result?.config as SessionConfigSnapshot).configOptions.find((o) => o.id === "thought_level"),
+        (modelRes.result?.config as SessionConfigSnapshot | undefined)?.configOptions.find((o) => o.id === "thought_level"),
         undefined,
       );
 
@@ -1072,7 +1072,7 @@ describe("PaseoBridgeBackend E2EE integration", () => {
         modelId: "model-alpha",
       });
       assert.equal(sameEngineSwitch.ok, true);
-      assert.equal((sameEngineSwitch.result?.config as SessionConfigSnapshot).currentModelId, "model-alpha");
+      assert.equal((sameEngineSwitch.result?.config as SessionConfigSnapshot | undefined)?.currentModelId, "model-alpha");
 
       const crossEngineSwitch = await client.request({
         type: "switch_engine",
@@ -1113,7 +1113,7 @@ describe("PaseoBridgeBackend E2EE integration", () => {
         title: "Renamed Session",
       });
       assert.equal(renameRes.ok, true);
-      assert.equal((renameRes.result?.thread as ThreadSummary).title, "Renamed Session");
+      assert.equal((renameRes.result?.thread as ThreadSummary | undefined)?.title, "Renamed Session");
       assert.equal(mockClient.updateAgentCalls[0]!.updates.name, "Renamed Session");
 
       // Create a second agent and verify delete_thread calls archiveAgent
@@ -2702,7 +2702,7 @@ describe("Batch 2 adversarial review regressions", () => {
         title: "Tabs Redesign",
       });
       assert.equal(renameRes.ok, true);
-      assert.equal((renameRes.result?.workspace as { title: string }).title, "Tabs Redesign");
+      assert.equal((renameRes.result?.workspace as { title: string } | undefined)?.title, "Tabs Redesign");
       await waitFor(() =>
         threadUpdates.find((t) => t.threadId === createdTab.threadId && t.workspaceTitle === "Tabs Redesign"),
       );
@@ -2757,7 +2757,7 @@ describe("Batch 2 adversarial review regressions", () => {
       await waitFor(() => threadDeletes.includes(createdTab.threadId));
       const afterArchive = await client.request({ type: "list_workspaces" });
       assert.equal(
-        (afterArchive.result?.workspaces as Array<{ workspaceId: string }>).some(
+        (afterArchive.result?.workspaces as Array<{ workspaceId: string }> | undefined)?.some(
           (w) => w.workspaceId === "ws-empty-wt",
         ),
         false,
@@ -3148,7 +3148,8 @@ describe("Batch 2 adversarial review regressions", () => {
         title: "Fresh Instant Tab",
       });
       assert.equal(createdRes.ok, true);
-      const freshId = (createdRes.result?.thread as ThreadSummary).threadId;
+      const freshId = (createdRes.result?.thread as ThreadSummary | undefined)?.threadId;
+      assert.ok(freshId);
       const freshBatchP = waitForMessage(
         client,
         (m): m is ThreadSyncBatchMessage => m.type === "sync_batch" && m.threadId === freshId,

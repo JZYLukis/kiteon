@@ -335,11 +335,11 @@ test("Pluggable KiteonSessionBackend shares DaemonIdentityHost across ACP <-> Br
       // Async listEngines, listThreads, subscribeThread, sendPrompt, cancelTurn, replyPermission, switchEngine error
       const engRes = await reconnectedClient.request({ type: "list_engines" });
       assert.equal(engRes.ok, true);
-      assert.equal((engRes.result?.engines as EngineDescriptor[])[0]?.id, "bridge-engine");
+      assert.equal((engRes.result?.engines as EngineDescriptor[] | undefined)?.[0]?.id, "bridge-engine");
 
       const listRes = await reconnectedClient.request({ type: "list_threads" });
       assert.equal(listRes.ok, true);
-      assert.equal((listRes.result?.threads as ThreadSummary[])[0]?.threadId, "thr_bridge_1");
+      assert.equal((listRes.result?.threads as ThreadSummary[] | undefined)?.[0]?.threadId, "thr_bridge_1");
 
       const syncPromise = waitForClientMessage(
         reconnectedClient,
@@ -483,7 +483,7 @@ test("Pluggable KiteonSessionBackend shares DaemonIdentityHost across ACP <-> Br
         assert.equal(relayReady.daemonId, originalDaemonId);
         const relayEngines = await relayClient.request({ type: "list_engines" });
         assert.equal(relayEngines.ok, true);
-        assert.equal((relayEngines.result?.engines as EngineDescriptor[])[0]?.id, "bridge-engine");
+        assert.equal((relayEngines.result?.engines as EngineDescriptor[] | undefined)?.[0]?.id, "bridge-engine");
         await relayClient.close();
       } finally {
         await uplink.stop();
@@ -705,7 +705,7 @@ test("ADR 0006: session router degrades gracefully on native ACP and routes work
       const listed = await bridgeClient.request({ type: "list_workspaces" });
       assert.equal(listed.ok, true);
       assert.equal(listed.result?.supported, true);
-      assert.equal((listed.result?.workspaces as unknown[]).length, 1);
+      assert.equal((listed.result?.workspaces as unknown[] | undefined)?.length, 1);
 
       const createdWs = await bridgeClient.request({
         type: "create_workspace",
@@ -716,7 +716,7 @@ test("ADR 0006: session router degrades gracefully on native ACP and routes work
         baseBranch: "origin/main",
       });
       assert.equal(createdWs.ok, true);
-      assert.equal((createdWs.result?.workspace as { workspaceId: string }).workspaceId, "ws_wt_1");
+      assert.equal((createdWs.result?.workspace as { workspaceId: string } | undefined)?.workspaceId, "ws_wt_1");
 
       const renamedWs = await bridgeClient.request({
         type: "rename_workspace",
@@ -724,7 +724,7 @@ test("ADR 0006: session router degrades gracefully on native ACP and routes work
         title: "Tabs Feature",
       });
       assert.equal(renamedWs.ok, true);
-      assert.equal((renamedWs.result?.workspace as { title: string }).title, "Tabs Feature");
+      assert.equal((renamedWs.result?.workspace as { title: string } | undefined)?.title, "Tabs Feature");
 
       const createdThread = await bridgeClient.request({
         type: "create_thread",

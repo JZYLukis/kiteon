@@ -106,6 +106,7 @@ export function buildWindowsBrowserOpenScript(options?: {
       "  foreach ($exeName in @('chrome.exe', 'msedge.exe', 'firefox.exe')) {",
       "    foreach ($hive in @('HKCU', 'HKLM')) {",
       "      try {",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: PowerShell variable syntax
       "        $p2 = (Get-ItemProperty \"${hive}:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\$exeName\" -ErrorAction SilentlyContinue).'(default)'",
       "        if ($p2) {",
       "          $p2 = $p2.Trim().Trim('\"')",

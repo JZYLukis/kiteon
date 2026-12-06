@@ -7,7 +7,6 @@ import test from "node:test";
 import {
   BackendCapabilitiesSnapshot,
   EngineDescriptor,
-  generateIdentityKeyPair,
   ThreadSummary,
 } from "@kiteon/protocol";
 import {

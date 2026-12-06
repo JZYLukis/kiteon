@@ -1,0 +1,110 @@
+# Remote Release Tag Gate (enforces docs/release-discipline.md server-side).
+#
+# Runs automatically when any v* release tag is pushed (or manually via
+# workflow_dispatch). Independently verifies without relying on local git hooks:
+#   1. Tag SemVer matches package.json, all workspace package.json files,
+#      apps/mobile/pubspec.yaml, and has a matching CHANGELOG.md section.
+#   2. The exact tagged commit already has a 100% green `CI` workflow run on `main`.
+name: Release Tag CI Gate
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to verify (e.g. v1.0.2)'
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify-tag-gate:
+    name: Verify Tag SemVer Parity & Prior Green CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - name: Verify SemVer parity & green CI on tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I -c '
+          import json, os, pathlib, re, subprocess, sys
+
+          tag = os.environ["TAG"].strip()
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+              print(f"::error::Release tag must match vX.Y.Z, got {tag!r}")
+              sys.exit(1)
+          ver = tag[1:]
+
+          target_sha = subprocess.check_output(
+              ["git", "rev-list", "-n", "1", f"refs/tags/{tag}"],
+              text=True,
+              encoding="utf-8",
+          ).strip()
+          print(f"Verifying release tag {tag} -> commit {target_sha}")
+
+          # 1. Verify version parity across package.json manifests, pubspec.yaml, and CHANGELOG.md at target_sha
+          manifests = [
+              "package.json",
+              "packages/protocol/package.json",
+              "packages/adapter-sdk/package.json",
+              "packages/adapters/zcode-acp/package.json",
+              "packages/relay/package.json",
+              "packages/daemon/package.json",
+              "packages/bridges/paseo/package.json",
+              "packages/bridges/opencode/package.json",
+              "packages/bridges/qwen/package.json",
+          ]
+          for mf in manifests:
+              raw = subprocess.check_output(["git", "show", f"{target_sha}:{mf}"], text=True, encoding="utf-8")
+              got = json.loads(raw).get("version")
+              if got != ver:
+                  print(f"::error::{mf} version ({got!r}) != tag ({ver!r}) at {target_sha}")
+                  sys.exit(1)
+
+          pubspec = subprocess.check_output(["git", "show", f"{target_sha}:apps/mobile/pubspec.yaml"], text=True, encoding="utf-8")
+          m = re.search(r"(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+", pubspec)
+          if not m or m.group(1) != ver:
+              print(f"::error::apps/mobile/pubspec.yaml version does not match {ver!r} at {target_sha}")
+              sys.exit(1)
+
+          changelog = subprocess.check_output(["git", "show", f"{target_sha}:CHANGELOG.md"], text=True, encoding="utf-8")
+          if not re.search(rf"(?m)^## \[{re.escape(ver)}\]\s+-", changelog):
+              print(f"::error::CHANGELOG.md is missing section heading ## [{ver}] - YYYY-MM-DD at {target_sha}")
+              sys.exit(1)
+          print(f"SemVer & CHANGELOG parity OK for {tag}.")
+
+          # 2. Verify a completed green CI workflow run exists for exact target_sha on main
+          repo = os.environ["GITHUB_REPOSITORY"]
+          out = subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/actions/runs?head_sha={target_sha}&status=completed&per_page=50"],
+              text=True,
+              encoding="utf-8",
+          )
+          runs = json.loads(out).get("workflow_runs", [])
+          green_ci = [
+              r for r in runs
+              if r.get("name") == "CI"
+              and r.get("head_branch") == "main"
+              and r.get("conclusion") == "success"
+          ]
+          if not green_ci:
+              print(f"::error::Commit {target_sha} tagged as {tag} has NO passing CI run on main! Follow docs/release-discipline.md (push bump commit, wait for green CI, then tag).")
+              sys.exit(1)
+          best = green_ci[0]
+          run_id = best.get("id")
+          run_url = best.get("html_url")
+          print(f"Verified prior green CI run #{run_id} ({run_url}) for {tag} ({target_sha}).")
+          '

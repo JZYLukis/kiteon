@@ -737,7 +737,7 @@ export class KiteonSessionRouter {
     queuedPromptsByThread: Map<string, Set<{ cancelled: boolean }>>,
     queuedPromptToken?: { cancelled: boolean },
   ): Promise<void> {
-    let msg;
+    let msg: ReturnType<typeof parseClientMessage>;
     try {
       msg = parseClientMessage(raw);
     } catch (err) {
@@ -1015,7 +1015,7 @@ export class KiteonSessionRouter {
           return;
         }
         case "get_usage": {
-          let usage;
+          let usage: Awaited<ReturnType<NonNullable<KiteonSessionBackend["getUsage"]>>>;
           if (this.core.getUsage) {
             usage = await this.core.getUsage({ forceRefresh: msg.forceRefresh });
           } else {

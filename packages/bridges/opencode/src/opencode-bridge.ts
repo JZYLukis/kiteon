@@ -308,8 +308,6 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
   private modelLimitByKey = new Map<string, number>();
   private serverVersion?: string;
   private sseHandle: { stop: () => void } | null = null;
-  private sseConnected = false;
-  private lastSseDisconnectReason?: string;
   private readonly reconnectResyncCooldownMs: number;
   private reconnectResyncInFlight: Promise<void> | null = null;
   private reconnectResyncTimer: NodeJS.Timeout | null = null;
@@ -349,20 +347,13 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
     this.sseHandle = this.httpClient.connectEventStream({
       onEvent: (ev) => this.handleSseEvent(ev),
       onConnected: (reconnected) => {
-        this.sseConnected = true;
-        this.lastSseDisconnectReason = undefined;
         if (reconnected && !this.shuttingDown) {
           this.scheduleReconnectResync();
         }
       },
-      onDisconnected: (reason) => {
-        this.sseConnected = false;
-        this.lastSseDisconnectReason = reason;
-      },
+      onDisconnected: () => undefined,
       onError: (err) => {
         this.sseHandle = null;
-        this.sseConnected = false;
-        this.lastSseDisconnectReason = err.message;
         const errCode = (err as { code?: string }).code ?? "SSE_ERROR";
         for (const state of this.threads.values()) {
           if (state.summary.status === "running" || state.subscribers.size > 0) {
@@ -2102,7 +2093,6 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
-    this.sseConnected = false;
     if (this.reconnectResyncTimer) {
       clearTimeout(this.reconnectResyncTimer);
       this.reconnectResyncTimer = null;

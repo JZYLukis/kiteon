@@ -584,7 +584,7 @@ test("ClientMessage strict runtime validation", () => {
   assert.equal(replyWithUpdatedInput.type, "reply_permission");
   if (replyWithUpdatedInput.type === "reply_permission") {
     assert.deepEqual(replyWithUpdatedInput.updatedInput, { answers: { q1: "yes" } });
-    assert.equal(Object.prototype.hasOwnProperty.call(replyWithUpdatedInput.updatedInput, "__proto__"), false);
+    assert.equal(Object.hasOwn(replyWithUpdatedInput.updatedInput, "__proto__"), false);
   }
 
   // Prototype-polluting keys in answers are rejected; empty selected reply is rejected

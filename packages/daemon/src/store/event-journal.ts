@@ -1205,7 +1205,7 @@ export class IdentityAndTrustStore {
   }
 
   getPairedClient(canonicalClientIdentityPub: string): PairedClientRecord | undefined {
-    if (!Object.prototype.hasOwnProperty.call(this.state.pairedClients, canonicalClientIdentityPub)) {
+    if (!Object.hasOwn(this.state.pairedClients, canonicalClientIdentityPub)) {
       return undefined;
     }
     const rec = this.state.pairedClients[canonicalClientIdentityPub];

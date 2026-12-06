@@ -77,11 +77,13 @@ kiteon/
     ├── test_build_daemon_bundle.py # Unit & live extract smoke tests for build_daemon_bundle.py
     ├── build_release_apks.py       # Signed split-per-ABI Android APK builder & verifier
     ├── test_build_release_apks.py  # Unit tests for build_release_apks.py
+    ├── check_repo_hygiene.py       # Source file-size warnings & zero-dependency Node/Flutter LCOV coverage gate
+    ├── test_check_repo_hygiene.py  # Unit tests for check_repo_hygiene.py
     ├── license-audit.py            # Automated Node / Dart / Flutter / Android Gradle license audit
     ├── test_license_audit.py       # Unit tests for license-audit.py
     ├── privacy-guard.py            # Generic pre-commit / range / full / worktree privacy guard
     ├── test_privacy_guard.py       # Unit tests for privacy-guard.py
-    ├── quality_gate.sh             # Unified pre-release & CI quality gate (13 checks)
+    ├── quality_gate.sh             # Unified pre-release & CI quality gate (16 checks)
     └── hooks/                      # Versioned git hooks (pre-commit, pre-push)
 ```
 

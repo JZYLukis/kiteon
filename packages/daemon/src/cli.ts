@@ -5,7 +5,7 @@ import { KiteonConsoleServer } from "./console/console-server.js";
 import { DaemonHub } from "./runtime/daemon-hub.js";
 import { updateDesktopShortcuts } from "./runtime/desktop-shortcuts.js";
 import { createDefaultHostConfig, DaemonHostConfig, loadHostConfig } from "./runtime/host-config.js";
-import { acquireInstanceLock, InstanceLockHandle } from "./runtime/instance-lock.js";
+import { acquireInstanceLock } from "./runtime/instance-lock.js";
 import { redactSensitiveText } from "./runtime/log-hub.js";
 import { openConsoleUrlWithFallback, SystemTrayController } from "./runtime/system-tray.js";
 import { renderPairingQr } from "./server/lan-network.js";
