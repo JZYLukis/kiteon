@@ -30,6 +30,16 @@ final Uint8List _samplePngBytes = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
 );
 
+class _CountingBlobStore extends InMemoryBlobStore {
+  int writeCount = 0;
+
+  @override
+  Future<void> write(String key, String content) {
+    writeCount++;
+    return super.write(key, content);
+  }
+}
+
 class _HardeningFakeClient extends KiteonClient {
   _HardeningFakeClient(
     super.options, {
@@ -508,6 +518,68 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('task_search_field')), findsNothing);
     expect(find.byKey(const Key('thread_row_thr_s2')), findsOneWidget);
+  });
+
+  testWidgets(
+      'WideTaskWorkspace single swipe-left collapses sidebar once without duplicate haptic or prefs writes',
+      (tester) async {
+    final threads = [
+      const ThreadSummary(
+        threadId: 'thr_sw1',
+        title: 'Swipe Single Fire',
+        cwd: '/repo/sw1',
+        activeSegmentId: 'seg_1',
+        activeEngineId: 'claude',
+        status: 'idle',
+        latestSeq: 0,
+        createdAt: 1763000000000,
+        updatedAt: 1763000200000,
+      ),
+    ];
+    final env = await _connectWithFake(
+      (opts) => _HardeningFakeClient(opts, threads: threads),
+    );
+    final ctrl = env.controller;
+    await ctrl.selectThread('thr_sw1');
+    addTearDown(ctrl.dispose);
+
+    final store = _CountingBlobStore();
+    final prefs = UiPrefsController(store);
+    await prefs.load();
+    store.writeCount = 0;
+
+    var selectionClicks = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate' &&
+          call.arguments == 'HapticFeedbackType.selectionClick') {
+        selectionClicks++;
+      }
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    tester.view.physicalSize = const Size(760, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(KiteonApp(controller: ctrl, uiPrefs: prefs));
+    await tester.pumpAndSettle();
+
+    await tester.fling(
+      find.byKey(const Key('wide_sidebar_swipe_region')),
+      const Offset(-250, 0),
+      1000,
+    );
+    await tester.pumpAndSettle();
+
+    expect(prefs.dualPaneCollapsed, isTrue);
+    expect(selectionClicks, 1);
+    expect(store.writeCount, 1);
   });
 
   testWidgets(
