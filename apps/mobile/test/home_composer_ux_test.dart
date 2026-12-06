@@ -509,8 +509,12 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
 
-      // Open thread with context bar + mode pill + details card at 320x568 @ 2.0x
-      await tester.tap(find.byKey(const Key('thread_row_demo_thr_ui')));
+      // Open thread with context bar + mode pill + details card at 320x568 @ 2.0x.
+      // Scroll into view first so midnight day-boundary group headers cannot push the row off 568dp.
+      final uiRow = find.byKey(const Key('thread_row_demo_thr_ui'));
+      await tester.ensureVisible(uiRow);
+      await tester.pumpAndSettle();
+      await tester.tap(uiRow);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('composer_status_ring')));
       await tester.pumpAndSettle();
