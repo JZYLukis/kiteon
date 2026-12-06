@@ -36,7 +36,7 @@ When remote access is enabled via `--relay` (see [ADR 0003](docs/adr/0003-zero-k
 - **Public / Untrusted Wi-Fi (`--local-only`)**: When operating on untrusted networks alongside a self-hosted Blind Relay, pass `--local-only` (or `KITEON_LOCAL_ONLY=1` / `--host 127.0.0.1`) to bind strictly to loopback and disable all inbound LAN listeners while retaining encrypted remote access via your relay.
 
 ### Compliance & Scope Boundaries
-- Kiteon connects strictly through official public CLI/ACP entrypoints (`agy acp`, `zcode-acp`, 10 verified ACP CLI presets, and opt-in official bridges such as `@kiteon/bridge-paseo`, `@kiteon/bridge-opencode`, and `@kiteon/bridge-qwen` over loopback/TLS).
+- Kiteon connects strictly through official CLI/ACP entrypoints (`agy acp`, `zcode-acp`, 10 verified ACP CLI presets, and opt-in official bridges such as `@kiteon/bridge-paseo`, `@kiteon/bridge-opencode`, and `@kiteon/bridge-qwen` over loopback/TLS).
 - Kiteon never reverse-engineers private vendor protocols, never proxies or stores vendor OAuth tokens on remote servers, and enforces canonical `realpath` workspace containment in `@kiteon/adapter-sdk` and `@kiteon/daemon` (`WorkspaceFsSandbox`).
 
 ---

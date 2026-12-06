@@ -2,21 +2,21 @@
 
 A concise, public-facing digest of the architectural trade-offs that shape **Kiteon**. It records the recurring constraints behind user-visible behavior so users and contributors can tell an intentional trade-off from a bug before opening an issue.
 
-Detailed architecture records live in [`docs/adr/`](adr/) (`0001`–`0009`), and per-connector protocol support is tracked in [`docs/backend-capability-matrix.md`](backend-capability-matrix.md). Decisions here can evolve as upstream ecosystems mature; when a decision changes, this page and the corresponding ADR are updated together.
+Detailed architecture records live in [`docs/adr/`](adr/) (`0001`–`0010`), and per-connector protocol support is tracked in [`docs/backend-capability-matrix.md`](backend-capability-matrix.md). Decisions here can evolve as upstream ecosystems mature; when a decision changes, this page and the corresponding ADR are updated together.
 
 ---
 
 ## 1. Universal mobile cockpit, not another desktop IDE
 
 **Problem**: Desktop AI coding hosts evolve rapidly across multiple ecosystems. Rebuilding yet another full desktop IDE would duplicate mature tools and split maintenance across two heavy UIs.
-**Decision**: Focus Kiteon on being a universal, encrypted mobile cockpit (**Kiteon Mobile** — scaling from focused `< 600dp` phones to `>= 600dp` foldable & tablet multi-pane supervision per [ADR 0009](adr/0009-large-screen-foldable-cockpit-and-multi-pane.md), on `main` / upcoming `v1.1`) paired with a lightweight local desktop connection hub (**Kiteon Daemon** with a hardened `127.0.0.1` setup console and zero-binary OS tray). A standalone native desktop workbench (`apps/desktop`) remains unscheduled ([ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md)).
+**Decision**: Focus Kiteon on being a universal, encrypted mobile cockpit (**Kiteon Mobile** — scaling from focused `< 600dp` phones to `>= 600dp` foldable & tablet multi-pane supervision per [ADR 0009](adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)) paired with a lightweight local desktop connection hub (**Kiteon Daemon** with a hardened `127.0.0.1` setup console and zero-binary OS tray). A standalone native desktop workbench (`apps/desktop`) remains unscheduled ([ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md)).
 **Cost**: Desktop setup uses a local loopback web console rather than a heavyweight native desktop app; power desktop editing remains in whichever desktop IDE or CLI tool you already prefer.
 
-## 2. Official public entrypoints only — zero reverse-engineering
+## 2. Official entrypoints only — zero reverse-engineering
 
 **Problem**: Many closed-source desktop editors expose private internal protocols that break silently and carry legal or account-risk concerns.
-**Decision**: Connect exclusively through official public standards (stdio ACP CLIs/adapters) or official open-source host protocols (Paseo, OpenCode Server, Qwen Code Server). Never reverse-engineer private vendor protocols, inject into desktop processes, or spoof client identities.
-**Cost**: Closed-source desktop hosts without an official open protocol cannot share live GUI sessions with Kiteon; they are supported only if they expose a standard ACP CLI (`Headless Local Host`).
+**Decision**: Connect through official entrypoints: standard stdio ACP CLIs and adapters, or official open-source host protocols (Paseo, OpenCode Server, Qwen Code Server). Never reverse-engineer private vendor protocols, inject into desktop processes, or spoof client identities. One shipped adapter wraps an official vendor command that has no third-party documentation (`zcode app-server`); [ADR 0010](adr/0010-official-entry-points-and-data-source-neutrality.md) records the conditions for using it, and the [entry-point registry](backend-capability-matrix.md#7-connector-entry-point-registry) lists every interface Kiteon calls with its evidence.
+**Cost**: Closed-source desktop hosts without an official open protocol cannot share live GUI sessions with Kiteon; they are supported only if they expose a standard ACP CLI (`Headless Local Host`). An official command without documentation can change between vendor releases without notice.
 
 ## 3. Single desktop hub mounting multiple connectors over one QR code
 
@@ -95,3 +95,9 @@ Detailed architecture records live in [`docs/adr/`](adr/) (`0001`–`0009`), and
 **Problem**: A remote control client for coding agents handles sensitive workflows and local keys; opaque telemetry, copyleft license mixing, or CI-hosted signing keys undermine trust.
 **Decision**: Ship zero analytics or crash-reporting SDKs; enforce permissive Apache-2.0-compatible dependencies via `tools/license-audit.py`; build and sign official release APKs locally (never storing release signing secrets on CI runners) while publishing the certificate SHA-256 fingerprint, unified `SHA256SUMS`, and a zero-secret GitHub Actions release verifier (`.github/workflows/release-verify.yml`).
 **Cost**: No automated crash telemetry from user devices, and switching between official prebuilt APKs and self-signed builds requires uninstalling first (clearing local app data, as OS cloud backup is disabled).
+
+## 16. Data-source neutrality
+
+**Problem**: Kiteon forwards whatever a user's desktop tools produce, and a host plug-in or custom command the user installs may obtain its data in ways Kiteon would not. A blanket "Kiteon is neutral" reads as either an endorsement of that data or an excuse.
+**Decision**: Kiteon transports and displays data on behalf of the user's own sessions and does not vouch for where that data came from ([ADR 0010](adr/0010-official-entry-points-and-data-source-neutrality.md) §2.2). Rule 1 binds all code Kiteon publishes, including bridges, adapters, presets, and mobile quota queries. For hosts, plug-ins, and custom commands the user installs, how their data is obtained is the user's responsibility: Kiteon does not bundle those components and does not vouch for what they do with the user's data.
+**Cost**: "Neutrality" is a statement about Kiteon's own code, checkable against the repository. It is not a screening of third-party components: users who rely on them carry risks Kiteon does not check for.

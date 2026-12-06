@@ -13,7 +13,7 @@ English | [简体中文](README.zh-CN.md)
 
 **Switch desktop AI coding tools freely; keep one consistent, encrypted Kiteon on your phone.**
 
-**Kiteon** is an open-source (**Apache-2.0**), local-first **end-to-end encrypted mobile cockpit** for local desktop AI coding agents — scaling from focused single-pane phones to foldable & tablet multi-pane supervision *(multi-pane cockpit on `main` / upcoming `v1.1`)*, like a kite tether in your pocket while your agents keep running on your desktop machine.
+**Kiteon** is an open-source (**Apache-2.0**), local-first **end-to-end encrypted mobile cockpit** for local desktop AI coding agents — scaling from focused single-pane phones to foldable & tablet multi-pane supervision, like a kite tether in your pocket while your agents keep running on your desktop machine.
 
 - **Kiteon Daemon (Desktop Hub)**: Runs locally on your computer and mounts one or multiple connectors simultaneously over one Ed25519 host identity and one QR code — official desktop host bridges (`--backend paseo`, `--backend opencode`, `--backend qwen`) and standard ACP CLIs/adapters (`agy acp`, `zcode-acp`, and 10 turnkey presets including `claude-agent-acp`, `codex-acp`, `qwen --acp`, `kimi acp`, `dsh --profile acp`).
 - **Kiteon Mobile (Native Flutter)**: Routes all agent sessions, code diffs, and approvals through your Kiteon Daemon over mandatory **`kiteon-e2ee-v1`** (direct Wi-Fi LAN or your own self-hosted zero-knowledge blind relay; zero telemetry and no silent background calls, with user-controlled optional utilities per [SECURITY.md](SECURITY.md)), adapting its UI automatically to each backend's live `BackendCapabilitiesSnapshot`.
@@ -92,7 +92,7 @@ flowchart LR
 
 ## Highlights
 
-- **Standards-First & Auditable**: Connects exclusively through official public CLI/ACP entrypoints (`agy acp`, `zcode-acp`, 10 standard ACP presets covering Claude, Codex, OpenCode, Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae, and DeepSeek Harness `dsh`, plus zero-core-coupling desktop bridges `@kiteon/bridge-paseo`, `@kiteon/bridge-opencode`, and `@kiteon/bridge-qwen`; verification tier labeled transparently per connector). Never reverse-engineers private protocols, never bundles proprietary binaries, and emits zero telemetry.
+- **Standards-First & Auditable**: Connects exclusively through official CLI/ACP entrypoints (`agy acp`, `zcode-acp`, 10 standard ACP presets covering Claude, Codex, OpenCode, Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae, and DeepSeek Harness `dsh`, plus zero-core-coupling desktop bridges `@kiteon/bridge-paseo`, `@kiteon/bridge-opencode`, and `@kiteon/bridge-qwen`; verification tier labeled transparently per connector). Never reverse-engineers private protocols, never bundles proprietary binaries, and emits zero telemetry.
 - **Single-Daemon Multi-Backend Hub ([ADR 0008](docs/adr/0008-single-daemon-multi-backend-aggregation.md))**: Mount one or multiple connectors simultaneously (`--backends paseo,opencode,qwen,acp` or toggle multiple cards in the `127.0.0.1` console) over one Ed25519 identity and one QR code, with strict connector fault isolation and automatic background recovery.
 - **Honest Capability-Adaptive Mobile UX**: Consumes live `BackendCapabilitiesSnapshot` over E2EE — silently hiding unsupported daily controls (such as image picker, cross-engine handoff, or workspace tabs) while offering a transparent **Backend Capability Card** and one-time onboarding summary inside Connection Details.
 - **Mandatory Application-Layer E2EE (`kiteon-e2ee-v1`)**: Pinned Ed25519 daemon identity + ephemeral X25519 ECDH + HKDF-SHA256 + AES-256-GCM with monotonic nonces. Pairing tokens are proven via transcript-bound HMAC and never transmitted in plaintext.
@@ -102,7 +102,7 @@ flowchart LR
   - Light-first physical surfaces with WCAG AA Teal accent (`#0F766E` / `#14B8A6`) and system dark mode; full English & Simplified Chinese UI.
   - Turn-grouped document-flow timeline, collapsible reasoning & tool cards, inline/full-screen Diff viewer, syntax-highlighted Markdown, in-session search, draft persistence, offline send queue, image attachments, and usage quick view.
   - Optional capability-negotiated `Project → Workspace → Tab` hierarchy and collapsible Tab switcher (active on workspace-capable backends such as `--backend paseo`).
-  - Adaptive wide-screen & foldable cockpit (`>= 600dp`): collapsible resizable dual-pane sidebar (with floating edge handles and overlay drawer), plus *(on `main` / upcoming `v1.1`)* docked bottom-tabbed Right Companion Inspector (`Diff` / `Subagent` / `Plan`) with side-by-side Split Diff, vertical hinge alignment, and `1 / 2 / 3 / 4`-pane concurrent sessions with a global focus-aware bottom reply dock.
+  - Adaptive wide-screen & foldable cockpit (`>= 600dp`): collapsible resizable dual-pane sidebar (with floating edge handles and overlay drawer), docked bottom-tabbed Right Companion Inspector (`Diff` / `Subagent` / `Plan`) with side-by-side Split Diff, vertical hinge alignment, and `1 / 2 / 3 / 4`-pane concurrent sessions with a global focus-aware bottom reply dock.
   - Local SWR instant-paint cache, `seq` delta replay, active Android network-change recovery, `FLAG_SECURE`/privacy veil app lock, and OS backup exclusion.
 
 ---
@@ -116,7 +116,7 @@ Desktop AI coding tools are evolving fast — you shouldn't have to give up your
 - **Zero-prerequisite LAN + free, non-VPN-conflicting remote access**: Works over local Wi-Fi with zero accounts or servers (`150 ms` LAN head-start; pass `--local-only` on untrusted/public Wi-Fi to bind strictly to `127.0.0.1`); for cellular access, deploy the lightweight stateless zero-knowledge blind relay (`packages/relay`) to your own free Cloudflare Workers account (or Docker) over standard `wss://` — zero developer servers and never occupying your phone's system VPN slot.
 - **Step away while long tasks run**: Approve or reject tool permissions, inspect structured diffs, or cancel a runaway turn from your phone — with **live desk ↔ mobile continuity** on supported desktop bridges (see [Capability Matrix](docs/backend-capability-matrix.md)).
 - **Built for flaky mobile networks**: Drafts persist locally per thread, messages typed while offline queue cleanly and flush in order on reconnect, and strictly monotonic `seq` delta sync recovers missed frames with zero duplication or jumpiness.
-- **Phones, tablets & unfolded foldables**: Narrow screens (`< 600dp`) stay focused and single-pane; tablets and unfolded foldables (`>= 600dp`) unlock a collapsible dual-pane layout, plus *(on `main` / upcoming `v1.1`)* docked side-by-side Diff/Subagent/Plan inspector, hinge-aligned splits, and up to `2×2` concurrent agent panes.
+- **Phones, tablets & unfolded foldables**: Narrow screens (`< 600dp`) stay focused and single-pane; tablets and unfolded foldables (`>= 600dp`) unlock a collapsible dual-pane layout, docked side-by-side Diff/Subagent/Plan inspector, hinge-aligned splits, and up to `2×2` concurrent agent panes.
 
 **To be clear about the boundary**: if you spend almost all your time at your desk and only glance at an agent occasionally, your desktop tool alone is plenty. Kiteon is built for one specific workflow — **stepping away from your desk while coding agents keep running and still needing fast human review, diff inspection, or permission approval** without juggling separate mobile apps for each desktop tool.
 
@@ -301,7 +301,8 @@ You do not need to blindly trust prebuilt downloads — you can verify every rel
 - [ADR 0006 — Optional Project/Workspace Hierarchy & Collapsible Tab Switcher](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md)
 - [ADR 0007 — Universal Mobile Cockpit, Desktop Daemon Hub & Capability Contract](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)
 - [ADR 0008 — Single-Daemon Multi-Backend Aggregation](docs/adr/0008-single-daemon-multi-backend-aggregation.md)
-- [ADR 0009 — Large-Screen & Foldable Cockpit and Multi-Pane Mode](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md) *(on `main` / upcoming `v1.1`)*
+- [ADR 0009 — Large-Screen & Foldable Cockpit and Multi-Pane Mode](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)
+- [ADR 0010 — Official Entry Points & Data-Source Neutrality](docs/adr/0010-official-entry-points-and-data-source-neutrality.md)
 
 ---
 

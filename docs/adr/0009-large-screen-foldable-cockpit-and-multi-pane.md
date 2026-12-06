@@ -87,7 +87,7 @@ All enhancements strictly preserve [ADR 0007](0007-universal-mobile-cockpit-and-
 
 ## 3. Sequential Rollout Plan
 
-Delivered in three sequential, independently verified batches *(landed on `main`; targeting the upcoming `v1.1` release, not included in the `v1.0.0` / `v1.0.1` release tags)*, each gated by automated unit/widget tests, `quality_gate.sh`, and an independent adversarial review per Rule 6:
+Delivered in three sequential, independently verified batches *(shipped in `v1.0.2`; not included in the `v1.0.0` / `v1.0.1` release tags)*, each gated by automated unit/widget tests, `quality_gate.sh`, and an independent adversarial review per Rule 6:
 
 1. **Batch 1 — Wide Foundation, Gestures, Inline Tabs, Tiered Tables & Two-Column Modals**
 2. **Batch 2 — Bottom-Tabbed Right Companion Inspector (`Diff` / `Subagent` / `Plan`), Hinge Alignment & Two-Column Split `DiffViewerPage`**

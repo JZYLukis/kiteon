@@ -177,7 +177,7 @@ test("myengine-acp passes standalone ACP conformance suite", async () => {
 
 ## 3. Compliance & Safety Checklist for Adapters
 
-1. **Public official entrypoints only**: Wrap only official public CLI commands or open protocols — never reverse-engineer private endpoints or inject into host processes.
+1. **Official entrypoints only**: Wrap only official CLI commands or open protocols — never reverse-engineer private endpoints or inject into host processes.
 2. **Symlink-safe workspace containment**: Use `resolveWorkspacePath` / `readWorkspaceFileSafely` before reading any local file path supplied by a model or tool call.
 3. **Clean `stdout` framing**: Never call `console.log` inside an adapter process; route all diagnostics to `stderr`.
 4. **Permissive license**: Keep dependencies strictly MIT / Apache-2.0 / BSD / ISC (zero GPL/AGPL).

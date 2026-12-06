@@ -53,7 +53,7 @@ bash tools/quality_gate.sh
 
 ### 合规、许可协议与零遥测
 - **仅限宽松开源协议**：仅允许引入与 Apache-2.0 兼容的宽松协议依赖（**MIT**、**Apache-2.0**、**BSD-2/3-Clause**、**ISC**、**0BSD**、**Unlicense**、**CC0-1.0**）；严禁引入任何会传播传染性的 **GPL / AGPL / LGPL** 依赖（除 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 第 4 节中明确审计并固定的两项非传染性例外）。任何新增依赖必须通过 `python tools/license-audit.py` 审计，并同步登记到 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
-- **仅对接官方公开入口**：只连接官方公开 CLI / ACP 标准入口或独立开源适配器；绝不逆向私有协议，不植入任何遥测 SDK。
+- **仅对接官方入口**：只连接官方 CLI / ACP 标准入口或独立开源适配器；绝不逆向私有协议，不植入任何遥测 SDK。
 - **公开中立表达**：代码、注释、测试名、ADR、提交信息与文档中不得出现个人设备型号、真实用户名、主机名、设备序列号、本机绝对路径，也不得混入内部模型名或特定开发工具审查黑话。
 
 ### 积木化架构与 ADR

@@ -53,7 +53,7 @@ bash tools/quality_gate.sh
 
 ### Compliance, Licensing & Zero Telemetry
 - **Permissive licenses only**: Only add dependencies with Apache-2.0-compatible permissive licenses (**MIT**, **Apache-2.0**, **BSD-2/3-Clause**, **ISC**, **0BSD**, **Unlicense**, **CC0-1.0**). Zero copyleft-propagating **GPL / AGPL / LGPL** dependencies are permitted (beyond the two explicitly audited, non-propagating exceptions pinned in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) Section 4). Every new dependency must pass `python tools/license-audit.py` and be reflected in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-- **Standard entrypoints only**: Connect only through official public CLI / ACP entrypoints or standalone open-source adapters. Never reverse-engineer private protocols or bundle telemetry SDKs.
+- **Standard entrypoints only**: Connect only through official CLI / ACP entrypoints or standalone open-source adapters. Never reverse-engineer private protocols or bundle telemetry SDKs.
 - **Public-facing neutrality**: Keep code, comments, test names, ADRs, commit messages, and documentation free of personal hardware models, real usernames, hostnames, device serials, local absolute paths, or internal assistant/model workflow jargon.
 
 ### Architecture & ADRs

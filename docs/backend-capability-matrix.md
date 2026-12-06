@@ -2,7 +2,7 @@
 
 > **Purpose**: Single authoritative reference for evaluating, documenting, and verifying what any desktop host or local AI coding agent protocol can — and cannot — do when connected to **Kiteon Mobile** through **Kiteon Daemon**.
 >
-> **Governance**: Governed by [ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md) and [docs/PROJECT_PLAN.md](PROJECT_PLAN.md). Changes to tier definitions (L0/L1/L2), grading criteria, or mobile out-of-scope red lines require explicit discussion and maintainer approval first.
+> **Governance**: Governed by [ADR 0007](adr/0007-universal-mobile-cockpit-and-capability-contract.md) and [docs/PROJECT_PLAN.md](PROJECT_PLAN.md). Changes to tier definitions (L0/L1/L2), grading criteria, or mobile out-of-scope red lines require explicit discussion and maintainer approval first. The interfaces Kiteon calls and their evidence are listed in Section 7 ([ADR 0010](adr/0010-official-entry-points-and-data-source-neutrality.md)).
 
 ---
 
@@ -30,7 +30,7 @@ Every backend connector plugged into `Kiteon Daemon` is evaluated across **three
 
 | ID | Capability | Required Protocol / Connector Contract | Default Mobile Degradation if Missing |
 | :--- | :--- | :--- | :--- |
-| `L0.1` | **Compliant Access & Lifecycle** | Official public local/remote protocol (stdio, loopback WS, HTTP/SSE, official SDK); clean startup/shutdown with zero reverse engineering or injection. | **Disqualified** (violates Rule 1). |
+| `L0.1` | **Compliant Access & Lifecycle** | Official local/remote protocol (stdio, loopback WS, HTTP/SSE, official SDK), documented by the vendor or recorded in [ADR 0010](adr/0010-official-entry-points-and-data-source-neutrality.md); clean startup/shutdown with zero reverse engineering or injection. | **Disqualified** (violates Rule 1). |
 | `L0.2` | **Session Discovery & CRUD** | `list_threads`, `create_thread`, `rename_thread`, and `delete_thread` (or reversible archive mapped cleanly). | Disqualified unless explicitly marked read-only prototype. |
 | `L0.3` | **Core Turn Streaming & Cancel** | `send_prompt` (text), streaming `message_chunk`, deterministic `turn_completed`, and cooperative `cancel_turn`. | Disqualified. |
 | `L0.4` | **Reconnect & Lossless Sync** | `subscribe_thread` returning ordered history/delta replay via monotonic `seq` (persisted or bridge-emulated with `syncEpoch`). | Disqualified. |
@@ -65,7 +65,7 @@ Every backend connector plugged into `Kiteon Daemon` is evaluated across **three
 ### Built-in Kiteon Invariants (Inherited Free by Every Connector)
 Every backend plugged into `Kiteon Daemon` automatically receives these capabilities with **zero connector code**:
 - **Security & Transport**: Mandatory application-layer `kiteon-e2ee-v1` (pinned Ed25519 + ephemeral X25519 + HKDF-SHA256 + AES-256-GCM), transcript-bound HMAC QR pairing, LAN `150 ms` Happy-Eyeballs racing (`--local-only` loopback mode for untrusted Wi-Fi) + self-hosted zero-knowledge blind relay (`@kiteon/relay`), zero developer servers, zero telemetry, and no silent background outbound calls (optional user-configured or user-triggered utilities remain explicitly user-controlled over HTTPS per [SECURITY.md](../SECURITY.md)).
-- **Mobile Reliability & UX**: Native Flutter responsive layout (`< 600dp` single-pane / `>= 600dp` dual-pane, plus on `main` / upcoming `v1.1` docked `Diff`/`Subagent`/`Plan` companion inspector, vertical hinge alignment, and `1/2/3/4`-pane concurrent sessions per [ADR 0009](adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)), EN/ZH bilingual UI, local SWR instant-paint cache, per-thread draft persistence, offline ordered send queue, in-session search, battery-respectful background grace disconnect, local approval/completion alerts, app lock (`FLAG_SECURE` / privacy veil), and OS cloud backup exclusion.
+- **Mobile Reliability & UX**: Native Flutter responsive layout (`< 600dp` single-pane / `>= 600dp` dual-pane, docked `Diff`/`Subagent`/`Plan` companion inspector, vertical hinge alignment, and `1/2/3/4`-pane concurrent sessions per [ADR 0009](adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)), EN/ZH bilingual UI, local SWR instant-paint cache, per-thread draft persistence, offline ordered send queue, in-session search, battery-respectful background grace disconnect, local approval/completion alerts, app lock (`FLAG_SECURE` / privacy veil), and OS cloud backup exclusion.
 - **Host Administration**: Local `127.0.0.1` router-style browser console, zero-binary OS-native lightweight tray indicator, single-daemon multi-backend aggregation ([ADR 0008](adr/0008-single-daemon-multi-backend-aggregation.md)), persistent host configuration, device revocation, and backend switching without forcing mobile re-pairing.
 
 ### Mobile Restraint Red Lines (Explicitly Out of Scope)
@@ -95,7 +95,7 @@ When an upstream desktop host's official protocol lacks an L1/L2 capability:
 | Part / Tier | Capability | Native ACP (`--backend acp`: `agy`, `zcode-acp` + 10 ACP presets) | Paseo Desktop Bridge (`--backend paseo`) | OpenCode Server Bridge (`--backend opencode`) | Qwen Code Server Bridge (`--backend qwen`) | Planned `v1.1` Harnesses (`DSH web`, `T3 Code`, `kimi web`; `Orca` held) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Header** | **Continuity Verdict** | **`🧭 Headless Local Host`** | **`🔗 Live Desktop Continuity`** | **`🔗 Live Desktop Continuity`** | **`🔗 Live Desktop Continuity`** | `🔍 Audited (`v1.1` / Held)` |
-| **Header** | **Official Protocol Source** | Standard stdio ACP (`agy acp`, `zcode-acp`, plus presets: Claude, Codex, OpenCode, Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae, DSH) | Official Apache-2.0 `@getpaseo/client` over loopback `ws://127.0.0.1:6767/ws` | Official MIT OpenCode HTTP REST + SSE API (`opencode serve`, default `http://127.0.0.1:4096`) | Official Apache-2.0 Qwen Code HTTP/SSE Daemon (`qwen serve`, default `http://127.0.0.1:4170`) | `DSH` (`127.0.0.1:3080` HTTP/SSE), `T3 Code` (`127.0.0.1:3773` WS), `kimi web` (experimental); `Orca` held on PTY boundary |
+| **Header** | **Official Protocol Source** | Standard stdio ACP (`agy acp`, `zcode-acp`, plus presets: Claude, Codex, OpenCode, Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae, DSH). `zcode-acp` wraps the vendor's `zcode app-server`, which has no third-party documentation ([ADR 0010](adr/0010-official-entry-points-and-data-source-neutrality.md)). | Official Apache-2.0 `@getpaseo/client` over loopback `ws://127.0.0.1:6767/ws` | Official MIT OpenCode HTTP REST + SSE API (`opencode serve`, default `http://127.0.0.1:4096`) | Official Apache-2.0 Qwen Code HTTP/SSE Daemon (`qwen serve`, default `http://127.0.0.1:4170`) | `DSH` (`127.0.0.1:3080` HTTP/SSE), `T3 Code` (`127.0.0.1:3773` WS), `kimi web` (experimental); `Orca` held on PTY boundary |
 | **Header** | **Verification Tier** | **`Live-Verified`** (`agy`, `zcode`); presets `unverified_custom` | **`Live-Verified`** (`v1.0.0`) | **`Official-Spec & Contract-Tested`** (`v1.0.0`) | **`Official-Spec & Contract-Tested`** (`v1.0.0`) | `🔍 Planned (v1.1+)` |
 | `L0.1` | Compliant Access & Lifecycle | `✅ Native` | `✅ Native` | `✅ Native` (loopback/TLS-enforced HTTP REST + SSE + optional HTTP Basic Auth) | `✅ Native` (loopback/TLS-enforced HTTP REST + SSE + optional Bearer token `QWEN_SERVER_TOKEN`) | `🔍 Unverified` |
 | `L0.2` | Session Discovery & CRUD | `✅ Native` (persisted local threads; hard delete) | `🟡 Emulated` (delete mapped to reversible `archiveAgent` to protect desktop sessions) | `✅ Native` (`GET/POST/PATCH/DELETE /session`) | `✅ Native` (`GET /sessions`, `POST /session`, `PATCH /session/:id/metadata`, `DELETE /session/:id`) | `🔍 Unverified` |
@@ -194,3 +194,32 @@ Use this card whenever evaluating a new desktop host, official SDK bridge, or AC
 
 - **Admission Verdict**: `Admit (L0 100% pass)` | `Hold (L0 blocker: ...)` | `Reject (compliance / protocol gap)`
 ```
+
+---
+
+## 7. Connector Entry-Point Registry
+
+Every interface Kiteon's own code calls, with the evidence that it is the vendor's own. A new connector adds its row in the same change as its code ([ADR 0010](adr/0010-official-entry-points-and-data-source-neutrality.md)).
+
+### 7.1 Daemon connectors
+
+| Connector | Interface Kiteon calls | Evidence |
+| :--- | :--- | :--- |
+| `agy` (default engine) | `agy acp --stdio --disable-telemetry` over stdio | Vendor documentation (`antigravity.google/docs/cli/acp`); both flags are listed in `agy acp --help`. |
+| `zcode-acp` | `zcode app-server --surface desktop` over stdio | Official command listed in the vendor CLI's `--help`; its wire protocol has no third-party documentation, so it is recorded in [ADR 0010](adr/0010-official-entry-points-and-data-source-neutrality.md). |
+| 10 built-in ACP presets | Each preset's ACP command over stdio (`qwen --acp`, `kimi acp`, `opencode acp`, `claude-agent-acp`, `codex-acp`, `dsh --profile acp`, ...) | [docs/gate0-ecosystem-connectors.md](gate0-ecosystem-connectors.md) sections 1, 3.1, and 4.2: the CLI's repository and license, or the vendor documentation page for the command. |
+| Paseo bridge (`--backend paseo`) | `@getpaseo/client` over loopback `ws://127.0.0.1:6767/ws` | Official Apache-2.0 client package (`packages/bridges/paseo/package.json`). |
+| OpenCode bridge (`--backend opencode`) | `opencode serve` HTTP REST + SSE, default `127.0.0.1:4096`; Kiteon may start it on loopback | `anomalyco/opencode`, MIT. |
+| Qwen bridge (`--backend qwen`) | `qwen serve` HTTP REST + SSE, default `127.0.0.1:4170`; Kiteon may start it on loopback | `QwenLM/qwen-code`, Apache-2.0. |
+
+### 7.2 Kiteon Mobile direct quota queries
+
+Opt-in only: off by default, and runs after the user adds their own key. The phone sends that key to the endpoint's host over HTTPS.
+
+| Provider | Interface Kiteon calls | Evidence |
+| :--- | :--- | :--- |
+| OpenCode Go | `GET https://opencode.ai/inference/go/v1/usage` | Vendor documentation: `opencode.ai/docs/zh-cn/go/`. |
+| Ollama Cloud | `GET https://ollama.com/api/balance` | Vendor documentation: `ollama/ollama` `docs/api/balance.mdx`. |
+| Kimi Coding | `GET https://api.kimi.com/coding/v1/usages` | Called by the official open-source CLI (`MoonshotAI/kimi-cli`, Apache-2.0). |
+| GLM Coding Plan | `GET https://open.bigmodel.cn/api/monitor/usage/quota/limit` (international accounts: `https://api.z.ai`) | Called by the vendor's official open-source coding plug-ins (`zai-org/zai-coding-plugins`, Apache-2.0). |
+| Xiaomi MiMo Token Plan | `GET https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan` | Called with the dedicated Token Plan key (`tp-` prefix) the vendor issues. No public documentation found; recorded in [ADR 0010](adr/0010-official-entry-points-and-data-source-neutrality.md). |

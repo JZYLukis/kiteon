@@ -13,7 +13,7 @@
 
 **桌面随便换，手机只留一个 Kiteon。**
 
-**Kiteon** 是一个开源（**Apache-2.0**）、本地优先的**端到端加密移动端 AI 编码遥控舱**——既照顾直板手机的单栏专注体验，也面向平板与折叠屏展开态提供多窗格并发指挥*（多窗格模式当前位于 `main` / 即将随 `v1.1` 发布）*；就像攥在手里的加密风筝线，AI 编码代理继续在你电脑上运行，你离开工位后随时在手机上掌控。
+**Kiteon** 是一个开源（**Apache-2.0**）、本地优先的**端到端加密移动端 AI 编码遥控舱**——既照顾直板手机的单栏专注体验，也面向平板与折叠屏展开态提供多窗格并发指挥；就像攥在手里的加密风筝线，AI 编码代理继续在你电脑上运行，你离开工位后随时在手机上掌控。
 
 - **Kiteon Daemon（电脑端多连接器中枢）**：运行在你本机电脑上，共享一套 Ed25519 主机身份与同一个配对二维码，可单开或同时挂载官方桌面桥接（`--backend paseo`、`--backend opencode`、`--backend qwen`）与标准 ACP CLI/适配器（`agy acp`、`zcode-acp` 及 10 个开箱即用的国际/国产预设）。
 - **Kiteon Mobile（Flutter 原生客户端）**：所有代理会话、代码 Diff 与权限审批均经强制 **`kiteon-e2ee-v1`** 走你的 Kiteon Daemon（局域网直连或个人自部署零知识盲中继；零遥测、无静默后台外连，用户主动配置或触发的外部辅助能力完全可控，详见 [SECURITY.md](SECURITY.md)），并根据实时 `BackendCapabilitiesSnapshot` 自动适配界面控件。
@@ -92,7 +92,7 @@ flowchart LR
 
 ## 核心特性
 
-- **开放标准、合规可审计**：仅对接官方公开 CLI / ACP 标准入口（`agy acp`、`zcode-acp`、覆盖 Claude / Codex / OpenCode / Qwen / Kimi / Qoder / CodeBuddy / iFlow / Trae / DeepSeek Harness `dsh` 的 10 个官方标准 ACP 预设，以及与核心零耦合的桌面桥接 `@kiteon/bridge-paseo`、`@kiteon/bridge-opencode` 与 `@kiteon/bridge-qwen`，并按连接器如实标注验证层级）；绝不逆向私有协议，不打包闭源二进制，零遥测埋点。
+- **开放标准、合规可审计**：仅对接官方 CLI / ACP 标准入口（`agy acp`、`zcode-acp`、覆盖 Claude / Codex / OpenCode / Qwen / Kimi / Qoder / CodeBuddy / iFlow / Trae / DeepSeek Harness `dsh` 的 10 个官方标准 ACP 预设，以及与核心零耦合的桌面桥接 `@kiteon/bridge-paseo`、`@kiteon/bridge-opencode` 与 `@kiteon/bridge-qwen`，并按连接器如实标注验证层级）；绝不逆向私有协议，不打包闭源二进制，零遥测埋点。
 - **单 Daemon 多后端聚合（[ADR 0008](docs/adr/0008-single-daemon-multi-backend-aggregation.md)）**：同一套 Ed25519 主机身份与同一个配对二维码即可同时挂载多个连接器（如 `--backends paseo,opencode,qwen,acp` 或在 `127.0.0.1` 控制台多选启用），支持单连接器故障隔离与后台自动恢复。
 - **按能力自适应的透明移动端体验**：移动端经 E2EE 实时读取 `BackendCapabilitiesSnapshot`——日常界面默认静默隐藏当前后端不支持的控件（如图片附件、跨引擎交接或工作区标签页），同时在连接详情中提供一键可查的**实时后端能力卡片**与一次性透明摘要横幅。
 - **强制应用层端到端加密（`kiteon-e2ee-v1`）**：固定 Ed25519 主机身份公钥 + 临时 X25519 密钥协商 + HKDF-SHA256 + AES-256-GCM 递增 nonce 认证加密。配对令牌仅通过握手摘要 HMAC 证明，绝不明文上行。
@@ -102,7 +102,7 @@ flowchart LR
   - 浅色优先克制质感视觉基线，WCAG AA 青绿色品牌强调色（`#0F766E` / `#14B8A6`）并随系统自适应深色模式，全量中英双语界面。
   - 按回合聚合的文档流对话视图、可折叠思考与工具卡片、内联/全屏 Diff 查看器、代码高亮 Markdown、会话内搜索、草稿持久化、离线发送队列、图片附件与用量速览。
   - 面向支持工作区层级的后端（如 `--backend paseo`）按能力协商启用 `项目 → 工作区 → 标签页` 导航与默认折叠的页头 Tab 切换器。
-  - 宽屏与折叠屏展开态专属优化（`>= 600dp`）：可拖拽调节与一键收起的双栏侧边栏（含悬浮拉手与紧凑宽屏抽屉），以及*（当前位于 `main` 分支 / 即将随 `v1.1` 发布）*底部拇指标签式右侧伴随检查器（`Diff / 子代理 / 计划`）与并排 Split Diff、物理竖向折痕自动吸附，以及 `1 / 2 / 3 / 4` 多窗格并发会话与全局焦点感知底部回复栏。
+  - 宽屏与折叠屏展开态专属优化（`>= 600dp`）：可拖拽调节与一键收起的双栏侧边栏（含悬浮拉手与紧凑宽屏抽屉）、底部拇指标签式右侧伴随检查器（`Diff / 子代理 / 计划`）与并排 Split Diff、物理竖向折痕自动吸附，以及 `1 / 2 / 3 / 4` 多窗格并发会话与全局焦点感知底部回复栏。
   - 本地 SWR 首帧秒显、`seq` 增量补帧、Android 原生切网事件主动恢复、应用锁（`FLAG_SECURE` / 隐私遮罩）与系统云备份排除。
 
 ---
@@ -116,7 +116,7 @@ flowchart LR
 - **零前置局域网 + 不占手机 VPN 的个人免费远程连接**：在家同 Wi-Fi 下零注册零服务器直连（`150 ms` 局域网抢跑；公共 Wi-Fi 下可传 `--local-only` 仅监听 `127.0.0.1` 并改走盲中继）；出门 4G/5G 时可将轻量无状态零知识盲中继（`packages/relay`）按引导自部署到**你自己名下的免费 Cloudflare Workers 账号**（或自有 Docker），走标准 `wss://` 端到端加密转发——完全不依赖开发者服务器，也不会抢占手机系统 VPN 槽位。
 - **长任务跑起来后放心走开**：在手机上实时查看流式推理与结构化 Diff、审批或拒绝高危工具权限、随时中止跑偏的回合；在支持官方桌面协议的宿主上实现**桌面干活 → 手机接力 → 回桌无缝继续**（详见 [能力兼容矩阵](docs/backend-capability-matrix.md)）。
 - **为弱网与频繁中断而生**：草稿按会话隔离落盘、断网时发出的消息进入本地队列按序补发、重连后按递增 `seq` 精准补帧不丢不跳。
-- **窄屏手机、平板与折叠屏展开态全适配**：`< 600dp` 手机保持紧凑单栏；`>= 600dp` 平板或折叠屏展开态支持可收起双栏，以及*（当前位于 `main` 分支 / 即将随 `v1.1` 发布）*并排伴随 Diff/子代理/计划检查器、折痕吸附分栏和最多 `2×2` 四窗格并发监控。
+- **窄屏手机、平板与折叠屏展开态全适配**：`< 600dp` 手机保持紧凑单栏；`>= 600dp` 平板或折叠屏展开态支持可收起双栏、并排伴随 Diff/子代理/计划检查器、折痕吸附分栏和最多 `2×2` 四窗格并发监控。
 
 **边界也要说清楚**：如果你绝大部分时间都在电脑前，只是偶尔拿起手机扫一眼进度，直接用桌面工具就完全够用。Kiteon 真正不可替代的场景只有一个——**人离开工位 + 电脑上的编码代理在跑长任务 + 中途需要你快速看 Diff、做审批或补指令**，同时不想为了换桌面工具在手机上装一堆体验割裂的配套 App。
 
@@ -301,7 +301,8 @@ flutter build apk --split-per-abi
 - [ADR 0006 — 可选项目/工作区层级与默认折叠 Tab 切换器](docs/adr/0006-optional-workspace-hierarchy-and-tab-switcher.md)
 - [ADR 0007 — 通用移动端遥控舱定位、桌面 Daemon 中枢与标准能力契约](docs/adr/0007-universal-mobile-cockpit-and-capability-contract.md)
 - [ADR 0008 — 单 Daemon 多后端聚合架构](docs/adr/0008-single-daemon-multi-backend-aggregation.md)
-- [ADR 0009 — 宽屏与折叠屏展开态工作台及多窗格模式](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)*（当前位于 `main` 分支 / 即将随 `v1.1` 发布）*
+- [ADR 0009 — 宽屏与折叠屏展开态工作台及多窗格模式](docs/adr/0009-large-screen-foldable-cockpit-and-multi-pane.md)
+- [ADR 0010 — 官方入口界定与数据源中立原则](docs/adr/0010-official-entry-points-and-data-source-neutrality.md)
 
 ---
 
