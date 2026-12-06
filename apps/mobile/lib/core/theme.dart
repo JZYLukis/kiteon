@@ -35,6 +35,8 @@ class AppColors {
     required this.warning,
     required this.running,
     required this.linkBlue,
+    required this.quotaShort,
+    required this.quotaMonthly,
     required this.idleTask,
     required this.idleTaskSurface,
     required this.interactionAskSurface,
@@ -73,6 +75,11 @@ class AppColors {
   final Color warning;
   final Color running;
   final Color linkBlue;
+
+  /// Quota bar category colors by window length (5h-class / monthly-class);
+  /// weekly-class bars reuse [success]. Low remaining still overrides both.
+  final Color quotaShort;
+  final Color quotaMonthly;
   final Color idleTask;
   final Color idleTaskSurface;
   final Color interactionAskSurface;
@@ -136,6 +143,8 @@ class AppThemeSpec extends ThemeExtension<AppThemeSpec> {
       warning: Color(0xFF9A4305),
       running: Color(0xFF9A4305),
       linkBlue: Color(0xFF0B7FFF),
+      quotaShort: Color(0xFF0369D5),
+      quotaMonthly: Color(0xFF6D28D9),
       idleTask: Color(0xFF59606D),
       idleTaskSurface: Color(0x0D0D0D0D),
       interactionAskSurface: Color(0xFFEBF4FF),
@@ -178,6 +187,8 @@ class AppThemeSpec extends ThemeExtension<AppThemeSpec> {
       warning: Color(0xFFFF8A30),
       running: Color(0xFFFF8A30),
       linkBlue: Color(0xFF4099FF),
+      quotaShort: Color(0xFF4099FF),
+      quotaMonthly: Color(0xFFA78BFA),
       idleTask: Color(0xFFB0B7C3),
       idleTaskSurface: Color(0x14FFFFFF),
       interactionAskSurface: Color(0xFF0F2542),

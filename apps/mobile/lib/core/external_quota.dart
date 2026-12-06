@@ -24,6 +24,8 @@ class ExternalQuotaWindow {
     required this.remainingPercent,
     this.resetAt,
     this.resetLabel = '',
+    this.id = '',
+    this.durationSeconds,
   });
 
   final String label;
@@ -31,6 +33,12 @@ class ExternalQuotaWindow {
   final double remainingPercent;
   final DateTime? resetAt;
   final String resetLabel;
+
+  /// Stable window kind (`five-hour`, `weekly`, ...) used to classify the bar.
+  final String id;
+
+  /// Window length in seconds when the provider's window length is intrinsic.
+  final int? durationSeconds;
 }
 
 /// Result of querying one user-configured external subscription quota endpoint.
@@ -523,17 +531,21 @@ ExternalQuotaWindow? _makeWindow(
   String label,
   double? usedPercent,
   DateTime? resetAt,
-  DateTime now,
-) {
+  DateTime now, {
+  String id = '',
+  int? durationSeconds,
+}) {
   if (usedPercent == null || !usedPercent.isFinite) return null;
   final used = usedPercent.clamp(0.0, 100.0);
   final remaining = (100.0 - used).clamp(0.0, 100.0);
   return ExternalQuotaWindow(
+    id: id,
     label: label,
     usedPercent: double.parse(used.toStringAsFixed(1)),
     remainingPercent: double.parse(remaining.toStringAsFixed(1)),
     resetAt: resetAt,
     resetLabel: formatUsageResetTime(resetAt, now),
+    durationSeconds: durationSeconds,
   );
 }
 
@@ -582,18 +594,20 @@ class KimiCodingQuotaAdapter extends ExternalQuotaAdapter {
     final windows = <ExternalQuotaWindow>[];
     if (usages is Map) {
       for (final pair in [
-        ('limit_5h', isZh ? '5 小时窗口' : '5h Window'),
-        ('limit_7d', isZh ? '7 天额度' : '7d Quota'),
+        ('limit_5h', 'five-hour', 5 * 3600, isZh ? '5 小时窗口' : '5h Window'),
+        ('limit_7d', 'seven-day', 7 * 86400, isZh ? '7 天额度' : '7d Quota'),
       ]) {
         final item = usages[pair.$1];
         if (item is Map) {
           final ratio = _parseStrictNonNegative(item['used_ratio']);
           if (ratio == null) continue;
           final w = _makeWindow(
-            pair.$2,
+            pair.$4,
             ratio.clamp(0.0, 1.0) * 100.0,
             _parseIsoTime(item['reset_time']),
             now,
+            id: pair.$2,
+            durationSeconds: pair.$3,
           );
           if (w != null) windows.add(w);
         }
@@ -632,7 +646,7 @@ class KimiCodingQuotaAdapter extends ExternalQuotaAdapter {
   }
 }
 
-/// OpenCode Go subscription quota adapter (`GET https://opencode.ai/zen/go/v1/usage`).
+/// OpenCode Go subscription quota adapter (`GET https://opencode.ai/inference/go/v1/usage`, the path given in the vendor's documentation).
 class OpenCodeGoQuotaAdapter extends ExternalQuotaAdapter {
   const OpenCodeGoQuotaAdapter();
 
@@ -643,7 +657,7 @@ class OpenCodeGoQuotaAdapter extends ExternalQuotaAdapter {
   String get displayName => 'OpenCode Go';
 
   @override
-  String get defaultBaseUrl => 'https://opencode.ai/zen/go/v1';
+  String get defaultBaseUrl => 'https://opencode.ai/inference/go/v1';
 
   @override
   String get endpointPath => '/usage';
@@ -670,6 +684,7 @@ class OpenCodeGoQuotaAdapter extends ExternalQuotaAdapter {
             _parseStrictNonNegative(item['percent']),
             _parseIsoTime(item['resetsAt']),
             now,
+            id: pair.$1,
           );
           if (w != null) windows.add(w);
         }
@@ -730,16 +745,18 @@ class ZhipuCodingQuotaAdapter extends ExternalQuotaAdapter {
     final windows = <ExternalQuotaWindow>[];
     if (rawLimits is List) {
       for (final pair in [
-        (3, isZh ? '5 小时窗口' : '5h Window'),
-        (6, isZh ? '每周额度' : 'Weekly'),
+        (3, 'five-hour', 5 * 3600, isZh ? '5 小时窗口' : '5h Window'),
+        (6, 'weekly', 7 * 86400, isZh ? '每周额度' : 'Weekly'),
       ]) {
         final limit = _findQuotaLimit(rawLimits, tokenKind: true, unit: pair.$1);
         if (limit == null) continue;
         final w = _makeWindow(
-          pair.$2,
+          pair.$4,
           _parseStrictNonNegative(limit['percentage']),
           _parseEpochTime(limit['nextResetTime']),
           now,
+          id: pair.$2,
+          durationSeconds: pair.$3,
         );
         if (w != null) windows.add(w);
       }
@@ -858,6 +875,7 @@ class OllamaCloudQuotaAdapter extends ExternalQuotaAdapter {
         (allowance - balance) / allowance * 100.0,
         period is Map ? _parseIsoTime(period['until']) : null,
         now,
+        id: 'monthly',
       );
       if (w != null) windows.add(w);
     }
@@ -875,6 +893,7 @@ class OllamaCloudQuotaAdapter extends ExternalQuotaAdapter {
           100.0 - remaining,
           _parseIsoTime(win['resets_at']),
           now,
+          id: pair.$1 == 'session' ? 'five-hour' : pair.$1,
         );
         if (w != null) windows.add(w);
       }
@@ -893,7 +912,9 @@ class OllamaCloudQuotaAdapter extends ExternalQuotaAdapter {
   }
 }
 
-/// Public documented external quota adapters (strictly opt-in; never called unless user adds a key).
+/// Built-in external quota adapters (strictly opt-in; never called unless user adds a key).
+/// Each adapter's endpoint and its evidence are recorded in the Connector
+/// Entry-Point Registry of `docs/backend-capability-matrix.md`.
 const List<ExternalQuotaAdapter> kExternalQuotaAdapters = [
   KimiCodingQuotaAdapter(),
   OpenCodeGoQuotaAdapter(),

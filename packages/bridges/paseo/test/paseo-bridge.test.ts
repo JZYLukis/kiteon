@@ -1722,8 +1722,8 @@ describe("Batch 2 adversarial review regressions", () => {
             status: "available",
             planLabel: "Max",
             windows: [
-              { id: "5h", label: "5h Window", usedPct: 37.25, resetsAt: "2026-11-28T15:00:00.000Z", tone: "ok" },
-              { id: "wk", label: "Weekly", remainingPct: 120, tone: "warning" },
+              { id: "5h", label: "5h Window", usedPct: 37.25, resetsAt: "2026-11-28T15:00:00.000Z", tone: "ok", durationSeconds: 18000 },
+              { id: "wk", label: "Weekly", remainingPct: 120, tone: "warning", durationSeconds: "7d" },
               { id: "empty", label: "No numbers" },
             ],
             balances: [{ label: "Extra", remaining: 12.5, limit: 20, unit: "usd" }],
@@ -1778,7 +1778,7 @@ describe("Batch 2 adversarial review regressions", () => {
           planLabel?: string;
           accountLabel?: string;
           status: string;
-          windows: Array<{ id: string; usedPercent?: number; remainingPercent?: number; tone?: string }>;
+          windows: Array<{ id: string; usedPercent?: number; remainingPercent?: number; tone?: string; durationSeconds?: number }>;
           notes?: string[];
           error?: string;
         }>;
@@ -1802,6 +1802,9 @@ describe("Batch 2 adversarial review regressions", () => {
       assert.equal(claudeReport.windows[0]!.remainingPercent, 62.8);
       assert.equal(claudeReport.windows[1]!.remainingPercent, 100);
       assert.equal(claudeReport.windows[1]!.usedPercent, 0);
+      // Window length is forwarded only when upstream reports a finite positive number of seconds.
+      assert.equal(claudeReport.windows[0]!.durationSeconds, 18000);
+      assert.equal(claudeReport.windows[1]!.durationSeconds, undefined);
       assert.deepEqual(claudeReport.notes, ["Extra: $12.50 / $20.00", "Tier: Pro"]);
       assert.equal(codexReport?.status, "unavailable");
       assert.equal(codexReport?.error, "Session credentials expired");

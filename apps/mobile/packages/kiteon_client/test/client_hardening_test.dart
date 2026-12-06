@@ -915,15 +915,17 @@ void main() {
               'label': '5h Window',
               'usedPercent': 35.0,
               'resetsAt': '2026-11-28T18:00:00Z',
-              'tone': 'ok'
+              'tone': 'ok',
+              'durationSeconds': 18000,
             },
             {
               'id': 'wk',
               'label': 'Weekly',
               'remainingPercent': 120.0,
-              'tone': 'warning'
+              'tone': 'warning',
+              'durationSeconds': -5,
             },
-            {'id': 'bad', 'label': 'NaN metric', 'usedPercent': 'not-a-num'},
+            {'id': 'bad', 'label': 'NaN metric', 'usedPercent': 'not-a-num', 'durationSeconds': '7d'},
           ],
           'notes': ['Extra: \$5.00'],
         },
@@ -945,6 +947,10 @@ void main() {
     expect(p.windows[0].remainingPercent, equals(65.0));
     expect(p.windows[1].remainingPercent, equals(100.0));
     expect(p.windows[1].usedPercent, equals(0.0));
+    // Optional window length: forwarded when a positive integer, dropped otherwise.
+    expect(p.windows[0].durationSeconds, equals(18000));
+    expect(p.windows[1].durationSeconds, isNull);
+    expect(p.windows[2].durationSeconds, isNull);
     expect(p.windows[2].usedPercent, isNull);
     expect(p.windows[2].remainingPercent, isNull);
     expect(p.notes, equals(['Extra: \$5.00']));

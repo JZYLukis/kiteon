@@ -240,6 +240,7 @@ export interface PaseoDaemonClientLike {
           remainingPct?: number | null;
           resetsAt?: string | null;
           tone?: "default" | "ok" | "warning" | "danger";
+          durationSeconds?: number | null;
         }>;
         balances?: Array<{
           label?: string;
@@ -271,6 +272,7 @@ export interface PaseoDaemonClientLike {
         remainingPct?: number | null;
         resetsAt?: string | null;
         tone?: "default" | "ok" | "warning" | "danger";
+        durationSeconds?: number | null;
       }>;
       balances?: Array<{
         label?: string;
@@ -4191,6 +4193,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
         remainingPct?: number | null;
         resetsAt?: string | null;
         tone?: "default" | "ok" | "warning" | "danger";
+        durationSeconds?: number | null;
       }>,
     ): UsageWindowMetric[] => {
       if (!Array.isArray(rawWindows)) return [];
@@ -4216,6 +4219,10 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
         const tone = w.tone === "ok" || w.tone === "warning" || w.tone === "danger" ? w.tone : "default";
         const winId = nonEmptyStr(w.id) || `win_${out.length}`;
         const resetsAt = nonEmptyStr(w.resetsAt);
+        // Window length lets the client tell 5h / weekly / monthly bars apart; only whole positive seconds pass.
+        const durationSeconds = typeof w.durationSeconds === "number" && Number.isFinite(w.durationSeconds) && w.durationSeconds > 0
+          ? Math.round(w.durationSeconds)
+          : undefined;
         out.push({
           id: clipStringBounded(winId, 64),
           label: clipStringBounded(rawLabel, 80),
@@ -4223,6 +4230,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
           ...(remainingPercent !== undefined ? { remainingPercent } : {}),
           ...(resetsAt ? { resetsAt: clipStringBounded(resetsAt, 64) } : {}),
           tone,
+          ...(durationSeconds !== undefined ? { durationSeconds } : {}),
         });
       }
       return out;

@@ -6,6 +6,7 @@ import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/external_quota.dart';
 import '../core/l10n.dart';
+import '../core/quota_period.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
 import 'brand_logo.dart';
@@ -362,6 +363,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
                                     for (final p in providers)
                                       _ProviderQuotaCard(
                                         key: Key('usage_provider_card_${p.id}'),
+                                        id: p.id,
                                         title: p.displayName,
                                         brandHint: '${p.providerId} ${p.displayName}',
                                         badge: p.planLabel ?? p.accountLabel,
@@ -371,6 +373,12 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
                                         windows: [
                                           for (final w in p.windows)
                                             _QuotaBarData(
+                                              windowId: w.id,
+                                              period: classifyQuotaWindow(
+                                                id: w.id,
+                                                label: w.label,
+                                                durationSeconds: w.durationSeconds,
+                                              ),
                                               label: w.label,
                                               remainingPercent:
                                                   w.remainingPercent ?? (100.0 - (w.usedPercent ?? 0.0)),
@@ -400,14 +408,21 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
                                     for (final ext in _externalSnapshots)
                                       _ProviderQuotaCard(
                                         key: Key('usage_external_card_${ext.entryId}'),
+                                        id: ext.entryId,
                                         title: ext.displayTitle,
                                         brandHint: '${ext.providerId} ${ext.providerName}',
                                         ok: ext.ok,
                                         errorText: ext.error,
                                         hintText: ext.hint,
                                         windows: [
-                                          for (final w in ext.windows)
+                                          for (final (i, w) in ext.windows.indexed)
                                             _QuotaBarData(
+                                              windowId: w.id.isEmpty ? 'w$i' : w.id,
+                                              period: classifyQuotaWindow(
+                                                id: w.id,
+                                                label: w.label,
+                                                durationSeconds: w.durationSeconds,
+                                              ),
                                               label: w.label,
                                               remainingPercent: w.remainingPercent,
                                               resetLabel: w.resetLabel,
@@ -796,12 +811,16 @@ class _QuotaBarData {
   const _QuotaBarData({
     required this.label,
     required this.remainingPercent,
+    this.windowId = '',
+    this.period = QuotaPeriod.other,
     this.resetLabel = '',
     this.tone = 'default',
   });
 
   final String label;
   final double remainingPercent;
+  final String windowId;
+  final QuotaPeriod period;
   final String resetLabel;
   final String tone;
 }
@@ -809,6 +828,7 @@ class _QuotaBarData {
 class _ProviderQuotaCard extends StatelessWidget {
   const _ProviderQuotaCard({
     super.key,
+    required this.id,
     required this.title,
     required this.brandHint,
     required this.ok,
@@ -820,6 +840,8 @@ class _ProviderQuotaCard extends StatelessWidget {
     this.hintText,
   });
 
+  /// Stable card identity (host report id or external entry id) used for tile keys.
+  final String id;
   final String title;
   final String brandHint;
   final String? badge;
@@ -904,43 +926,60 @@ class _ProviderQuotaCard extends StatelessWidget {
             ],
           ] else ...[
             const SizedBox(height: 10),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final textScale = MediaQuery.textScalerOf(context).scale(1.0);
-                final twoCols = constraints.maxWidth >= 260 * textScale && windows.length >= 2;
-                if (!twoCols) {
-                  return Column(
-                    children: [
-                      for (final w in windows) ...[
-                        _QuotaBarTile(data: w, strings: strings),
-                        if (w != windows.last) const SizedBox(height: 8),
-                      ],
-                    ],
-                  );
-                }
-                final rows = <Widget>[];
-                for (var i = 0; i < windows.length; i += 2) {
-                  final left = windows[i];
-                  final right = i + 1 < windows.length ? windows[i + 1] : null;
-                  rows.add(
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(child: _QuotaBarTile(data: left, strings: strings)),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: right != null
-                              ? _QuotaBarTile(data: right, strings: strings)
-                              : const SizedBox.shrink(),
-                        ),
-                      ],
-                    ),
-                  );
-                  if (i + 2 < windows.length) {
-                    rows.add(const SizedBox(height: 8));
+            // Upstream may repeat or omit window ids, so tile keys are made unique per card.
+            Builder(
+              builder: (context) {
+                final seenWindowIds = <String>{};
+                String tileKey(int index, String windowId) {
+                  var candidate = windowId.trim().isEmpty ? 'w$index' : windowId.trim();
+                  if (!seenWindowIds.add(candidate)) {
+                    candidate = '${candidate}_$index';
+                    seenWindowIds.add(candidate);
                   }
+                  return 'usage_quota_bar_${id}_$candidate';
                 }
-                return Column(children: rows);
+
+                return LayoutBuilder(
+                  builder: (context, constraints) {
+                    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+                    final twoCols = constraints.maxWidth >= 260 * textScale && windows.length >= 2;
+                    Widget tile(int index) => _QuotaBarTile(
+                          key: ValueKey(tileKey(index, windows[index].windowId)),
+                          data: windows[index],
+                          strings: strings,
+                        );
+                    if (!twoCols) {
+                      return Column(
+                        children: [
+                          for (var i = 0; i < windows.length; i++) ...[
+                            tile(i),
+                            if (i + 1 < windows.length) const SizedBox(height: 8),
+                          ],
+                        ],
+                      );
+                    }
+                    final rows = <Widget>[];
+                    for (var i = 0; i < windows.length; i += 2) {
+                      final hasRight = i + 1 < windows.length;
+                      rows.add(
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: tile(i)),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: hasRight ? tile(i + 1) : const SizedBox.shrink(),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (i + 2 < windows.length) {
+                        rows.add(const SizedBox(height: 8));
+                      }
+                    }
+                    return Column(children: rows);
+                  },
+                );
               },
             ),
             if (notes.isNotEmpty) ...[
@@ -961,7 +1000,7 @@ class _ProviderQuotaCard extends StatelessWidget {
 }
 
 class _QuotaBarTile extends StatelessWidget {
-  const _QuotaBarTile({required this.data, required this.strings});
+  const _QuotaBarTile({super.key, required this.data, required this.strings});
 
   final _QuotaBarData data;
   final KiteonStrings strings;
@@ -977,7 +1016,12 @@ class _QuotaBarTile extends StatelessWidget {
     } else if (data.tone == 'warning' || rem <= 30.0) {
       barColor = c.warning;
     } else {
-      barColor = c.success;
+      // Healthy bars are told apart by window length instead of sharing one green.
+      barColor = switch (data.period) {
+        QuotaPeriod.short => c.quotaShort,
+        QuotaPeriod.monthly => c.quotaMonthly,
+        QuotaPeriod.weekly || QuotaPeriod.other => c.success,
+      };
     }
 
     return Container(

@@ -75,6 +75,22 @@ void main() {
     expect(brandLogoAsset('openai/gpt-5.4'), equals('assets/brand_logos/openai.svg'));
     expect(brandLogoAsset('unknown-custom-model'), isNull);
 
+    // Regression: `zcode` / `opencode` are multi-provider host keywords, so a concrete
+    // provider brand sharing the hint must win ("Kimi Coding (ZCode)" is Kimi, never Zhipu).
+    expect(brandLogoAsset('zcode-kimi Kimi Coding (ZCode)'), equals('assets/brand_logos/kimi.svg'));
+    expect(
+      brandLogoAsset('zcode-opencode-go OpenCode Go (ZCode)'),
+      equals('assets/brand_logos/opencode.svg'),
+    );
+    expect(brandLogoAsset('zcode-glm GLM Coding Plan (ZCode)'), equals('assets/brand_logos/zhipu.svg'));
+    expect(brandLogoAsset('zcode-acp'), equals('assets/brand_logos/zhipu.svg'));
+    expect(brandLogoAsset('zcode/claude-sonnet-4'), equals('assets/brand_logos/claude.svg'));
+    // A bare host id still resolves to its own mark, but the host prefix must not
+    // hijack the hosted model's mark (`provider/model` ids from the OpenCode bridge).
+    expect(brandLogoAsset('opencode'), equals('assets/brand_logos/opencode.svg'));
+    expect(brandLogoAsset('opencode/claude-haiku-4.5 Claude Haiku'), equals('assets/brand_logos/claude.svg'));
+    expect(brandLogoAsset('opencode/gpt-5-nano'), equals('assets/brand_logos/openai.svg'));
+
     // Light preserves original brand hue; dark lifts lightness >= 0.72 and returns null for near-black marks
     final claudeLight = resolveBrandColor('assets/brand_logos/claude.svg', Brightness.light);
     final claudeDark = resolveBrandColor('assets/brand_logos/claude.svg', Brightness.dark);

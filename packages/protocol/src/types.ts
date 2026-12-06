@@ -264,6 +264,8 @@ export interface UsageWindowMetric {
   remainingPercent?: number;
   resetsAt?: string;
   tone?: "default" | "ok" | "warning" | "danger";
+  /** Window length in seconds when the upstream source reports it (5h = 18000, 7d = 604800). */
+  durationSeconds?: number;
 }
 
 export interface UsageProviderReport {

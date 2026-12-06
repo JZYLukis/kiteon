@@ -1244,6 +1244,7 @@ class UsageWindowMetric {
     this.remainingPercent,
     this.resetsAt,
     this.tone = 'default',
+    this.durationSeconds,
   });
 
   final String id;
@@ -1252,6 +1253,10 @@ class UsageWindowMetric {
   final double? remainingPercent;
   final String? resetsAt;
   final String tone;
+
+  /// Window length in seconds when the upstream source reports it.
+  /// `null` when absent or not a positive whole number of seconds.
+  final int? durationSeconds;
 
   factory UsageWindowMetric.fromJson(Map<String, Object?> json) {
     final used = _optDouble(json, 'usedPercent');
@@ -1262,6 +1267,10 @@ class UsageWindowMetric {
     final normRemaining = remaining != null
         ? remaining.clamp(0.0, 100.0)
         : (used != null ? (100.0 - used).clamp(0.0, 100.0) : null);
+    final rawDuration = json['durationSeconds'];
+    final duration = rawDuration is num && rawDuration.isFinite && rawDuration == rawDuration.truncate()
+        ? rawDuration.toInt()
+        : null;
     return UsageWindowMetric(
       id: _optString(json, 'id') ?? '',
       label: _optString(json, 'label') ?? '',
@@ -1269,6 +1278,7 @@ class UsageWindowMetric {
       remainingPercent: normRemaining,
       resetsAt: _optString(json, 'resetsAt'),
       tone: _optString(json, 'tone') ?? 'default',
+      durationSeconds: duration != null && duration > 0 ? duration : null,
     );
   }
 }

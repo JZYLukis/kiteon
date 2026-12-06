@@ -2,13 +2,20 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 import 'package:kiteon_mobile/core/external_quota.dart';
+import 'package:kiteon_mobile/core/l10n.dart';
+import 'package:kiteon_mobile/core/quota_period.dart';
+import 'package:kiteon_mobile/core/theme.dart';
 import 'package:kiteon_mobile/demo/demo_client.dart';
+import 'package:kiteon_mobile/state/file_kv_store.dart';
 import 'package:kiteon_mobile/state/host_store.dart';
 import 'package:kiteon_mobile/state/session_controller.dart';
+import 'package:kiteon_mobile/state/ui_prefs.dart';
 import 'package:kiteon_mobile/ui/kiteon_app.dart';
+import 'package:kiteon_mobile/ui/task_home_shell.dart';
 
 class _DelayedReadSecureStore extends InMemoryKeyValueStore {
   _DelayedReadSecureStore(this._gate);
@@ -19,6 +26,74 @@ class _DelayedReadSecureStore extends InMemoryKeyValueStore {
   Future<String?> read(String key) async {
     await _gate.future;
     return super.read(key);
+  }
+}
+
+/// Demo client whose host usage reports cover every period class, the id/label
+/// fallbacks, low-remaining overrides, and multi-provider harness brand hints.
+class _UsageProvidersDemoClient extends DemoKiteonClient {
+  _UsageProvidersDemoClient(super.options);
+
+  static UsageWindowMetric _win(
+    String id,
+    String label,
+    double remaining, {
+    int? durationSeconds,
+    String tone = 'ok',
+  }) =>
+      UsageWindowMetric(
+        id: id,
+        label: label,
+        usedPercent: 100.0 - remaining,
+        remainingPercent: remaining,
+        tone: tone,
+        durationSeconds: durationSeconds,
+      );
+
+  @override
+  Future<UsageReportSnapshot> getUsage({bool forceRefresh = false}) async {
+    return UsageReportSnapshot(
+      fetchedAt: DateTime.now().millisecondsSinceEpoch,
+      source: 'demo',
+      providers: [
+        UsageProviderReport(
+          id: 'kimi_main',
+          providerId: 'zcode-kimi',
+          displayName: 'Kimi Coding (ZCode)',
+          planLabel: 'Kimi Coding',
+          status: 'available',
+          windows: [
+            _win('five-hour', '5 hours', 100, durationSeconds: 18000),
+            _win('seven-day', '7 days', 100, durationSeconds: 604800),
+          ],
+        ),
+        UsageProviderReport(
+          id: 'go_main',
+          providerId: 'zcode-opencode-go',
+          displayName: 'OpenCode Go (ZCode)',
+          planLabel: 'Go',
+          status: 'available',
+          windows: [
+            _win('rolling', 'Rolling', 99),
+            _win('weekly', 'Weekly', 74),
+            _win('monthly', 'Monthly', 87, durationSeconds: 2592000),
+            _win('near-limit', 'Weekly', 24, durationSeconds: 604800, tone: 'warning'),
+            _win('exhausted', '5 hours', 8, durationSeconds: 18000),
+          ],
+        ),
+        UsageProviderReport(
+          id: 'agy_main',
+          providerId: 'agy-subscription',
+          displayName: 'Antigravity (AGY)',
+          status: 'available',
+          windows: [
+            _win('gemini-5h', 'Gemini 5h', 100),
+            _win('3p-weekly', 'Claude/GPT Weekly', 100),
+          ],
+        ),
+      ],
+      localSummary: UsageLocalSummary(activeThreads: 0, totalThreads: 0, byEngine: const {}),
+    );
   }
 }
 
@@ -660,5 +735,129 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+  });
+
+  group('UsageQuickSheet brand marks & period coloring', () {
+    test('classifyQuotaWindow prefers duration, then id tokens, then label hints', () {
+      // Upstream-reported duration always wins.
+      expect(classifyQuotaWindow(id: 'w', label: 'Anything', durationSeconds: 18000), QuotaPeriod.short);
+      expect(classifyQuotaWindow(id: 'monthly', label: 'Anything', durationSeconds: 604800), QuotaPeriod.weekly);
+      expect(classifyQuotaWindow(id: '5h', label: 'Anything', durationSeconds: 2592000), QuotaPeriod.monthly);
+      expect(classifyQuotaWindow(id: '5h', label: 'Anything', durationSeconds: 55 * 86400), QuotaPeriod.other);
+
+      // Id fallback for daemons that do not forward the duration.
+      for (final (id, expected) in const [
+        ('five-hour', QuotaPeriod.short),
+        ('gemini-5h', QuotaPeriod.short),
+        ('3p-5h', QuotaPeriod.short),
+        ('rolling', QuotaPeriod.short),
+        ('seven-day', QuotaPeriod.weekly),
+        ('3p-weekly', QuotaPeriod.weekly),
+        ('weekly', QuotaPeriod.weekly),
+        ('monthly', QuotaPeriod.monthly),
+      ]) {
+        expect(classifyQuotaWindow(id: id, label: 'Limit'), expected, reason: 'id "$id"');
+      }
+
+      // Label fallback for opaque ids (older daemons / unknown sources).
+      for (final (label, expected) in const [
+        ('5 hours', QuotaPeriod.short),
+        ('5h Window', QuotaPeriod.short),
+        ('5 小时窗口', QuotaPeriod.short),
+        ('5 小时滚动', QuotaPeriod.short),
+        ('7 days', QuotaPeriod.weekly),
+        ('每周额度', QuotaPeriod.weekly),
+        ('Monthly', QuotaPeriod.monthly),
+        ('每月额度', QuotaPeriod.monthly),
+        ('本期额度', QuotaPeriod.other),
+        ('Usage limit', QuotaPeriod.other),
+      ]) {
+        expect(classifyQuotaWindow(id: 'win_0', label: label), expected, reason: 'label "$label"');
+      }
+      expect(classifyQuotaWindow(id: '', label: ''), QuotaPeriod.other);
+      // A non-positive duration is not trusted and falls through to the id.
+      expect(classifyQuotaWindow(id: '5h', label: 'Anything', durationSeconds: 0), QuotaPeriod.short);
+    });
+
+    testWidgets('provider cards show the concrete provider mark and color bars by window period',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final prefs = UiPrefsController(InMemoryBlobStore());
+      addTearDown(prefs.dispose);
+      final hostStore = HostStore(InMemoryKeyValueStore());
+      await hostStore.saveHost(const HostProfile(
+        daemonId: 'd1',
+        daemonName: 'Test Host',
+        url: 'ws://127.0.0.1:47821',
+        daemonIdentityPub: 'pub1',
+        addedAt: 1,
+      ));
+      final controller = SessionController(
+        hostStore: hostStore,
+        clientFactory: (opts) => _UsageProvidersDemoClient(opts),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize(autoConnect: true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: KiteonTheme.light(),
+          home: TaskHomeShell(
+            controller: controller,
+            strings: const KiteonStrings(false),
+            uiPrefs: prefs,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('usage_quick_entry_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('usage_quick_sheet')), findsOneWidget);
+
+      // Regression: a `zcode` harness hint must not hijack the concrete provider mark.
+      String logoOf(String cardId) {
+        final svg = tester.widget<SvgPicture>(
+          find.descendant(
+            of: find.byKey(Key('usage_provider_card_$cardId')),
+            matching: find.byType(SvgPicture),
+          ),
+        );
+        return (svg.bytesLoader as SvgAssetLoader).assetName;
+      }
+
+      expect(logoOf('kimi_main'), equals('assets/brand_logos/kimi.svg'));
+      expect(logoOf('go_main'), equals('assets/brand_logos/opencode.svg'));
+      expect(logoOf('agy_main'), equals('assets/brand_logos/googlegemini.svg'));
+
+      // Healthy bars are colored by window period; low remaining still overrides.
+      Color barColorOf(String key) => (tester
+              .widget<LinearProgressIndicator>(
+                find.descendant(
+                  of: find.byKey(Key(key)),
+                  matching: find.byType(LinearProgressIndicator),
+                ),
+              )
+              .valueColor as AlwaysStoppedAnimation<Color>)
+          .value;
+      final light = AppThemeSpec.light.colors;
+
+      expect(barColorOf('usage_quota_bar_kimi_main_five-hour'), light.quotaShort);
+      expect(barColorOf('usage_quota_bar_kimi_main_seven-day'), light.success);
+      expect(barColorOf('usage_quota_bar_go_main_rolling'), light.quotaShort);
+      expect(barColorOf('usage_quota_bar_go_main_weekly'), light.success);
+      expect(barColorOf('usage_quota_bar_go_main_monthly'), light.quotaMonthly);
+      expect(barColorOf('usage_quota_bar_go_main_near-limit'), light.warning);
+      expect(barColorOf('usage_quota_bar_go_main_exhausted'), light.destructive);
+      expect(barColorOf('usage_quota_bar_agy_main_gemini-5h'), light.quotaShort);
+      expect(barColorOf('usage_quota_bar_agy_main_3p-weekly'), light.success);
+
+      // Cards stay single-line and no layout overflow is introduced.
+      expect(find.text('Kimi Coding (ZCode)'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

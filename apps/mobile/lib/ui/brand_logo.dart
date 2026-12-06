@@ -4,11 +4,15 @@ import 'package:flutter_svg/flutter_svg.dart';
 /// Maps a model or provider identifier to a monochrome SVG brand logo asset.
 /// Returns `null` when no known brand matches so callers can show a neutral
 /// alignment dot or omit the icon gracefully.
+///
+/// `zcode` and `opencode` are multi-provider hosts rather than model brands, so
+/// they only resolve to their own mark when no concrete model brand is present
+/// in the hint ("Kimi Coding (ZCode)" resolves to Kimi and "opencode/claude…"
+/// to Claude, never to the host mark).
 String? brandLogoAsset(String modelOrEngineId) {
   final id = modelOrEngineId.toLowerCase();
   if (id.contains('glm') ||
       id.contains('zhipu') ||
-      id.contains('zcode') ||
       id.contains('chatglm') ||
       id.contains('codegeex') ||
       id.contains('charglm') ||
@@ -53,6 +57,8 @@ String? brandLogoAsset(String modelOrEngineId) {
     return 'assets/brand_logos/mistralai.svg';
   }
   if (id.contains('llama')) return 'assets/brand_logos/meta.svg';
+  if (id.contains('opencode')) return 'assets/brand_logos/opencode.svg';
+  if (id.contains('zcode')) return 'assets/brand_logos/zhipu.svg';
   return null;
 }
 
