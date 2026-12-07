@@ -6,7 +6,7 @@ import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/l10n.dart';
 import '../core/theme.dart';
-import 'conversation_pane.dart';
+import 'conversation_helpers.dart';
 import 'inline_diff_preview.dart';
 import 'markdown_view.dart';
 import 'wide_layout_widgets.dart';
