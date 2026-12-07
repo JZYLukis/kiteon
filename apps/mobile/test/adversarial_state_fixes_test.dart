@@ -742,6 +742,65 @@ void main() {
     expect(sentByThread[t1], isNotNull);
     expect(sentByThread[t1], isEmpty);
   });
+
+  test(
+      'createThread clears previous unpinned subscription even if socket drops before unsubscribe runs',
+      () async {
+    final hostStore = HostStore(InMemoryKeyValueStore());
+    final ctrl = SessionController(
+      hostStore: hostStore,
+      clientFactory: _DropAfterCreateClient.new,
+      autoReconnectDelays: const [],
+    );
+    addTearDown(ctrl.dispose);
+
+    final ok = await ctrl.connectSavedHost(
+      const HostProfile(
+        daemonId: 'd_drop',
+        daemonName: 'Drop Test Host',
+        url: 'ws://127.0.0.1:9999',
+        daemonIdentityPub: 'pub_drop_test',
+        addedAt: 1,
+      ),
+    );
+    expect(ok, isTrue);
+    final prevId = ctrl.threads.first.threadId;
+    await ctrl.selectThread(prevId);
+    expect(ctrl.isThreadSubscribed(prevId), isTrue);
+
+    final created = await ctrl.createThread('/repo/next');
+    expect(created, isTrue);
+    expect(ctrl.selectedThreadId, isNot(equals(prevId)));
+    expect(ctrl.isThreadSubscribed(prevId), isFalse);
+  });
+}
+
+class _DropAfterCreateClient extends DemoKiteonClient {
+  _DropAfterCreateClient(super.options);
+
+  bool _dropped = false;
+
+  @override
+  bool get isConnected => !_dropped && super.isConnected;
+
+  @override
+  Future<ThreadSummary> createThread({
+    required String cwd,
+    String? engineId,
+    String? modelId,
+    String? title,
+    String? workspaceId,
+  }) async {
+    final created = await super.createThread(
+      cwd: cwd,
+      engineId: engineId,
+      modelId: modelId,
+      title: title,
+      workspaceId: workspaceId,
+    );
+    _dropped = true;
+    return created;
+  }
 }
 
 class _RecordingAttachmentClient extends DemoKiteonClient {
