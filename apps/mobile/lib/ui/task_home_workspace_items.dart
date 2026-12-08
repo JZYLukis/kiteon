@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/l10n.dart';
 import '../core/theme.dart';
@@ -948,6 +949,588 @@ class TaskHomeGroupMoreRow extends StatelessWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class WideNewThreadRow extends StatelessWidget {
+  const WideNewThreadRow({
+    super.key,
+    this.buttonKey = const Key('create_thread_btn'),
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final Key buttonKey;
+  final String label;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: buttonKey,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        onTap: enabled ? onTap : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          child: Row(
+            children: [
+              Icon(Icons.add, size: 18, color: c.foregroundSubtle),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: AppType.uiBase,
+                    fontWeight: FontWeight.w500,
+                    color: enabled ? c.foreground : c.foregroundSubtlest,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact single-line task row used inside the wide (`>= 600dp`) dual-pane
+/// left sidebar: icon slot + single-line title + right-aligned relative time.
+class TaskHomeCompactThreadRow extends StatelessWidget {
+  const TaskHomeCompactThreadRow({
+    super.key,
+    required this.thread,
+    required this.selected,
+    required this.strings,
+    required this.onTap,
+    this.showConnectorTag = false,
+    this.displayStatus,
+    this.isUnread = false,
+    this.now,
+    this.searchQuery = '',
+    this.hasDraft = false,
+    this.paneBadgeNumber,
+    this.onLongPress,
+  });
+
+  final ThreadSummary thread;
+  final String? displayStatus;
+  final bool isUnread;
+  final bool selected;
+  final bool showConnectorTag;
+  final KiteonStrings strings;
+  final DateTime? now;
+  final String searchQuery;
+  final bool hasDraft;
+  final int? paneBadgeNumber;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final title = threadDisplayTitle(thread, fallback: strings.otherWorkspace);
+    final relTime = formatRelativeTime(thread.updatedAt, strings, now: now);
+    final effectiveStatus = displayStatus ?? thread.status;
+    final isRunning = effectiveStatus == 'running';
+    final isWaiting = effectiveStatus == 'waiting_permission';
+    final isError = effectiveStatus == 'error';
+    final showUnread = isUnread && thread.status == 'idle';
+    final isCompleted =
+        effectiveStatus == 'completed' || effectiveStatus == 'completed_unread';
+    final baseStyle = TextStyle(
+      fontSize: AppType.uiBase,
+      fontWeight: showUnread ? FontWeight.w600 : FontWeight.w500,
+      color: c.foreground,
+    );
+    final spans =
+        buildTaskQueryHighlightSpans(context, title, searchQuery, baseStyle);
+
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: showUnread ? '$title · ${strings.unreadBadgeLabel}' : title,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        child: Material(
+          color: selected ? c.selected : Colors.transparent,
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          child: InkWell(
+            key: Key('thread_row_${thread.threadId}'),
+            borderRadius: BorderRadius.circular(AppRadius.sm),
+            onTap: onTap,
+            onLongPress: onLongPress,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 42),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: Center(
+                        child: isRunning
+                            ? SizedBox(
+                                width: 13,
+                                height: 13,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.6,
+                                  color: c.running,
+                                ),
+                              )
+                            : isWaiting
+                                ? Icon(Icons.front_hand_outlined,
+                                    size: 13, color: c.interactionAskForeground)
+                                : isError
+                                    ? Icon(Icons.error_outline,
+                                        size: 13, color: c.destructive)
+                                    : showUnread
+                                        ? Semantics(
+                                            label: strings.unreadBadgeLabel,
+                                            child: Container(
+                                              key: Key(
+                                                  'thread_unread_dot_${thread.threadId}'),
+                                              width: 8,
+                                              height: 8,
+                                              decoration: BoxDecoration(
+                                                color: c.success,
+                                                shape: BoxShape.circle,
+                                              ),
+                                            ),
+                                          )
+                                        : hasDraft
+                                            ? Container(
+                                                width: 6,
+                                                height: 6,
+                                                decoration: BoxDecoration(
+                                                    color: c.brandAccent,
+                                                    shape: BoxShape.circle),
+                                              )
+                                            : isCompleted
+                                                ? Icon(
+                                                    Icons.check_circle_outline,
+                                                    size: 13,
+                                                    color: c.foregroundSubtlest,
+                                                  )
+                                                : null,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: spans != null
+                          ? Text.rich(
+                              TextSpan(children: spans),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: baseStyle,
+                            ),
+                    ),
+                    if (showConnectorTag &&
+                        (thread.connectorId?.isNotEmpty == true ||
+                            thread.connectorName?.isNotEmpty == true)) ...[
+                      const SizedBox(width: 6),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: paneBadgeNumber != null ? 44 : 68,
+                        ),
+                        child: Container(
+                          key: Key(
+                              'compact_thread_connector_tag_${thread.threadId}'),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: c.surface,
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                            border: Border.all(color: c.borderFaint),
+                          ),
+                          child: Text(
+                            thread.connectorId ?? thread.connectorName!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textScaler: MediaQuery.textScalerOf(context)
+                                .clamp(maxScaleFactor: 1.3),
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontFamily: 'monospace',
+                              color: c.foregroundSubtle,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (paneBadgeNumber != null) ...[
+                      const SizedBox(width: 5),
+                      Container(
+                        key:
+                            Key('compact_thread_pane_badge_${thread.threadId}'),
+                        width: 16,
+                        height: 16,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: selected ? c.brandAccent : c.surface,
+                          borderRadius: BorderRadius.circular(4),
+                          border: selected ? null : Border.all(color: c.border),
+                        ),
+                        child: Text(
+                          '$paneBadgeNumber',
+                          textScaler: const TextScaler.linear(1.0),
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color:
+                                selected ? c.onBrandAccent : c.foregroundSubtle,
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (relTime.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Flexible(
+                        flex: 0,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 88),
+                          child: Text(
+                            relTime,
+                            key: Key('thread_time_${thread.threadId}'),
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            textScaler: MediaQuery.textScalerOf(context)
+                                .clamp(maxScaleFactor: 1.3),
+                            style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                color: c.foregroundSubtlest),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String _displayEngineLabel(ThreadSummary thread) =>
+    formatDisplayEngineId(thread.activeEngineId,
+        connectorId: thread.connectorId);
+
+class TaskHomeThreadRowCard extends StatelessWidget {
+  const TaskHomeThreadRowCard({
+    super.key,
+    required this.thread,
+    required this.selected,
+    required this.strings,
+    required this.showWorkspaceTag,
+    required this.onTap,
+    this.showConnectorTag = false,
+    this.displayStatus,
+    this.isUnread = false,
+    this.now,
+    this.searchQuery = '',
+    this.hasDraft = false,
+    this.queuedCount = 0,
+    this.onLongPress,
+  });
+
+  final ThreadSummary thread;
+  final String? displayStatus;
+  final bool isUnread;
+  final bool selected;
+  final KiteonStrings strings;
+  final bool showWorkspaceTag;
+  final bool showConnectorTag;
+  final DateTime? now;
+  final String searchQuery;
+  final bool hasDraft;
+  final int queuedCount;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final rawWsTitle = thread.workspaceTitle?.trim();
+    final rawProjName = thread.projectName?.trim();
+    final wsLabel = (rawWsTitle != null && rawWsTitle.isNotEmpty)
+        ? ((rawProjName != null &&
+                rawProjName.isNotEmpty &&
+                rawProjName != rawWsTitle)
+            ? '$rawProjName / $rawWsTitle'
+            : rawWsTitle)
+        : workspaceLabelForCwd(thread.cwd, fallback: strings.otherWorkspace);
+    final isWorktree = thread.workspaceKind == 'worktree';
+    final title = threadDisplayTitle(thread, fallback: strings.otherWorkspace);
+    final relTime = formatRelativeTime(thread.updatedAt, strings, now: now);
+    final effectiveStatus = displayStatus ?? thread.status;
+    final showUnread = isUnread && thread.status == 'idle';
+    final titleStyle = TextStyle(
+      fontSize: AppType.uiBase,
+      fontWeight: showUnread ? FontWeight.w600 : FontWeight.w500,
+      color: c.foreground,
+    );
+    final spans =
+        buildTaskQueryHighlightSpans(context, title, searchQuery, titleStyle);
+
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: showUnread ? '$title · ${strings.unreadBadgeLabel}' : title,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        decoration: BoxDecoration(
+          color: selected ? c.selected : c.card,
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          border: Border.all(color: selected ? c.brandAccent : c.borderFaint),
+          boxShadow: context.shadows.xs,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: Key('thread_row_${thread.threadId}'),
+            borderRadius: BorderRadius.circular(AppRadius.sm),
+            onTap: onTap,
+            onLongPress: onLongPress,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      if (showUnread) ...[
+                        Semantics(
+                          label: strings.unreadBadgeLabel,
+                          child: Container(
+                            key: Key('thread_unread_dot_${thread.threadId}'),
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: c.success,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                      ],
+                      Expanded(
+                        child: spans != null
+                            ? Text.rich(
+                                TextSpan(children: spans),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              )
+                            : Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: titleStyle,
+                              ),
+                      ),
+                      const SizedBox(width: 8),
+                      ThreadStatusPill(
+                          status: effectiveStatus, strings: strings),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Row(
+                          children: [
+                            if (showWorkspaceTag) ...[
+                              Icon(
+                                isWorktree
+                                    ? Icons.account_tree_outlined
+                                    : Icons.folder_outlined,
+                                size: 12,
+                                color: c.foregroundSubtlest,
+                              ),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  wsLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      fontSize: AppType.uiXs,
+                                      color: c.foregroundSubtlest),
+                                ),
+                              ),
+                              Text(' · ',
+                                  style: TextStyle(
+                                      fontSize: AppType.uiXs,
+                                      color: c.foregroundSubtlest)),
+                            ],
+                            if (showConnectorTag &&
+                                (thread.connectorName?.isNotEmpty == true ||
+                                    thread.connectorId?.isNotEmpty ==
+                                        true)) ...[
+                              Flexible(
+                                child: ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 112),
+                                  child: Container(
+                                    key: Key(
+                                        'thread_connector_tag_${thread.threadId}'),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 5, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: c.surface,
+                                      borderRadius:
+                                          BorderRadius.circular(AppRadius.pill),
+                                      border: Border.all(color: c.borderFaint),
+                                    ),
+                                    child: Text(
+                                      thread.connectorName ??
+                                          thread.connectorId!,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textScaler:
+                                          MediaQuery.textScalerOf(context)
+                                              .clamp(maxScaleFactor: 1.3),
+                                      style: TextStyle(
+                                        fontSize: AppType.uiXs,
+                                        color: c.foregroundSubtle,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            Flexible(
+                              child: Text(
+                                _displayEngineLabel(thread),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: AppType.uiXs,
+                                  color: c.foregroundSubtlest,
+                                  fontFamily: 'monospace',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (relTime.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Flexible(
+                          flex: 0,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 96),
+                            child: Text(
+                              relTime,
+                              key: Key('thread_time_${thread.threadId}'),
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                              textScaler: MediaQuery.textScalerOf(context)
+                                  .clamp(maxScaleFactor: 1.3),
+                              style: TextStyle(
+                                  fontSize: AppType.uiXs,
+                                  color: c.foregroundSubtlest),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (hasDraft || queuedCount > 0) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        if (hasDraft)
+                          Container(
+                            key: Key('thread_draft_badge_${thread.threadId}'),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color:
+                                  c.warning.withValues(alpha: AppAlpha.faint),
+                              borderRadius: BorderRadius.circular(AppRadius.sm),
+                              border: Border.all(
+                                  color: c.warning
+                                      .withValues(alpha: AppAlpha.mid)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.edit_note_outlined,
+                                    size: 12, color: c.warning),
+                                const SizedBox(width: 3),
+                                Text(
+                                  strings.draftBadge,
+                                  style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    fontWeight: FontWeight.w600,
+                                    color: c.warning,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (queuedCount > 0)
+                          Container(
+                            key: Key('thread_queue_badge_${thread.threadId}'),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: c.brandAccent
+                                  .withValues(alpha: AppAlpha.faint),
+                              borderRadius: BorderRadius.circular(AppRadius.sm),
+                              border: Border.all(
+                                  color: c.brandAccent
+                                      .withValues(alpha: AppAlpha.mid)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.schedule_send_outlined,
+                                    size: 11, color: c.brandAccentBright),
+                                const SizedBox(width: 3),
+                                Text(
+                                  strings.queuedBadge(queuedCount),
+                                  style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    fontWeight: FontWeight.w600,
+                                    color: c.brandAccentBright,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
