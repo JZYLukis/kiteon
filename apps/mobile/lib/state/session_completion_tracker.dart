@@ -8,12 +8,20 @@ import 'file_kv_store.dart';
 import 'read_state_store.dart';
 import 'session_types.dart';
 
+/// Minimal read-only host view required by [SessionCompletionTracker].
+abstract interface class SessionCompletionHost {
+  bool get isDisposed;
+  String? get activeHostKey;
+  String? get effectiveReadHostKey;
+  String? get selectedThreadId;
+}
+
 /// Tracks read/unread thread state, turn-completion detection across reconnects
 /// and live events, cancel suppression, in-app completion alerts, and OS
 /// notification delivery/cancellation.
 class SessionCompletionTracker {
   SessionCompletionTracker({
-    required SessionRuntimeHost host,
+    required SessionCompletionHost host,
     ThreadReadStore? readStateStore,
     NotificationService? notificationService,
     required VoidCallback onReadStateChanged,
@@ -26,7 +34,7 @@ class SessionCompletionTracker {
     _readStateStore.addListener(_onReadStateChanged);
   }
 
-  final SessionRuntimeHost _host;
+  final SessionCompletionHost _host;
   final bool _ownsReadStateStore;
   final ThreadReadStore _readStateStore;
   final NotificationService? _notificationService;

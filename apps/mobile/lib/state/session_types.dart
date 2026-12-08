@@ -2,7 +2,6 @@ import 'package:flutter/foundation.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
 import '../ui/task_home_model.dart';
-import 'host_store.dart';
 
 typedef KiteonClientFactory = KiteonClient Function(
     KiteonClientOptions options);
@@ -39,80 +38,6 @@ class RaceConnectException implements Exception {
 
   @override
   String toString() => cause.toString();
-}
-
-@immutable
-class InFlightConnectParams {
-  const InFlightConnectParams({
-    required this.url,
-    required this.relayUrl,
-    required this.daemonIdentityPub,
-    required this.pairingToken,
-    required this.fallbackName,
-    required this.isAutoReconnect,
-  });
-
-  final String url;
-  final String? relayUrl;
-  final String daemonIdentityPub;
-  final String? pairingToken;
-  final String? fallbackName;
-  final bool isAutoReconnect;
-}
-
-typedef SessionConnectRaceResult = ({
-  KiteonClient client,
-  ServerReadyInfo ready,
-  ActiveTransportKind transport,
-});
-
-/// Internal runtime contract shared between [SessionController] and its
-/// cohesive state/action coordinators so each coordinator remains an
-/// independent Dart library without circular imports.
-abstract interface class SessionRuntimeHost {
-  bool get isDisposed;
-  bool get isDemoMode;
-  bool get isBusy;
-  set isBusy(bool value);
-  bool get isConnected;
-  bool get isForegrounded;
-  bool get isContentVisible;
-  bool get explicitlyDisconnected;
-  bool get haltedByAuthError;
-  bool get allowAutoReconnect;
-  set allowAutoReconnect(bool value);
-  bool get canResumeReconnect;
-
-  HostProfile? get activeHost;
-  List<HostProfile> get savedHosts;
-  String? get activeHostKey;
-  String? get effectiveReadHostKey;
-  ActiveTransportKind get activeTransport;
-  KiteonClient? get client;
-  InFlightConnectParams? get inFlightConnectParams;
-
-  int get connectEpoch;
-  int get selectEpoch;
-  int bumpSelectEpoch();
-  int get threadDeleteEpoch;
-  int bumpThreadDeleteEpoch();
-
-  String? get selectedThreadId;
-  set selectedThreadId(String? value);
-  String? get selectedWorkspaceId;
-  set selectedWorkspaceId(String? value);
-
-  void setLastError(String? error);
-  void safeNotify();
-  void scheduleStreamNotify();
-  void scheduleCacheSave({String? dirtyThreadId, bool streaming = false});
-  void flushPendingNetworkChange();
-  void scheduleAutoReconnectIfEligible();
-
-  Future<void> maybeDrainQueue(String threadId);
-  Future<bool> reconnectAndSync();
-  Future<bool> runAutoReconnect();
-  Future<bool> connectSavedHost(HostProfile host);
 }
 
 bool isPrivateLanHostUrl(String rawUrl) {
