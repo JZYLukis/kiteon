@@ -1,6 +1,4 @@
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { WebSocket } from "ws";
-import { ClientSubscriber, createDaemonError, KiteonDaemonIdentityHost } from "@kiteon/daemon";
+import { ClientSubscriber, KiteonDaemonIdentityHost } from "@kiteon/daemon";
 import { EventRecord, PendingPermission, SlashCommandInfo } from "@kiteon/protocol";
 import {
   PaseoAgentSnapshotLike,
@@ -14,26 +12,8 @@ import {
 } from "./translator.js";
 
 export const DEFAULT_PASEO_URL = "ws://127.0.0.1:6767/ws";
-export const MAX_CACHED_EVENTS_PER_THREAD = 800;
-export const DEFAULT_INITIAL_TIMELINE_ENTRIES = 120;
-export const RECONNECT_RESYNC_TIMELINE_ENTRIES = 120;
-export const MAX_SEEN_SOURCE_KEYS = 4_000;
-export const MAX_BUFFERED_STREAM_EVENTS = 2_000;
-export const MAX_RESOLVED_PERMISSION_IDS = 512;
-export const MAX_PENDING_PERMISSIONS_PER_THREAD = 32;
-export const LIVE_PERMISSION_SNAPSHOT_GRACE_MS = 5_000;
-export const MAX_RAW_PERMISSION_INPUT_BYTES = 64 * 1024;
-export const FORBIDDEN_INPUT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-export const MAX_AGENT_LIST_PAGES = 20;
-export const AGENT_LIST_PAGE_LIMIT = 100;
 export const MAX_WORKSPACE_LIST_PAGES = 20;
 export const WORKSPACE_LIST_PAGE_LIMIT = 100;
-export const DEFAULT_RESUBSCRIBE_RETRY_MS = 1_000;
-export const DEFAULT_ENRICHMENT_GRACE_MS = 50;
-export const DEFAULT_STALE_SNAPSHOT_GRACE_MS = 40;
-export const DEFAULT_DIRECTORY_CACHE_TTL_MS = 10_000;
-export const DEFAULT_WARM_UNSUBSCRIBE_TTL_MS = 300_000;
-export const DEFAULT_MAX_WARM_UNSUBSCRIBED_THREADS = 16;
 export const MAX_HYDRATED_SUBAGENTS_PER_THREAD = 12;
 export const MAX_SUBAGENT_TIMELINE_ROWS = 60;
 export const MAX_SUBAGENT_STEPS_PER_ITEM = 40;
@@ -345,89 +325,3 @@ export type AppendEventFn = (
   broadcast?: boolean,
   sourceSeqEnd?: number,
 ) => EventRecord;
-
-export function configFingerprint(agent: PaseoAgentSnapshotLike): string {
-  return JSON.stringify({
-    model: agent.model ?? null,
-    currentModeId: agent.currentModeId ?? null,
-    thinkingOptionId: agent.thinkingOptionId ?? null,
-    effectiveThinkingOptionId: agent.effectiveThinkingOptionId ?? null,
-    rtModel: agent.runtimeInfo?.model ?? null,
-    rtModeId: agent.runtimeInfo?.modeId ?? null,
-    rtThinking: agent.runtimeInfo?.thinkingOptionId ?? null,
-    modes: (agent.availableModes ?? []).map((m) => m.id),
-  });
-}
-
-export function encodePaseoHistoryCursor(cursor: PaseoHistoryCursor): string {
-  return JSON.stringify(cursor);
-}
-
-export function decodePaseoHistoryCursor(raw: string): PaseoHistoryCursor {
-  try {
-    const parsed = JSON.parse(raw) as Partial<PaseoHistoryCursor>;
-    const source = parsed.sourceCursor;
-    const beforeSourceSeq = parsed.beforeSourceSeq;
-    if (
-      parsed.v !== 1 ||
-      typeof parsed.epoch !== "string" ||
-      !Number.isSafeInteger(parsed.beforeSeq) ||
-      (parsed.beforeSeq ?? 0) <= 0 ||
-      typeof parsed.hasOlder !== "boolean" ||
-      (parsed.hasOlder && !parsed.epoch) ||
-      (beforeSourceSeq !== undefined && (!Number.isSafeInteger(beforeSourceSeq) || beforeSourceSeq <= 0)) ||
-      (source !== undefined &&
-        (!source ||
-          typeof source.epoch !== "string" ||
-          !source.epoch ||
-          !Number.isSafeInteger(source.seq) ||
-          source.seq < 0))
-    ) {
-      throw new Error("invalid shape");
-    }
-    return parsed as PaseoHistoryCursor;
-  } catch {
-    throw createDaemonError("INVALID_HISTORY_CURSOR", "Invalid Paseo history cursor");
-  }
-}
-
-export function releaseSubscriptionHandle(sub: PaseoSubscriptionHandle): Promise<void> {
-  try {
-    if (typeof sub.release === "function") {
-      return Promise.resolve(sub.release()).catch(() => undefined);
-    }
-    if (typeof sub === "function") {
-      sub();
-      return Promise.resolve();
-    }
-    if (typeof sub.stop === "function") {
-      sub.stop();
-    }
-  } catch {
-    // Ignore upstream subscription release errors
-  }
-  return Promise.resolve();
-}
-
-export function defaultPaseoClientFactory(config: {
-  url: string;
-  clientId: string;
-  password?: string;
-}): PaseoDaemonClientLike {
-  const client = new DaemonClient({
-    url: config.url,
-    clientId: config.clientId,
-    ...(config.password ? { password: config.password } : {}),
-    webSocketFactory: (url, opts) =>
-      new WebSocket(url, opts?.protocols, {
-        headers: opts?.headers,
-        maxPayload: 64 * 1024 * 1024,
-      }) as unknown as ReturnType<NonNullable<ConstructorParameters<typeof DaemonClient>[0]["webSocketFactory"]>>,
-    reconnect: {
-      enabled: true,
-      baseDelayMs: 1_000,
-      maxDelayMs: 15_000,
-    },
-  });
-  return client as unknown as PaseoDaemonClientLike;
-}

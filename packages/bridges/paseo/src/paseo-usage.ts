@@ -5,7 +5,7 @@ import {
   UsageReportSnapshot,
   UsageWindowMetric,
 } from "@kiteon/protocol";
-import { PaseoDaemonClientLike, ThreadBridgeState } from "./paseo-bridge-types.js";
+import { PaseoDaemonClientLike } from "./paseo-bridge-types.js";
 import { clipStringBounded, parseIsoTimestampMs } from "./translator.js";
 
 function nonEmptyStr(v: unknown): string {
@@ -115,16 +115,15 @@ function normalizeUsageNotes(
 
 export async function buildPaseoUsageReport(params: {
   client: PaseoDaemonClientLike;
-  threads: Iterable<ThreadBridgeState>;
-  totalThreads: number;
-  summaryFor: (state: ThreadBridgeState) => ThreadSummary;
+  summaries: Iterable<ThreadSummary>;
   forceRefresh?: boolean;
 }): Promise<{ snapshot: UsageReportSnapshot; usageRpcSucceeded: boolean }> {
   const now = Date.now();
+  let totalThreads = 0;
   let activeThreads = 0;
   const byEngine = Object.create(null) as Record<string, number>;
-  for (const state of params.threads) {
-    const summary = params.summaryFor(state);
+  for (const summary of params.summaries) {
+    totalThreads += 1;
     if (summary.status === "running" || summary.status === "waiting_permission") {
       activeThreads += 1;
     }
@@ -133,7 +132,7 @@ export async function buildPaseoUsageReport(params: {
   }
   const localSummary = {
     activeThreads,
-    totalThreads: params.totalThreads,
+    totalThreads,
     byEngine: { ...byEngine },
   };
 
