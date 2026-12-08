@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/breakpoints.dart';
@@ -12,9 +14,9 @@ import '../core/theme.dart';
 import '../state/send_queue_store.dart';
 import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
-import 'conversation_actions.dart';
-import 'conversation_bottom_dock.dart';
-import 'conversation_headers.dart';
+import 'brand_logo.dart';
+import 'conversation_composer.dart';
+import 'conversation_handoff_sheet.dart';
 import 'conversation_helpers.dart';
 import 'conversation_scroll_coordinator.dart';
 import 'conversation_search.dart';
@@ -22,6 +24,14 @@ import 'conversation_timeline_caches.dart';
 import 'conversation_turn_model.dart';
 import 'conversation_turn_widgets.dart';
 import 'conversation_widgets.dart';
+import 'diff_viewer_page.dart';
+import 'image_annotator_page.dart';
+import 'interaction_cards.dart';
+import 'motion.dart';
+import 'queue_strip.dart';
+import 'session_controls_sheet.dart';
+import 'slash_command_menu.dart';
+import 'task_home_model.dart';
 import 'workspace_tab_dropdown.dart';
 
 export 'conversation_helpers.dart'
@@ -383,41 +393,88 @@ class _ConversationPaneState extends State<ConversationPane> {
     _scroll.handleTimelineUpdate(tl);
   }
 
-  void _openFullDiff(List<DiffContent> diffs, {String? initialPath}) =>
-      openConversationFullDiff(
-        context,
-        diffs: diffs,
-        strings: widget.strings,
-        codeHighlightEnabled: widget.codeHighlightEnabled,
-        initialPath: initialPath,
-        onInspectDiff: widget.onInspectDiff,
-      );
+  void _openFullDiff(List<DiffContent> diffs, {String? initialPath}) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (widget.onInspectDiff != null) {
+      widget.onInspectDiff!(diffs, initialPath: initialPath);
+      return;
+    }
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => DiffViewerPage(
+          diffs: diffs,
+          strings: widget.strings,
+          initialPath: initialPath,
+          codeHighlightEnabled: widget.codeHighlightEnabled,
+        ),
+      ),
+    );
+  }
 
-  Future<void> _openEngineHandoffSheet(ThreadSummary thread) =>
-      runEngineHandoffFlow(
-        context,
+  Future<void> _openEngineHandoffSheet(ThreadSummary thread) async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final ctrl = widget.controller;
+    if (!ctrl.isConnected ||
+        !ctrl.supportsCrossEngineHandoffFor(thread) ||
+        ctrl.enginesForThread(thread).length < 2) {
+      return;
+    }
+    final origHostKey = ctrl.activeHostKey;
+    final origThreadId = thread.threadId;
+    final res = await showEngineHandoffSheet(
+      context,
+      controller: ctrl,
+      thread: thread,
+      strings: widget.strings,
+    );
+    if (!mounted ||
+        res == null ||
+        ctrl.activeHostKey != origHostKey ||
+        _effectiveThreadId != origThreadId) {
+      return;
+    }
+    final ok = await ctrl.switchEngine(
+      res.engineId,
+      modelId: res.modelId,
+      includeHandoffContext: res.includeHandoffContext,
+      handoffNote: res.handoffNote.isEmpty ? null : res.handoffNote,
+    );
+    if (ok) {
+      unawaited(HapticFeedback.lightImpact());
+    }
+  }
+
+  void _openSessionControls(ThreadSummary thread) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (!widget.controller.isConnected) return;
+    unawaited(
+      showSessionControlsSheet(
+        context: context,
         controller: widget.controller,
         thread: thread,
         strings: widget.strings,
-        getEffectiveThreadId: () => _effectiveThreadId,
-      );
+        onOpenEngineHandoff: () {
+          if (!mounted) return;
+          final live = _effectiveThread;
+          if (live == null || live.threadId != thread.threadId) return;
+          unawaited(_openEngineHandoffSheet(live));
+        },
+      ),
+    );
+  }
 
-  void _openSessionControls(ThreadSummary thread) =>
-      openConversationSessionControls(
-        context,
+  void _openModePicker(ThreadSummary thread) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (!widget.controller.isConnected) return;
+    unawaited(
+      showModePickerSheet(
+        context: context,
         controller: widget.controller,
         thread: thread,
         strings: widget.strings,
-        getEffectiveThread: () => _effectiveThread,
-        onOpenEngineHandoff: _openEngineHandoffSheet,
-      );
-
-  void _openModePicker(ThreadSummary thread) => openConversationModePicker(
-        context,
-        controller: widget.controller,
-        thread: thread,
-        strings: widget.strings,
-      );
+      ),
+    );
+  }
 
   void _showAddSheet() {
     final ctrl = widget.controller;
@@ -615,38 +672,123 @@ class _ConversationPaneState extends State<ConversationPane> {
   }
 
   Future<void> _pickImage() async {
-    final added = await pickAndValidateAttachment(
-      controller: widget.controller,
-      effectiveThread: _effectiveThread,
-      getEffectiveThreadId: () => _effectiveThreadId,
-      isMounted: () => mounted,
-      existingAttachments: _pendingAttachments,
-      strings: widget.strings,
-      onNotice: _showNotice,
-      onPickImage: widget.onPickImage,
-    );
-    if (added != null && mounted) {
-      setState(() => _pendingAttachments.add(added));
+    final ctrl = widget.controller;
+    if (!ctrl.supportsImageAttachmentsFor(_effectiveThread)) return;
+    if (_pendingAttachments.length >= maxPromptAttachments) {
+      _showNotice(widget.strings.attachmentLimitError);
+      return;
     }
+    final origHostKey = ctrl.activeHostKey;
+    final origThreadId = _effectiveThreadId;
+    PickedImageData? picked;
+    try {
+      if (widget.onPickImage != null) {
+        picked = await widget.onPickImage!();
+      } else {
+        final xfile = await ImagePicker().pickImage(
+          source: ImageSource.gallery,
+          maxWidth: 1600,
+          maxHeight: 1600,
+          imageQuality: 85,
+        );
+        if (xfile == null) return;
+        final bytes = await xfile.readAsBytes();
+        final detected = detectAllowedImageMime(bytes);
+        if (detected == null) {
+          _showNotice(widget.strings.attachmentUnsupportedError);
+          return;
+        }
+        picked = PickedImageData(
+            bytes: bytes, mimeType: detected, fileName: xfile.name);
+      }
+    } catch (_) {
+      return;
+    }
+    if (!mounted ||
+        picked == null ||
+        ctrl.activeHostKey != origHostKey ||
+        _effectiveThreadId != origThreadId) {
+      return;
+    }
+
+    final detectedMime = detectAllowedImageMime(picked.bytes) ??
+        (allowedImageMimeTypes.contains(picked.mimeType)
+            ? picked.mimeType
+            : null);
+    if (detectedMime == null) {
+      _showNotice(widget.strings.attachmentUnsupportedError);
+      return;
+    }
+    final b64Len = ((picked.bytes.length + 2) ~/ 3) * 4;
+    if (b64Len == 0 || b64Len > maxAttachmentBase64Chars) {
+      _showNotice(widget.strings.attachmentTooLargeError);
+      return;
+    }
+    final currentTotal = _pendingAttachments.fold<int>(
+      0,
+      (sum, a) => sum + ((a.bytes.length + 2) ~/ 3) * 4,
+    );
+    if (currentTotal + b64Len > maxTotalAttachmentsBase64Chars) {
+      _showNotice(widget.strings.attachmentTooLargeError);
+      return;
+    }
+    final added = PendingAttachment(
+      bytes: picked.bytes,
+      mimeType: detectedMime,
+      fileName: sanitizeAttachmentName(picked.fileName, detectedMime),
+    );
+    setState(() => _pendingAttachments.add(added));
   }
 
   Future<void> _annotateAttachment(int index) async {
-    final updated = await annotateAndValidateAttachment(
-      context,
-      index: index,
-      controller: widget.controller,
-      getEffectiveThreadId: () => _effectiveThreadId,
-      existingAttachments: _pendingAttachments,
-      strings: widget.strings,
-      onNotice: _showNotice,
+    if (index < 0 || index >= _pendingAttachments.length) return;
+    final ctrl = widget.controller;
+    final origHostKey = ctrl.activeHostKey;
+    final origThreadId = _effectiveThreadId;
+    final original = _pendingAttachments[index];
+    final annotated = await Navigator.of(context).push<Uint8List>(
+      MaterialPageRoute<Uint8List>(
+        builder: (_) => ImageAnnotatorPage(
+          imageBytes: original.bytes,
+          strings: widget.strings,
+        ),
+      ),
     );
-    if (updated != null && mounted) {
-      setState(() {
-        if (index < _pendingAttachments.length) {
-          _pendingAttachments[index] = updated;
-        }
-      });
+    if (!mounted ||
+        annotated == null ||
+        identical(annotated, original.bytes) ||
+        ctrl.activeHostKey != origHostKey ||
+        _effectiveThreadId != origThreadId) {
+      return;
     }
+    final b64Len = ((annotated.length + 2) ~/ 3) * 4;
+    if (b64Len > maxAttachmentBase64Chars) {
+      _showNotice(widget.strings.attachmentTooLargeError);
+      return;
+    }
+    var otherTotal = 0;
+    for (var i = 0; i < _pendingAttachments.length; i++) {
+      if (i == index) continue;
+      otherTotal += ((_pendingAttachments[i].bytes.length + 2) ~/ 3) * 4;
+    }
+    if (otherTotal + b64Len > maxTotalAttachmentsBase64Chars) {
+      _showNotice(widget.strings.attachmentTooLargeError);
+      return;
+    }
+    final mime = detectAllowedImageMime(annotated) ?? 'image/png';
+    final nextName = original.fileName.endsWith('.png')
+        ? original.fileName
+        : '${original.fileName.replaceAll(RegExp(r'\.[^.]+$'), '')}.png';
+    final updated = PendingAttachment(
+      bytes: annotated,
+      mimeType: mime,
+      fileName: sanitizeAttachmentName(nextName, mime),
+    );
+    setState(() {
+      if (index < _pendingAttachments.length) {
+        _pendingAttachments[index] = updated;
+      }
+    });
   }
 
   Future<void> _submitPrompt(String text) async {
@@ -756,24 +898,65 @@ class _ConversationPaneState extends State<ConversationPane> {
       widget.onEditQueuedPrompt!(item);
       return;
     }
-    final restored = await restoreQueuedPromptForEdit(
-      item: item,
-      controller: widget.controller,
-      getEffectiveThreadId: () => _effectiveThreadId,
-      getEffectiveThread: () => _effectiveThread,
-      isMounted: () => mounted,
-      strings: widget.strings,
-      onNotice: _showNotice,
-    );
-    if (restored == null || !mounted) return;
+    final ctrl = widget.controller;
+    final queue = ctrl.sendQueueStore;
+    if (queue == null) return;
+    final origHostKey = ctrl.activeHostKey;
+    final origThreadId = _effectiveThreadId;
+    final preThread = _effectiveThread;
+    if (preThread == null) return;
+    if (item.attachments.isNotEmpty &&
+        !ctrl.supportsImageAttachmentsFor(preThread)) {
+      if (mounted) {
+        _showNotice(widget.strings.queueEditAttachmentsUnsupportedError);
+      }
+      return;
+    }
+    await queue.remove(item.id);
+    final postThread = _effectiveThread;
+    if (!mounted ||
+        ctrl.activeHostKey != origHostKey ||
+        _effectiveThreadId != origThreadId ||
+        postThread == null ||
+        (item.attachments.isNotEmpty &&
+            !ctrl.supportsImageAttachmentsFor(postThread))) {
+      await queue.requeueFront(item);
+      if (mounted &&
+          item.attachments.isNotEmpty &&
+          postThread != null &&
+          !ctrl.supportsImageAttachmentsFor(postThread)) {
+        _showNotice(widget.strings.queueEditAttachmentsUnsupportedError);
+      }
+      return;
+    }
+    final restored = <PendingAttachment>[];
+    for (final a in item.attachments) {
+      try {
+        restored.add(PendingAttachment(
+          bytes: Uint8List.fromList(base64Decode(a.data)),
+          mimeType: a.mimeType,
+          fileName: sanitizeAttachmentName(a.fileName, a.mimeType),
+        ));
+      } catch (_) {
+        // handled below
+      }
+    }
+    if (item.attachments.isNotEmpty &&
+        restored.length < item.attachments.length) {
+      await queue.requeueFront(item);
+      if (mounted) {
+        _showNotice(widget.strings.queueEditAttachmentsUnsupportedError);
+      }
+      return;
+    }
     widget.promptController.value = TextEditingValue(
-      text: restored.text,
-      selection: TextSelection.collapsed(offset: restored.text.length),
+      text: item.text,
+      selection: TextSelection.collapsed(offset: item.text.length),
     );
     setState(() {
       _pendingAttachments
         ..clear()
-        ..addAll(restored.attachments);
+        ..addAll(restored.take(maxPromptAttachments));
     });
   }
 
@@ -870,23 +1053,156 @@ class _ConversationPaneState extends State<ConversationPane> {
     final effectiveTid = _effectiveThreadId;
     final timeline = _effectiveTimeline;
     final thread = _effectiveThread;
-    final vm = ConversationPaneViewModel.compute(
-      controller: ctrl,
-      strings: s,
-      caches: _caches,
-      timeline: timeline,
-      thread: thread,
-      hostLabel: widget.hostLabel,
-      multiPaneCell: widget.multiPaneCell,
+
+    final entries = timeline?.entries ?? const <TimelineEntry>[];
+    final pendingPermissions =
+        timeline?.pendingPermissions ?? const <PendingPermission>[];
+    _caches.refreshEntryKeyIds(timeline, entries);
+    final isCachedPreview = timeline != null && timeline.isCachedPreview;
+    final effectiveStatus = (timeline != null && !isCachedPreview)
+        ? timeline.status
+        : thread?.status;
+    final isRunning =
+        effectiveStatus == 'running' || effectiveStatus == 'waiting_permission';
+
+    final allDiffs =
+        _caches.collectThreadDiffs(timeline, entries, pendingPermissions);
+    final memoSearch = _caches.memoizedSearch(
       searchOpen: _searchOpen,
       searchQuery: _searchQuery,
       useRegex: _useRegex,
-      activeMatchPos: _activeMatchPos,
+      timeline: timeline,
+      entries: entries,
     );
+    final searchResult = memoSearch.result;
+    final matchIndices = searchResult.matchingEntryIndices;
+    final clampedMatchPos = matchIndices.isEmpty
+        ? 0
+        : _activeMatchPos.clamp(0, matchIndices.length - 1);
+    final activeEntryIdx =
+        matchIndices.isEmpty ? -1 : matchIndices[clampedMatchPos];
+    final matchIndexSet = memoSearch.indexSet;
+    final modeId = timeline?.config.currentModeId?.trim();
+    final ctxUsed = timeline?.config.contextUsed;
+    final ctxSize = timeline?.config.contextSize;
+    final hasContextMeter = ctxUsed != null && ctxSize != null && ctxSize > 0;
+    final contextRatio =
+        hasContextMeter ? (ctxUsed / ctxSize).clamp(0.0, 1.0) : null;
+    final modeOpt = timeline?.config.configOptions
+        .where((o) => o.category == 'mode' || o.id == 'mode')
+        .firstOrNull;
+    final matchedModeName = (modeId != null && modeId.isNotEmpty)
+        ? modeOpt?.options.where((o) => o.value == modeId).firstOrNull?.name
+        : null;
+    final localizedModeLabel = (modeId != null && modeId.isNotEmpty)
+        ? s.localizeModeName(modeId, matchedModeName)
+        : '';
+    final composerModelShortName = timeline != null
+        ? formatShortModelName(
+            timeline.config.currentModelId, timeline.config.configOptions)
+        : '';
+    final composerThoughtLabel = timeline != null
+        ? formatShortThoughtLevel(timeline.config.configOptions, s)
+        : null;
+    final displayThreadEngineId = thread != null
+        ? formatDisplayEngineId(
+            thread.activeEngineId,
+            connectorId: thread.connectorId,
+          )
+        : '';
+    final effectiveModelId =
+        (timeline?.config.currentModelId?.trim().isNotEmpty == true)
+            ? timeline!.config.currentModelId!.trim()
+            : displayThreadEngineId;
+    final composerBrandAsset = effectiveModelId.isNotEmpty
+        ? (brandLogoAsset(effectiveModelId) ??
+            (displayThreadEngineId.isNotEmpty
+                ? brandLogoAsset(displayThreadEngineId)
+                : null))
+        : null;
+
+    final activeWorkspace = widget.multiPaneCell ? null : ctrl.activeWorkspace;
+    final workspaceTabs = widget.multiPaneCell
+        ? const <ThreadSummary>[]
+        : ctrl.activeWorkspaceThreads;
+    final isEmptyWorkspaceMode =
+        !widget.multiPaneCell && thread == null && activeWorkspace != null;
+    final headerTitle = (timeline?.title.trim().isNotEmpty == true)
+        ? timeline!.title.trim()
+        : (thread != null
+            ? threadDisplayTitle(thread, fallback: s.otherWorkspace)
+            : (activeWorkspace?.title ?? ''));
+    final cleanHostLabel = widget.hostLabel?.trim() ?? '';
+    final headerSubtitle = thread == null
+        ? ''
+        : (cleanHostLabel.isNotEmpty
+            ? '$cleanHostLabel · $displayThreadEngineId'
+            : displayThreadEngineId);
+
+    final isThreadLoading =
+        thread != null && ctrl.isThreadLoading(thread.threadId);
+    final showLoadingSkeleton =
+        thread != null && entries.isEmpty && isThreadLoading;
+    final showStarterCard = thread != null &&
+        !isThreadLoading &&
+        !isRunning &&
+        timeline != null &&
+        !isCachedPreview &&
+        !timeline.hasOlderHistory &&
+        timeline.lastSeq >= thread.latestSeq &&
+        entries.every((e) => e.kind == TimelineEntryKind.segmentDivider);
+    final showOlderHistoryHeader = thread != null &&
+        timeline != null &&
+        ctrl.supportsHistoryPaginationFor(thread) &&
+        !isCachedPreview &&
+        timeline.hasOlderHistory;
+    final olderHeaderCount = showOlderHistoryHeader ? 1 : 0;
+    final isLoadingOlder =
+        thread != null && ctrl.isLoadingOlderHistory(thread.threadId);
+    final hasPerms = pendingPermissions.isNotEmpty;
+    final dismissedThreadId = thread?.threadId ?? timeline?.threadId;
+    final threadDismissedKeys =
+        _caches.dismissedQuestionKeysFor(dismissedThreadId);
+    final unansweredTimelineQuestion = (!hasPerms &&
+            ctrl.isConnected &&
+            timeline != null &&
+            !isCachedPreview &&
+            !isRunning)
+        ? _caches.memoizedTimelineQuestion(
+            timeline, entries, threadDismissedKeys)
+        : null;
+    final hasInteractionBanner = hasPerms || unansweredTimelineQuestion != null;
+    final isWaitingPerm = hasPerms || effectiveStatus == 'waiting_permission';
+    final displayItems = _caches.memoizedDisplayItems(
+      timeline,
+      entries,
+      isRunning: isRunning,
+      isWaitingPerm: isWaitingPerm,
+    );
+    final hasActiveTurnWork = displayItems.isNotEmpty &&
+        displayItems.last is TurnWorkDisplayItem &&
+        (displayItems.last as TurnWorkDisplayItem).isRunning;
+    final showWorkingRow = ctrl.isConnected &&
+        timeline != null &&
+        !isCachedPreview &&
+        effectiveStatus == 'running' &&
+        !hasPerms &&
+        !hasActiveTurnWork;
+    final activeMatchInThought = activeSearchMatchIsThought(
+      entries,
+      activeEntryIdx,
+      searchQuery: _searchQuery,
+      useRegex: _useRegex,
+    );
+    final listItemCount = olderHeaderCount +
+        displayItems.length +
+        (showStarterCard ? 1 : 0) +
+        (showWorkingRow ? 1 : 0);
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final composerOuterBg = isDark ? c.background : c.header;
-    _scroll.lastListItemCount = vm.listItemCount;
-    _scroll.lastOlderHeaderCount = vm.olderHeaderCount;
+    _scroll.lastListItemCount = listItemCount;
+    _scroll.lastOlderHeaderCount = olderHeaderCount;
 
     return LayoutBuilder(
       builder: (context, paneConstraints) {
@@ -897,11 +1213,12 @@ class _ConversationPaneState extends State<ConversationPane> {
             ? paneConstraints.maxHeight
             : MediaQuery.sizeOf(context).height;
         final isNarrowHeader = paneWidth < 440;
-        final useInlineWorkspaceTabs = vm.activeWorkspace != null &&
-            vm.workspaceTabs.isNotEmpty &&
+        final useInlineWorkspaceTabs = activeWorkspace != null &&
+            workspaceTabs.isNotEmpty &&
             paneWidth >= kiteonInlineTabStripMinWidth;
         final ultraWide = isUltraWideLayout(paneWidth);
-        final horizontalListPad = paneWidth >= kiteonWideBreakpoint ? 18.0 : 14.0;
+        final horizontalListPad =
+            paneWidth >= kiteonWideBreakpoint ? 18.0 : 14.0;
         final textScale =
             MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0);
         final headerScale = math.min(1.4, textScale);
@@ -909,11 +1226,11 @@ class _ConversationPaneState extends State<ConversationPane> {
             ? (36.0 * headerScale)
             : ((widget.showBackButton ||
                         thread != null ||
-                        vm.activeWorkspace != null
+                        activeWorkspace != null
                     ? 56.0 * headerScale
                     : 0.0) +
                 (_searchOpen
-                    ? (52.0 + (vm.searchResult.errorCode != null ? 24.0 : 0.0)) *
+                    ? (52.0 + (searchResult.errorCode != null ? 24.0 : 0.0)) *
                         headerScale
                     : 0.0));
         final queuedNow = (ctrl.sendQueueStore != null &&
@@ -922,97 +1239,69 @@ class _ConversationPaneState extends State<ConversationPane> {
             ? ctrl.sendQueueStore!.itemsFor(ctrl.activeHostKey!, effectiveTid)
             : const <QueuedPrompt>[];
         final hasQueue = queuedNow.isNotEmpty;
-        final budget = ConversationBottomLayoutBudget.compute(
-          paneHeight: paneHeight,
-          headerReserve: headerReserve,
-          multiPaneCell: widget.multiPaneCell,
-          hasQueue: hasQueue,
-          hasInteractionBanner: vm.hasInteractionBanner,
-        );
+
+        // Vertical height allocation dividing remaining space across queue,
+        // interaction banners, and composer so tight viewports + IME + 2.0x
+        // text never overflow.
+        final availableBottom =
+            math.max(0.0, paneHeight - headerReserve - 20.0);
+        final prefQueue = hasQueue
+            ? math.min(148.0, math.max(56.0, availableBottom * 0.28))
+            : 0.0;
+        final permCap = paneHeight >= 560 ? 404.0 : 292.0;
+        final minPermFloor =
+            widget.multiPaneCell ? math.min(availableBottom, 116.0) : 64.0;
+        final prefPerm = hasInteractionBanner
+            ? math.min(
+                permCap,
+                math.max(minPermFloor,
+                    (availableBottom - prefQueue) * (hasQueue ? 0.46 : 0.60)))
+            : 0.0;
+        final prefComposerOuter = widget.multiPaneCell
+            ? 0.0
+            : math.min(
+                360.0, math.max(96.0, availableBottom - prefQueue - prefPerm));
+        final totalPref = prefQueue + prefPerm + prefComposerOuter;
+        final budgetScale = (totalPref > availableBottom && totalPref > 0)
+            ? (availableBottom / totalPref)
+            : 1.0;
+        final maxQueueHeight = prefQueue * budgetScale;
+        final maxPermHeight = prefPerm * budgetScale;
+        final composerOuterBudget = prefComposerOuter * budgetScale;
+        final maxSlashHeight =
+            math.min(180.0, math.max(48.0, composerOuterBudget - 128.0));
 
         return Column(
           children: [
             if (widget.multiPaneCell)
-              CompactMultiPaneHeader(
-                paneIndex: widget.paneIndex ?? 0,
-                focused: widget.isFocusedPane,
-                strings: s,
-                headerTitle: vm.headerTitle,
-                isRunning: vm.isRunning,
-                isWaitingPerm: vm.isWaitingPerm,
-                isError: vm.effectiveStatus == 'error',
-                hasDiffs: vm.allDiffs.isNotEmpty,
-                onSwapThread: widget.onSwapThread,
-                onOpenFullDiff: () => _openFullDiff(vm.allDiffs),
-                onToggleMaximize: widget.onToggleMaximize,
-                onClosePane: widget.onClosePane,
+              _buildCompactMultiPaneHeader(
+                context,
+                headerTitle: headerTitle,
+                isRunning: isRunning,
+                isWaitingPerm: isWaitingPerm,
+                isError: effectiveStatus == 'error',
+                allDiffs: allDiffs,
               )
             else if (widget.showBackButton ||
                 thread != null ||
-                vm.activeWorkspace != null)
-              ConversationHeaderBar(
-                controller: ctrl,
-                strings: s,
-                showBackButton: widget.showBackButton,
+                activeWorkspace != null)
+              _buildHeaderBar(
+                context,
                 isNarrowHeader: isNarrowHeader,
-                headerTitle: vm.headerTitle,
-                headerSubtitle: vm.headerSubtitle,
-                cleanHostLabel: vm.cleanHostLabel,
-                displayThreadEngineId: vm.displayThreadEngineId,
-                activeWorkspace: vm.activeWorkspace,
-                workspaceTabs: vm.workspaceTabs,
+                headerTitle: headerTitle,
+                headerSubtitle: headerSubtitle,
+                cleanHostLabel: cleanHostLabel,
+                displayThreadEngineId: displayThreadEngineId,
+                activeWorkspace: activeWorkspace,
+                workspaceTabs: workspaceTabs,
                 useInlineWorkspaceTabs: useInlineWorkspaceTabs,
-                isEmptyWorkspaceMode: vm.isEmptyWorkspaceMode,
+                isEmptyWorkspaceMode: isEmptyWorkspaceMode,
                 thread: thread,
                 timeline: timeline,
-                isCachedPreview: vm.isCachedPreview,
-                isRunning: vm.isRunning,
-                hasPerms: vm.hasPerms,
-                tabDropdownOpen: _tabDropdownOpen,
-                searchOpen: _searchOpen,
-                showRestoreGridButton: widget.showRestoreGridButton,
-                allDiffs: vm.allDiffs,
-                onToggleMaximize: widget.onToggleMaximize,
-                onToggleTabDropdown: () {
-                  FocusManager.instance.primaryFocus?.unfocus();
-                  final nextOpen = !_tabDropdownOpen;
-                  setState(() {
-                    _setTabDropdownOpen(nextOpen);
-                    if (nextOpen) {
-                      _searchOpen = false;
-                      _contextCardOpen = false;
-                    }
-                  });
-                },
-                onSelectWorkspaceTab: (tid) {
-                  if (_tabDropdownOpen) {
-                    setState(() => _setTabDropdownOpen(false));
-                  }
-                  unawaited(ctrl.selectThread(tid));
-                },
-                onCreateTabInWorkspace: widget.onCreateTabInWorkspace,
-                onToggleSearch: () {
-                  setState(() {
-                    _searchOpen = !_searchOpen;
-                    _searchDismissedKeys.clear();
-                    if (_searchOpen) {
-                      _setTabDropdownOpen(false);
-                    } else {
-                      _scroll.cancelSearchRefine();
-                      _searchQuery = '';
-                      _searchController.clear();
-                      _activeMatchPos = 0;
-                    }
-                  });
-                },
-                onOpenFullDiff: () => _openFullDiff(vm.allDiffs),
-                onOpenEngineHandoff: (t) =>
-                    unawaited(_openEngineHandoffSheet(t)),
-                onRenameThread: widget.onRenameThread,
-                onDeleteThread: widget.onDeleteThread,
-                onRenameWorkspace: widget.onRenameWorkspace,
-                onArchiveWorkspace: widget.onArchiveWorkspace,
-                onShowNotice: _showNotice,
+                isCachedPreview: isCachedPreview,
+                isRunning: isRunning,
+                hasPerms: hasPerms,
+                allDiffs: allDiffs,
               ),
             Expanded(
               child: LayoutBuilder(
@@ -1024,20 +1313,20 @@ class _ConversationPaneState extends State<ConversationPane> {
                       360.0, math.min(availH, math.max(120.0, availH * 0.72)));
                   return Stack(
                     children: [
-                      if (vm.isEmptyWorkspaceMode)
+                      if (isEmptyWorkspaceMode)
                         EmptyWorkspaceView(
-                          workspace: vm.activeWorkspace!,
+                          workspace: activeWorkspace,
                           canMutate: ctrl.isConnected && !ctrl.isBusy,
                           strings: s,
                           onCreateTab: () => widget.onCreateTabInWorkspace
-                              ?.call(vm.activeWorkspace!),
+                              ?.call(activeWorkspace),
                           onRenameWorkspace: widget.onRenameWorkspace != null
                               ? () => widget.onRenameWorkspace
-                                  ?.call(vm.activeWorkspace!)
+                                  ?.call(activeWorkspace)
                               : null,
                           onArchiveWorkspace: widget.onArchiveWorkspace != null
                               ? () => widget.onArchiveWorkspace
-                                  ?.call(vm.activeWorkspace!)
+                                  ?.call(activeWorkspace)
                               : null,
                         )
                       else
@@ -1048,9 +1337,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 controller: _searchController,
                                 strings: s,
                                 useRegex: _useRegex,
-                                activeMatchPosition: vm.clampedMatchPos,
-                                matchCount: vm.matchIndices.length,
-                                errorCode: vm.searchResult.errorCode,
+                                activeMatchPosition: clampedMatchPos,
+                                matchCount: matchIndices.length,
+                                errorCode: searchResult.errorCode,
                                 onChanged: (q) => setState(() {
                                   _searchQuery = q;
                                   _activeMatchPos = 0;
@@ -1062,34 +1351,34 @@ class _ConversationPaneState extends State<ConversationPane> {
                                   _searchDismissedKeys.clear();
                                 }),
                                 onPrev: () {
-                                  if (vm.matchIndices.isEmpty) return;
-                                  final nextPos = (vm.clampedMatchPos -
+                                  if (matchIndices.isEmpty) return;
+                                  final nextPos = (clampedMatchPos -
                                           1 +
-                                          vm.matchIndices.length) %
-                                      vm.matchIndices.length;
+                                          matchIndices.length) %
+                                      matchIndices.length;
                                   setState(() {
                                     _activeMatchPos = nextPos;
                                     _searchDismissedKeys.clear();
                                   });
                                   _scroll.scrollToSearchEntry(
-                                    vm.entries,
-                                    vm.displayItems,
-                                    vm.matchIndices[nextPos],
+                                    entries,
+                                    displayItems,
+                                    matchIndices[nextPos],
                                     nextPos,
                                   );
                                 },
                                 onNext: () {
-                                  if (vm.matchIndices.isEmpty) return;
-                                  final nextPos = (vm.clampedMatchPos + 1) %
-                                      vm.matchIndices.length;
+                                  if (matchIndices.isEmpty) return;
+                                  final nextPos = (clampedMatchPos + 1) %
+                                      matchIndices.length;
                                   setState(() {
                                     _activeMatchPos = nextPos;
                                     _searchDismissedKeys.clear();
                                   });
                                   _scroll.scrollToSearchEntry(
-                                    vm.entries,
-                                    vm.displayItems,
-                                    vm.matchIndices[nextPos],
+                                    entries,
+                                    displayItems,
+                                    matchIndices[nextPos],
                                     nextPos,
                                   );
                                 },
@@ -1104,7 +1393,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                   });
                                 },
                               ),
-                            if (vm.isThreadLoading && vm.entries.isNotEmpty)
+                            if (isThreadLoading && entries.isNotEmpty)
                               SizedBox(
                                 key: const Key('conversation_syncing_bar'),
                                 height: 2,
@@ -1116,202 +1405,72 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 ),
                               ),
                             Expanded(
-                              child: ConversationTimelineViewport(
-                                controller: ctrl,
-                                scroll: _scroll,
-                                strings: s,
-                                listViewportKey: _listViewportKey,
+                              child: _buildTimelineViewport(
                                 thread: thread,
                                 timeline: timeline,
-                                trackedThreadId: _trackedThreadId,
-                                entries: vm.entries,
-                                displayItems: vm.displayItems,
-                                showLoadingSkeleton: vm.showLoadingSkeleton,
-                                showOlderHistoryHeader:
-                                    vm.showOlderHistoryHeader,
-                                isLoadingOlder: vm.isLoadingOlder,
-                                olderHeaderCount: vm.olderHeaderCount,
-                                showStarterCard: vm.showStarterCard,
-                                showWorkingRow: vm.showWorkingRow,
-                                listItemCount: vm.listItemCount,
+                                entries: entries,
+                                displayItems: displayItems,
+                                showLoadingSkeleton: showLoadingSkeleton,
+                                showOlderHistoryHeader: showOlderHistoryHeader,
+                                isLoadingOlder: isLoadingOlder,
+                                olderHeaderCount: olderHeaderCount,
+                                showStarterCard: showStarterCard,
+                                showWorkingRow: showWorkingRow,
+                                listItemCount: listItemCount,
                                 horizontalListPad: horizontalListPad,
                                 ultraWide: ultraWide,
                                 textScale: textScale,
-                                contextCardOpen: _contextCardOpen,
-                                turnOpenMap: _turnOpenMap,
-                                turnLiveCollapsedMap: _turnLiveCollapsedMap,
-                                reasoningOpenMap: _reasoningOpenMap,
-                                fabSnapRight: _fabSnapRight,
-                                fabTop: _fabTop,
-                                onDismissContextCard: () =>
-                                    setState(() => _contextCardOpen = false),
-                                onUnfocusPrompt: _promptFocusNode.unfocus,
-                                onSelectStarterCommand: (cmd) {
-                                  unawaited(HapticFeedback.selectionClick());
-                                  final inserted = '/${cmd.name.trim()} ';
-                                  if (widget.multiPaneCell) {
-                                    widget.onInsertStarterCommand
-                                        ?.call(inserted);
-                                  } else {
-                                    _insertIntoComposer(inserted,
-                                        prependIfNonEmpty: true);
-                                  }
-                                },
-                                buildDisplayItem: (displayItem) =>
-                                    _buildDisplayItem(
-                                  displayItem: displayItem,
-                                  matchIndexSet: vm.matchIndexSet,
-                                  activeEntryIdx: vm.activeEntryIdx,
-                                  activeMatchInThought: vm.activeMatchInThought,
-                                  allDiffs: vm.allDiffs,
-                                ),
-                                onFabSnapped: (snapRight, top) => setState(() {
-                                  _fabSnapRight = snapRight;
-                                  _fabTop = top;
-                                }),
-                                onTapJumpToBottom: () {
-                                  setState(() => _scroll.markPinnedToBottom());
-                                  _scroll.scrollToBottom(animate: true);
-                                },
-                                onLongPressQuickActions: () =>
-                                    _showTurnQuickActions(
-                                        vm.entries, vm.displayItems),
+                                matchIndexSet: matchIndexSet,
+                                activeEntryIdx: activeEntryIdx,
+                                activeMatchInThought: activeMatchInThought,
+                                allDiffs: allDiffs,
                               ),
                             ),
-                            if (vm.hasInteractionBanner)
-                              ConversationInteractionBanners(
-                                pendingPermissions: vm.pendingPermissions,
+                            if (hasInteractionBanner)
+                              _buildInteractionBanners(
+                                thread: thread,
+                                pendingPermissions: pendingPermissions,
                                 unansweredTimelineQuestion:
-                                    vm.unansweredTimelineQuestion,
-                                strings: s,
-                                multiPaneCell: widget.multiPaneCell,
-                                maxPermHeight: budget.maxPermHeight,
-                                replyingRequestIds: _replyingRequestIds,
-                                sending: _sending,
-                                codeHighlightEnabled:
-                                    widget.codeHighlightEnabled,
-                                onOpenFullDiff: (path) => _openFullDiff(
-                                    vm.allDiffs,
-                                    initialPath: path),
-                                onOpenFullPlan: widget.onInspectPlan,
-                                onReplyPermission: ({
-                                  required requestId,
-                                  required outcome,
-                                  optionId,
-                                  answers,
-                                }) =>
-                                    _replyPermission(
-                                  requestId: requestId,
-                                  outcome: outcome,
-                                  optionId: optionId,
-                                  answers: answers,
-                                ),
-                                onSubmitTimelineQuestionReply:
-                                    (dismissKey, replyText) => unawaited(
-                                  _submitTimelineQuestionReply(
-                                      dismissKey, replyText),
-                                ),
-                                onDismissTimelineQuestion: (dismissKey) {
-                                  setState(() {
-                                    _caches.markTimelineQuestionDismissed(
-                                      thread?.threadId,
-                                      dismissKey,
-                                    );
-                                  });
-                                },
+                                    unansweredTimelineQuestion,
+                                maxPermHeight: maxPermHeight,
+                                allDiffs: allDiffs,
                               ),
                             if (ctrl.sendQueueStore != null &&
                                 ctrl.activeHostKey != null &&
                                 effectiveTid != null)
-                              ConversationQueueSection(
-                                sendQueueStore: ctrl.sendQueueStore!,
-                                activeHostKey: ctrl.activeHostKey!,
+                              _buildQueueSection(
                                 effectiveThreadId: effectiveTid,
                                 hasQueue: hasQueue,
-                                maxQueueHeight: budget.maxQueueHeight,
-                                nonTimelineBudget: budget.nonTimelineBudget,
-                                autoDrainEnabled: widget.autoDrainQueue,
-                                strings: s,
-                                onToggleAutoDrain: () {
-                                  widget.onToggleAutoDrain?.call();
-                                  if (!widget.autoDrainQueue) {
-                                    // Turning auto-drain ON immediately checks whether this thread is idle.
-                                    WidgetsBinding.instance
-                                        .addPostFrameCallback((_) {
-                                      if (mounted) {
-                                        unawaited(ctrl
-                                            .triggerQueueDrain(effectiveTid));
-                                      }
-                                    });
-                                  }
-                                },
-                                onEditItem: _editQueuedPrompt,
-                                onRemoveItem: (id) =>
-                                    ctrl.sendQueueStore!.remove(id),
+                                maxQueueHeight: maxQueueHeight,
+                                nonTimelineBudget: availableBottom,
                               ),
                             if (!widget.multiPaneCell)
-                              ConversationComposerDock(
-                                controller: ctrl,
-                                promptController: widget.promptController,
-                                promptFocusNode: _promptFocusNode,
-                                strings: s,
+                              _buildComposerDock(
+                                context,
                                 thread: thread,
                                 timeline: timeline,
+                                effectiveThreadId: effectiveTid,
                                 composerOuterBg: composerOuterBg,
-                                composerOuterBudget: budget.composerOuterBudget,
-                                maxSlashHeight: budget.maxSlashHeight,
+                                composerOuterBudget: composerOuterBudget,
+                                maxSlashHeight: maxSlashHeight,
                                 ultraWide: ultraWide,
-                                contextCardOpen: _contextCardOpen,
-                                contextUsed: vm.ctxUsed,
-                                contextSize: vm.ctxSize,
-                                contextRatio: vm.contextRatio,
-                                modeId: vm.modeId,
-                                localizedModeLabel: vm.localizedModeLabel,
-                                composerModelShortName:
-                                    vm.composerModelShortName,
-                                composerThoughtLabel: vm.composerThoughtLabel,
-                                composerBrandAsset: vm.composerBrandAsset,
-                                statusColor: _composerStatusColor(ctrl, c),
-                                isRunning: vm.isRunning,
-                                sending: _sending || _queueing,
-                                hasPendingAttachments:
-                                    _pendingAttachments.isNotEmpty,
-                                attachmentsBar:
-                                    (ctrl.supportsImageAttachmentsFor(thread) &&
-                                            _pendingAttachments.isNotEmpty)
-                                        ? PendingAttachmentsBar(
-                                            attachments: _pendingAttachments,
-                                            onAnnotate: _annotateAttachment,
-                                            onRemove: (i) => setState(() =>
-                                                _pendingAttachments
-                                                    .removeAt(i)),
-                                          )
-                                        : null,
-                                onToggleContextCard: () => setState(
-                                    () => _contextCardOpen = !_contextCardOpen),
-                                onOpenModePicker: _openModePicker,
-                                onOpenSessionControls: _openSessionControls,
-                                onShowAddSheet: _showAddSheet,
-                                onRequestFocusAfterSlash: () {
-                                  WidgetsBinding.instance
-                                      .addPostFrameCallback((_) {
-                                    if (mounted) {
-                                      _promptFocusNode.requestFocus();
-                                    }
-                                  });
-                                },
-                                onSend: () => unawaited(
-                                    _submitPrompt(widget.promptController.text)),
-                                onQueue: () => unawaited(_queueCurrentPrompt(
-                                    widget.promptController.text)),
-                                onStop: () => ctrl.cancelTurn(effectiveTid),
+                                ctxUsed: ctxUsed,
+                                ctxSize: ctxSize,
+                                contextRatio: contextRatio,
+                                modeId: modeId,
+                                localizedModeLabel: localizedModeLabel,
+                                composerModelShortName: composerModelShortName,
+                                composerThoughtLabel: composerThoughtLabel,
+                                displayThreadEngineId: displayThreadEngineId,
+                                composerBrandAsset: composerBrandAsset,
+                                isRunning: isRunning,
                               ),
                           ],
                         ),
-                      if (_tabDropdownOpen && vm.activeWorkspace != null)
+                      if (_tabDropdownOpen && activeWorkspace != null)
                         WorkspaceTabDropdownPanel(
-                          workspace: vm.activeWorkspace!,
-                          tabs: vm.workspaceTabs,
+                          workspace: activeWorkspace,
+                          tabs: workspaceTabs,
                           activeThreadId: thread?.threadId,
                           maxHeight: dropdownMaxHeight,
                           canMutate: ctrl.isConnected && !ctrl.isBusy,
@@ -1327,7 +1486,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                           onCreateTab: () {
                             setState(() => _setTabDropdownOpen(false));
                             widget.onCreateTabInWorkspace
-                                ?.call(vm.activeWorkspace!);
+                                ?.call(activeWorkspace);
                           },
                           onRenameTab: widget.onRenameThread,
                           onDeleteTab: widget.onDeleteThread,
@@ -1336,14 +1495,14 @@ class _ConversationPaneState extends State<ConversationPane> {
                               ? () {
                                   setState(() => _setTabDropdownOpen(false));
                                   widget.onRenameWorkspace
-                                      ?.call(vm.activeWorkspace!);
+                                      ?.call(activeWorkspace);
                                 }
                               : null,
                           onArchiveWorkspace: widget.onArchiveWorkspace != null
                               ? () {
                                   setState(() => _setTabDropdownOpen(false));
                                   widget.onArchiveWorkspace
-                                      ?.call(vm.activeWorkspace!);
+                                      ?.call(activeWorkspace);
                                 }
                               : null,
                         ),
@@ -1355,6 +1514,1135 @@ class _ConversationPaneState extends State<ConversationPane> {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildHeaderBar(
+    BuildContext context, {
+    required bool isNarrowHeader,
+    required String headerTitle,
+    required String headerSubtitle,
+    required String cleanHostLabel,
+    required String displayThreadEngineId,
+    required WorkspaceDescriptor? activeWorkspace,
+    required List<ThreadSummary> workspaceTabs,
+    required bool useInlineWorkspaceTabs,
+    required bool isEmptyWorkspaceMode,
+    required ThreadSummary? thread,
+    required ThreadTimelineState? timeline,
+    required bool isCachedPreview,
+    required bool isRunning,
+    required bool hasPerms,
+    required List<DiffContent> allDiffs,
+  }) {
+    final c = context.colors;
+    final ctrl = widget.controller;
+    final s = widget.strings;
+    final ws = activeWorkspace;
+    final currentThread = thread;
+
+    void toggleTabDropdown() {
+      FocusManager.instance.primaryFocus?.unfocus();
+      final nextOpen = !_tabDropdownOpen;
+      setState(() {
+        _setTabDropdownOpen(nextOpen);
+        if (nextOpen) {
+          _searchOpen = false;
+          _contextCardOpen = false;
+        }
+      });
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: c.header,
+        border: Border(bottom: BorderSide(color: c.border)),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 52),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+              horizontal: isNarrowHeader ? 6 : 10, vertical: 6),
+          child: Row(
+            children: [
+              if (widget.showBackButton)
+                IconButton(
+                  key: const Key('back_to_threads_btn'),
+                  visualDensity: VisualDensity.compact,
+                  constraints: BoxConstraints(
+                    minWidth: isNarrowHeader ? 34 : 36,
+                    minHeight: 36,
+                  ),
+                  padding: EdgeInsets.zero,
+                  icon: const Icon(Icons.arrow_back, size: 19),
+                  tooltip: s.backToThreads,
+                  onPressed: () => ctrl.selectThread(null),
+                ),
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(left: widget.showBackButton ? 2 : 4),
+                  child: ws != null
+                      ? (useInlineWorkspaceTabs
+                          ? WorkspaceInlineTabBar(
+                              workspace: ws,
+                              tabs: workspaceTabs,
+                              activeThreadId: currentThread?.threadId,
+                              expanded: _tabDropdownOpen,
+                              isCachedPreview: isCachedPreview,
+                              canMutate: ctrl.isConnected && !ctrl.isBusy,
+                              strings: s,
+                              unreadThreadIds: ctrl.unreadThreadIds,
+                              onToggleDropdown: toggleTabDropdown,
+                              onSelectTab: (tid) {
+                                if (_tabDropdownOpen) {
+                                  setState(() => _setTabDropdownOpen(false));
+                                }
+                                unawaited(ctrl.selectThread(tid));
+                              },
+                              onCreateTab: widget.onCreateTabInWorkspace != null
+                                  ? () => widget.onCreateTabInWorkspace!(ws)
+                                  : null,
+                            )
+                          : WorkspaceHeaderTrigger(
+                              title: headerTitle,
+                              workspace: ws,
+                              tabs: workspaceTabs,
+                              activeThreadId: currentThread?.threadId,
+                              expanded: _tabDropdownOpen,
+                              isCachedPreview: isCachedPreview,
+                              isCurrentRunning: isRunning,
+                              showRunningPulse: ctrl.isConnected &&
+                                  isRunning &&
+                                  !hasPerms &&
+                                  timeline != null &&
+                                  !isCachedPreview,
+                              engineId: displayThreadEngineId.isNotEmpty
+                                  ? displayThreadEngineId
+                                  : null,
+                              unreadThreadIds: ctrl.unreadThreadIds,
+                              strings: s,
+                              onTap: toggleTabDropdown,
+                            ))
+                      : Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              headerTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: AppType.uiBase,
+                              ),
+                            ),
+                            if (isCachedPreview || headerSubtitle.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1),
+                                child: Row(
+                                  children: [
+                                    if (ctrl.isConnected &&
+                                        isRunning &&
+                                        !hasPerms &&
+                                        timeline != null &&
+                                        !isCachedPreview) ...[
+                                      RunningPulseDot(
+                                        key: const Key('header_running_pulse'),
+                                        color: c.running,
+                                        size: 8,
+                                      ),
+                                      const SizedBox(width: 5),
+                                    ] else if (cleanHostLabel.isNotEmpty &&
+                                        !isCachedPreview) ...[
+                                      Icon(
+                                        Icons.computer,
+                                        size: 11,
+                                        color: c.foregroundSubtlest,
+                                      ),
+                                      const SizedBox(width: 4),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        isCachedPreview
+                                            ? s.cachedPreviewBadge
+                                            : headerSubtitle,
+                                        key: isCachedPreview
+                                            ? const Key('cached_preview_badge')
+                                            : null,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: AppType.uiXs,
+                                          color: c.foregroundSubtlest,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                ),
+              ),
+              if (widget.showRestoreGridButton &&
+                  widget.onToggleMaximize != null)
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: OutlinedButton.icon(
+                    key: const Key('pane_restore_grid_btn'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      minimumSize: const Size(0, 28),
+                      foregroundColor: c.brandAccent,
+                      side: BorderSide(
+                          color: c.brandAccent.withValues(alpha: 0.5)),
+                    ),
+                    onPressed: widget.onToggleMaximize,
+                    icon: const Icon(Icons.close_fullscreen, size: 14),
+                    label: Text(
+                      s.multiPaneRestoreGridAction,
+                      style: const TextStyle(
+                        fontSize: AppType.uiXs,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              if (!isEmptyWorkspaceMode)
+                IconButton(
+                  key: const Key('toggle_search_btn'),
+                  visualDensity: VisualDensity.compact,
+                  constraints: BoxConstraints(
+                    minWidth: isNarrowHeader ? 34 : 36,
+                    minHeight: 36,
+                  ),
+                  padding: EdgeInsets.zero,
+                  tooltip: s.searchInThread,
+                  icon: Icon(
+                    Icons.search,
+                    size: 19,
+                    color:
+                        _searchOpen ? c.brandAccentBright : c.foregroundSubtle,
+                  ),
+                  onPressed: () {
+                    setState(() {
+                      _searchOpen = !_searchOpen;
+                      _searchDismissedKeys.clear();
+                      if (_searchOpen) {
+                        _setTabDropdownOpen(false);
+                      } else {
+                        _scroll.cancelSearchRefine();
+                        _searchQuery = '';
+                        _searchController.clear();
+                        _activeMatchPos = 0;
+                      }
+                    });
+                  },
+                ),
+              if (!isEmptyWorkspaceMode && allDiffs.isNotEmpty)
+                IconButton(
+                  key: const Key('open_thread_diffs_btn'),
+                  visualDensity: VisualDensity.compact,
+                  constraints: BoxConstraints(
+                    minWidth: isNarrowHeader ? 34 : 36,
+                    minHeight: 36,
+                  ),
+                  padding: EdgeInsets.zero,
+                  tooltip: s.fullDiffTitle,
+                  icon: Icon(Icons.difference_outlined,
+                      size: 19, color: c.foregroundSubtle),
+                  onPressed: () => _openFullDiff(allDiffs),
+                ),
+              if (currentThread != null &&
+                  ctrl.supportsCrossEngineHandoffFor(currentThread) &&
+                  ctrl.enginesForThread(currentThread).length >= 2)
+                IconButton(
+                  key: const Key('engine_picker_btn'),
+                  visualDensity: VisualDensity.compact,
+                  constraints: BoxConstraints(
+                    minWidth: isNarrowHeader ? 34 : 36,
+                    minHeight: 36,
+                  ),
+                  padding: EdgeInsets.zero,
+                  tooltip: s.switchEngineTitle,
+                  icon: ctrl.isSwitchingEngine
+                      ? SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: c.brandAccentBright,
+                          ),
+                        )
+                      : Icon(
+                          Icons.swap_horiz,
+                          size: 19,
+                          color: ctrl.isConnected && !isRunning
+                              ? c.foregroundSubtle
+                              : c.foregroundSubtlest,
+                        ),
+                  onPressed: (!ctrl.isConnected || ctrl.isSwitchingEngine)
+                      ? null
+                      : () {
+                          if (isRunning) {
+                            _showNotice(s.engineBusyHint);
+                            return;
+                          }
+                          unawaited(_openEngineHandoffSheet(currentThread));
+                        },
+                ),
+              if (currentThread != null)
+                PopupMenuButton<String>(
+                  key: const Key('conversation_more_menu'),
+                  tooltip: s.moreActionsTooltip,
+                  padding: EdgeInsets.zero,
+                  icon: Icon(Icons.more_vert,
+                      size: 19, color: c.foregroundSubtle),
+                  onSelected: (action) {
+                    if (action == 'rename') {
+                      widget.onRenameThread?.call(currentThread);
+                    } else if (action == 'copy_id') {
+                      unawaited(Clipboard.setData(
+                              ClipboardData(text: currentThread.threadId))
+                          .catchError((Object _) {}));
+                      _showNotice(s.threadIdCopied);
+                    } else if (action == 'delete') {
+                      widget.onDeleteThread?.call(currentThread);
+                    }
+                  },
+                  itemBuilder: (menuCtx) {
+                    final mc = menuCtx.colors;
+                    final canMutate = ctrl.isConnected && !ctrl.isBusy;
+                    return [
+                      if (widget.onRenameThread != null)
+                        PopupMenuItem<String>(
+                          value: 'rename',
+                          enabled: canMutate,
+                          child: Row(
+                            children: [
+                              const Icon(Icons.edit_outlined, size: 17),
+                              const SizedBox(width: 10),
+                              Text(s.renameThreadAction),
+                            ],
+                          ),
+                        ),
+                      PopupMenuItem<String>(
+                        value: 'copy_id',
+                        child: Row(
+                          children: [
+                            const Icon(Icons.copy_outlined, size: 17),
+                            const SizedBox(width: 10),
+                            Text(s.copyThreadIdAction),
+                          ],
+                        ),
+                      ),
+                      if (widget.onDeleteThread != null)
+                        PopupMenuItem<String>(
+                          value: 'delete',
+                          enabled: canMutate,
+                          child: Row(
+                            children: [
+                              Icon(
+                                ctrl.usesArchiveDeleteSemantics
+                                    ? Icons.archive_outlined
+                                    : Icons.delete_outline,
+                                size: 17,
+                                color: canMutate
+                                    ? (ctrl.usesArchiveDeleteSemantics
+                                        ? mc.foregroundSubtle
+                                        : mc.destructive)
+                                    : mc.foregroundSubtlest,
+                              ),
+                              const SizedBox(width: 10),
+                              Text(
+                                ctrl.usesArchiveDeleteSemantics
+                                    ? s.archiveThreadAction
+                                    : s.deleteThreadAction,
+                                style: TextStyle(
+                                  color: canMutate
+                                      ? (ctrl.usesArchiveDeleteSemantics
+                                          ? mc.foreground
+                                          : mc.destructive)
+                                      : mc.foregroundSubtlest,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ];
+                  },
+                )
+              else if (isEmptyWorkspaceMode && ws != null)
+                PopupMenuButton<String>(
+                  key: const Key('empty_workspace_more_menu'),
+                  tooltip: s.moreActionsTooltip,
+                  padding: EdgeInsets.zero,
+                  icon: Icon(Icons.more_vert,
+                      size: 19, color: c.foregroundSubtle),
+                  onSelected: (action) {
+                    if (action == 'new_tab') {
+                      widget.onCreateTabInWorkspace?.call(ws);
+                    } else if (action == 'rename') {
+                      widget.onRenameWorkspace?.call(ws);
+                    } else if (action == 'copy_path') {
+                      unawaited(Clipboard.setData(ClipboardData(text: ws.cwd))
+                          .catchError((Object _) {}));
+                      _showNotice(s.workspacePathCopied);
+                    } else if (action == 'archive') {
+                      widget.onArchiveWorkspace?.call(ws);
+                    }
+                  },
+                  itemBuilder: (menuCtx) {
+                    final mc = menuCtx.colors;
+                    final canMutate = ctrl.isConnected && !ctrl.isBusy;
+                    return [
+                      if (widget.onCreateTabInWorkspace != null)
+                        PopupMenuItem<String>(
+                          value: 'new_tab',
+                          enabled: canMutate,
+                          child: Row(
+                            children: [
+                              const Icon(Icons.add_comment_outlined, size: 17),
+                              const SizedBox(width: 10),
+                              Text(s.newTabAction),
+                            ],
+                          ),
+                        ),
+                      if (widget.onRenameWorkspace != null)
+                        PopupMenuItem<String>(
+                          value: 'rename',
+                          enabled: canMutate,
+                          child: Row(
+                            children: [
+                              const Icon(Icons.drive_file_rename_outline,
+                                  size: 17),
+                              const SizedBox(width: 10),
+                              Text(s.renameWorkspaceAction),
+                            ],
+                          ),
+                        ),
+                      PopupMenuItem<String>(
+                        value: 'copy_path',
+                        child: Row(
+                          children: [
+                            const Icon(Icons.copy_outlined, size: 17),
+                            const SizedBox(width: 10),
+                            Text(s.copyWorkspacePathAction),
+                          ],
+                        ),
+                      ),
+                      if (widget.onArchiveWorkspace != null)
+                        PopupMenuItem<String>(
+                          value: 'archive',
+                          enabled: canMutate,
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.archive_outlined,
+                                size: 17,
+                                color: canMutate
+                                    ? mc.destructive
+                                    : mc.foregroundSubtlest,
+                              ),
+                              const SizedBox(width: 10),
+                              Text(
+                                s.archiveWorkspaceAction,
+                                style: TextStyle(
+                                  color: canMutate
+                                      ? mc.destructive
+                                      : mc.foregroundSubtlest,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ];
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCompactMultiPaneHeader(
+    BuildContext context, {
+    required String headerTitle,
+    required bool isRunning,
+    required bool isWaitingPerm,
+    required bool isError,
+    required List<DiffContent> allDiffs,
+  }) {
+    final c = context.colors;
+    final s = widget.strings;
+    final idx = widget.paneIndex ?? 0;
+    final focused = widget.isFocusedPane;
+    return DecoratedBox(
+      key: Key('multi_pane_cell_header_$idx'),
+      decoration: BoxDecoration(
+        color: focused
+            ? c.brandAccent.withValues(alpha: AppAlpha.faint)
+            : c.header,
+        border: Border(
+          bottom: BorderSide(
+            color: focused ? c.brandAccent.withValues(alpha: 0.45) : c.border,
+          ),
+        ),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 36),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          child: Row(
+            children: [
+              Container(
+                width: 18,
+                height: 18,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: focused ? c.brandAccent : c.surface,
+                  borderRadius: BorderRadius.circular(4),
+                  border: focused ? null : Border.all(color: c.border),
+                ),
+                child: Text(
+                  '${idx + 1}',
+                  textScaler: const TextScaler.linear(1.0),
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: focused ? c.onBrandAccent : c.foregroundSubtle,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 5),
+              if (isWaitingPerm) ...[
+                Icon(Icons.front_hand_outlined,
+                    size: 13, color: c.interactionAskForeground),
+                const SizedBox(width: 4),
+              ] else if (isRunning) ...[
+                RunningPulseDot(color: c.running, size: 7),
+                const SizedBox(width: 4),
+              ] else if (isError) ...[
+                Icon(Icons.error_outline, size: 13, color: c.destructive),
+                const SizedBox(width: 4),
+              ],
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: focused ? widget.onSwapThread : null,
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+                    child: Text(
+                      headerTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textScaler: MediaQuery.textScalerOf(context)
+                          .clamp(maxScaleFactor: 1.35),
+                      style: TextStyle(
+                        fontSize: AppType.uiSm,
+                        fontWeight: focused ? FontWeight.w700 : FontWeight.w600,
+                        color: c.foreground,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (widget.onSwapThread != null)
+                IconButton(
+                  key: Key('pane_swap_btn_$idx'),
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(36, 36),
+                  ),
+                  constraints:
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
+                  tooltip: s.multiPaneSwapThreadTooltip,
+                  icon: Icon(
+                    Icons.unfold_more,
+                    size: 16,
+                    color: c.foregroundSubtle,
+                  ),
+                  onPressed: widget.onSwapThread,
+                ),
+              if (allDiffs.isNotEmpty)
+                IconButton(
+                  key: Key('pane_diff_btn_$idx'),
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(36, 36),
+                  ),
+                  constraints:
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
+                  tooltip: s.fullDiffTitle,
+                  icon: Icon(Icons.difference_outlined,
+                      size: 16, color: c.foregroundSubtle),
+                  onPressed: () => _openFullDiff(allDiffs),
+                ),
+              if (widget.onToggleMaximize != null)
+                IconButton(
+                  key: Key('pane_maximize_btn_$idx'),
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(36, 36),
+                  ),
+                  constraints:
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
+                  tooltip: s.multiPaneMaximizeTooltip,
+                  icon: Icon(Icons.open_in_full,
+                      size: 15, color: c.foregroundSubtle),
+                  onPressed: widget.onToggleMaximize,
+                ),
+              if (widget.onClosePane != null) ...[
+                if (widget.onToggleMaximize != null)
+                  Container(
+                    width: 1,
+                    height: 14,
+                    margin: const EdgeInsets.symmetric(horizontal: 4),
+                    color: c.border,
+                  ),
+                IconButton(
+                  key: Key('pane_close_btn_$idx'),
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(36, 36),
+                  ),
+                  constraints:
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
+                  tooltip: s.multiPaneClosePaneTooltip,
+                  icon:
+                      Icon(Icons.close, size: 16, color: c.foregroundSubtlest),
+                  onPressed: widget.onClosePane,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTimelineViewport({
+    required ThreadSummary? thread,
+    required ThreadTimelineState? timeline,
+    required List<TimelineEntry> entries,
+    required List<ConversationDisplayItem> displayItems,
+    required bool showLoadingSkeleton,
+    required bool showOlderHistoryHeader,
+    required bool isLoadingOlder,
+    required int olderHeaderCount,
+    required bool showStarterCard,
+    required bool showWorkingRow,
+    required int listItemCount,
+    required double horizontalListPad,
+    required bool ultraWide,
+    required double textScale,
+    required Set<int> matchIndexSet,
+    required int activeEntryIdx,
+    required bool activeMatchInThought,
+    required List<DiffContent> allDiffs,
+  }) {
+    final s = widget.strings;
+    final ctrl = widget.controller;
+    if (showLoadingSkeleton) {
+      return ConversationLoadingSkeleton(strings: s);
+    }
+    return LayoutBuilder(
+      builder: (context, viewportConstraints) {
+        return GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: _contextCardOpen
+              ? () => setState(() => _contextCardOpen = false)
+              : null,
+          onVerticalDragEnd: (_) => _promptFocusNode.unfocus(),
+          child: Stack(
+            key: _listViewportKey,
+            children: [
+              NotificationListener<ScrollMetricsNotification>(
+                onNotification: _scroll.handleScrollMetricsNotification,
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: _scroll.handleScrollNotification,
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ListView.builder(
+                      key: ValueKey('conv_list_${thread?.threadId ?? 'none'}'),
+                      reverse: true,
+                      shrinkWrap: shouldCompactTopAlignConversation(
+                        items: displayItems,
+                        viewportWidth: viewportConstraints.maxWidth,
+                        viewportHeight: viewportConstraints.maxHeight,
+                        textScale: textScale,
+                        latchedFullViewport: _scroll.latchedFullViewport,
+                        hasScrollableOverflow: _scroll.hasScrollableOverflow,
+                        turnOpenMap: _turnOpenMap,
+                        turnLiveCollapsedMap: _turnLiveCollapsedMap,
+                        reasoningOpenMap: _reasoningOpenMap,
+                        hasOlderHeader: showOlderHistoryHeader,
+                        showWorkingRow: showWorkingRow,
+                      ),
+                      controller: _scroll.scrollController,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: horizontalListPad,
+                        vertical: 12,
+                      ),
+                      itemCount: listItemCount,
+                      itemBuilder: (context, revIdx) {
+                        final rawIdx = listItemCount - 1 - revIdx;
+                        if (showOlderHistoryHeader && rawIdx == 0) {
+                          return LoadOlderHistoryRow(
+                            loading: isLoadingOlder,
+                            enabled: ctrl.isConnected,
+                            strings: s,
+                            onTap: () {
+                              _scroll.clearFailedAutoOlderLoad();
+                              unawaited(
+                                ctrl.loadOlderHistory(thread!.threadId),
+                              );
+                            },
+                          );
+                        }
+                        final idx = rawIdx - olderHeaderCount;
+                        if (showStarterCard && idx == displayItems.length) {
+                          return EmptyThreadStarter(
+                            thread: thread!,
+                            commands: ctrl.supportsCommandsAndContextFor(thread)
+                                ? timeline!.config.availableCommands
+                                : const [],
+                            strings: s,
+                            onSelectCommand: (cmd) {
+                              unawaited(HapticFeedback.selectionClick());
+                              final inserted = '/${cmd.name.trim()} ';
+                              if (widget.multiPaneCell) {
+                                widget.onInsertStarterCommand?.call(inserted);
+                              } else {
+                                _insertIntoComposer(inserted,
+                                    prependIfNonEmpty: true);
+                              }
+                            },
+                          );
+                        }
+                        if (showWorkingRow &&
+                            idx ==
+                                displayItems.length +
+                                    (showStarterCard ? 1 : 0)) {
+                          return WorkingIndicatorRow(strings: s);
+                        }
+                        final displayItem = displayItems[idx];
+                        final itemWidget = _buildDisplayItem(
+                          displayItem: displayItem,
+                          matchIndexSet: matchIndexSet,
+                          activeEntryIdx: activeEntryIdx,
+                          activeMatchInThought: activeMatchInThought,
+                          allDiffs: allDiffs,
+                        );
+                        final sizedItem = (ultraWide &&
+                                !displayItemNeedsFullWidth(displayItem))
+                            ? Center(
+                                heightFactor: 1.0,
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: kiteonReadingProseMaxWidth,
+                                  ),
+                                  child: SizedBox(
+                                    width: double.infinity,
+                                    child: itemWidget,
+                                  ),
+                                ),
+                              )
+                            : itemWidget;
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 14),
+                          child: sizedItem,
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+              if (!_scroll.pinnedToBottom && entries.isNotEmpty)
+                DraggableJumpOrb(
+                  threadId: _trackedThreadId,
+                  strings: s,
+                  viewport: viewportConstraints,
+                  snapRight: _fabSnapRight,
+                  top: _fabTop,
+                  onSnapped: (snapRight, top) => setState(() {
+                    _fabSnapRight = snapRight;
+                    _fabTop = top;
+                  }),
+                  onTapJumpToBottom: () {
+                    setState(() => _scroll.markPinnedToBottom());
+                    _scroll.scrollToBottom(animate: true);
+                  },
+                  onLongPressQuickActions: () =>
+                      _showTurnQuickActions(entries, displayItems),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildInteractionBanners({
+    required ThreadSummary? thread,
+    required List<PendingPermission> pendingPermissions,
+    required UnansweredTimelineQuestion? unansweredTimelineQuestion,
+    required double maxPermHeight,
+    required List<DiffContent> allDiffs,
+  }) {
+    final s = widget.strings;
+    if (pendingPermissions.isNotEmpty) {
+      return SlideIn(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxPermHeight),
+          child: (widget.multiPaneCell && pendingPermissions.length == 1)
+              ? InteractionBanner(
+                  key: ValueKey(
+                      'perm_widget_${pendingPermissions.first.requestId}'),
+                  permission: pendingPermissions.first,
+                  strings: s,
+                  busy: _replyingRequestIds
+                      .contains(pendingPermissions.first.requestId),
+                  codeHighlightEnabled: widget.codeHighlightEnabled,
+                  compactMode: widget.multiPaneCell,
+                  maxCardHeight: widget.multiPaneCell ? maxPermHeight : null,
+                  maxDiffHeight: (maxPermHeight -
+                          (pendingPermissions.first.options.length.clamp(1, 3) *
+                              46.0) -
+                          132.0)
+                      .clamp(56.0, 200.0),
+                  onOpenFullDiff: (path) =>
+                      _openFullDiff(allDiffs, initialPath: path),
+                  onOpenFullPlan: widget.onInspectPlan,
+                  onSelect: (optId) => _replyPermission(
+                    requestId: pendingPermissions.first.requestId,
+                    outcome: 'selected',
+                    optionId: optId,
+                  ),
+                  onSubmitAnswers: (answers, {optionId}) => _replyPermission(
+                    requestId: pendingPermissions.first.requestId,
+                    outcome: 'selected',
+                    optionId: optionId,
+                    answers: answers,
+                  ),
+                  onCancel: () => _replyPermission(
+                    requestId: pendingPermissions.first.requestId,
+                    outcome: 'cancelled',
+                  ),
+                )
+              : SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: pendingPermissions
+                        .map(
+                          (perm) => InteractionBanner(
+                            key: ValueKey('perm_widget_${perm.requestId}'),
+                            permission: perm,
+                            strings: s,
+                            busy: _replyingRequestIds.contains(perm.requestId),
+                            codeHighlightEnabled: widget.codeHighlightEnabled,
+                            compactMode: widget.multiPaneCell,
+                            maxCardHeight: widget.multiPaneCell
+                                ? math.max(110.0, maxPermHeight)
+                                : null,
+                            maxDiffHeight: (maxPermHeight -
+                                    (perm.options.length.clamp(1, 3) * 46.0) -
+                                    132.0)
+                                .clamp(56.0, 200.0),
+                            onOpenFullDiff: (path) =>
+                                _openFullDiff(allDiffs, initialPath: path),
+                            onOpenFullPlan: widget.onInspectPlan,
+                            onSelect: (optId) => _replyPermission(
+                              requestId: perm.requestId,
+                              outcome: 'selected',
+                              optionId: optId,
+                            ),
+                            onSubmitAnswers: (answers, {optionId}) =>
+                                _replyPermission(
+                              requestId: perm.requestId,
+                              outcome: 'selected',
+                              optionId: optionId,
+                              answers: answers,
+                            ),
+                            onCancel: () => _replyPermission(
+                              requestId: perm.requestId,
+                              outcome: 'cancelled',
+                            ),
+                          ),
+                        )
+                        .toList(growable: false),
+                  ),
+                ),
+        ),
+      );
+    }
+
+    final question = unansweredTimelineQuestion;
+    if (question == null) return const SizedBox.shrink();
+    return SlideIn(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxPermHeight),
+        child: SingleChildScrollView(
+          child: TimelineQuestionBanner(
+            key: ValueKey('timeline_q_${question.dismissKey}'),
+            questionCard: question,
+            strings: s,
+            busy: _sending,
+            onSubmitPrompt: (replyText) => unawaited(
+              _submitTimelineQuestionReply(question.dismissKey, replyText),
+            ),
+            onDismiss: () {
+              setState(() {
+                _caches.markTimelineQuestionDismissed(
+                  thread?.threadId,
+                  question.dismissKey,
+                );
+              });
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildQueueSection({
+    required String effectiveThreadId,
+    required bool hasQueue,
+    required double maxQueueHeight,
+    required double nonTimelineBudget,
+  }) {
+    final ctrl = widget.controller;
+    final store = ctrl.sendQueueStore!;
+    final activeHostKey = ctrl.activeHostKey!;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final queued = store.itemsFor(activeHostKey, effectiveThreadId);
+        if (queued.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        final boundedHeight = hasQueue
+            ? maxQueueHeight
+            : math.min(148.0, math.max(56.0, nonTimelineBudget * 0.28));
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: boundedHeight),
+          child: QueueStrip(
+            items: queued,
+            autoDrainEnabled: widget.autoDrainQueue,
+            strings: widget.strings,
+            maxListHeight: math.max(24.0, boundedHeight - 48.0),
+            onToggleAutoDrain: () {
+              widget.onToggleAutoDrain?.call();
+              if (!widget.autoDrainQueue) {
+                // Turning auto-drain ON immediately checks whether this thread is idle.
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) {
+                    unawaited(ctrl.triggerQueueDrain(effectiveThreadId));
+                  }
+                });
+              }
+            },
+            onEditItem: _editQueuedPrompt,
+            onRemoveItem: (id) => store.remove(id),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildComposerDock(
+    BuildContext context, {
+    required ThreadSummary? thread,
+    required ThreadTimelineState? timeline,
+    required String? effectiveThreadId,
+    required Color composerOuterBg,
+    required double composerOuterBudget,
+    required double maxSlashHeight,
+    required bool ultraWide,
+    required int? ctxUsed,
+    required int? ctxSize,
+    required double? contextRatio,
+    required String? modeId,
+    required String localizedModeLabel,
+    required String composerModelShortName,
+    required String? composerThoughtLabel,
+    required String displayThreadEngineId,
+    required String? composerBrandAsset,
+    required bool isRunning,
+  }) {
+    final c = context.colors;
+    final ctrl = widget.controller;
+    final s = widget.strings;
+    final currentThread = thread;
+    final currentTimeline = timeline;
+    return ColoredBox(
+      color: composerOuterBg,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: math.max(0.0, composerOuterBudget),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            reverse: true,
+            child: Center(
+              heightFactor: 1.0,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth:
+                      ultraWide ? kiteonReadingProseMaxWidth : double.infinity,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (ctrl.supportsCommandsAndContextFor(currentThread) &&
+                        currentTimeline != null &&
+                        currentTimeline.config.availableCommands.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                        child: ValueListenableBuilder<TextEditingValue>(
+                          valueListenable: widget.promptController,
+                          builder: (context, val, _) {
+                            final matches = filterSlashCommands(
+                              val.text,
+                              currentTimeline.config.availableCommands,
+                              cursorOffset: val.selection.isValid
+                                  ? val.selection.baseOffset
+                                  : null,
+                            );
+                            return SlashCommandMenu(
+                              matches: matches,
+                              strings: s,
+                              maxHeight: maxSlashHeight,
+                              onSelect: (cmd) {
+                                unawaited(HapticFeedback.selectionClick());
+                                widget.promptController.value =
+                                    applySlashCommandSelection(
+                                  widget.promptController.value,
+                                  cmd.name,
+                                );
+                                WidgetsBinding.instance
+                                    .addPostFrameCallback((_) {
+                                  if (mounted) {
+                                    _promptFocusNode.requestFocus();
+                                  }
+                                });
+                              },
+                            );
+                          },
+                        ),
+                      ),
+                    if (_contextCardOpen &&
+                        currentTimeline != null &&
+                        currentThread != null)
+                      ComposerContextDetailsCard(
+                        strings: s,
+                        config: currentTimeline.config,
+                        engineId: displayThreadEngineId,
+                        workspaceCwd: currentThread.cwd,
+                        showContextUsage:
+                            ctrl.supportsCommandsAndContextFor(currentThread),
+                        showModel:
+                            ctrl.supportsRuntimeControlsFor(currentThread),
+                      ),
+                    if (currentTimeline != null && currentThread != null)
+                      ComposerInfoRow(
+                        strings: s,
+                        connected: ctrl.isConnected,
+                        contextUsed:
+                            ctrl.supportsCommandsAndContextFor(currentThread)
+                                ? ctxUsed
+                                : null,
+                        contextSize:
+                            ctrl.supportsCommandsAndContextFor(currentThread)
+                                ? ctxSize
+                                : null,
+                        modeId: ctrl.supportsRuntimeControlsFor(currentThread)
+                            ? modeId
+                            : null,
+                        modeLabel:
+                            ctrl.supportsRuntimeControlsFor(currentThread)
+                                ? localizedModeLabel
+                                : null,
+                        onModeTap:
+                            ctrl.supportsRuntimeControlsFor(currentThread)
+                                ? () => _openModePicker(currentThread)
+                                : null,
+                      ),
+                    UnifiedComposerBar(
+                      controller: widget.promptController,
+                      focusNode: _promptFocusNode,
+                      strings: s,
+                      connected: ctrl.isConnected,
+                      running: isRunning,
+                      sending: _sending || _queueing,
+                      hasAttachments:
+                          ctrl.supportsImageAttachmentsFor(currentThread) &&
+                              _pendingAttachments.isNotEmpty,
+                      canQueue: ctrl.sendQueueStore != null,
+                      statusColor: _composerStatusColor(ctrl, c),
+                      statusProgress:
+                          ctrl.supportsCommandsAndContextFor(currentThread)
+                              ? contextRatio
+                              : null,
+                      onStatusTap:
+                          (currentTimeline != null && currentThread != null)
+                              ? () => setState(
+                                  () => _contextCardOpen = !_contextCardOpen)
+                              : null,
+                      modelLabel: ctrl.supportsRuntimeControlsFor(currentThread)
+                          ? composerModelShortName
+                          : '',
+                      thoughtSubLabel:
+                          ctrl.supportsRuntimeControlsFor(currentThread)
+                              ? composerThoughtLabel
+                              : null,
+                      modelBrandAsset:
+                          ctrl.supportsRuntimeControlsFor(currentThread)
+                              ? composerBrandAsset
+                              : null,
+                      onModelTap: (currentThread != null &&
+                              ctrl.supportsRuntimeControlsFor(currentThread))
+                          ? () => _openSessionControls(currentThread)
+                          : null,
+                      attachmentsBar:
+                          (ctrl.supportsImageAttachmentsFor(currentThread) &&
+                                  _pendingAttachments.isNotEmpty)
+                              ? PendingAttachmentsBar(
+                                  attachments: _pendingAttachments,
+                                  onAnnotate: _annotateAttachment,
+                                  onRemove: (i) => setState(
+                                      () => _pendingAttachments.removeAt(i)),
+                                )
+                              : null,
+                      onAddTap: (ctrl
+                                  .supportsImageAttachmentsFor(currentThread) ||
+                              ctrl.supportsCommandsAndContextFor(currentThread))
+                          ? _showAddSheet
+                          : null,
+                      onSend: () => unawaited(
+                          _submitPrompt(widget.promptController.text)),
+                      onQueue: () => unawaited(
+                          _queueCurrentPrompt(widget.promptController.text)),
+                      onStop: () => ctrl.cancelTurn(effectiveThreadId),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
