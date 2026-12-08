@@ -211,9 +211,9 @@ export function buildAcpBackendCapabilities(engineIds: string[]): BackendCapabil
 export interface DaemonEngineCatalogHost {
   readonly dataDir: string;
   readonly journal: EventJournal;
-  readonly engines: Map<string, AcpEngineConfig>;
+  readonly engines: ReadonlyMap<string, AcpEngineConfig>;
   readonly defaultEngineId: string;
-  readonly startingClients: Set<AcpClient>;
+  readonly trackStartingClient: (acp: AcpClient) => () => void;
   readonly isShuttingDown: () => boolean;
   readonly broadcastEnginesUpdated: () => void;
 }
@@ -313,7 +313,7 @@ export class DaemonEngineCatalogController {
   private async probeSingleEngine(engineConfig: AcpEngineConfig, probeCwd: string): Promise<void> {
     if (this.host.isShuttingDown()) return;
     const acp = new AcpClient(engineConfig, probeCwd);
-    this.host.startingClients.add(acp);
+    const untrackClient = this.host.trackStartingClient(acp);
     const earlyNotifications = new EarlyNotificationBuffer();
     const onEarlyNotif = (notif: JsonRpcNotification) => {
       earlyNotifications.push(notif);
@@ -338,7 +338,7 @@ export class DaemonEngineCatalogController {
       }
     } finally {
       acp.off("notification", onEarlyNotif);
-      this.host.startingClients.delete(acp);
+      untrackClient();
       await acp.close();
     }
   }
