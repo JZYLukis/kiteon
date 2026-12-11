@@ -1,5 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import {
+  ExternalBridgePackageConfig,
+  validateExternalBridgePackageConfig,
+} from "@kiteon/bridge-sdk";
 import { assertStrictWebSocketUrl } from "@kiteon/protocol";
 import {
   assertStrictHttpUrl,
@@ -163,6 +167,7 @@ export interface DaemonHostConfig {
     customEngines: CustomAcpEngineConfig[];
     defaultEngineId?: string;
   };
+  externalBridges: ExternalBridgePackageConfig[];
   relay: {
     enabled: boolean;
     baseUrl?: string;
@@ -182,6 +187,19 @@ export interface SecretStatusView {
   source: SecretSource;
   hasSavedConfigSecret: boolean;
   hasEnvSecret: boolean;
+}
+
+export interface PublicExternalBridgeConfig {
+  connectorId: string;
+  packageName: string;
+  enabled: boolean;
+  exportName?: string;
+  displayName?: string;
+  url?: string;
+  allowInsecureRemote: boolean;
+  secretEnvVar?: string;
+  secretStatus: SecretStatusView;
+  options?: Record<string, string | number | boolean>;
 }
 
 export interface PublicDaemonHostConfig {
@@ -217,6 +235,7 @@ export interface PublicDaemonHostConfig {
     customEngines: CustomAcpEngineConfig[];
     defaultEngineId?: string;
   };
+  externalBridges: PublicExternalBridgeConfig[];
   relay: {
     enabled: boolean;
     baseUrl?: string;
@@ -268,6 +287,7 @@ export interface DaemonHostConfigPatch {
     customEngines?: CustomAcpEngineConfig[];
     defaultEngineId?: string | null;
   };
+  externalBridges?: ExternalBridgePackageConfig[];
   relay?: {
     enabled?: boolean;
     baseUrl?: string | null;
@@ -297,6 +317,7 @@ const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const ENGINE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const RESERVED_BUILTIN_ENGINE_IDS = new Set(["agy", "zcode"]);
 const MAX_CUSTOM_ENGINES = 16;
+const MAX_EXTERNAL_BRIDGES = 16;
 const MAX_ENGINE_ARGS = 24;
 
 export function createDefaultHostConfig(daemonName = "Kiteon Host"): DaemonHostConfig {
@@ -325,6 +346,7 @@ export function createDefaultHostConfig(daemonName = "Kiteon Host"): DaemonHostC
       enableZcode: true,
       customEngines: [],
     },
+    externalBridges: [],
     relay: {
       enabled: false,
     },
@@ -407,6 +429,28 @@ export function normalizeCustomAcpEngines(raw: unknown): CustomAcpEngineConfig[]
       args,
       ...(presetId ? { presetId } : {}),
     });
+  }
+  return out;
+}
+
+export function normalizeExternalBridges(raw: unknown): ExternalBridgePackageConfig[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new Error("externalBridges must be an array");
+  }
+  if (raw.length > MAX_EXTERNAL_BRIDGES) {
+    throw new Error(`externalBridges allows at most ${MAX_EXTERNAL_BRIDGES} entries`);
+  }
+  const reservedIds = new Set<string>(SUPPORTED_DAEMON_BACKENDS);
+  const seen = new Set<string>();
+  const out: ExternalBridgePackageConfig[] = [];
+  for (const item of raw) {
+    const valid = validateExternalBridgePackageConfig(item, reservedIds);
+    if (seen.has(valid.connectorId)) {
+      throw new Error(`Duplicate externalBridge connectorId: "${valid.connectorId}"`);
+    }
+    seen.add(valid.connectorId);
+    out.push(valid);
   }
   return out;
 }
@@ -513,6 +557,7 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
   );
   const customEngines = normalizeCustomAcpEngines(rawAcp.customEngines);
   const defaultEngineId = normalizeOptionalString(rawAcp.defaultEngineId, "acp.defaultEngineId", 64);
+  const externalBridges = normalizeExternalBridges(obj.externalBridges);
 
   const rawRelay = (obj.relay && typeof obj.relay === "object" && !Array.isArray(obj.relay)
     ? obj.relay
@@ -579,6 +624,7 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
       customEngines,
       ...(defaultEngineId ? { defaultEngineId } : {}),
     },
+    externalBridges,
     relay: {
       enabled: relayEnabled,
       ...(relayBaseUrl ? { baseUrl: relayBaseUrl } : {}),
@@ -734,6 +780,8 @@ export function applyHostConfigPatch(
             ? patch.acp.defaultEngineId
             : current.acp.defaultEngineId,
     },
+    externalBridges:
+      patch.externalBridges !== undefined ? patch.externalBridges : current.externalBridges,
     relay: {
       enabled: nextRelayEnabled,
       baseUrl: nextRelayBaseUrl,
@@ -906,6 +954,26 @@ export function toPublicHostConfig(
       customEngines: config.acp.customEngines.map((e) => ({ ...e, args: [...e.args] })),
       ...(config.acp.defaultEngineId ? { defaultEngineId: config.acp.defaultEngineId } : {}),
     },
+    externalBridges: config.externalBridges.map((ext) => {
+      const hasEnvSecret = Boolean(ext.secretEnvVar && env[ext.secretEnvVar]?.trim());
+      return {
+        connectorId: ext.connectorId,
+        packageName: ext.packageName,
+        enabled: ext.enabled,
+        ...(ext.exportName ? { exportName: ext.exportName } : {}),
+        ...(ext.displayName ? { displayName: ext.displayName } : {}),
+        ...(ext.url ? { url: ext.url } : {}),
+        allowInsecureRemote: ext.allowInsecureRemote === true,
+        ...(ext.secretEnvVar ? { secretEnvVar: ext.secretEnvVar } : {}),
+        secretStatus: {
+          configured: hasEnvSecret,
+          source: hasEnvSecret ? "env" : "none",
+          hasSavedConfigSecret: false,
+          hasEnvSecret,
+        },
+        ...(ext.options ? { options: { ...ext.options } } : {}),
+      };
+    }),
     relay: {
       enabled: config.relay.enabled,
       ...(config.relay.baseUrl ? { baseUrl: config.relay.baseUrl } : {}),

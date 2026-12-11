@@ -53,6 +53,7 @@ kiteon/
 ├── packages/
 │   ├── protocol/                   # Shared wire schema, capability contract & E2EE envelope (TS + Dart parity)
 │   ├── adapter-sdk/                # Reusable stdio ACP server SDK (JSON-RPC, Windows path normalization, lifecycle)
+│   ├── bridge-sdk/                 # Zero-dep bridge SDK (loopback/SSRF guards, HTTP/SSE/WS clients, seq timeline, permission mediator, connector manifests)
 │   ├── adapters/
 │   │   └── zcode-acp/              # Standalone stdio ACP server bridging local `zcode app-server`
 │   ├── bridges/
@@ -135,7 +136,7 @@ kiteon/
 ## 4. Git & Localization Conventions
 
 - **Commit messages**: English-first **Conventional Commits** — `<type>(<scope>): <summary>` (e.g., `feat(daemon): add seq-ordered event journal`, `fix(adapter-zcode): normalize windows paths`, `docs(adr): record modular boundaries`).
-  - Allowed scopes: `repo`, `protocol`, `adapter-sdk`, `adapter-zcode`, `bridge-paseo`, `bridge-opencode`, `bridge-qwen`, `daemon`, `relay`, `mobile`, `desktop`, `docs`, `tools`.
+  - Allowed scopes: `repo`, `protocol`, `adapter-sdk`, `bridge-sdk`, `adapter-zcode`, `bridge-paseo`, `bridge-opencode`, `bridge-qwen`, `daemon`, `relay`, `mobile`, `desktop`, `docs`, `tools`.
 - **Project languages**: Bilingual (**English + Simplified Chinese**). User-facing docs (`README.md` / `README.zh-CN.md`) and app UI support both English and Chinese.
 - **Git identity**: Always use a privacy-preserving GitHub `noreply` email in local repo config (`pre-commit` blocks personal email domains).
 - **Branch hygiene**: Keep `main` always buildable and test-green. Run spikes/probes in gitignored `scratch/` or unmerged `spike/*` branches; commit only clean outcomes.

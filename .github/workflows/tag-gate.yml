@@ -60,6 +60,7 @@ jobs:
               "package.json",
               "packages/protocol/package.json",
               "packages/adapter-sdk/package.json",
+              "packages/bridge-sdk/package.json",
               "packages/adapters/zcode-acp/package.json",
               "packages/relay/package.json",
               "packages/daemon/package.json",

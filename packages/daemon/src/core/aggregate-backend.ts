@@ -179,6 +179,21 @@ function isFatalTransportError(err: unknown): boolean {
 
 const UNDECLARED_CAPABILITY_REASON = "Capability not explicitly declared by backend";
 
+const VERIFICATION_TIER_RANK: Record<VerificationTier, number> = {
+  unverified_custom: 0,
+  contract_verified: 1,
+  gate0_verified: 2,
+};
+
+function clampVerificationTier(
+  reported: VerificationTier | undefined,
+  ceiling: VerificationTier | undefined,
+): VerificationTier | undefined {
+  if (!reported) return ceiling;
+  if (!ceiling) return reported;
+  return VERIFICATION_TIER_RANK[reported] <= VERIFICATION_TIER_RANK[ceiling] ? reported : ceiling;
+}
+
 function defaultOfflineCapabilities(spec: AggregateConnectorSpec): BackendCapabilitiesMap {
   const offlineReason = `${spec.displayName} is currently offline.`;
   return {
@@ -643,7 +658,8 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
   }
 
   private rewriteEngine(slot: ConnectorSlot, engine: EngineDescriptor): EngineDescriptor {
-    const inheritedTier = engine.verificationTier ?? slot.lastCapabilities?.verificationTier ?? slot.spec.verificationTier;
+    const reportedTier = engine.verificationTier ?? slot.lastCapabilities?.verificationTier;
+    const inheritedTier = clampVerificationTier(reportedTier, slot.spec.verificationTier);
     return {
       ...engine,
       id: encodeEngineId(slot.connectorId, engine.id),
@@ -1465,9 +1481,9 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
           }
 
           if ((slot.status as "online" | "offline") === "online" && cap) {
-            const onlineTier = cap.verificationTier ?? slot.spec.verificationTier;
+            const onlineTier = clampVerificationTier(cap.verificationTier, slot.spec.verificationTier);
             return {
-              onlineCap: cap,
+              onlineCap: onlineTier ? { ...cap, verificationTier: onlineTier } : cap,
               summary: {
                 connectorId: slot.connectorId,
                 displayName: cap.displayName,
@@ -1482,7 +1498,10 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
           }
         }
 
-        const offlineTier = slot.lastCapabilities?.verificationTier ?? slot.spec.verificationTier;
+        const offlineTier = clampVerificationTier(
+          slot.lastCapabilities?.verificationTier,
+          slot.spec.verificationTier,
+        );
         return {
           summary: {
             connectorId: slot.connectorId,

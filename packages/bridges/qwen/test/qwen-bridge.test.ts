@@ -1660,12 +1660,15 @@ test("QwenBridgeBackend P2 Part B regressions: deletion broadcast, verified SSE 
         }
         const qMainState = (
           backend as unknown as {
-            threads: Map<string, { events: Array<{ seq: number }>; retainedBytes: number }>;
+            threads: Map<string, { timeline: { events: readonly { seq: number }[]; retainedBytes: number } }>;
           }
         ).threads.get("q_main")!;
-        await waitFor(() => qMainState.events.some((e) => e.seq >= 13));
-        assert.ok(qMainState.retainedBytes <= 16 * 1024 * 1024);
-        const histPage = backend.getThreadHistory("q_main", String(qMainState.events[qMainState.events.length - 1]!.seq));
+        await waitFor(() => qMainState.timeline.events.some((e) => e.seq >= 13));
+        assert.ok(qMainState.timeline.retainedBytes <= 16 * 1024 * 1024);
+        const histPage = backend.getThreadHistory(
+          "q_main",
+          String(qMainState.timeline.events[qMainState.timeline.events.length - 1]!.seq),
+        );
         assert.ok(Buffer.byteLength(JSON.stringify(histPage), "utf8") <= 2 * 1024 * 1024);
       } finally {
         await backend.shutdown();

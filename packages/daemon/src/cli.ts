@@ -179,9 +179,11 @@ async function main(): Promise<void> {
   const formatTraySummary = (): string => {
     if (!hub) return "Kiteon Daemon";
     const cfg = hub.currentConfig;
+    const enabledExternalCount = (cfg.externalBridges ?? []).filter((ext) => ext.enabled).length;
+    const totalConnectors = cfg.enabledBackends.length + enabledExternalCount;
     const backendLabel =
-      cfg.enabledBackends.length > 1
-        ? `${cfg.enabledBackends.length} Backends`
+      totalConnectors > 1
+        ? `${totalConnectors} Backends`
         : cfg.backend === "paseo"
           ? "Paseo"
           : cfg.backend === "opencode"
@@ -462,9 +464,13 @@ async function main(): Promise<void> {
         `[kiteon-daemon] Network scope: LAN-reachable (${addr.host}:${addr.port}; mandatory kiteon-e2ee-v1 + single-use pairing token; pass --local-only with Blind Relay on untrusted/public Wi-Fi)`,
       );
     }
+    const activeConnectorIds = [
+      ...currentCfg.enabledBackends,
+      ...(currentCfg.externalBridges ?? []).filter((ext) => ext.enabled).map((ext) => ext.connectorId),
+    ];
     console.log(
-      currentCfg.enabledBackends.length > 1
-        ? `[kiteon-daemon] Backends (multi-connector): ${currentCfg.enabledBackends.join(" + ")} (primary=${currentCfg.backend})`
+      activeConnectorIds.length > 1
+        ? `[kiteon-daemon] Backends (multi-connector): ${activeConnectorIds.join(" + ")} (primary=${currentCfg.backend})`
         : currentCfg.backend === "paseo"
           ? `[kiteon-daemon] Backend: paseo (${currentCfg.paseo.url})`
           : currentCfg.backend === "opencode"

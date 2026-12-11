@@ -7,6 +7,7 @@
   "types": "./dist/src/index.d.ts",
   "dependencies": {
     "@getpaseo/client": "^0.18.1",
+    "@kiteon/bridge-sdk": "1.0.2",
     "@kiteon/daemon": "1.0.2",
     "@kiteon/protocol": "1.0.2",
     "ws": "^8.18.0"

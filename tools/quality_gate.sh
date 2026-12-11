@@ -220,7 +220,7 @@ else
   run_step "Full dependency license audit (Node + Dart/Flutter + Android Gradle)" "$PY" -I tools/license-audit.py
 fi
 
-# 3. Node Workspaces (protocol, adapter-sdk, adapter-zcode, relay, daemon, bridge-paseo, bridge-opencode, bridge-qwen)
+# 3. Node Workspaces (protocol, adapter-sdk, bridge-sdk, adapter-zcode, relay, daemon, bridge-paseo, bridge-opencode, bridge-qwen)
 run_step "Node workspaces lint (Biome)" run_npm run lint
 run_step "Node workspaces build & typecheck" run_npm run typecheck
 run_step "Node workspaces tests & coverage floor" run_node_coverage_py

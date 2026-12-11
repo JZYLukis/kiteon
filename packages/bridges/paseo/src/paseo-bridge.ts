@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { ConnectorManifestV1 } from "@kiteon/bridge-sdk";
 import {
   ClientSubscriber,
   CreateWorkspaceOptions,
@@ -84,6 +85,21 @@ export {
   type PaseoSubscriptionHandle,
   type PaseoWorkspaceDirectoryObservation,
 } from "./paseo-bridge-types.js";
+
+export const KITEON_CONNECTOR_MANIFEST: ConnectorManifestV1 = {
+  schemaVersion: 1,
+  connectorId: "paseo",
+  displayName: "Paseo Desktop Bridge",
+  continuityMode: "live_desktop",
+  protocolSummary: "Official Apache-2.0 @getpaseo/client over loopback WebSocket",
+  deleteSemantics: "archive",
+  verificationTier: "gate0_verified",
+  source: "builtin",
+  packageName: "@kiteon/bridge-paseo",
+  exportName: "createPaseoBridgeBackend",
+  defaultUrl: DEFAULT_PASEO_URL,
+  envSecretVars: ["PASEO_PASSWORD"],
+};
 
 const MAX_CACHED_EVENTS_PER_THREAD = 800;
 const DEFAULT_INITIAL_TIMELINE_ENTRIES = 120;

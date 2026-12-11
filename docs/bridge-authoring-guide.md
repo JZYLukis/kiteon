@@ -6,8 +6,10 @@ Kiteon supports two complementary connector styles on top of the same **Kiteon D
 2. **Zero-Core-Coupling Desktop Host Bridges** (*this guide*): Best when a desktop host exposes an official multi-client local/remote server protocol (loopback WebSocket, HTTP REST + SSE, or an official permissively-licensed SDK) and you want **`🔗 Live Desktop Continuity`** — letting the user start a session at their desktop, continue it live on their phone, approve permissions from either end, and return seamlessly to the desktop.
 
 > Reference implementations:
+> - [`packages/bridge-sdk`](../packages/bridge-sdk/) — Zero-dependency shared Bridge SDK (loopback/IPv6/SSRF guards, bounded HTTP/SSE/WS clients, monotonic `seq`/`syncEpoch` `BridgeThreadTimeline`, `BridgePermissionMediator`, and `ConnectorManifestV1` validation)
 > - [`packages/bridges/paseo`](../packages/bridges/paseo/) — Official Apache-2.0 `@getpaseo/client` WebSocket bridge (`Live-Verified`)
-> - [`packages/bridges/opencode`](../packages/bridges/opencode/) — Zero-external-dependency OpenCode HTTP REST + SSE bridge (`Official-Spec & Contract-Tested`)
+> - [`packages/bridges/opencode`](../packages/bridges/opencode/) — Zero-external-dependency OpenCode HTTP REST + SSE bridge (`Official-Spec & Contract-Tested`, built on `@kiteon/bridge-sdk`)
+> - [`packages/bridges/qwen`](../packages/bridges/qwen/) — Zero-external-dependency Qwen Code Server HTTP + SSE bridge (`Official-Spec & Contract-Tested`, built on `@kiteon/bridge-sdk`)
 
 ---
 
@@ -44,13 +46,16 @@ Create `packages/bridges/<name>/package.json`:
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "dependencies": {
-    "@kiteon/daemon": "1.0.0",
-    "@kiteon/protocol": "1.0.0"
+    "@kiteon/bridge-sdk": "1.0.2",
+    "@kiteon/daemon": "1.0.2",
+    "@kiteon/protocol": "1.0.2"
   }
 }
 ```
 
-Prefer Node.js 22+ built-ins (`node:http`, `node:https`, `node:crypto`) when the upstream protocol is standard HTTP REST + SSE so the bridge adds zero third-party supply-chain dependencies.
+Use `@kiteon/bridge-sdk` (`BridgeHttpClient`, `BridgeWsClient`, `BridgeThreadTimeline`, `BridgePermissionMediator`, `validateBridgeHttpUrl`, `validateBridgeWsUrl`, `ConnectorManifestV1`) so your bridge inherits Kiteon's loopback/SSRF guards, redirect refusal, bounded JSON/SSE/WS buffers, monotonic `seq`/`syncEpoch` sync batches, and first-responder-wins permission mediation with zero third-party supply-chain dependencies.
+
+Export a declarative `KITEON_CONNECTOR_MANIFEST` (`ConnectorManifestV1`) alongside your factory function (`createKiteonBridgeBackend`). External npm bridge packages can be mounted explicitly via `externalBridges[]` in `config.json` (by strict npm package name only — Kiteon never auto-scans or auto-executes plugin directories, and external packages are always clamped to `verificationTier: "unverified_custom"` and fault-isolated inside `AggregateSessionBackend`).
 
 ### Step 3 — Implement `KiteonSessionBackend`
 

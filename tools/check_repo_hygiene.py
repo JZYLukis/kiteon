@@ -27,6 +27,7 @@ DEFAULT_EXCLUDE_RE = r"(?:^|/)(?:test|tests|dist/test|node_modules|build|\.dart_
 NODE_WORKSPACES: Tuple[Tuple[str, str], ...] = (
     ("@kiteon/protocol", "packages/protocol"),
     ("@kiteon/adapter-sdk", "packages/adapter-sdk"),
+    ("@kiteon/bridge-sdk", "packages/bridge-sdk"),
     ("@kiteon/adapter-zcode", "packages/adapters/zcode-acp"),
     ("@kiteon/relay", "packages/relay"),
     ("@kiteon/daemon", "packages/daemon"),

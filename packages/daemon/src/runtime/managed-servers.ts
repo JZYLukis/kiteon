@@ -4,7 +4,10 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
+import { isLoopbackHostname } from "@kiteon/bridge-sdk";
 import { writeJsonAtomic } from "../store/event-journal.js";
+
+export { isLoopbackHostname };
 import { buildSanitizedChildEnv } from "./child-env.js";
 import { DaemonHostConfig, EffectiveSecrets } from "./host-config.js";
 import { isProcessAlive } from "./instance-lock.js";
@@ -61,20 +64,6 @@ interface ManagedServerPidRecord {
 interface ManagedServersStateFile {
   version: 1;
   servers: Partial<Record<ManagedServerKind, ManagedServerPidRecord>>;
-}
-
-const IPV4_MAPPED_LOOPBACK_HEX_RE = /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
-
-export function isLoopbackHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (lower === "localhost" || lower === "::1") return true;
-  if (net.isIPv4(lower)) return lower.startsWith("127.");
-  if (IPV4_MAPPED_LOOPBACK_HEX_RE.test(lower)) return true;
-  if (lower.startsWith("::ffff:")) {
-    const mapped = lower.slice(7);
-    return net.isIPv4(mapped) && mapped.startsWith("127.");
-  }
-  return false;
 }
 
 export function formatHttpBaseUrl(host: string, port: number, basePath = ""): string {
@@ -646,7 +635,10 @@ export class ManagedServerSupervisor {
         ? [...(override?.argsPrefix ?? []), "serve", "--hostname", target.host, "--port", String(target.port)]
         : [...(override?.argsPrefix ?? []), "serve", "--host", target.host, "--port", String(target.port)];
 
-    const childEnv: NodeJS.ProcessEnv = buildSanitizedChildEnv(this.env);
+    const extraStripKeys = (config.externalBridges ?? [])
+      .map((ext) => ext.secretEnvVar)
+      .filter((k): k is string => Boolean(k));
+    const childEnv: NodeJS.ProcessEnv = buildSanitizedChildEnv(this.env, undefined, extraStripKeys);
     if (kind === "opencode") {
       if (secrets.opencodePassword) {
         childEnv.OPENCODE_SERVER_PASSWORD = secrets.opencodePassword;

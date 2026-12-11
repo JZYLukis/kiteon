@@ -1,0 +1,23 @@
+{
+  "name": "@kiteon/bridge-sdk",
+  "version": "1.0.2",
+  "description": "Zero-dependency shared SDK for building Kiteon Desktop Host Bridges (loopback/SSRF guards, bounded HTTP/SSE/WS clients, monotonic seq/syncEpoch state machine, permission mediator, and declarative connector manifests).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "dependencies": {
+    "@kiteon/protocol": "1.0.2"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test dist/test/*.test.js"
+  }
+}

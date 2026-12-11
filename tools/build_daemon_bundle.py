@@ -3,7 +3,7 @@
 
 Builds a self-contained, zero-clone portable bundle (`.zip` and `.tar.gz`,
 requiring only Node.js 22+) containing `@kiteon/daemon`, `@kiteon/protocol`,
-`@kiteon/adapter-sdk`, `@kiteon/adapter-zcode`, `@kiteon/bridge-paseo`,
+`@kiteon/adapter-sdk`, `@kiteon/bridge-sdk`, `@kiteon/adapter-zcode`, `@kiteon/bridge-paseo`,
 `@kiteon/bridge-opencode`, `@kiteon/bridge-qwen`, production-only runtime `node_modules/`, self-hosted
 `@kiteon/relay` deploy files, and double-click / CLI launchers for Windows,
 macOS, and Linux.
@@ -43,6 +43,7 @@ FIXED_ZIP_DATE_TIME = (2026, 1, 1, 0, 0, 0)
 BUNDLED_WORKSPACES: Tuple[Tuple[str, str], ...] = (
     ("@kiteon/protocol", "packages/protocol"),
     ("@kiteon/adapter-sdk", "packages/adapter-sdk"),
+    ("@kiteon/bridge-sdk", "packages/bridge-sdk"),
     ("@kiteon/adapter-zcode", "packages/adapters/zcode-acp"),
     ("@kiteon/daemon", "packages/daemon"),
     ("@kiteon/bridge-paseo", "packages/bridges/paseo"),

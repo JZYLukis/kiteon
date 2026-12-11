@@ -1,5 +1,17 @@
 import crypto from "node:crypto";
 import {
+  addBoundedSet,
+  asNumber,
+  asRecord,
+  asString,
+  BridgePermissionMediator,
+  BridgeThreadTimeline,
+  ConnectorManifestV1,
+  DEFAULT_BRIDGE_PERMISSION_OPTIONS,
+  STANDARD_PERMISSION_OPTION_IDS,
+  setBoundedMap,
+} from "@kiteon/bridge-sdk";
+import {
   BackendCapabilitiesSnapshot,
   compactDiffTexts,
   ConfigOption,
@@ -12,7 +24,6 @@ import {
   isSubagentToolCall,
   normalizeAgentPath,
   PendingPermission,
-  PermissionOption,
   PromptImageAttachment,
   SessionConfigSnapshot,
   synthesizeSubagentSnapshot,
@@ -47,6 +58,21 @@ import {
   OpenCodeSseEvent,
 } from "./opencode-http.js";
 
+export const KITEON_CONNECTOR_MANIFEST: ConnectorManifestV1 = {
+  schemaVersion: 1,
+  connectorId: "opencode",
+  displayName: "OpenCode Server Bridge",
+  continuityMode: "live_desktop",
+  protocolSummary: "Official OpenCode HTTP REST + SSE Server API (MIT, opencode serve)",
+  deleteSemantics: "delete",
+  verificationTier: "contract_verified",
+  source: "builtin",
+  packageName: "@kiteon/bridge-opencode",
+  exportName: "createOpenCodeBridgeBackend",
+  defaultUrl: DEFAULT_OPENCODE_URL,
+  envSecretVars: ["OPENCODE_SERVER_PASSWORD"],
+};
+
 export interface OpenCodeBridgeOptions {
   dataDir: string;
   daemonName?: string;
@@ -69,18 +95,13 @@ interface PendingUnknownRoleEntry {
 
 interface BridgedThreadState {
   summary: ThreadSummary;
-  syncEpoch: string;
+  timeline: BridgeThreadTimeline;
   hydrated: boolean;
   hydratingPromise?: Promise<void>;
   hydratingSseBuffer: OpenCodeSseEvent[];
   segments: EngineSegment[];
   segmentCounter: number;
-  events: EventRecord[];
-  eventByteSizes: number[];
-  retainedBytes: number;
-  evictedUpToSeq: number;
   subscribers: Set<ClientSubscriber>;
-  pendingPermissions: Map<string, PendingPermission>;
   selectedProviderId?: string;
   selectedModelId?: string;
   selectedModeId: string;
@@ -99,37 +120,10 @@ interface BridgedThreadState {
   pendingUnknownRoleEvents: Map<string, PendingUnknownRoleEntry>;
 }
 
-const MAX_RETAINED_EVENTS_PER_THREAD = 8_000;
-const MAX_RETAINED_BYTES_PER_THREAD = 16 * 1024 * 1024;
-const MAX_DEDUP_ENTRIES_PER_THREAD = 8_000;
 const MAX_PENDING_UNKNOWN_ROLE_MESSAGES = 64;
 const MAX_PENDING_UNKNOWN_ROLE_EVENTS_PER_MSG = 128;
 const UNKNOWN_ROLE_FLUSH_MS = 150;
-const MAX_INITIAL_SYNC_BATCH_EVENTS = 400;
-const MAX_HISTORY_PAGE_EVENTS = 400;
-const MAX_SYNC_BATCH_BYTES = 2 * 1024 * 1024;
 const DEFAULT_RECONNECT_RESYNC_COOLDOWN_MS = 1_500;
-
-function addBoundedSet<T>(set: Set<T>, value: T, max = MAX_DEDUP_ENTRIES_PER_THREAD): void {
-  set.add(value);
-  while (set.size > max) {
-    const oldest = set.values().next().value;
-    if (oldest === undefined) break;
-    set.delete(oldest);
-  }
-}
-
-function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_DEDUP_ENTRIES_PER_THREAD): void {
-  if (map.has(key)) {
-    map.delete(key);
-  }
-  map.set(key, value);
-  while (map.size > max) {
-    const oldest = map.keys().next().value;
-    if (oldest === undefined) break;
-    map.delete(oldest);
-  }
-}
 
 function hashDigestSlice(input: string): string {
   return crypto.createHash("sha256").update(input, "utf8").digest("hex").slice(0, 16);
@@ -139,97 +133,10 @@ function isHighPrioritySseEvent(ev: OpenCodeSseEvent): boolean {
   return ev.type.startsWith("permission.") || ev.type === "session.error" || ev.type === "session.idle";
 }
 
-function clipTextBounded(value: string, maxChars: number): string {
-  if (value.length <= maxChars) return value;
-  return `${value.slice(0, maxChars)}\n... [truncated]`;
-}
-
-function compactOversizedEvent(ev: EventRecord, maxBytes: number): EventRecord {
-  const payload: Record<string, unknown> = { ...ev.payload, truncated: true };
-  if (typeof payload.text === "string") payload.text = clipTextBounded(payload.text, 4096);
-  if (typeof payload.rawOutput === "string") payload.rawOutput = clipTextBounded(payload.rawOutput, 4096);
-  if ("rawInput" in payload) payload.rawInput = { truncated: true };
-  if ("content" in payload) delete payload.content;
-  if (Array.isArray(payload.diffs)) {
-    payload.diffs = payload.diffs.slice(0, 2).map((d) =>
-      d && typeof d === "object"
-        ? {
-            path: typeof (d as Record<string, unknown>).path === "string" ? (d as Record<string, unknown>).path : "",
-            ...(typeof (d as Record<string, unknown>).oldText === "string"
-              ? { oldText: clipTextBounded((d as Record<string, unknown>).oldText as string, 2048) }
-              : {}),
-            newText:
-              typeof (d as Record<string, unknown>).newText === "string"
-                ? clipTextBounded((d as Record<string, unknown>).newText as string, 2048)
-                : "",
-          }
-        : d,
-    );
-  }
-  const compacted: EventRecord = { ...ev, payload };
-  if (Buffer.byteLength(JSON.stringify(compacted), "utf8") <= maxBytes) {
-    return compacted;
-  }
-  return {
-    ...ev,
-    payload: {
-      truncated: true,
-      ...(typeof ev.payload.toolCallId === "string" ? { toolCallId: ev.payload.toolCallId } : {}),
-      ...(typeof ev.payload.title === "string" ? { title: clipTextBounded(ev.payload.title, 256) } : {}),
-      ...(typeof ev.payload.status === "string" ? { status: ev.payload.status } : {}),
-      ...(typeof ev.payload.text === "string" ? { text: clipTextBounded(ev.payload.text, 1024) } : {}),
-    },
-  };
-}
-
-function boundTailEvents(events: EventRecord[], maxBytes: number): EventRecord[] {
-  let byteBudget = 0;
-  const boundedRev: EventRecord[] = [];
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    let ev = events[i]!;
-    let evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8");
-    if (evBytes > maxBytes) {
-      ev = compactOversizedEvent(ev, Math.max(2048, maxBytes));
-      evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8");
-    }
-    if (boundedRev.length > 0 && byteBudget + evBytes > maxBytes) {
-      break;
-    }
-    byteBudget += evBytes;
-    boundedRev.push(ev);
-  }
-  return boundedRev.reverse();
-}
-
-const DEFAULT_PERMISSION_OPTIONS: PermissionOption[] = [
-  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
-  { optionId: "allow_always", name: "Always allow", kind: "allow_always" },
-  { optionId: "reject_once", name: "Reject", kind: "reject_once" },
-];
-
-const ALLOWED_PERMISSION_OPTION_IDS = new Set([
-  "allow_once",
-  "allow_always",
-  "reject_once",
-  "reject_always",
-]);
-
 const DEFAULT_MODE_OPTIONS: ConfigOptionValue[] = [
   { value: "build", name: "Build" },
   { value: "plan", name: "Plan" },
 ];
-
-function asRecord(val: unknown): Record<string, unknown> | null {
-  return val && typeof val === "object" && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
-}
-
-function asString(val: unknown): string | undefined {
-  return typeof val === "string" && val.trim().length > 0 ? val.trim() : undefined;
-}
-
-function asNumber(val: unknown): number | undefined {
-  return typeof val === "number" && Number.isFinite(val) ? val : undefined;
-}
 
 function normalizeTimestampMs(val: unknown, fallback: number): number {
   const n = asNumber(val);
@@ -303,6 +210,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
 
   private readonly connections = new Set<ClientSubscriber>();
   private readonly threads = new Map<string, BridgedThreadState>();
+  private readonly permissions = new BridgePermissionMediator();
   private engines: EngineDescriptor[] = [];
   private defaultEngineId = "opencode";
   private modelLimitByKey = new Map<string, number>();
@@ -624,17 +532,12 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
         createdAt,
         updatedAt,
       },
-      syncEpoch: this.makeSyncEpoch(id),
+      timeline: new BridgeThreadTimeline({ initialSyncEpoch: this.makeSyncEpoch(id) }),
       hydrated: false,
       hydratingSseBuffer: [],
       segments: [initialSegment],
       segmentCounter: 1,
-      events: [],
-      eventByteSizes: [],
-      retainedBytes: 0,
-      evictedUpToSeq: 0,
       subscribers: new Set(),
-      pendingPermissions: new Map(),
       selectedProviderId: this.defaultEngineId,
       selectedModelId: defaultModelId,
       selectedModeId: "build",
@@ -671,6 +574,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
         if (removed) {
           this.clearThreadTimers(removed);
         }
+        this.permissions.clearThread(existingId);
         this.threads.delete(existingId);
         this.broadcastAll({ type: "thread_deleted", threadId: existingId });
       }
@@ -691,31 +595,16 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
     ts = Date.now(),
     emitLive = true,
   ): EventRecord {
-    const seq = state.summary.latestSeq + 1;
-    const ev: EventRecord = {
-      seq,
-      ts,
+    const ev = state.timeline.append({
       threadId: state.summary.threadId,
       segmentId: state.summary.activeSegmentId,
       kind,
       payload,
-    };
-    const evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8");
-    state.events.push(ev);
-    state.eventByteSizes.push(evBytes);
-    state.retainedBytes += evBytes;
-    while (
-      state.events.length > MAX_RETAINED_EVENTS_PER_THREAD ||
-      (state.events.length > 1 && state.retainedBytes > MAX_RETAINED_BYTES_PER_THREAD)
-    ) {
-      const dropped = state.events.shift()!;
-      const droppedBytes = state.eventByteSizes.shift() ?? 0;
-      state.retainedBytes = Math.max(0, state.retainedBytes - droppedBytes);
-      state.evictedUpToSeq = Math.max(state.evictedUpToSeq, dropped.seq);
-    }
+      ts,
+    });
     state.summary = {
       ...state.summary,
-      latestSeq: seq,
+      latestSeq: ev.seq,
       updatedAt: Math.max(state.summary.updatedAt, ts),
     };
     if (emitLive) {
@@ -1022,11 +911,8 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
         if (state.hydrated) return;
         // Rebuild timeline cleanly from canonical history if pre-subscription SSE events arrived
         // before initial hydration (no subscribers exist yet, so this preserves strict chronological order).
-        if (state.events.length > 0) {
-          state.events = [];
-          state.eventByteSizes = [];
-          state.retainedBytes = 0;
-          state.evictedUpToSeq = 0;
+        if (state.timeline.events.length > 0) {
+          state.timeline.reset(this.makeSyncEpoch(state.summary.threadId));
           state.summary = { ...state.summary, latestSeq: 0 };
           state.seenUserMessageIds.clear();
           state.seenCompletedAssistantIds.clear();
@@ -1034,15 +920,14 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
           state.seenToolCallIds.clear();
           state.lastToolSignature.clear();
           this.clearThreadTimers(state);
-          state.syncEpoch = this.makeSyncEpoch(state.summary.threadId);
         }
         this.applyMessageEntries(state, entries, false);
-        if (state.pendingPermissions.size > 0) {
+        if (this.permissions.list(state.summary.threadId).length > 0) {
           const activePerms = await this.httpClient.listPermissions().catch(() => null);
           this.reconcilePendingPermissionsFromServer(state, activePerms, "hydrate_resync", false);
         }
         // Re-append active permission_request frames so timeline matches pendingPermissions
-        for (const pending of state.pendingPermissions.values()) {
+        for (const pending of this.permissions.list(state.summary.threadId)) {
           this.appendEvent(
             state,
             "permission_request",
@@ -1086,14 +971,13 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
     state: BridgedThreadState,
     resolvedByClientId: string,
   ): void {
-    for (const permId of Array.from(state.pendingPermissions.keys())) {
-      state.pendingPermissions.delete(permId);
+    this.permissions.failClosedAll(state.summary.threadId, (perm) => {
       this.appendEvent(state, "permission_resolved", {
-        requestId: permId,
+        requestId: perm.requestId,
         outcome: "cancelled",
         resolvedByClientId,
       });
-    }
+    });
   }
 
   private reconcilePendingPermissionsFromServer(
@@ -1102,34 +986,30 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
     resolvedByClientId: string,
     emitLive: boolean,
   ): void {
-    if (!activePerms || state.pendingPermissions.size === 0) return;
+    const threadId = state.summary.threadId;
+    if (!activePerms || this.permissions.list(threadId).length === 0) return;
     const activeIdsForSession = new Set<string>();
     for (const item of activePerms) {
       const permId = asString(item.id) ?? asString(item.requestID) ?? asString(item.permissionID);
       if (!permId) continue;
       const sid = asString(item.sessionID);
-      if (sid && sid !== state.summary.threadId) continue;
+      if (sid && sid !== threadId) continue;
       activeIdsForSession.add(permId);
     }
-    let removedAny = false;
-    for (const permId of Array.from(state.pendingPermissions.keys())) {
-      if (!activeIdsForSession.has(permId)) {
-        state.pendingPermissions.delete(permId);
-        removedAny = true;
-        this.appendEvent(
-          state,
-          "permission_resolved",
-          {
-            requestId: permId,
-            outcome: "cancelled",
-            resolvedByClientId,
-          },
-          Date.now(),
-          emitLive,
-        );
-      }
-    }
-    if (removedAny && state.pendingPermissions.size === 0 && state.summary.status === "waiting_permission") {
+    const removed = this.permissions.reconcile(threadId, activeIdsForSession, (perm) => {
+      this.appendEvent(
+        state,
+        "permission_resolved",
+        {
+          requestId: perm.requestId,
+          outcome: "cancelled",
+          resolvedByClientId,
+        },
+        Date.now(),
+        emitLive,
+      );
+    });
+    if (removed > 0 && this.permissions.list(threadId).length === 0 && state.summary.status === "waiting_permission") {
       this.setThreadStatus(state, state.activeTurnCompleted ? "idle" : "running", emitLive);
     }
   }
@@ -1139,7 +1019,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
     const targets = Array.from(this.threads.values()).filter(
       (s) => s.hydrated || s.subscribers.size > 0,
     );
-    const hasPendingPermissions = targets.some((s) => s.pendingPermissions.size > 0);
+    const hasPendingPermissions = targets.some((s) => this.permissions.list(s.summary.threadId).length > 0);
     const activePermsPromise = hasPendingPermissions
       ? this.httpClient.listPermissions().catch(() => null)
       : Promise.resolve(null);
@@ -1245,6 +1125,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
         const removed = this.threads.get(id);
         if (!removed) return;
         this.clearThreadTimers(removed);
+        this.permissions.clearThread(id);
         this.threads.delete(id);
         this.broadcastAll({ type: "thread_deleted", threadId: id });
         return;
@@ -1260,7 +1141,10 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
           state.activeTurnCompleted = false;
           this.setThreadStatus(state, "running");
         } else if (stType === "idle") {
-          this.setThreadStatus(state, state.pendingPermissions.size > 0 ? "waiting_permission" : "idle");
+          this.setThreadStatus(
+            state,
+            this.permissions.list(state.summary.threadId).length > 0 ? "waiting_permission" : "idle",
+          );
         }
         return;
       }
@@ -1390,7 +1274,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
         setBoundedMap(state.emittedPartLength, partId, prevLen + delta.length);
         const kind: ThreadEventKind = field === "reasoning" ? "thought_chunk" : "message_chunk";
         this.appendEvent(state, kind, { text: delta });
-        if (state.summary.status !== "running" && state.pendingPermissions.size === 0) {
+        if (state.summary.status !== "running" && this.permissions.list(state.summary.threadId).length === 0) {
           this.setThreadStatus(state, "running");
         }
         return;
@@ -1413,7 +1297,11 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
           state.activeTurnCompleted = false;
         }
         this.applyMessagePart(state, part, role, Date.now(), true);
-        if (role === "assistant" && state.summary.status !== "running" && state.pendingPermissions.size === 0) {
+        if (
+          role === "assistant" &&
+          state.summary.status !== "running" &&
+          this.permissions.list(state.summary.threadId).length === 0
+        ) {
           this.setThreadStatus(state, "running");
         }
         return;
@@ -1426,7 +1314,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
         if (!sessionId || !permId) return;
         const state = this.threads.get(sessionId);
         if (!state) return;
-        if (state.pendingPermissions.has(permId)) return;
+        if (this.permissions.has(sessionId, permId)) return;
 
         const permissionType = asString(props.permission) ?? asString(props.type) ?? "tool";
         const patterns = Array.isArray(props.patterns)
@@ -1446,10 +1334,10 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
           interactionType: "permission",
           ...(patterns.length > 0 ? { description: patterns.join("\n") } : {}),
           ...(Object.keys(metadata).length > 0 ? { rawInput: metadata } : {}),
-          options: DEFAULT_PERMISSION_OPTIONS,
+          options: [...DEFAULT_BRIDGE_PERMISSION_OPTIONS],
           createdAt: Date.now(),
         };
-        state.pendingPermissions.set(permId, pending);
+        if (!this.permissions.add(sessionId, pending)) return;
         this.appendEvent(state, "permission_request", { ...pending });
         this.setThreadStatus(state, "waiting_permission");
         return;
@@ -1460,8 +1348,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
         const permId = asString(props.requestID) ?? asString(props.permissionID) ?? asString(props.id);
         if (!sessionId || !permId) return;
         const state = this.threads.get(sessionId);
-        if (!state || !state.pendingPermissions.has(permId)) return;
-        state.pendingPermissions.delete(permId);
+        if (!state || !this.permissions.remove(sessionId, permId)) return;
         const replyVal = asString(props.reply) ?? asString(props.response) ?? "once";
         const outcome: "selected" | "cancelled" = replyVal === "reject" ? "cancelled" : "selected";
         const optionId =
@@ -1472,7 +1359,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
           optionId,
           resolvedByClientId: "opencode_desktop",
         });
-        if (state.pendingPermissions.size === 0 && state.summary.status === "waiting_permission") {
+        if (this.permissions.list(sessionId).length === 0 && state.summary.status === "waiting_permission") {
           this.setThreadStatus(state, "running");
         }
         return;
@@ -1616,6 +1503,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
     if (removed) {
       this.clearThreadTimers(removed);
     }
+    this.permissions.clearThread(threadId);
     this.threads.delete(threadId);
     this.broadcastAll({ type: "thread_deleted", threadId });
     return { deleted: true, threadId };
@@ -1712,57 +1600,14 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
     }
     await this.ensureHydrated(state);
     state.subscribers.add(sub);
-
-    const evictedGap = afterSeq > 0 && afterSeq < state.evictedUpToSeq;
-    const epochMismatch =
-      (clientSyncEpoch !== undefined && clientSyncEpoch !== state.syncEpoch) ||
-      afterSeq > state.summary.latestSeq ||
-      evictedGap;
-    const effectiveAfterSeq = epochMismatch ? 0 : Math.max(0, afterSeq);
-    const matching = state.events.filter((ev) => ev.seq > effectiveAfterSeq);
-
-    const config = this.buildConfigSnapshot(state);
-    const pendingPermissions = Array.from(state.pendingPermissions.values());
-    const baseOverheadBytes = Buffer.byteLength(
-      JSON.stringify({
-        type: "sync_batch",
-        threadId,
-        thread: state.summary,
-        segments: state.segments,
-        events: [],
-        latestSeq: state.summary.latestSeq,
-        pendingPermissions,
-        config,
-        syncEpoch: state.syncEpoch,
-        fullReset: true,
-        hasOlder: true,
-        historyCursor: String(state.summary.latestSeq),
-      }),
-      "utf8",
-    );
-    const eventBudgetBytes = Math.max(64 * 1024, MAX_SYNC_BATCH_BYTES - baseOverheadBytes);
-    const windowed =
-      effectiveAfterSeq === 0 && matching.length > MAX_INITIAL_SYNC_BATCH_EVENTS
-        ? matching.slice(-MAX_INITIAL_SYNC_BATCH_EVENTS)
-        : matching;
-    const events = boundTailEvents(windowed, eventBudgetBytes);
-    const truncatedByWindowOrSize = events.length < matching.length;
-    const hasOlder = truncatedByWindowOrSize && events.length > 0;
-    const fullReset = epochMismatch || (effectiveAfterSeq > 0 && truncatedByWindowOrSize);
-
-    return {
-      type: "sync_batch",
-      threadId,
-      thread: { ...state.summary },
-      segments: state.segments.map((s) => ({ ...s })),
-      events,
-      latestSeq: state.summary.latestSeq,
-      pendingPermissions,
-      config,
-      syncEpoch: state.syncEpoch,
-      ...(fullReset ? { fullReset: true } : {}),
-      ...(hasOlder ? { hasOlder: true, historyCursor: String(events[0]!.seq) } : { hasOlder: false }),
-    };
+    return state.timeline.buildSyncBatch({
+      thread: state.summary,
+      segments: state.segments,
+      afterSeq,
+      clientSyncEpoch,
+      pendingPermissions: this.permissions.list(threadId),
+      config: this.buildConfigSnapshot(state),
+    });
   }
 
   getThreadHistory(
@@ -1775,38 +1620,12 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
     if (!state) {
       throw createDaemonError("THREAD_NOT_FOUND", `Unknown OpenCode session: ${threadId}`);
     }
-    if (clientSyncEpoch !== undefined && clientSyncEpoch !== state.syncEpoch) {
-      throw createDaemonError("SYNC_EPOCH_CHANGED", "Timeline changed while reading older history");
-    }
-    const beforeSeq = Number(historyCursor);
-    if (!Number.isSafeInteger(beforeSeq) || beforeSeq <= 0 || historyCursor !== String(beforeSeq)) {
-      throw createDaemonError("INVALID_HISTORY_CURSOR", "Invalid OpenCode history cursor");
-    }
-    const olderMatching = state.events.filter((ev) => ev.seq < beforeSeq);
-    const windowed =
-      olderMatching.length > MAX_HISTORY_PAGE_EVENTS
-        ? olderMatching.slice(-MAX_HISTORY_PAGE_EVENTS)
-        : olderMatching;
-    const overheadBytes = Buffer.byteLength(
-      JSON.stringify({
-        threadId,
-        events: [],
-        hasOlder: true,
-        nextCursor: String(beforeSeq),
-        syncEpoch: state.syncEpoch,
-      }),
-      "utf8",
-    );
-    const eventBudgetBytes = Math.max(64 * 1024, MAX_SYNC_BATCH_BYTES - overheadBytes);
-    const events = boundTailEvents(windowed, eventBudgetBytes);
-    const hasOlder = events.length < olderMatching.length;
-    return {
+    return state.timeline.buildHistoryPage({
       threadId,
-      events,
-      hasOlder,
-      ...(hasOlder && events.length > 0 ? { nextCursor: String(events[0]!.seq) } : {}),
-      syncEpoch: state.syncEpoch,
-    };
+      historyCursor,
+      clientSyncEpoch,
+      label: "OpenCode",
+    });
   }
 
   unsubscribeThread(threadId: string, sub: ClientSubscriber): void {
@@ -1866,7 +1685,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
         ...(state.selectedModeId ? { agent: state.selectedModeId } : {}),
       });
     } catch (err) {
-      if (state.summary.status === "running" && state.pendingPermissions.size === 0) {
+      if (state.summary.status === "running" && this.permissions.list(threadId).length === 0) {
         this.setThreadStatus(state, prevStatus);
       }
       throw err;
@@ -1909,7 +1728,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
     if (!state) {
       throw createDaemonError("THREAD_NOT_FOUND", `Unknown OpenCode session: ${threadId}`);
     }
-    if (outcome === "selected" && (!optionId || !ALLOWED_PERMISSION_OPTION_IDS.has(optionId))) {
+    if (outcome === "selected" && (!optionId || !STANDARD_PERMISSION_OPTION_IDS.has(optionId))) {
       throw createDaemonError(
         "INVALID_OPTION",
         `Unknown permission optionId "${optionId ?? ""}" for OpenCode permission reply`,
@@ -1922,32 +1741,40 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
           ? "always"
           : "once";
 
+    const claim = this.permissions.has(threadId, requestId)
+      ? this.permissions.claim(threadId, requestId)
+      : undefined;
+
     try {
       await this.httpClient.replyPermission(threadId, requestId, decision, extra?.message);
     } catch (err) {
       if ((err as { code?: string })?.code === "PERMISSION_STALE") {
-        if (state.pendingPermissions.delete(requestId)) {
+        const removed = claim ? claim.commit() : Boolean(this.permissions.remove(threadId, requestId));
+        if (removed) {
           this.appendEvent(state, "permission_resolved", {
             requestId,
             outcome: "cancelled",
             resolvedByClientId: "opencode_host_stale",
           });
-          if (state.pendingPermissions.size === 0 && state.summary.status === "waiting_permission") {
+          if (this.permissions.list(threadId).length === 0 && state.summary.status === "waiting_permission") {
             this.setThreadStatus(state, state.activeTurnCompleted ? "idle" : "running");
           }
         }
+      } else {
+        claim?.rollback();
       }
       throw err;
     }
 
-    if (state.pendingPermissions.delete(requestId)) {
+    const removed = claim ? claim.commit() : Boolean(this.permissions.remove(threadId, requestId));
+    if (removed) {
       this.appendEvent(state, "permission_resolved", {
         requestId,
         outcome: decision === "reject" ? "cancelled" : "selected",
         ...(optionId ? { optionId } : {}),
         resolvedByClientId,
       });
-      if (state.pendingPermissions.size === 0 && state.summary.status === "waiting_permission") {
+      if (this.permissions.list(threadId).length === 0 && state.summary.status === "waiting_permission") {
         this.setThreadStatus(state, state.activeTurnCompleted ? "idle" : "running");
       }
     }
@@ -2105,6 +1932,7 @@ export class OpenCodeBridgeBackend implements KiteonSessionBackend {
       this.clearThreadTimers(state);
       state.subscribers.clear();
     }
+    this.permissions.clearAll();
     this.threads.clear();
   }
 }

@@ -1678,13 +1678,18 @@ test("OpenCodeBridgeBackend P2 Part B regressions: deletion broadcast, role buff
         });
         const threadsMap = (
           bridge as unknown as {
-            threads: Map<string, { pendingPermissions: Map<string, unknown>; hydratingSseBuffer: Array<{ type: string }> }>;
+            threads: Map<string, { hydratingSseBuffer: Array<{ type: string }> }>;
           }
         ).threads;
+        const permissionsMediator = (
+          bridge as unknown as {
+            permissions: { has(threadId: string, requestId: string): boolean };
+          }
+        ).permissions;
         await waitFor(() => threadsMap.get("ses_fail_hyd")?.hydratingSseBuffer.some((e) => e.type === "permission.asked"));
         releaseFailHydrate!();
         await assert.rejects(() => failHydPromise, { code: "BACKEND_UNAVAILABLE" });
-        assert.equal(threadsMap.get("ses_fail_hyd")?.pendingPermissions.has("perm_hp"), true);
+        assert.equal(permissionsMediator.has("ses_fail_hyd", "perm_hp"), true);
 
         // i) 16 MiB per-thread retained byte cap & 8,000 dedup cap & shutdown clears threads
         const mainState = (
@@ -1692,8 +1697,10 @@ test("OpenCodeBridgeBackend P2 Part B regressions: deletion broadcast, role buff
             threads: Map<
               string,
               {
-                events: Array<{ seq: number }>;
-                retainedBytes: number;
+                timeline: {
+                  events: readonly Array<{ seq: number }>[number][];
+                  retainedBytes: number;
+                };
                 seenUserMessageIds: Set<string>;
               }
             >;
@@ -1714,8 +1721,14 @@ test("OpenCodeBridgeBackend P2 Part B regressions: deletion broadcast, role buff
           });
         }
         await waitFor(() => mainState.seenUserMessageIds.has("m_big_11"));
-        assert.ok(mainState.retainedBytes <= 16 * 1024 * 1024, `retainedBytes=${mainState.retainedBytes} must be <= 16 MiB`);
-        const histPage = bridge.getThreadHistory("ses_main", String(mainState.events[mainState.events.length - 1]!.seq));
+        assert.ok(
+          mainState.timeline.retainedBytes <= 16 * 1024 * 1024,
+          `retainedBytes=${mainState.timeline.retainedBytes} must be <= 16 MiB`,
+        );
+        const histPage = bridge.getThreadHistory(
+          "ses_main",
+          String(mainState.timeline.events[mainState.timeline.events.length - 1]!.seq),
+        );
         assert.ok(Buffer.byteLength(JSON.stringify(histPage), "utf8") <= 2 * 1024 * 1024);
 
         // j) 8,000 dedup cap on OpenCode's 6 dedup Maps/Sets (e.g. messageRoleById)

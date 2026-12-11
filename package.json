@@ -13,13 +13,13 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "build": "npm --workspace=@kiteon/protocol run build && npm --workspace=@kiteon/adapter-sdk run build && npm --workspace=@kiteon/adapter-zcode run build && npm --workspace=@kiteon/relay run build && npm --workspace=@kiteon/daemon run build && npm --workspace=@kiteon/bridge-paseo run build && npm --workspace=@kiteon/bridge-opencode run build && npm --workspace=@kiteon/bridge-qwen run build",
+    "build": "npm --workspace=@kiteon/protocol run build && npm --workspace=@kiteon/adapter-sdk run build && npm --workspace=@kiteon/bridge-sdk run build && npm --workspace=@kiteon/adapter-zcode run build && npm --workspace=@kiteon/relay run build && npm --workspace=@kiteon/daemon run build && npm --workspace=@kiteon/bridge-paseo run build && npm --workspace=@kiteon/bridge-opencode run build && npm --workspace=@kiteon/bridge-qwen run build",
     "lint": "biome lint packages",
     "lint:fix": "biome lint --write packages",
     "format": "biome format --write packages",
     "format:check": "biome format packages",
-    "test": "npm --workspace=@kiteon/protocol run test && npm --workspace=@kiteon/adapter-sdk run test && npm --workspace=@kiteon/adapter-zcode run test && npm --workspace=@kiteon/relay run test && npm --workspace=@kiteon/daemon run test && npm --workspace=@kiteon/bridge-paseo run test && npm --workspace=@kiteon/bridge-opencode run test && npm --workspace=@kiteon/bridge-qwen run test",
-    "typecheck": "npm run build && npm --workspace=@kiteon/protocol run typecheck && npm --workspace=@kiteon/adapter-sdk run typecheck && npm --workspace=@kiteon/adapter-zcode run typecheck && npm --workspace=@kiteon/relay run typecheck && npm --workspace=@kiteon/daemon run typecheck && npm --workspace=@kiteon/bridge-paseo run typecheck && npm --workspace=@kiteon/bridge-opencode run typecheck && npm --workspace=@kiteon/bridge-qwen run typecheck"
+    "test": "npm --workspace=@kiteon/protocol run test && npm --workspace=@kiteon/adapter-sdk run test && npm --workspace=@kiteon/bridge-sdk run test && npm --workspace=@kiteon/adapter-zcode run test && npm --workspace=@kiteon/relay run test && npm --workspace=@kiteon/daemon run test && npm --workspace=@kiteon/bridge-paseo run test && npm --workspace=@kiteon/bridge-opencode run test && npm --workspace=@kiteon/bridge-qwen run test",
+    "typecheck": "npm run build && npm --workspace=@kiteon/protocol run typecheck && npm --workspace=@kiteon/adapter-sdk run typecheck && npm --workspace=@kiteon/bridge-sdk run typecheck && npm --workspace=@kiteon/adapter-zcode run typecheck && npm --workspace=@kiteon/relay run typecheck && npm --workspace=@kiteon/daemon run typecheck && npm --workspace=@kiteon/bridge-paseo run typecheck && npm --workspace=@kiteon/bridge-opencode run typecheck && npm --workspace=@kiteon/bridge-qwen run typecheck"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",

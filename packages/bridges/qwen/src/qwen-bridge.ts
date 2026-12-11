@@ -1,5 +1,15 @@
 import crypto from "node:crypto";
 import {
+  asNumber,
+  asRecord,
+  asString,
+  BridgePermissionMediator,
+  BridgeThreadTimeline,
+  ConnectorManifestV1,
+  CONTROL_CHARS_RE,
+  DEFAULT_BRIDGE_PERMISSION_OPTIONS,
+} from "@kiteon/bridge-sdk";
+import {
   BackendCapabilitiesSnapshot,
   compactDiffTexts,
   ConfigOption,
@@ -47,6 +57,21 @@ import {
   QwenSseEnvelope,
 } from "./qwen-http.js";
 
+export const KITEON_CONNECTOR_MANIFEST: ConnectorManifestV1 = {
+  schemaVersion: 1,
+  connectorId: "qwen",
+  displayName: "Qwen Code Server Bridge",
+  continuityMode: "live_desktop",
+  protocolSummary: "Official Apache-2.0 Qwen Code HTTP/SSE Daemon (qwen serve)",
+  deleteSemantics: "delete",
+  verificationTier: "contract_verified",
+  source: "builtin",
+  packageName: "@kiteon/bridge-qwen",
+  exportName: "createQwenBridgeBackend",
+  defaultUrl: DEFAULT_QWEN_SERVER_URL,
+  envSecretVars: ["QWEN_SERVER_TOKEN"],
+};
+
 export interface QwenBridgeOptions {
   dataDir: string;
   daemonName?: string;
@@ -70,16 +95,11 @@ interface PendingUserChunk {
 
 interface QwenThreadState {
   summary: ThreadSummary;
-  syncEpoch: string;
+  timeline: BridgeThreadTimeline;
   loaded: boolean;
   loadingPromise?: Promise<void>;
   segments: EngineSegment[];
-  events: EventRecord[];
-  eventByteSizes: number[];
-  retainedBytes: number;
-  evictedUpToSeq: number;
   subscribers: Set<ClientSubscriber>;
-  pendingPermissions: Map<string, PendingPermission>;
   selectedModelId?: string;
   selectedModeId: string;
   availableCommands: SlashCommandInfo[];
@@ -96,103 +116,17 @@ interface QwenThreadState {
   lastSseDisconnectReason?: string;
 }
 
-const MAX_RETAINED_EVENTS_PER_THREAD = 8_000;
-const MAX_RETAINED_BYTES_PER_THREAD = 16 * 1024 * 1024;
-const MAX_INITIAL_SYNC_BATCH_EVENTS = 400;
-const MAX_HISTORY_PAGE_EVENTS = 400;
 const MAX_SEEN_EVENT_IDS = 10_000;
 const MAX_HYDRATING_SSE_BUFFER = 4000;
 const USER_CHUNK_COALESCE_MS = 25;
 const MAX_TOOL_OUTPUT_CHARS = 65_536;
-const MAX_SYNC_BATCH_BYTES = 2 * 1024 * 1024;
-const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const QWEN_ENGINE_ID = "qwen";
-
-function clipTextBounded(value: string, maxChars: number): string {
-  if (value.length <= maxChars) return value;
-  return `${value.slice(0, maxChars)}\n... [truncated]`;
-}
-
-function compactOversizedEvent(ev: EventRecord, maxBytes: number): EventRecord {
-  const payload: Record<string, unknown> = { ...ev.payload, truncated: true };
-  if (typeof payload.text === "string") payload.text = clipTextBounded(payload.text, 4096);
-  if (typeof payload.rawOutput === "string") payload.rawOutput = clipTextBounded(payload.rawOutput, 4096);
-  if ("rawInput" in payload) payload.rawInput = { truncated: true };
-  if ("content" in payload) delete payload.content;
-  if (Array.isArray(payload.diffs)) {
-    payload.diffs = payload.diffs.slice(0, 2).map((d) =>
-      d && typeof d === "object"
-        ? {
-            path: typeof (d as Record<string, unknown>).path === "string" ? (d as Record<string, unknown>).path : "",
-            ...(typeof (d as Record<string, unknown>).oldText === "string"
-              ? { oldText: clipTextBounded((d as Record<string, unknown>).oldText as string, 2048) }
-              : {}),
-            newText:
-              typeof (d as Record<string, unknown>).newText === "string"
-                ? clipTextBounded((d as Record<string, unknown>).newText as string, 2048)
-                : "",
-          }
-        : d,
-    );
-  }
-  const compacted: EventRecord = { ...ev, payload };
-  if (Buffer.byteLength(JSON.stringify(compacted), "utf8") <= maxBytes) {
-    return compacted;
-  }
-  return {
-    ...ev,
-    payload: {
-      truncated: true,
-      ...(typeof ev.payload.toolCallId === "string" ? { toolCallId: ev.payload.toolCallId } : {}),
-      ...(typeof ev.payload.title === "string" ? { title: clipTextBounded(ev.payload.title, 256) } : {}),
-      ...(typeof ev.payload.status === "string" ? { status: ev.payload.status } : {}),
-      ...(typeof ev.payload.text === "string" ? { text: clipTextBounded(ev.payload.text, 1024) } : {}),
-    },
-  };
-}
-
-function boundTailEvents(events: EventRecord[], maxBytes: number): EventRecord[] {
-  let byteBudget = 0;
-  const boundedRev: EventRecord[] = [];
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    let ev = events[i]!;
-    let evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8");
-    if (evBytes > maxBytes) {
-      ev = compactOversizedEvent(ev, Math.max(2048, maxBytes));
-      evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8");
-    }
-    if (boundedRev.length > 0 && byteBudget + evBytes > maxBytes) {
-      break;
-    }
-    byteBudget += evBytes;
-    boundedRev.push(ev);
-  }
-  return boundedRev.reverse();
-}
-
-const DEFAULT_PERMISSION_OPTIONS: PermissionOption[] = [
-  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
-  { optionId: "allow_always", name: "Always allow", kind: "allow_always" },
-  { optionId: "reject_once", name: "Reject", kind: "reject_once" },
-];
 
 const DEFAULT_MODE_OPTIONS: ConfigOptionValue[] = [
   { value: "default", name: "Default" },
   { value: "plan", name: "Plan" },
   { value: "auto-edit", name: "Auto Edit" },
 ];
-
-function asRecord(val: unknown): Record<string, unknown> | null {
-  return val && typeof val === "object" && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
-}
-
-function asString(val: unknown): string | undefined {
-  return typeof val === "string" && val.trim().length > 0 ? val.trim() : undefined;
-}
-
-function asNumber(val: unknown): number | undefined {
-  return typeof val === "number" && Number.isFinite(val) ? val : undefined;
-}
 
 function parseTimestamp(val: unknown, fallback: number): number {
   if (typeof val === "number" && Number.isFinite(val) && val > 0) {
@@ -299,7 +233,7 @@ function sanitizeUpstreamEventId(raw: unknown): string | undefined {
 }
 
 function mapPermissionOptions(raw: unknown): PermissionOption[] {
-  if (!Array.isArray(raw) || raw.length === 0) return DEFAULT_PERMISSION_OPTIONS;
+  if (!Array.isArray(raw) || raw.length === 0) return [...DEFAULT_BRIDGE_PERMISSION_OPTIONS];
   const out: PermissionOption[] = [];
   for (const item of raw) {
     const rec = asRecord(item);
@@ -323,7 +257,7 @@ function mapPermissionOptions(raw: unknown): PermissionOption[] {
               : "allow_once";
     out.push({ optionId, name, kind });
   }
-  return out.length > 0 ? out : DEFAULT_PERMISSION_OPTIONS;
+  return out.length > 0 ? out : [...DEFAULT_BRIDGE_PERMISSION_OPTIONS];
 }
 
 /**
@@ -341,6 +275,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
   private readonly processEpoch: string;
   private readonly connections = new Set<ClientSubscriber>();
   private readonly threads = new Map<string, QwenThreadState>();
+  private readonly permissions = new BridgePermissionMediator();
   private engines: EngineDescriptor[] = [];
   private defaultEngineId = QWEN_ENGINE_ID;
   private defaultWorkspaceCwd = "/workspace";
@@ -542,15 +477,10 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
         createdAt,
         updatedAt,
       },
-      syncEpoch: this.makeSyncEpoch(id),
+      timeline: new BridgeThreadTimeline({ initialSyncEpoch: this.makeSyncEpoch(id) }),
       loaded: false,
       segments: [initialSegment],
-      events: [],
-      eventByteSizes: [],
-      retainedBytes: 0,
-      evictedUpToSeq: 0,
       subscribers: new Set(),
-      pendingPermissions: new Map(),
       selectedModelId: defaultModelId,
       selectedModeId: modeId,
       availableCommands: [],
@@ -583,6 +513,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
           removed.sseHandle = null;
           removed.sseConnected = false;
         }
+        this.permissions.clearThread(existingId);
         this.threads.delete(existingId);
         this.broadcastAll({ type: "thread_deleted", threadId: existingId });
       }
@@ -614,31 +545,16 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     ts = Date.now(),
     emitLive = true,
   ): EventRecord {
-    const seq = state.summary.latestSeq + 1;
-    const ev: EventRecord = {
-      seq,
-      ts,
+    const ev = state.timeline.append({
       threadId: state.summary.threadId,
       segmentId: state.summary.activeSegmentId,
       kind,
       payload,
-    };
-    const evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8");
-    state.events.push(ev);
-    state.eventByteSizes.push(evBytes);
-    state.retainedBytes += evBytes;
-    while (
-      state.events.length > MAX_RETAINED_EVENTS_PER_THREAD ||
-      (state.events.length > 1 && state.retainedBytes > MAX_RETAINED_BYTES_PER_THREAD)
-    ) {
-      const dropped = state.events.shift()!;
-      const droppedBytes = state.eventByteSizes.shift() ?? 0;
-      state.retainedBytes = Math.max(0, state.retainedBytes - droppedBytes);
-      state.evictedUpToSeq = Math.max(state.evictedUpToSeq, dropped.seq);
-    }
+      ts,
+    });
     state.summary = {
       ...state.summary,
-      latestSeq: seq,
+      latestSeq: ev.seq,
       updatedAt: Math.max(state.summary.updatedAt, ts),
     };
     if (emitLive) {
@@ -668,20 +584,19 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     resolvedByClientId: string,
     emitLive = true,
   ): void {
-    for (const permId of Array.from(state.pendingPermissions.keys())) {
-      state.pendingPermissions.delete(permId);
+    this.permissions.failClosedAll(state.summary.threadId, (perm) => {
       this.appendEvent(
         state,
         "permission_resolved",
         {
-          requestId: permId,
+          requestId: perm.requestId,
           outcome: "cancelled",
           resolvedByClientId,
         },
         Date.now(),
         emitLive,
       );
-    }
+    });
   }
 
   private buildConfigSnapshot(state: QwenThreadState): SessionConfigSnapshot {
@@ -758,6 +673,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
         );
         if (!stillExists) {
           this.clearPendingUserChunk(state);
+          this.permissions.clearThread(state.summary.threadId);
           if (this.threads.delete(state.summary.threadId)) {
             this.broadcastAll({ type: "thread_deleted", threadId: state.summary.threadId });
           }
@@ -830,6 +746,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
               this.clearPendingUserChunk(state);
               state.sseHandle?.stop();
               state.sseHandle = null;
+              this.permissions.clearThread(state.summary.threadId);
               if (this.threads.delete(state.summary.threadId)) {
                 this.broadcastAll({ type: "thread_deleted", threadId: state.summary.threadId });
               }
@@ -953,7 +870,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
 
       case "permission_request": {
         const requestId = asString(data.requestId) ?? asString(data.id);
-        if (!requestId || state.pendingPermissions.has(requestId)) return;
+        if (!requestId || this.permissions.has(state.summary.threadId, requestId)) return;
         const toolCall = asRecord(data.toolCall);
         const title =
           asString(toolCall?.title) ?? asString(data.title) ?? "Approve tool action";
@@ -973,7 +890,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
           ...(diffs.length > 0 ? { diffs } : {}),
           createdAt: Date.now(),
         };
-        state.pendingPermissions.set(requestId, pending);
+        if (!this.permissions.add(state.summary.threadId, pending)) return;
         this.appendEvent(
           state,
           "permission_request",
@@ -997,7 +914,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       case "permission_resolved": {
         const requestId = asString(data.requestId) ?? asString(data.id);
         if (!requestId) return;
-        if (state.pendingPermissions.delete(requestId)) {
+        if (this.permissions.remove(state.summary.threadId, requestId)) {
           const outcomeObj = asRecord(data.outcome);
           const rawOutcome = asString(outcomeObj?.outcome) ?? asString(data.outcome);
           const optionId = asString(outcomeObj?.optionId) ?? asString(data.optionId);
@@ -1013,7 +930,10 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
             Date.now(),
             emitLive,
           );
-          if (state.pendingPermissions.size === 0 && state.summary.status === "waiting_permission") {
+          if (
+            this.permissions.list(state.summary.threadId).length === 0 &&
+            state.summary.status === "waiting_permission"
+          ) {
             this.setThreadStatus(state, "running", emitLive);
           }
         }
@@ -1048,6 +968,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
         this.clearPendingUserChunk(state);
         state.sseHandle?.stop();
         state.sseHandle = null;
+        this.permissions.clearThread(state.summary.threadId);
         if (this.threads.delete(state.summary.threadId)) {
           this.broadcastAll({ type: "thread_deleted", threadId: state.summary.threadId });
         }
@@ -1084,7 +1005,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
         if (!text) return;
         state.activeTurnCompleted = false;
         this.appendEvent(state, "message_chunk", { text }, Date.now(), emitLive);
-        if (state.summary.status !== "running" && state.pendingPermissions.size === 0) {
+        if (state.summary.status !== "running" && this.permissions.list(state.summary.threadId).length === 0) {
           this.setThreadStatus(state, "running", emitLive);
         }
         return;
@@ -1095,7 +1016,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
         if (!text) return;
         state.activeTurnCompleted = false;
         this.appendEvent(state, "thought_chunk", { text }, Date.now(), emitLive);
-        if (state.summary.status !== "running" && state.pendingPermissions.size === 0) {
+        if (state.summary.status !== "running" && this.permissions.list(state.summary.threadId).length === 0) {
           this.setThreadStatus(state, "running", emitLive);
         }
         return;
@@ -1406,6 +1327,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       existing.sseHandle = null;
       existing.sseConnected = false;
     }
+    this.permissions.clearThread(threadId);
     this.threads.delete(threadId);
     this.broadcastAll({ type: "thread_deleted", threadId });
     return { deleted: true, threadId };
@@ -1460,57 +1382,14 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     await this.ensureLoaded(state);
     this.flushPendingUserChunk(state);
     state.subscribers.add(sub);
-
-    const evictedGap = afterSeq > 0 && afterSeq < state.evictedUpToSeq;
-    const epochMismatch =
-      (clientSyncEpoch !== undefined && clientSyncEpoch !== state.syncEpoch) ||
-      afterSeq > state.summary.latestSeq ||
-      evictedGap;
-    const effectiveAfterSeq = epochMismatch ? 0 : Math.max(0, afterSeq);
-    const matching = state.events.filter((ev) => ev.seq > effectiveAfterSeq);
-
-    const config = this.buildConfigSnapshot(state);
-    const pendingPermissions = Array.from(state.pendingPermissions.values());
-    const baseOverheadBytes = Buffer.byteLength(
-      JSON.stringify({
-        type: "sync_batch",
-        threadId,
-        thread: state.summary,
-        segments: state.segments,
-        events: [],
-        latestSeq: state.summary.latestSeq,
-        pendingPermissions,
-        config,
-        syncEpoch: state.syncEpoch,
-        fullReset: true,
-        hasOlder: true,
-        historyCursor: String(state.summary.latestSeq),
-      }),
-      "utf8",
-    );
-    const eventBudgetBytes = Math.max(64 * 1024, MAX_SYNC_BATCH_BYTES - baseOverheadBytes);
-    const windowed =
-      effectiveAfterSeq === 0 && matching.length > MAX_INITIAL_SYNC_BATCH_EVENTS
-        ? matching.slice(-MAX_INITIAL_SYNC_BATCH_EVENTS)
-        : matching;
-    const events = boundTailEvents(windowed, eventBudgetBytes);
-    const truncatedByWindowOrSize = events.length < matching.length;
-    const hasOlder = truncatedByWindowOrSize && events.length > 0;
-    const fullReset = epochMismatch || (effectiveAfterSeq > 0 && truncatedByWindowOrSize);
-
-    return {
-      type: "sync_batch",
-      threadId,
-      thread: { ...state.summary },
-      segments: state.segments.map((s) => ({ ...s })),
-      events,
-      latestSeq: state.summary.latestSeq,
-      pendingPermissions,
-      config,
-      syncEpoch: state.syncEpoch,
-      ...(fullReset ? { fullReset: true } : {}),
-      ...(hasOlder ? { hasOlder: true, historyCursor: String(events[0]!.seq) } : { hasOlder: false }),
-    };
+    return state.timeline.buildSyncBatch({
+      thread: state.summary,
+      segments: state.segments,
+      afterSeq,
+      clientSyncEpoch,
+      pendingPermissions: this.permissions.list(threadId),
+      config: this.buildConfigSnapshot(state),
+    });
   }
 
   getThreadHistory(
@@ -1523,38 +1402,12 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     if (!state) {
       throw createDaemonError("THREAD_NOT_FOUND", `Unknown Qwen session: ${threadId}`);
     }
-    if (clientSyncEpoch !== undefined && clientSyncEpoch !== state.syncEpoch) {
-      throw createDaemonError("SYNC_EPOCH_CHANGED", "Timeline changed while reading older history");
-    }
-    const beforeSeq = Number(historyCursor);
-    if (!Number.isSafeInteger(beforeSeq) || beforeSeq <= 0 || historyCursor !== String(beforeSeq)) {
-      throw createDaemonError("INVALID_HISTORY_CURSOR", "Invalid Qwen history cursor");
-    }
-    const olderMatching = state.events.filter((ev) => ev.seq < beforeSeq);
-    const windowed =
-      olderMatching.length > MAX_HISTORY_PAGE_EVENTS
-        ? olderMatching.slice(-MAX_HISTORY_PAGE_EVENTS)
-        : olderMatching;
-    const overheadBytes = Buffer.byteLength(
-      JSON.stringify({
-        threadId,
-        events: [],
-        hasOlder: true,
-        nextCursor: String(beforeSeq),
-        syncEpoch: state.syncEpoch,
-      }),
-      "utf8",
-    );
-    const eventBudgetBytes = Math.max(64 * 1024, MAX_SYNC_BATCH_BYTES - overheadBytes);
-    const events = boundTailEvents(windowed, eventBudgetBytes);
-    const hasOlder = events.length < olderMatching.length;
-    return {
+    return state.timeline.buildHistoryPage({
       threadId,
-      events,
-      hasOlder,
-      ...(hasOlder && events.length > 0 ? { nextCursor: String(events[0]!.seq) } : {}),
-      syncEpoch: state.syncEpoch,
-    };
+      historyCursor,
+      clientSyncEpoch,
+      label: "Qwen",
+    });
   }
 
   unsubscribeThread(threadId: string, sub: ClientSubscriber): void {
@@ -1604,7 +1457,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
         ...(text.trim().length > 0 ? { text } : {}),
       });
     } catch (err) {
-      if (state.summary.status === "running" && state.pendingPermissions.size === 0) {
+      if (state.summary.status === "running" && this.permissions.list(threadId).length === 0) {
         this.setThreadStatus(state, prevStatus);
       }
       throw err;
@@ -1644,10 +1497,10 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     if (!state) {
       throw createDaemonError("THREAD_NOT_FOUND", `Unknown Qwen session: ${threadId}`);
     }
-    const pending = state.pendingPermissions.get(requestId);
+    const pending = this.permissions.get(threadId, requestId);
     if (outcome === "selected") {
       const allowedIds = new Set(
-        (pending?.options ?? DEFAULT_PERMISSION_OPTIONS).map((o) => o.optionId),
+        (pending?.options ?? DEFAULT_BRIDGE_PERMISSION_OPTIONS).map((o) => o.optionId),
       );
       if (!optionId || !allowedIds.has(optionId)) {
         throw createDaemonError(
@@ -1657,32 +1510,40 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
       }
     }
 
+    const claim = this.permissions.has(threadId, requestId)
+      ? this.permissions.claim(threadId, requestId)
+      : undefined;
+
     try {
       await this.httpClient.replyPermission(threadId, requestId, outcome, optionId);
     } catch (err) {
       if ((err as { code?: string })?.code === "PERMISSION_STALE") {
-        if (state.pendingPermissions.delete(requestId)) {
+        const removed = claim ? claim.commit() : Boolean(this.permissions.remove(threadId, requestId));
+        if (removed) {
           this.appendEvent(state, "permission_resolved", {
             requestId,
             outcome: "cancelled",
             resolvedByClientId: "qwen_host_stale",
           });
-          if (state.pendingPermissions.size === 0 && state.summary.status === "waiting_permission") {
+          if (this.permissions.list(threadId).length === 0 && state.summary.status === "waiting_permission") {
             this.setThreadStatus(state, state.activeTurnCompleted ? "idle" : "running");
           }
         }
+      } else {
+        claim?.rollback();
       }
       throw err;
     }
 
-    if (state.pendingPermissions.delete(requestId)) {
+    const removed = claim ? claim.commit() : Boolean(this.permissions.remove(threadId, requestId));
+    if (removed) {
       this.appendEvent(state, "permission_resolved", {
         requestId,
         outcome,
         ...(optionId ? { optionId } : {}),
         resolvedByClientId,
       });
-      if (state.pendingPermissions.size === 0 && state.summary.status === "waiting_permission") {
+      if (this.permissions.list(threadId).length === 0 && state.summary.status === "waiting_permission") {
         this.setThreadStatus(state, state.activeTurnCompleted ? "idle" : "running");
       }
     }
@@ -1837,6 +1698,7 @@ export class QwenBridgeBackend implements KiteonSessionBackend {
     }
     this.httpClient.abortAll();
     this.connections.clear();
+    this.permissions.clearAll();
     this.threads.clear();
   }
 }

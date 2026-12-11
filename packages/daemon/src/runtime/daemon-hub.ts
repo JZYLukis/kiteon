@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
+import { ConnectorManifestV1 } from "@kiteon/bridge-sdk";
 import {
   BackendCapabilitiesSnapshot,
   computeRelayChannelId,
@@ -28,6 +29,7 @@ import {
   createBackendFromHostConfig,
   CreateBackendParams,
 } from "./backend-factory.js";
+import { listConnectorManifests, resolveExternalBridgeSecrets } from "./connector-registry.js";
 import { discoverLocalHostsAndEngines, LocalDiscoveryReport } from "./discovery.js";
 import {
   ACP_ENGINE_PRESETS,
@@ -86,7 +88,7 @@ export interface EngineVerificationEntry {
 export interface LiveHandshakeProbeItem {
   id: string;
   name: string;
-  kind: "paseo" | "opencode" | "qwen" | "acp";
+  kind: "paseo" | "opencode" | "qwen" | "acp" | "external";
   ok: boolean;
   latencyMs: number;
   verificationTier: VerificationTier;
@@ -124,6 +126,7 @@ export interface DaemonStatusSnapshot {
     activeClients: number;
   };
   capabilities: BackendCapabilitiesSnapshot;
+  connectors: ConnectorManifestV1[];
   engines: EngineVerificationEntry[];
   presets: readonly AcpEnginePresetDefinition[];
   connectedClients: ConnectedClientInfo[];
@@ -147,15 +150,26 @@ export interface DaemonHubOptions {
   onRequestQuit?: () => void;
 }
 
-function backendConfigSignature(config: DaemonHostConfig, secrets: EffectiveSecrets): string {
+function backendConfigSignature(
+  config: DaemonHostConfig,
+  secrets: EffectiveSecrets,
+  env: NodeJS.ProcessEnv,
+): string {
   const enabled = config.enabledBackends;
   const hasPaseo = enabled.includes("paseo");
   const hasOpenCode = enabled.includes("opencode");
   const hasQwen = enabled.includes("qwen");
   const hasAcp = enabled.includes("acp");
+  const externalBridges = (config.externalBridges ?? [])
+    .filter((ext) => ext.enabled)
+    .map((ext) => ({
+      ...ext,
+      secretValue: ext.secretEnvVar ? env[ext.secretEnvVar]?.trim() ?? "" : "",
+    }));
   return JSON.stringify({
     backend: config.backend,
     enabledBackends: enabled,
+    externalBridges,
     paseo: hasPaseo
       ? {
           url: config.paseo.url,
@@ -337,6 +351,7 @@ export class DaemonHub {
       this.env.PASEO_PASSWORD,
       this.env.OPENCODE_SERVER_PASSWORD,
       this.env.QWEN_SERVER_TOKEN,
+      ...resolveExternalBridgeSecrets(this.config, this.env),
     ]);
   }
 
@@ -361,6 +376,7 @@ export class DaemonHub {
         secrets,
         identityHost: this.identityHost,
         journal: this.sharedJournal,
+        env: this.env,
         onLog: (level, msg) => this.logHub.log(level, "backend", msg),
       });
     } catch (err) {
@@ -696,6 +712,27 @@ export class DaemonHub {
       results.push(...acpProbes);
     }
 
+    for (const ext of (this.config.externalBridges ?? []).filter((item) => item.enabled)) {
+      const conn = connectorMap.get(ext.connectorId);
+      const ok = conn?.status === "online";
+      results.push({
+        id: ext.connectorId,
+        name: ext.displayName ?? ext.connectorId,
+        kind: "external",
+        ok,
+        latencyMs: 0,
+        verificationTier: "unverified_custom",
+        authRequired: false,
+        ...(!ok
+          ? {
+              error: this.logHub.redactText(
+                conn?.error || `External bridge "${ext.packageName}" is offline`,
+              ),
+            }
+          : {}),
+      });
+    }
+
     const okCount = results.filter((r) => r.ok).length;
     this.logHub.info("backend", `Live handshake probe finished (${okCount}/${results.length} passed)`);
     return results;
@@ -932,6 +969,9 @@ export class DaemonHub {
     if (nextSecrets.paseoPassword) this.logHub.addRedactedSecret(nextSecrets.paseoPassword);
     if (nextSecrets.opencodePassword) this.logHub.addRedactedSecret(nextSecrets.opencodePassword);
     if (nextSecrets.qwenToken) this.logHub.addRedactedSecret(nextSecrets.qwenToken);
+    for (const extSecret of resolveExternalBridgeSecrets(nextConfig, this.env)) {
+      this.logHub.addRedactedSecret(extSecret);
+    }
 
     // Pre-validate ACP engine list before mutating anything
     if (nextConfig.enabledBackends.includes("acp")) {
@@ -939,8 +979,8 @@ export class DaemonHub {
     }
 
     const needBackendSwap =
-      backendConfigSignature(prevConfig, prevSecrets) !==
-      backendConfigSignature(nextConfig, nextSecrets);
+      backendConfigSignature(prevConfig, prevSecrets, this.env) !==
+      backendConfigSignature(nextConfig, nextSecrets, this.env);
     const needRelayReload =
       relayConfigSignature(prevConfig, prevSecrets) !==
       relayConfigSignature(nextConfig, nextSecrets);
@@ -959,6 +999,7 @@ export class DaemonHub {
           secrets: nextSecrets,
           identityHost: this.identityHost,
           journal: this.sharedJournal,
+          env: this.env,
           onLog: (level, msg) => this.logHub.log(level, "backend", msg),
         });
       } catch (err) {
@@ -1122,6 +1163,15 @@ export class DaemonHub {
           modelsCount: eng.models?.length ?? 0,
         };
       }
+      if (origin !== "acp") {
+        return {
+          id: eng.id,
+          name: eng.connectorName ? `${eng.name} (${eng.connectorName})` : eng.name,
+          verification: "unverified_custom",
+          source: "bridge",
+          modelsCount: eng.models?.length ?? 0,
+        };
+      }
       const rawId = eng.connectorId && eng.id.startsWith(`${eng.connectorId}::`)
         ? eng.id.slice(eng.connectorId.length + 2)
         : eng.id;
@@ -1158,6 +1208,7 @@ export class DaemonHub {
         activeClients: this.relayUplink?.activeClientCount ?? 0,
       },
       capabilities,
+      connectors: listConnectorManifests(this.config),
       engines,
       presets: ACP_ENGINE_PRESETS,
       connectedClients: this.wsServer ? this.wsServer.sessionRouter.listConnectedClients() : [],

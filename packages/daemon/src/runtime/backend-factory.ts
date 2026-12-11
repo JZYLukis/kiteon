@@ -1,6 +1,4 @@
 import fs from "node:fs";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { AcpEngineConfig } from "../acp/acp-client.js";
 import { DaemonBackendKind } from "../cli-args.js";
 import { AggregateConnectorSpec, AggregateSessionBackend } from "../core/aggregate-backend.js";
@@ -8,6 +6,12 @@ import { KiteonSessionBackend } from "../core/backend.js";
 import { DaemonCore } from "../core/daemon-core.js";
 import { KiteonDaemonIdentityHost } from "../core/identity-host.js";
 import { EventJournal } from "../store/event-journal.js";
+import {
+  buildExternalConnectorSpec,
+  ExternalBridgeModuleLoader,
+  getBuiltinConnectorManifest,
+  loadBuiltinBridgeModule,
+} from "./connector-registry.js";
 import { resolveBundledZcodeAcpPath } from "./discovery.js";
 import { DaemonHostConfig, EffectiveSecrets } from "./host-config.js";
 
@@ -23,30 +27,8 @@ export interface PaseoBridgeModuleLike {
   }): Promise<KiteonSessionBackend>;
 }
 
-export async function loadPaseoBridgeModule(): Promise<PaseoBridgeModuleLike> {
-  const pkgName = "@kiteon/bridge-paseo";
-  try {
-    return (await import(pkgName)) as unknown as PaseoBridgeModuleLike;
-  } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") {
-      throw err;
-    }
-  }
-
-  const siblingCandidates = [
-    path.resolve(import.meta.dirname, "../../../../bridges/paseo/dist/src/index.js"),
-    path.resolve(import.meta.dirname, "../../../../bridge-paseo/dist/src/index.js"),
-  ];
-  for (const siblingEntry of siblingCandidates) {
-    if (fs.existsSync(siblingEntry)) {
-      return (await import(pathToFileURL(siblingEntry).href)) as unknown as PaseoBridgeModuleLike;
-    }
-  }
-
-  throw new Error(
-    `Paseo bridge package "${pkgName}" is not installed or built. Build the workspace ("npm run build") or install "${pkgName}" before using --backend paseo.`,
-  );
+export function loadPaseoBridgeModule(): Promise<PaseoBridgeModuleLike> {
+  return loadBuiltinBridgeModule<PaseoBridgeModuleLike>("paseo");
 }
 
 export interface OpenCodeBridgeModuleLike {
@@ -62,30 +44,8 @@ export interface OpenCodeBridgeModuleLike {
   }): Promise<KiteonSessionBackend>;
 }
 
-export async function loadOpenCodeBridgeModule(): Promise<OpenCodeBridgeModuleLike> {
-  const pkgName = "@kiteon/bridge-opencode";
-  try {
-    return (await import(pkgName)) as unknown as OpenCodeBridgeModuleLike;
-  } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") {
-      throw err;
-    }
-  }
-
-  const siblingCandidates = [
-    path.resolve(import.meta.dirname, "../../../../bridges/opencode/dist/src/index.js"),
-    path.resolve(import.meta.dirname, "../../../../bridge-opencode/dist/src/index.js"),
-  ];
-  for (const siblingEntry of siblingCandidates) {
-    if (fs.existsSync(siblingEntry)) {
-      return (await import(pathToFileURL(siblingEntry).href)) as unknown as OpenCodeBridgeModuleLike;
-    }
-  }
-
-  throw new Error(
-    `OpenCode bridge package "${pkgName}" is not installed or built. Build the workspace ("npm run build") or install "${pkgName}" before using --backend opencode.`,
-  );
+export function loadOpenCodeBridgeModule(): Promise<OpenCodeBridgeModuleLike> {
+  return loadBuiltinBridgeModule<OpenCodeBridgeModuleLike>("opencode");
 }
 
 export interface QwenBridgeModuleLike {
@@ -100,30 +60,8 @@ export interface QwenBridgeModuleLike {
   }): Promise<KiteonSessionBackend>;
 }
 
-export async function loadQwenBridgeModule(): Promise<QwenBridgeModuleLike> {
-  const pkgName = "@kiteon/bridge-qwen";
-  try {
-    return (await import(pkgName)) as unknown as QwenBridgeModuleLike;
-  } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") {
-      throw err;
-    }
-  }
-
-  const siblingCandidates = [
-    path.resolve(import.meta.dirname, "../../../../bridges/qwen/dist/src/index.js"),
-    path.resolve(import.meta.dirname, "../../../../bridge-qwen/dist/src/index.js"),
-  ];
-  for (const siblingEntry of siblingCandidates) {
-    if (fs.existsSync(siblingEntry)) {
-      return (await import(pathToFileURL(siblingEntry).href)) as unknown as QwenBridgeModuleLike;
-    }
-  }
-
-  throw new Error(
-    `Qwen bridge package "${pkgName}" is not installed or built. Build the workspace ("npm run build") or install "${pkgName}" before using --backend qwen.`,
-  );
+export function loadQwenBridgeModule(): Promise<QwenBridgeModuleLike> {
+  return loadBuiltinBridgeModule<QwenBridgeModuleLike>("qwen");
 }
 
 export interface BuiltAcpEngineMetadata {
@@ -192,6 +130,18 @@ export function buildAcpEngineConfigs(config: DaemonHostConfig): BuiltAcpEngineM
     );
   }
 
+  const externalSecretVars = (config.externalBridges ?? [])
+    .map((ext) => ext.secretEnvVar)
+    .filter((k): k is string => Boolean(k));
+  if (externalSecretVars.length > 0) {
+    for (const entry of result) {
+      entry.config.stripEnvKeys = [
+        ...(entry.config.stripEnvKeys ?? []),
+        ...externalSecretVars,
+      ];
+    }
+  }
+
   return result;
 }
 
@@ -201,6 +151,8 @@ export interface CreateBackendParams {
   secrets: EffectiveSecrets;
   identityHost: KiteonDaemonIdentityHost;
   journal?: EventJournal;
+  env?: NodeJS.ProcessEnv;
+  externalModuleLoader?: ExternalBridgeModuleLoader;
   onLog?: (level: "info" | "warn" | "error", message: string) => void;
 }
 
@@ -268,50 +220,15 @@ export async function createSingleBackendForKind(
 }
 
 function buildConnectorSpec(kind: DaemonBackendKind, params: CreateBackendParams): AggregateConnectorSpec {
-  if (kind === "paseo") {
-    return {
-      connectorId: "paseo",
-      displayName: "Paseo Desktop Bridge",
-      continuityMode: "live_desktop",
-      protocolSummary: "Official Apache-2.0 @getpaseo/client over loopback WebSocket",
-      deleteSemantics: "archive",
-      verificationTier: "gate0_verified",
-      create: () => createSingleBackendForKind("paseo", params),
-    };
-  }
-  if (kind === "opencode") {
-    return {
-      connectorId: "opencode",
-      displayName: "OpenCode Server Bridge",
-      continuityMode: "live_desktop",
-      protocolSummary: "Official OpenCode HTTP REST + SSE Server API (MIT, opencode serve)",
-      deleteSemantics: "delete",
-      verificationTier: "contract_verified",
-      create: () => createSingleBackendForKind("opencode", params),
-    };
-  }
-  if (kind === "qwen") {
-    return {
-      connectorId: "qwen",
-      displayName: "Qwen Code Server Bridge",
-      continuityMode: "live_desktop",
-      protocolSummary: "Official Apache-2.0 Qwen Code HTTP/SSE Daemon (qwen serve)",
-      deleteSemantics: "delete",
-      verificationTier: "contract_verified",
-      create: () => createSingleBackendForKind("qwen", params),
-    };
-  }
-  const hasOnlyVerifiedAcp =
-    params.config.acp.customEngines.length === 0 &&
-    (params.config.acp.enableAgy || params.config.acp.enableZcode);
+  const manifest = getBuiltinConnectorManifest(kind, params.config);
   return {
-    connectorId: "acp",
-    displayName: "Native ACP Host",
-    continuityMode: "headless_local",
-    protocolSummary: "Standard ACP over stdio",
-    deleteSemantics: "delete",
-    verificationTier: hasOnlyVerifiedAcp ? "gate0_verified" : "unverified_custom",
-    create: () => createSingleBackendForKind("acp", params),
+    connectorId: manifest.connectorId,
+    displayName: manifest.displayName,
+    continuityMode: manifest.continuityMode,
+    protocolSummary: manifest.protocolSummary,
+    deleteSemantics: manifest.deleteSemantics,
+    verificationTier: manifest.verificationTier,
+    create: () => createSingleBackendForKind(kind, params),
   };
 }
 
@@ -321,10 +238,26 @@ export async function createBackendFromHostConfig(
   const enabled = params.config.enabledBackends.length > 0
     ? params.config.enabledBackends
     : [params.config.backend];
-  if (enabled.length === 1) {
+  const enabledExternal = (params.config.externalBridges ?? []).filter((ext) => ext.enabled);
+
+  if (enabled.length === 1 && enabledExternal.length === 0) {
     return createSingleBackendForKind(enabled[0]!, params);
   }
-  const connectors = enabled.map((kind) => buildConnectorSpec(kind, params));
+
+  const connectors: AggregateConnectorSpec[] = [
+    ...enabled.map((kind) => buildConnectorSpec(kind, params)),
+    ...enabledExternal.map((ext) =>
+      buildExternalConnectorSpec(ext, {
+        dataDir: params.dataDir,
+        daemonName: params.config.daemonName,
+        identityHost: params.identityHost,
+        env: params.env,
+        onLog: params.onLog,
+        moduleLoader: params.externalModuleLoader,
+      }),
+    ),
+  ];
+
   return AggregateSessionBackend.create({
     identityHost: params.identityHost,
     connectors,

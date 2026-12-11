@@ -11,6 +11,7 @@ export interface AcpEngineConfig {
   command: string;
   args: string[];
   env?: Record<string, string>;
+  stripEnvKeys?: string[];
   promptTimeoutMs?: number;
 }
 
@@ -186,7 +187,7 @@ export class AcpClient extends EventEmitter {
   start(): void {
     if (this.proc || this.closed) return;
     this.startError = null;
-    const env = buildSanitizedChildEnv(process.env, this.config.env);
+    const env = buildSanitizedChildEnv(process.env, this.config.env, this.config.stripEnvKeys);
     let proc: ChildProcessWithoutNullStreams;
     try {
       const target = resolveSpawnTarget(this.config.command, this.config.args, { env });

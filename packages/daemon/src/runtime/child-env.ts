@@ -30,11 +30,16 @@ function shouldStripEnvKey(key: string): boolean {
 export function buildSanitizedChildEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
   overrides?: Record<string, string | undefined>,
+  extraStripKeys?: Iterable<string>,
 ): NodeJS.ProcessEnv {
+  const extraUpper = extraStripKeys
+    ? new Set(Array.from(extraStripKeys, (k) => k.trim().toUpperCase()).filter(Boolean))
+    : undefined;
   const out: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;
     if (shouldStripEnvKey(key)) continue;
+    if (extraUpper?.has(key.toUpperCase())) continue;
     out[key] = value;
   }
   if (overrides) {
