@@ -22,6 +22,7 @@ export * from "./runtime/instance-lock.js";
 export * from "./runtime/desktop-shortcuts.js";
 export * from "./runtime/system-tray.js";
 export * from "./console/security.js";
-export * from "./console/console-assets.js";
+export * from "./console/console-client-js.js";
+export * from "./console/console-style.js";
 export * from "./console/console-server.js";
 export * from "./client/test-client.js";

@@ -8,14 +8,13 @@ import {
 import { DaemonHostConfigPatch } from "../runtime/host-config.js";
 import { DaemonHub, PairingOfferSnapshot } from "../runtime/daemon-hub.js";
 import { DaemonLogLevel } from "../runtime/log-hub.js";
+import { CONSOLE_APP_JS, CONSOLE_LOCKED_JS } from "./console-client-js.js";
 import {
   BRAND_MARK_SVG,
   CONSOLE_APP_HTML,
-  CONSOLE_APP_JS,
   CONSOLE_CSS,
   CONSOLE_LOCKED_HTML,
-  CONSOLE_LOCKED_JS,
-} from "./console-assets.js";
+} from "./console-style.js";
 import {
   buildConsoleHeaders,
   CONSOLE_COOKIE_NAME,

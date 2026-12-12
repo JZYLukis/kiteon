@@ -43,75 +43,90 @@ function getReservedBuiltinConnectorIds(): ReadonlySet<string> {
   return new Set<string>(SUPPORTED_DAEMON_BACKENDS);
 }
 
+function freezeManifest(manifest: ConnectorManifestV1): ConnectorManifestV1 {
+  if (manifest.envSecretVars) {
+    Object.freeze(manifest.envSecretVars);
+  }
+  return Object.freeze(manifest);
+}
+
 /**
  * Single source of truth for official built-in connector manifests shipped with
  * Kiteon Daemon. Validated eagerly against `ConnectorManifestV1`.
  */
 export const BUILTIN_CONNECTOR_MANIFESTS: Readonly<Record<DaemonBackendKind, ConnectorManifestV1>> = Object.freeze({
-  acp: parseConnectorManifest(
-    {
-      schemaVersion: 1,
-      connectorId: "acp",
-      displayName: "Native ACP Host",
-      continuityMode: "headless_local",
-      protocolSummary: "Standard ACP over stdio",
-      deleteSemantics: "delete",
-      verificationTier: "gate0_verified",
-      source: "builtin",
-      packageName: "@kiteon/daemon",
-    },
-    { enforceSource: "builtin", clampExternalVerificationTier: false },
+  acp: freezeManifest(
+    parseConnectorManifest(
+      {
+        schemaVersion: 1,
+        connectorId: "acp",
+        displayName: "Native ACP Host",
+        continuityMode: "headless_local",
+        protocolSummary: "Standard ACP over stdio",
+        deleteSemantics: "delete",
+        verificationTier: "gate0_verified",
+        source: "builtin",
+        packageName: "@kiteon/daemon",
+      },
+      { enforceSource: "builtin", clampExternalVerificationTier: false },
+    ),
   ),
-  paseo: parseConnectorManifest(
-    {
-      schemaVersion: 1,
-      connectorId: "paseo",
-      displayName: "Paseo Desktop Bridge",
-      continuityMode: "live_desktop",
-      protocolSummary: "Official Apache-2.0 @getpaseo/client over loopback WebSocket",
-      deleteSemantics: "archive",
-      verificationTier: "gate0_verified",
-      source: "builtin",
-      packageName: "@kiteon/bridge-paseo",
-      exportName: "createPaseoBridgeBackend",
-      defaultUrl: DEFAULT_PASEO_DAEMON_URL,
-      envSecretVars: ["PASEO_PASSWORD"],
-    },
-    { enforceSource: "builtin", clampExternalVerificationTier: false },
+  paseo: freezeManifest(
+    parseConnectorManifest(
+      {
+        schemaVersion: 1,
+        connectorId: "paseo",
+        displayName: "Paseo Desktop Bridge",
+        continuityMode: "live_desktop",
+        protocolSummary: "Official Apache-2.0 @getpaseo/client over loopback WebSocket",
+        deleteSemantics: "archive",
+        verificationTier: "gate0_verified",
+        source: "builtin",
+        packageName: "@kiteon/bridge-paseo",
+        exportName: "createPaseoBridgeBackend",
+        defaultUrl: DEFAULT_PASEO_DAEMON_URL,
+        envSecretVars: ["PASEO_PASSWORD"],
+      },
+      { enforceSource: "builtin", clampExternalVerificationTier: false },
+    ),
   ),
-  opencode: parseConnectorManifest(
-    {
-      schemaVersion: 1,
-      connectorId: "opencode",
-      displayName: "OpenCode Server Bridge",
-      continuityMode: "live_desktop",
-      protocolSummary: "Official OpenCode HTTP REST + SSE Server API (MIT, opencode serve)",
-      deleteSemantics: "delete",
-      verificationTier: "contract_verified",
-      source: "builtin",
-      packageName: "@kiteon/bridge-opencode",
-      exportName: "createOpenCodeBridgeBackend",
-      defaultUrl: DEFAULT_OPENCODE_URL,
-      envSecretVars: ["OPENCODE_SERVER_PASSWORD"],
-    },
-    { enforceSource: "builtin", clampExternalVerificationTier: false },
+  opencode: freezeManifest(
+    parseConnectorManifest(
+      {
+        schemaVersion: 1,
+        connectorId: "opencode",
+        displayName: "OpenCode Server Bridge",
+        continuityMode: "live_desktop",
+        protocolSummary: "Official OpenCode HTTP REST + SSE Server API (MIT, opencode serve)",
+        deleteSemantics: "delete",
+        verificationTier: "contract_verified",
+        source: "builtin",
+        packageName: "@kiteon/bridge-opencode",
+        exportName: "createOpenCodeBridgeBackend",
+        defaultUrl: DEFAULT_OPENCODE_URL,
+        envSecretVars: ["OPENCODE_SERVER_PASSWORD"],
+      },
+      { enforceSource: "builtin", clampExternalVerificationTier: false },
+    ),
   ),
-  qwen: parseConnectorManifest(
-    {
-      schemaVersion: 1,
-      connectorId: "qwen",
-      displayName: "Qwen Code Server Bridge",
-      continuityMode: "live_desktop",
-      protocolSummary: "Official Apache-2.0 Qwen Code HTTP/SSE Daemon (qwen serve)",
-      deleteSemantics: "delete",
-      verificationTier: "contract_verified",
-      source: "builtin",
-      packageName: "@kiteon/bridge-qwen",
-      exportName: "createQwenBridgeBackend",
-      defaultUrl: DEFAULT_QWEN_SERVER_URL,
-      envSecretVars: ["QWEN_SERVER_TOKEN"],
-    },
-    { enforceSource: "builtin", clampExternalVerificationTier: false },
+  qwen: freezeManifest(
+    parseConnectorManifest(
+      {
+        schemaVersion: 1,
+        connectorId: "qwen",
+        displayName: "Qwen Code Server Bridge",
+        continuityMode: "live_desktop",
+        protocolSummary: "Official Apache-2.0 Qwen Code HTTP/SSE Daemon (qwen serve)",
+        deleteSemantics: "delete",
+        verificationTier: "contract_verified",
+        source: "builtin",
+        packageName: "@kiteon/bridge-qwen",
+        exportName: "createQwenBridgeBackend",
+        defaultUrl: DEFAULT_QWEN_SERVER_URL,
+        envSecretVars: ["QWEN_SERVER_TOKEN"],
+      },
+      { enforceSource: "builtin", clampExternalVerificationTier: false },
+    ),
   ),
 });
 
