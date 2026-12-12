@@ -13,6 +13,7 @@ import {
 } from "@kiteon/protocol";
 import {
   AggregateSessionBackend,
+  BUILTIN_CONNECTOR_MANIFESTS,
   DaemonCore,
   DaemonIdentityHost,
   KiteonNodeClient,
@@ -21,6 +22,8 @@ import {
 } from "@kiteon/daemon";
 import {
   createQwenBridgeBackend,
+  DEFAULT_QWEN_SERVER_URL,
+  KITEON_CONNECTOR_MANIFEST,
   QwenHttpClient,
   validateQwenServerUrl,
 } from "../src/index.js";
@@ -1681,4 +1684,10 @@ test("QwenBridgeBackend P2 Part B regressions: deletion broadcast, verified SSE 
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   }
+});
+
+test("Qwen bridge exports KITEON_CONNECTOR_MANIFEST from BUILTIN_CONNECTOR_MANIFESTS.qwen with matching defaultUrl", () => {
+  assert.strictEqual(KITEON_CONNECTOR_MANIFEST, BUILTIN_CONNECTOR_MANIFESTS.qwen);
+  assert.ok(Object.isFrozen(KITEON_CONNECTOR_MANIFEST));
+  assert.equal(KITEON_CONNECTOR_MANIFEST.defaultUrl, DEFAULT_QWEN_SERVER_URL);
 });

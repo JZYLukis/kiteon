@@ -13,6 +13,7 @@ import {
 } from "@kiteon/protocol";
 import {
   AggregateSessionBackend,
+  BUILTIN_CONNECTOR_MANIFESTS,
   DaemonCore,
   DaemonIdentityHost,
   KiteonNodeClient,
@@ -21,6 +22,8 @@ import {
 } from "@kiteon/daemon";
 import {
   createOpenCodeBridgeBackend,
+  DEFAULT_OPENCODE_URL,
+  KITEON_CONNECTOR_MANIFEST,
   OpenCodeHttpClient,
   validateOpenCodeServerUrl,
 } from "../src/index.js";
@@ -1759,4 +1762,10 @@ test("OpenCodeBridgeBackend P2 Part B regressions: deletion broadcast, role buff
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
+});
+
+test("OpenCode bridge exports KITEON_CONNECTOR_MANIFEST from BUILTIN_CONNECTOR_MANIFESTS.opencode with matching defaultUrl", () => {
+  assert.strictEqual(KITEON_CONNECTOR_MANIFEST, BUILTIN_CONNECTOR_MANIFESTS.opencode);
+  assert.ok(Object.isFrozen(KITEON_CONNECTOR_MANIFEST));
+  assert.equal(KITEON_CONNECTOR_MANIFEST.defaultUrl, DEFAULT_OPENCODE_URL);
 });

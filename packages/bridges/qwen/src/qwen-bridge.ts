@@ -36,6 +36,7 @@ import {
   WorkspaceDirectorySnapshot,
 } from "@kiteon/protocol";
 import {
+  BUILTIN_CONNECTOR_MANIFESTS,
   ClientSubscriber,
   createDaemonError,
   DaemonIdentityHost,
@@ -57,20 +58,7 @@ import {
   QwenSseEnvelope,
 } from "./qwen-http.js";
 
-export const KITEON_CONNECTOR_MANIFEST: ConnectorManifestV1 = {
-  schemaVersion: 1,
-  connectorId: "qwen",
-  displayName: "Qwen Code Server Bridge",
-  continuityMode: "live_desktop",
-  protocolSummary: "Official Apache-2.0 Qwen Code HTTP/SSE Daemon (qwen serve)",
-  deleteSemantics: "delete",
-  verificationTier: "contract_verified",
-  source: "builtin",
-  packageName: "@kiteon/bridge-qwen",
-  exportName: "createQwenBridgeBackend",
-  defaultUrl: DEFAULT_QWEN_SERVER_URL,
-  envSecretVars: ["QWEN_SERVER_TOKEN"],
-};
+export const KITEON_CONNECTOR_MANIFEST: ConnectorManifestV1 = BUILTIN_CONNECTOR_MANIFESTS.qwen;
 
 export interface QwenBridgeOptions {
   dataDir: string;

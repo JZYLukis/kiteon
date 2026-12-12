@@ -35,6 +35,7 @@ import {
   WorkspaceDirectorySnapshot,
 } from "@kiteon/protocol";
 import {
+  BUILTIN_CONNECTOR_MANIFESTS,
   ClientSubscriber,
   createDaemonError,
   DaemonIdentityHost,
@@ -58,20 +59,7 @@ import {
   OpenCodeSseEvent,
 } from "./opencode-http.js";
 
-export const KITEON_CONNECTOR_MANIFEST: ConnectorManifestV1 = {
-  schemaVersion: 1,
-  connectorId: "opencode",
-  displayName: "OpenCode Server Bridge",
-  continuityMode: "live_desktop",
-  protocolSummary: "Official OpenCode HTTP REST + SSE Server API (MIT, opencode serve)",
-  deleteSemantics: "delete",
-  verificationTier: "contract_verified",
-  source: "builtin",
-  packageName: "@kiteon/bridge-opencode",
-  exportName: "createOpenCodeBridgeBackend",
-  defaultUrl: DEFAULT_OPENCODE_URL,
-  envSecretVars: ["OPENCODE_SERVER_PASSWORD"],
-};
+export const KITEON_CONNECTOR_MANIFEST: ConnectorManifestV1 = BUILTIN_CONNECTOR_MANIFESTS.opencode;
 
 export interface OpenCodeBridgeOptions {
   dataDir: string;
