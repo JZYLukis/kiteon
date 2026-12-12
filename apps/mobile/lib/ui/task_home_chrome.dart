@@ -324,12 +324,14 @@ class TaskHomeStatusBanners extends StatelessWidget {
   }
 }
 
-class DraggableSidebarDivider extends StatelessWidget {
-  const DraggableSidebarDivider({
+class DraggablePaneDivider extends StatelessWidget {
+  const DraggablePaneDivider({
     super.key,
+    this.gestureKey,
     required this.tooltip,
+    this.width = 16.0,
     required this.dragging,
-    required this.onDragDown,
+    this.onDragDown,
     required this.onDragStart,
     required this.onDragUpdate,
     required this.onDragEnd,
@@ -337,82 +339,13 @@ class DraggableSidebarDivider extends StatelessWidget {
     required this.onDoubleTapReset,
   });
 
-  final String tooltip;
-  final bool dragging;
-  final ValueChanged<double> onDragDown;
-  final ValueChanged<double> onDragStart;
-  final ValueChanged<double> onDragUpdate;
-  final ValueChanged<double> onDragEnd;
-  final VoidCallback onDragCancel;
-  final VoidCallback onDoubleTapReset;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    return MouseRegion(
-      cursor: SystemMouseCursors.resizeColumn,
-      child: Tooltip(
-        message: tooltip,
-        child: Semantics(
-          slider: true,
-          label: tooltip,
-          child: GestureDetector(
-            key: const Key('wide_sidebar_resize_divider'),
-            behavior: HitTestBehavior.opaque,
-            onHorizontalDragDown: (d) => onDragDown(d.globalPosition.dx),
-            onHorizontalDragStart: (d) => onDragStart(d.globalPosition.dx),
-            onHorizontalDragUpdate: (d) => onDragUpdate(d.globalPosition.dx),
-            onHorizontalDragEnd: (d) => onDragEnd(d.primaryVelocity ?? 0.0),
-            onHorizontalDragCancel: onDragCancel,
-            onDoubleTap: onDoubleTapReset,
-            child: SizedBox(
-              width: 16,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  VerticalDivider(
-                    width: 1,
-                    thickness: dragging ? 2 : 1,
-                    color: dragging ? c.brandAccent : c.border,
-                  ),
-                  Container(
-                    width: 3,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: dragging
-                          ? c.brandAccent
-                          : c.foregroundSubtlest.withValues(alpha: 0.35),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class DraggableInspectorDivider extends StatelessWidget {
-  const DraggableInspectorDivider({
-    super.key,
-    required this.tooltip,
-    required this.width,
-    required this.dragging,
-    required this.onDragStart,
-    required this.onDragUpdate,
-    required this.onDragEnd,
-    required this.onDragCancel,
-    required this.onDoubleTapReset,
-  });
-
+  final Key? gestureKey;
   final String tooltip;
   final double width;
   final bool dragging;
-  final VoidCallback onDragStart;
-  final ValueChanged<double> onDragUpdate;
+  final ValueChanged<DragDownDetails>? onDragDown;
+  final ValueChanged<DragStartDetails> onDragStart;
+  final ValueChanged<DragUpdateDetails> onDragUpdate;
   final ValueChanged<double> onDragEnd;
   final VoidCallback onDragCancel;
   final VoidCallback onDoubleTapReset;
@@ -428,9 +361,11 @@ class DraggableInspectorDivider extends StatelessWidget {
           slider: true,
           label: tooltip,
           child: GestureDetector(
+            key: gestureKey,
             behavior: HitTestBehavior.opaque,
-            onHorizontalDragStart: (_) => onDragStart(),
-            onHorizontalDragUpdate: (d) => onDragUpdate(d.delta.dx),
+            onHorizontalDragDown: onDragDown,
+            onHorizontalDragStart: onDragStart,
+            onHorizontalDragUpdate: onDragUpdate,
             onHorizontalDragEnd: (d) => onDragEnd(d.primaryVelocity ?? 0.0),
             onHorizontalDragCancel: onDragCancel,
             onDoubleTap: onDoubleTapReset,

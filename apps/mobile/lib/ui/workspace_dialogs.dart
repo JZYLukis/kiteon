@@ -272,6 +272,126 @@ Future<String?> showWorkspaceActionsSheet(
   );
 }
 
+Future<void> runCreateWorkspaceFlow(
+  BuildContext context, {
+  required SessionController controller,
+  required KiteonStrings strings,
+  required ValueChanged<String> onNotice,
+  String? preselectedProjectId,
+}) async {
+  if (!controller.isConnected || controller.isBusy) return;
+  final res = await showCreateWorkspaceDialog(
+    context,
+    projects: controller.projects,
+    recentPaths: controller.recentWorkspaces,
+    strings: strings,
+    preselectedProjectId: preselectedProjectId,
+  );
+  if (!context.mounted || res == null) return;
+  final created = await controller.createWorkspace(
+    kind: res.kind,
+    path: res.path,
+    projectId: res.projectId,
+    title: res.title,
+    mode: res.mode,
+    branchName: res.branchName,
+    baseBranch: res.baseBranch,
+  );
+  if (created != null && context.mounted) {
+    onNotice(strings.workspaceCreatedNotice);
+  }
+}
+
+Future<void> runRenameWorkspaceFlow(
+  BuildContext context, {
+  required SessionController controller,
+  required WorkspaceDescriptor workspace,
+  required KiteonStrings strings,
+  required ValueChanged<String> onNotice,
+}) async {
+  final newTitle = await showRenameWorkspaceDialog(
+    context,
+    initialTitle: workspace.title,
+    strings: strings,
+  );
+  if (!context.mounted || newTitle == null || newTitle.trim().isEmpty) return;
+  final ok =
+      await controller.renameWorkspace(workspace.workspaceId, newTitle.trim());
+  if (ok && context.mounted) {
+    onNotice(strings.workspaceRenamedNotice);
+  }
+}
+
+Future<void> runArchiveWorkspaceFlow(
+  BuildContext context, {
+  required SessionController controller,
+  required WorkspaceDescriptor workspace,
+  required KiteonStrings strings,
+  required ValueChanged<String> onNotice,
+}) async {
+  final tabCount = controller.threadsForWorkspace(workspace.workspaceId).length;
+  final confirmed = await showArchiveWorkspaceConfirmDialog(
+    context,
+    workspace: workspace,
+    tabCount: tabCount,
+    strings: strings,
+  );
+  if (!context.mounted || confirmed != true) return;
+  final ok = await controller.archiveWorkspace(workspace.workspaceId);
+  if (ok && context.mounted) {
+    onNotice(strings.workspaceArchivedNotice);
+  }
+}
+
+Future<void> runWorkspaceActionsFlow(
+  BuildContext context, {
+  required SessionController controller,
+  required WorkspaceDescriptor workspace,
+  required KiteonStrings strings,
+  required ValueChanged<String> onNotice,
+  required Future<void> Function(WorkspaceDescriptor workspace)
+      onCreateTabInWorkspace,
+}) async {
+  final action = await showWorkspaceActionsSheet(
+    context,
+    controller: controller,
+    workspace: workspace,
+    strings: strings,
+  );
+  if (!context.mounted || action == null) return;
+  final liveWorkspace = controller.workspaces
+          .where((w) => w.workspaceId == workspace.workspaceId)
+          .firstOrNull ??
+      workspace;
+  if (action == 'copy_path') {
+    unawaited(
+      Clipboard.setData(ClipboardData(text: liveWorkspace.cwd))
+          .catchError((Object _) {}),
+    );
+    onNotice(strings.workspacePathCopied);
+    return;
+  }
+  if (action == 'new_tab') {
+    await onCreateTabInWorkspace(liveWorkspace);
+  } else if (action == 'rename') {
+    await runRenameWorkspaceFlow(
+      context,
+      controller: controller,
+      workspace: liveWorkspace,
+      strings: strings,
+      onNotice: onNotice,
+    );
+  } else if (action == 'archive') {
+    await runArchiveWorkspaceFlow(
+      context,
+      controller: controller,
+      workspace: liveWorkspace,
+      strings: strings,
+      onNotice: onNotice,
+    );
+  }
+}
+
 class _CreateWorkspaceDialog extends StatefulWidget {
   const _CreateWorkspaceDialog({
     required this.projects,

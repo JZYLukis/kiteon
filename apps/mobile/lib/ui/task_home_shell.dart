@@ -20,9 +20,10 @@ import 'multi_pane_cockpit.dart';
 import 'qr_scan_page.dart';
 import 'task_home_chrome.dart';
 import 'task_home_dialogs.dart';
+import 'task_home_list_items.dart';
 import 'task_home_model.dart';
-import 'task_home_workspace_items.dart';
 import 'usage_quick_sheet.dart';
+import 'workspace_dialogs.dart';
 
 /// Primary Task Home shell supporting collapsible time-bucket grouping
 /// (`Today` / `Yesterday` / `This Week` / `Earlier`) and `Workspaces` grouping,
@@ -1114,6 +1115,8 @@ class _TaskHomeShellState extends State<TaskHomeShell>
         workspace: workspace,
         strings: s,
         onNotice: _showNotice,
+        onCreateTabInWorkspace: (ws) =>
+            _showCreateThreadDialog(lockedWorkspace: ws),
       );
 
   void _acknowledgeCapabilityBanner(
@@ -1669,14 +1672,16 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                     ),
                   ),
                 ),
-                DraggableSidebarDivider(
+                DraggablePaneDivider(
+                  gestureKey: const Key('wide_sidebar_resize_divider'),
                   tooltip: s.resizeSidebarTooltip,
                   dragging: _draggingSidebarWidth != null,
-                  onDragDown: (globalX) {
-                    _dividerDragOriginX = globalX;
+                  onDragDown: (d) {
+                    _dividerDragOriginX = d.globalPosition.dx;
                     _dividerDragOriginWidth = resolvedSidebarWidth;
                   },
-                  onDragStart: (globalX) {
+                  onDragStart: (d) {
+                    final globalX = d.globalPosition.dx;
                     setState(() {
                       final originX = _dividerDragOriginX ?? globalX;
                       final originW =
@@ -1687,7 +1692,8 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                           .clamp(120.0, maxSidebarDragWidth);
                     });
                   },
-                  onDragUpdate: (globalX) {
+                  onDragUpdate: (d) {
+                    final globalX = d.globalPosition.dx;
                     setState(() {
                       final originX = _dividerDragOriginX ?? globalX;
                       final originW =
@@ -2070,23 +2076,23 @@ class _TaskHomeShellState extends State<TaskHomeShell>
           )
         : effectiveInspectorW;
 
-    final dividerWidget = DraggableInspectorDivider(
+    final dividerWidget = DraggablePaneDivider(
       key: useHingeSnap
           ? const Key('hinge_aligned_inspector_divider')
           : const Key('wide_inspector_resize_divider'),
       tooltip: s.resizeInspectorTooltip,
       width: hingeDividerW,
       dragging: _draggingInspectorWidth != null,
-      onDragStart: () {
+      onDragStart: (_) {
         setState(() {
           _draggingInspectorWidth = actualHingeInspectorW;
         });
       },
-      onDragUpdate: (deltaDx) {
+      onDragUpdate: (d) {
         setState(() {
           final base = _draggingInspectorWidth ?? effectiveInspectorW;
           _draggingInspectorWidth =
-              (base - deltaDx).clamp(120.0, maxInspectorW);
+              (base - d.delta.dx).clamp(120.0, maxInspectorW);
         });
       },
       onDragEnd: (velocityX) {
