@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { ConnectorManifestV1 } from "@kiteon/bridge-sdk";
 import {
+  BUILTIN_CONNECTOR_MANIFESTS,
   ClientSubscriber,
   CreateWorkspaceOptions,
   createDaemonError,
@@ -19,6 +20,8 @@ import {
   DaemonMessage,
   EngineDescriptor,
   EventRecord,
+  PendingPermission,
+  ProjectDescriptor,
   PromptImageAttachment,
   SessionConfigSnapshot,
   SlashCommandInfo,
@@ -30,27 +33,7 @@ import {
   WorkspaceDirectorySnapshot,
 } from "@kiteon/protocol";
 import { WebSocket } from "ws";
-import {
-  AppendEventFn,
-  DEFAULT_PASEO_URL,
-  HydratedProviderSubagentsData,
-  PaseoAgentDirectoryObservation,
-  PaseoBridgeOptions,
-  PaseoDaemonClientLike,
-  PaseoEventObservation,
-  PaseoHistoryCursor,
-  PaseoSubscriptionHandle,
-  PaseoTimelineCursor,
-  ThreadBridgeState,
-} from "./paseo-bridge-types.js";
-import {
-  applyHydratedProviderSubagents,
-  fetchProviderSubagentsData,
-  handleProviderSubagentUpdate,
-  hydrateProviderSubagents,
-} from "./paseo-subagents.js";
 import { buildPaseoCapabilitiesSnapshot, buildPaseoUsageReport } from "./paseo-usage.js";
-import { PaseoWorkspaceManager } from "./paseo-workspaces.js";
 import { PersistedThreadSnapshot, TimelineSnapshotStore } from "./timeline-snapshot-store.js";
 import {
   aliasPermissionId,
@@ -63,43 +46,329 @@ import {
   mapKiteonPermissionReplyToPaseo,
   mapPaseoAgentToThreadSummary,
   mapPaseoPermissionToKiteon,
+  mapPaseoProjectToDescriptor,
   mapPaseoProvidersToEngines,
   mapPaseoStatusToKiteon,
   mapPaseoTimelineItemToEvent,
+  mapPaseoTimelineItemToSubagentStep,
+  mapPaseoWorkspaceToDescriptor,
+  normalizePaseoSubagentStatus,
   PaseoAgentSnapshotLike,
   PaseoPermissionRequestLike,
+  PaseoPermissionResponseLike,
+  PaseoProjectLike,
   PaseoProviderEntryLike,
+  PaseoProviderSubagentDescriptorLike,
   PaseoTimelineItemLike,
+  PaseoWorkspaceLike,
   parseIsoTimestampMs,
   recordSeenToolCallId,
+  SubagentSnapshotPayload,
+  SubagentStepSummary,
   segmentIdForAgent,
   validatePaseoTargetUrl,
 } from "./translator.js";
 
-export {
-  DEFAULT_PASEO_URL,
-  type PaseoAgentDirectoryObservation,
-  type PaseoBridgeOptions,
-  type PaseoDaemonClientLike,
-  type PaseoEventObservation,
-  type PaseoSubscriptionHandle,
-  type PaseoWorkspaceDirectoryObservation,
-} from "./paseo-bridge-types.js";
+export const DEFAULT_PASEO_URL = "ws://127.0.0.1:6767/ws";
 
-export const KITEON_CONNECTOR_MANIFEST: ConnectorManifestV1 = {
-  schemaVersion: 1,
-  connectorId: "paseo",
-  displayName: "Paseo Desktop Bridge",
-  continuityMode: "live_desktop",
-  protocolSummary: "Official Apache-2.0 @getpaseo/client over loopback WebSocket",
-  deleteSemantics: "archive",
-  verificationTier: "gate0_verified",
-  source: "builtin",
-  packageName: "@kiteon/bridge-paseo",
-  exportName: "createPaseoBridgeBackend",
-  defaultUrl: DEFAULT_PASEO_URL,
-  envSecretVars: ["PASEO_PASSWORD"],
-};
+/**
+ * Compatible with `@getpaseo/client`'s `TimelineSubscription` (a callable stop
+ * function with an async `.release()` method) as well as mock handles in tests.
+ */
+export type PaseoSubscriptionHandle =
+  | ((() => void) & { release?: () => Promise<void> })
+  | { stop?: () => void; release?: () => Promise<void> };
+
+export interface PaseoAgentDirectoryObservation {
+  subscribe(observer: {
+    snapshot?: (data: { entries: Array<{ agent: PaseoAgentSnapshotLike }> }) => void;
+    update?: (msg: { type: string; payload: Record<string, unknown> }) => void;
+    error?: (err: unknown) => void;
+  }): () => void;
+  release(): Promise<void>;
+}
+
+export interface PaseoWorkspaceDirectoryObservation {
+  subscribe(observer: {
+    snapshot?: (data: { entries?: PaseoWorkspaceLike[] }) => void;
+    update?: (msg: { type: string; payload: Record<string, unknown> }) => void;
+    error?: (err: unknown) => void;
+  }): () => void;
+  release(): Promise<void>;
+}
+
+export interface PaseoEventObservation {
+  subscribe(observer: {
+    snapshot: (data: unknown) => void;
+    update: (msg: { type: string; payload: Record<string, unknown> }) => void;
+    error?: (err: unknown) => void;
+  }): () => void;
+  release(): Promise<void>;
+}
+
+/**
+ * Minimal structural subset of `@getpaseo/client`'s `DaemonClient` consumed by
+ * `PaseoBridgeBackend`. Kept structural for testability and version resilience.
+ */
+export interface PaseoDaemonClientLike {
+  connect(): Promise<void>;
+  close(): Promise<void>;
+  getProvidersSnapshot(options?: Record<string, unknown>): Promise<{ entries?: PaseoProviderEntryLike[] }>;
+  refreshProvidersSnapshot(options?: Record<string, unknown>): Promise<unknown>;
+  fetchAgents(options?: Record<string, unknown>): Promise<{
+    entries?: Array<{ agent: PaseoAgentSnapshotLike }>;
+    pageInfo?: { nextCursor?: string | null; hasMore?: boolean };
+  }>;
+  observeAgents(options?: Record<string, unknown>): PaseoAgentDirectoryObservation;
+  fetchAgent(agentId: string): Promise<{ agent: PaseoAgentSnapshotLike } | null>;
+  createAgent(options: Record<string, unknown>): Promise<PaseoAgentSnapshotLike>;
+  updateAgent(agentId: string, updates: { name?: string; labels?: Record<string, string> }): Promise<void>;
+  archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
+  fetchAgentTimeline(
+    agentId: string,
+    options?: Record<string, unknown>,
+  ): Promise<{
+    epoch?: string;
+    startCursor?: { epoch: string; seq: number } | null;
+    hasOlder?: boolean;
+    entries?: Array<{
+      item?: PaseoTimelineItemLike;
+      timestamp?: string;
+      seqStart?: number;
+      seqEnd?: number;
+    }>;
+  }>;
+  subscribeAgentTimeline(
+    agentId: string,
+    handler: (message: { type: string; payload: Record<string, unknown> }) => void,
+  ): PaseoSubscriptionHandle;
+  sendMessage(
+    agentId: string,
+    text: string,
+    options?: {
+      messageId?: string;
+      images?: Array<{ data: string; mimeType: string }>;
+    },
+  ): Promise<unknown>;
+  cancelAgent(agentId: string): Promise<void>;
+  respondToPermission(agentId: string, requestId: string, response: PaseoPermissionResponseLike): Promise<void>;
+  setAgentMode(agentId: string, modeId: string): Promise<unknown>;
+  setAgentModel(agentId: string, modelId: string | null): Promise<void>;
+  setAgentThinkingOption(agentId: string, thinkingOptionId: string | null): Promise<unknown>;
+  listCommands?(agentId: string): Promise<{ commands?: Array<{ name: string; description?: string }> }>;
+  listProjects?(options?: Record<string, unknown>): Promise<{ projects?: PaseoProjectLike[] }>;
+  fetchWorkspaces?(options?: Record<string, unknown>): Promise<{
+    entries?: PaseoWorkspaceLike[];
+    pageInfo?: { nextCursor?: string | null; hasMore?: boolean };
+  }>;
+  observeWorkspaces?(options?: Record<string, unknown>): PaseoWorkspaceDirectoryObservation;
+  findWorkspace?(workspaceId: string): Promise<PaseoWorkspaceLike | null>;
+  createWorkspace?(input: Record<string, unknown>): Promise<{
+    workspace?: PaseoWorkspaceLike | null;
+    creation?: { workspaceId?: string | null; workspace?: PaseoWorkspaceLike | null } | null;
+    error?: string | null;
+  }>;
+  setWorkspaceTitle?(
+    workspaceId: string,
+    title: string | null,
+  ): Promise<{ title?: string | null; accepted?: boolean; error?: string | null }>;
+  archiveWorkspace?(
+    workspaceId: string,
+  ): Promise<{ archivedAt?: string | null; error?: string | null; canceled?: boolean } | void>;
+  observeEvents?(events: string[], options?: Record<string, unknown>): PaseoEventObservation;
+  listProviderSubagents?(
+    parentAgentId: string,
+    options?: Record<string, unknown>,
+  ): Promise<{ subagents?: PaseoProviderSubagentDescriptorLike[] }>;
+  fetchProviderSubagentTimeline?(
+    parentAgentId: string,
+    subagentId: string,
+    options?: Record<string, unknown>,
+  ): Promise<{
+    epoch?: string;
+    rows?: Array<{
+      item?: PaseoTimelineItemLike;
+      timestamp?: string;
+      seq?: number;
+      seqStart?: number;
+      seqEnd?: number;
+    }>;
+  }>;
+  listUsageReports?(options?: { forceRefresh?: boolean }): Promise<{
+    reports?: Array<{
+      id?: string;
+      sourceId?: string;
+      sourceLabel?: string;
+      account?: { label?: string };
+      fetchedAt?: string;
+      report?: {
+        status?: "available" | "unavailable" | "error";
+        planLabel?: string | null;
+        windows?: Array<{
+          id?: string;
+          label?: string;
+          shortLabel?: string;
+          usedPct?: number | null;
+          remainingPct?: number | null;
+          resetsAt?: string | null;
+          tone?: "default" | "ok" | "warning" | "danger";
+          durationSeconds?: number | null;
+        }>;
+        balances?: Array<{
+          label?: string;
+          used?: number | null;
+          remaining?: number | null;
+          limit?: number | null;
+          unit?: string;
+        }>;
+        details?: Array<{ label?: string; value?: string }>;
+        error?: string | null;
+        problem?: { kind?: string; detail?: string; status?: number };
+      };
+    }>;
+  }>;
+  listProviderUsage?(): Promise<{
+    fetchedAt?: string;
+    providers?: Array<{
+      providerId?: string;
+      displayName?: string;
+      status?: "available" | "unavailable" | "error";
+      planLabel?: string | null;
+      sourceLabel?: string | null;
+      fetchedAt?: string | null;
+      windows?: Array<{
+        id?: string;
+        label?: string;
+        shortLabel?: string;
+        usedPct?: number | null;
+        remainingPct?: number | null;
+        resetsAt?: string | null;
+        tone?: "default" | "ok" | "warning" | "danger";
+        durationSeconds?: number | null;
+      }>;
+      balances?: Array<{
+        label?: string;
+        used?: number | null;
+        remaining?: number | null;
+        limit?: number | null;
+        unit?: string;
+      }>;
+      details?: Array<{ label?: string; value?: string }>;
+      error?: string | null;
+    }>;
+  }>;
+}
+
+export interface PaseoBridgeOptions {
+  dataDir: string;
+  daemonName?: string;
+  identityHost?: KiteonDaemonIdentityHost;
+  paseoUrl?: string;
+  paseoPassword?: string;
+  allowInsecureRemote?: boolean;
+  defaultEngineId?: string;
+  maxInitialTimelineEntries?: number;
+  resubscribeRetryMs?: number;
+  enrichmentGraceMs?: number;
+  staleSnapshotGraceMs?: number;
+  directoryCacheTtlMs?: number;
+  timelineSnapshotCacheEnabled?: boolean;
+  warmUnsubscribeTtlMs?: number;
+  maxWarmUnsubscribedThreads?: number;
+  clientFactory?: (config: { url: string; clientId: string; password?: string }) => PaseoDaemonClientLike;
+}
+
+interface SubagentBridgeState {
+  id: string;
+  toolCallId: string;
+  descriptor: PaseoProviderSubagentDescriptorLike;
+  steps: SubagentStepSummary[];
+  stepIndexById: Map<string, number>;
+  seenSourceSeqKeys: Set<string>;
+  maxSeenSeqByEpoch: Map<string, number>;
+  totalStepCount: number;
+  lastActivity?: string;
+  lastResult?: string;
+  startedAt?: number;
+  updatedAt?: number;
+  lastEmittedSignature?: string;
+}
+
+interface PaseoTimelineCursor {
+  epoch: string;
+  seq: number;
+}
+
+interface PaseoHistoryCursor {
+  v: 1;
+  epoch: string;
+  beforeSeq: number;
+  beforeSourceSeq?: number;
+  sourceCursor?: PaseoTimelineCursor;
+  hasOlder: boolean;
+}
+
+interface ThreadBridgeState {
+  agent: PaseoAgentSnapshotLike;
+  agentSnapshotVersion: number;
+  events: EventRecord[];
+  latestSeq: number;
+  timelineEpoch: string;
+  syncEpochNamespace: string;
+  syncGeneration: number;
+  evictedUpToSeq: number;
+  timelineSourceSeqByEventSeq: Map<number, number>;
+  historySourceCursor?: PaseoTimelineCursor;
+  hasOlderUpstream: boolean;
+  seenToolCallIds: Set<string>;
+  seenSourceSeqKeys: Set<string>;
+  maxSeenSeqByEpoch: Map<string, number>;
+  pendingPermissions: Map<string, PendingPermission>;
+  permissionUpstreamRequestIds: Map<string, string>;
+  permissionUpstreamOptionIds: Map<string, Map<string, string>>;
+  rawPermissionInputs: Map<string, Record<string, unknown>>;
+  livePermissionRecordedAt: Map<string, { eventTs: number; recordedAt: number }>;
+  resolvedPermissionIds: Set<string>;
+  replyingPermissionIds: Set<string>;
+  lastUpstreamSnapshotUpdatedAtMs: number;
+  commands: SlashCommandInfo[];
+  subagents: Map<string, SubagentBridgeState>;
+  timelineSub?: PaseoSubscriptionHandle;
+  hydrating?: Promise<void>;
+  hydratingGeneration?: number;
+  hydrationGeneration: number;
+  isResyncing: boolean;
+  resyncing?: Promise<void>;
+  pendingResync: boolean;
+  resubscribeTimer?: ReturnType<typeof setTimeout>;
+  warmReleaseTimer?: ReturnType<typeof setTimeout>;
+  bufferedStreamEvents: Array<{ type: string; payload: Record<string, unknown> }>;
+  hydrated: boolean;
+  hasSnapshotData: boolean;
+  snapshotLoadedFromDisk: boolean;
+  loadingSnapshot?: Promise<void>;
+  staleSnapshotServed: boolean;
+  pendingSyncBatchSubscribers: Set<ClientSubscriber>;
+}
+
+interface HydratedProviderSubagentsData {
+  valid: PaseoProviderSubagentDescriptorLike[];
+  timelinesById: Map<
+    string,
+    {
+      epoch?: string;
+      rows?: Array<{
+        item?: PaseoTimelineItemLike;
+        timestamp?: string;
+        seq?: number;
+        seqStart?: number;
+        seqEnd?: number;
+      }>;
+    }
+  >;
+}
+
+export const KITEON_CONNECTOR_MANIFEST: ConnectorManifestV1 = BUILTIN_CONNECTOR_MANIFESTS.paseo;
 
 const MAX_CACHED_EVENTS_PER_THREAD = 800;
 const DEFAULT_INITIAL_TIMELINE_ENTRIES = 120;
@@ -113,6 +382,13 @@ const MAX_RAW_PERMISSION_INPUT_BYTES = 64 * 1024;
 const FORBIDDEN_INPUT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_AGENT_LIST_PAGES = 20;
 const AGENT_LIST_PAGE_LIMIT = 100;
+const MAX_WORKSPACE_LIST_PAGES = 20;
+const WORKSPACE_LIST_PAGE_LIMIT = 100;
+const MAX_HYDRATED_SUBAGENTS_PER_THREAD = 12;
+const MAX_SUBAGENT_TIMELINE_ROWS = 60;
+const MAX_SUBAGENT_STEPS_PER_ITEM = 40;
+const MAX_SUBAGENT_SOURCE_KEYS = 512;
+const MAX_SUBAGENTS_PER_THREAD = 64;
 const DEFAULT_RESUBSCRIBE_RETRY_MS = 1_000;
 const DEFAULT_ENRICHMENT_GRACE_MS = 50;
 const DEFAULT_STALE_SNAPSHOT_GRACE_MS = 40;
@@ -235,8 +511,18 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
   private readonly warmUnsubscribedOrder = new Set<string>();
   private readonly providers = new Map<string, PaseoProviderEntryLike>();
   private readonly threads = new Map<string, ThreadBridgeState>();
-  private readonly workspaceManager: PaseoWorkspaceManager;
-  private readonly boundAppendEvent: AppendEventFn;
+  private readonly projects = new Map<string, ProjectDescriptor>();
+  private readonly workspaces = new Map<string, WorkspaceDescriptor>();
+  private workspacesRefreshInFlight: { epoch: number; promise: Promise<void> } | null = null;
+  private projectsRefreshInFlight: { epoch: number; promise: Promise<void> } | null = null;
+  private workspacesDirBgRefreshInFlight: Promise<void> | null = null;
+  private workspaceObservation: PaseoWorkspaceDirectoryObservation | null = null;
+  private workspaceUnsubscribe: (() => void) | null = null;
+  private workspaceObservationHealthy = false;
+  private lastWorkspacesRefreshAt = 0;
+  private workspaceObsRetryTimer?: ReturnType<typeof setTimeout>;
+  private workspaceSupportDetected = false;
+  private workspaceMutationEpoch = 0;
 
   private agentsRefreshInFlight: { epoch: number; promise: Promise<void> } | null = null;
   private providersRefreshInFlight: Promise<void> | null = null;
@@ -301,21 +587,6 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
         ? "native"
         : "partial";
     this.commandsSupported = typeof this.client.listCommands === "function";
-
-    this.boundAppendEvent = (state, kind, payload, ts = Date.now(), broadcast = true, sourceSeqEnd?: number) =>
-      this.appendEvent(state, kind, payload, ts, broadcast, sourceSeqEnd);
-
-    this.workspaceManager = new PaseoWorkspaceManager({
-      client: this.client,
-      threads: this.threads,
-      resubscribeRetryMs: this.resubscribeRetryMs,
-      directoryCacheTtlMs: this.directoryCacheTtlMs,
-      isShuttingDown: () => this.shuttingDown,
-      assertReady: () => this.assertReady(),
-      summaryFor: (state) => this.summaryFor(state),
-      broadcastAll: (msg) => this.broadcastAll(msg),
-      removeAgentState: (agentId, broadcast) => this.removeAgentState(agentId, broadcast),
-    });
   }
 
   // -------------------------------------------------------------------------
@@ -357,14 +628,14 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
         checkNotShuttingDown();
         await Promise.all([
           this.refreshProvidersCache(),
-          this.workspaceManager.refreshProjectsCache(),
+          this.refreshProjectsCache(),
           this.refreshWorkspacesCache(),
           this.refreshAgentsCache(),
         ]);
         checkNotShuttingDown();
         this.startDirectoryObservation();
-        if (this.workspaceManager.isSupported) {
-          this.workspaceManager.startWorkspaceObservation();
+        if (this.workspaceSupportDetected) {
+          this.startWorkspaceObservation();
         }
         this.startProviderSubagentsObservation();
         this.started = true;
@@ -392,13 +663,9 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
 
   private summaryFor(state: ThreadBridgeState): ThreadSummary {
     const wsId = state.agent.workspaceId?.trim();
-    const ws = wsId ? this.workspaceManager.getWorkspace(wsId) : undefined;
-    const proj = ws?.projectId ? this.workspaceManager.getProject(ws.projectId) : undefined;
+    const ws = wsId ? this.workspaces.get(wsId) : undefined;
+    const proj = ws?.projectId ? this.projects.get(ws.projectId) : undefined;
     return mapPaseoAgentToThreadSummary(state.agent, state.latestSeq, state.pendingPermissions.size, ws, proj);
-  }
-
-  private refreshWorkspacesCache(options?: { broadcastDiff?: boolean; forceFresh?: boolean }): Promise<void> {
-    return this.workspaceManager.refreshWorkspacesCache(options);
   }
 
   registerConnection(sub: ClientSubscriber): void {
@@ -639,7 +906,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
           if (!payload || typeof payload !== "object") return;
 
           if (msg.type === "project.update") {
-            this.workspaceManager.handleProjectUpdateEvent(payload);
+            this.handleProjectUpdateEvent(payload);
             return;
           }
 
@@ -695,7 +962,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
             this.pushBufferedStreamEvent(state, msg);
             return;
           }
-          handleProviderSubagentUpdate(state, payload, true, this.boundAppendEvent);
+          this.handleProviderSubagentUpdate(state, payload, true);
         },
         error: () => {
           // Best-effort: older hosts without observeEvents degrade cleanly
@@ -1099,15 +1366,15 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       throw createDaemonError("UNKNOWN_ENGINE", `Unknown Paseo provider: ${chosenProvider}`);
     }
     const cleanWsId = workspaceId?.trim() || undefined;
-    let ws = cleanWsId ? this.workspaceManager.getWorkspace(cleanWsId) : undefined;
+    let ws = cleanWsId ? this.workspaces.get(cleanWsId) : undefined;
     if (cleanWsId && !ws && typeof this.client.findWorkspace === "function") {
       const found = await this.client.findWorkspace(cleanWsId).catch(() => null);
       if (found && isVisiblePaseoWorkspace(found)) {
-        ws = this.workspaceManager.upsertWorkspaceFromPaseo(found, false) ?? undefined;
+        ws = this.upsertWorkspaceFromPaseo(found, false) ?? undefined;
       }
     }
     const rawCwd = cwdInput.trim();
-    if (cleanWsId && !ws && (this.workspaceManager.isSupported || rawCwd === "" || rawCwd === ".")) {
+    if (cleanWsId && !ws && (this.workspaceSupportDetected || rawCwd === "" || rawCwd === ".")) {
       throw createDaemonError("WORKSPACE_NOT_FOUND", `Workspace not found in Paseo: ${cleanWsId}`);
     }
     const resolvedCwd = rawCwd && rawCwd !== "." ? rawCwd : ws?.cwd || rawCwd || ".";
@@ -1168,25 +1435,637 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     }
     if (cleanWsId) {
       const createdAtMs = parseIsoTimestampMs(normalizedCreated.updatedAt ?? normalizedCreated.createdAt);
-      this.workspaceManager.noteThreadCreatedInWorkspace(cleanWsId, createdAtMs);
+      this.noteThreadCreatedInWorkspace(cleanWsId, createdAtMs);
     }
     return this.summaryFor(state);
   }
 
-  listWorkspaces(): Promise<WorkspaceDirectorySnapshot> {
-    return this.workspaceManager.listWorkspaces();
+  // -------------------------------------------------------------------------
+  // Projects & Workspaces Directory + CRUD
+  // -------------------------------------------------------------------------
+
+  private buildSortedWorkspaceDirectory(): WorkspaceDirectorySnapshot {
+    const projects = Array.from(this.projects.values()).sort(
+      (a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.projectId.localeCompare(b.projectId),
+    );
+    const workspaces = Array.from(this.workspaces.values()).sort((a, b) => {
+      const pinA = a.pinned ? 1 : 0;
+      const pinB = b.pinned ? 1 : 0;
+      if (pinA !== pinB) return pinB - pinA;
+      const updA = a.updatedAt ?? a.createdAt ?? 0;
+      const updB = b.updatedAt ?? b.createdAt ?? 0;
+      if (updA !== updB) return updB - updA;
+      return (
+        a.title.localeCompare(b.title, undefined, { sensitivity: "base" }) || a.workspaceId.localeCompare(b.workspaceId)
+      );
+    });
+    return {
+      supported: this.workspaceSupportDetected,
+      projects,
+      workspaces,
+    };
   }
 
-  createWorkspace(options: CreateWorkspaceOptions): Promise<WorkspaceDescriptor> {
-    return this.workspaceManager.createWorkspace(options);
+  private broadcastWorkspaceDirectory(): void {
+    if (!this.workspaceSupportDetected) return;
+    const snap = this.buildSortedWorkspaceDirectory();
+    this.broadcastAll({
+      type: "workspaces_updated",
+      projects: snap.projects,
+      workspaces: snap.workspaces,
+    });
   }
 
-  renameWorkspace(workspaceId: string, titleInput: string): Promise<WorkspaceDescriptor> {
-    return this.workspaceManager.renameWorkspace(workspaceId, titleInput);
+  private broadcastThreadsForWorkspace(workspaceId: string): void {
+    for (const state of this.threads.values()) {
+      if (state.agent.workspaceId?.trim() === workspaceId) {
+        this.broadcastAll({
+          type: "thread_updated",
+          thread: this.summaryFor(state),
+        });
+      }
+    }
   }
 
-  archiveWorkspace(workspaceId: string): Promise<{ archived: true; workspaceId: string }> {
-    return this.workspaceManager.archiveWorkspace(workspaceId);
+  private broadcastThreadsForProject(projectId: string): void {
+    for (const state of this.threads.values()) {
+      const wsId = state.agent.workspaceId?.trim();
+      const ws = wsId ? this.workspaces.get(wsId) : undefined;
+      if (ws?.projectId === projectId) {
+        this.broadcastAll({
+          type: "thread_updated",
+          thread: this.summaryFor(state),
+        });
+      }
+    }
+  }
+
+  private ensureProjectFromWorkspace(ws: PaseoWorkspaceLike): { project?: ProjectDescriptor; renamed: boolean } {
+    const projectId = ws.projectId?.trim();
+    if (!projectId) return { project: undefined, renamed: false };
+    const existing = this.projects.get(projectId);
+    const customName = ws.projectCustomName?.trim();
+    const displayName = ws.projectDisplayName?.trim();
+    const nextName = customName || displayName;
+    if (existing) {
+      if (nextName && nextName !== existing.name) {
+        const updated: ProjectDescriptor = { ...existing, name: clipStringBounded(nextName, 160) };
+        this.projects.set(projectId, updated);
+        for (const [sibId, sib] of this.workspaces.entries()) {
+          if (sib.projectId === projectId && sib.projectName !== updated.name) {
+            this.workspaces.set(sibId, { ...sib, projectName: updated.name });
+          }
+        }
+        return { project: updated, renamed: true };
+      }
+      return { project: existing, renamed: false };
+    }
+    const created = mapPaseoProjectToDescriptor({
+      projectId,
+      projectDisplayName: displayName,
+      projectCustomName: customName ?? null,
+      projectRootPath: ws.projectRootPath || ws.workspaceDirectory,
+      projectKind: ws.projectKind,
+    });
+    this.projects.set(projectId, created);
+    return { project: created, renamed: false };
+  }
+
+  private upsertWorkspaceFromPaseo(
+    raw: PaseoWorkspaceLike | null | undefined,
+    broadcast: boolean,
+  ): WorkspaceDescriptor | null {
+    const rawId = typeof raw?.id === "string" ? raw.id.trim() : "";
+    if (!isVisiblePaseoWorkspace(raw)) {
+      if (rawId) {
+        this.removeWorkspaceById(rawId, broadcast);
+      }
+      return null;
+    }
+    this.workspaceMutationEpoch += 1;
+    const { project: proj, renamed: projectRenamed } = this.ensureProjectFromWorkspace(raw);
+    const desc = mapPaseoWorkspaceToDescriptor(raw, proj);
+    this.workspaces.set(desc.workspaceId, desc);
+    if (broadcast) {
+      this.broadcastWorkspaceDirectory();
+      if (projectRenamed && proj) {
+        this.broadcastThreadsForProject(proj.projectId);
+      } else {
+        this.broadcastThreadsForWorkspace(desc.workspaceId);
+      }
+    }
+    return desc;
+  }
+
+  private removeWorkspaceById(workspaceId: string, broadcast: boolean): void {
+    if (!workspaceId) return;
+    this.workspaceMutationEpoch += 1;
+    const existed = this.workspaces.delete(workspaceId);
+    if (existed && broadcast) {
+      this.broadcastWorkspaceDirectory();
+      this.broadcastThreadsForWorkspace(workspaceId);
+    }
+  }
+
+  private handleProjectUpdateEvent(payload: Record<string, unknown>): void {
+    const kind = typeof payload.kind === "string" ? payload.kind : "";
+    if (kind === "upsert" && payload.project && typeof payload.project === "object") {
+      const rawProj = payload.project as PaseoProjectLike;
+      if (typeof rawProj.projectId !== "string" || !rawProj.projectId.trim()) return;
+      this.workspaceMutationEpoch += 1;
+      const mapped = mapPaseoProjectToDescriptor(rawProj);
+      this.projects.set(mapped.projectId, mapped);
+      for (const [wsId, ws] of this.workspaces.entries()) {
+        if (ws.projectId === mapped.projectId && ws.projectName !== mapped.name) {
+          this.workspaces.set(wsId, { ...ws, projectName: mapped.name });
+        }
+      }
+      this.broadcastWorkspaceDirectory();
+      this.broadcastThreadsForProject(mapped.projectId);
+    } else if (kind === "remove" && typeof payload.projectId === "string") {
+      const pid = payload.projectId.trim();
+      if (pid && this.projects.delete(pid)) {
+        this.workspaceMutationEpoch += 1;
+        this.broadcastWorkspaceDirectory();
+      }
+    }
+  }
+
+  private noteThreadCreatedInWorkspace(workspaceId: string, createdAtMs: number): void {
+    const latestWs = this.workspaces.get(workspaceId);
+    if (latestWs && createdAtMs > (latestWs.updatedAt ?? 0)) {
+      this.workspaceMutationEpoch += 1;
+      this.workspaces.set(workspaceId, { ...latestWs, updatedAt: createdAtMs });
+      this.broadcastWorkspaceDirectory();
+    }
+  }
+
+  private async refreshProjectsCache(): Promise<void> {
+    if (typeof this.client.listProjects !== "function") return;
+    const startEpoch = this.workspaceMutationEpoch;
+    if (this.projectsRefreshInFlight && this.projectsRefreshInFlight.epoch === startEpoch) {
+      return this.projectsRefreshInFlight.promise;
+    }
+    const task = (async () => {
+      try {
+        const res = await this.client.listProjects!({});
+        if (this.shuttingDown || this.workspaceMutationEpoch !== startEpoch) return;
+        const incoming = res?.projects ?? [];
+        const seen = new Set<string>();
+        for (const proj of incoming) {
+          if (!proj || typeof proj.projectId !== "string" || !proj.projectId.trim()) continue;
+          const mapped = mapPaseoProjectToDescriptor(proj);
+          seen.add(mapped.projectId);
+          this.projects.set(mapped.projectId, mapped);
+        }
+        for (const existingId of Array.from(this.projects.keys())) {
+          if (!seen.has(existingId)) {
+            this.projects.delete(existingId);
+          }
+        }
+        // Keep already-loaded workspaces aligned when refreshProjectsCache and
+        // refreshWorkspacesCache complete concurrently.
+        for (const [wsId, ws] of this.workspaces.entries()) {
+          if (ws.projectId) {
+            const proj = this.projects.get(ws.projectId);
+            if (proj && ws.projectName !== proj.name) {
+              this.workspaces.set(wsId, { ...ws, projectName: proj.name });
+            }
+          }
+        }
+      } catch {
+        // Best-effort: older Paseo hosts without project.list degrade cleanly
+      }
+    })().finally(() => {
+      if (this.projectsRefreshInFlight?.promise === task) {
+        this.projectsRefreshInFlight = null;
+      }
+    });
+    this.projectsRefreshInFlight = { epoch: startEpoch, promise: task };
+    return task;
+  }
+
+  private async refreshWorkspacesCache(options?: { broadcastDiff?: boolean; forceFresh?: boolean }): Promise<void> {
+    const fetchWorkspaces = this.client.fetchWorkspaces;
+    if (typeof fetchWorkspaces !== "function") return;
+    const startEpoch = this.workspaceMutationEpoch;
+    if (
+      !options?.forceFresh &&
+      this.workspacesRefreshInFlight &&
+      this.workspacesRefreshInFlight.epoch === startEpoch
+    ) {
+      return this.workspacesRefreshInFlight.promise;
+    }
+    const broadcastDiff = options?.broadcastDiff === true;
+    const task = (async () => {
+      try {
+        const fetchedRaw: PaseoWorkspaceLike[] = [];
+        const seenCursors = new Set<string>();
+        let cursor: string | undefined;
+        let paginationTruncated = false;
+
+        for (let pageIndex = 0; pageIndex < MAX_WORKSPACE_LIST_PAGES; pageIndex += 1) {
+          const res = await fetchWorkspaces.call(this.client, {
+            filter: { includeInternal: false, includeBackground: false },
+            page: {
+              limit: WORKSPACE_LIST_PAGE_LIMIT,
+              ...(cursor ? { cursor } : {}),
+            },
+          });
+          if (this.shuttingDown) return;
+          const entries = res?.entries ?? [];
+          for (const ws of entries) {
+            if (isVisiblePaseoWorkspace(ws)) {
+              fetchedRaw.push(ws);
+            }
+          }
+          const hasMore = res?.pageInfo?.hasMore === true;
+          const nextCursor = res?.pageInfo?.nextCursor ?? undefined;
+          if (!hasMore) {
+            break;
+          }
+          if (!nextCursor || seenCursors.has(nextCursor) || pageIndex === MAX_WORKSPACE_LIST_PAGES - 1) {
+            paginationTruncated = true;
+            break;
+          }
+          seenCursors.add(nextCursor);
+          cursor = nextCursor;
+        }
+
+        this.workspaceSupportDetected = true;
+        // Avoid clobbering or resurrecting workspaces touched by a concurrent
+        // create/rename/archive or live workspace_update while pagination was in flight.
+        if (this.shuttingDown || this.workspaceMutationEpoch !== startEpoch) {
+          return;
+        }
+        const prevSig = broadcastDiff ? JSON.stringify(this.buildSortedWorkspaceDirectory()) : "";
+        const prevThreadSigs = broadcastDiff ? this.snapshotWorkspaceThreadSummarySigs() : null;
+        const seen = new Set<string>();
+        for (const ws of fetchedRaw) {
+          const { project: proj } = this.ensureProjectFromWorkspace(ws);
+          const desc = mapPaseoWorkspaceToDescriptor(ws, proj);
+          seen.add(desc.workspaceId);
+          this.workspaces.set(desc.workspaceId, desc);
+        }
+        if (!paginationTruncated) {
+          for (const existingId of Array.from(this.workspaces.keys())) {
+            if (!seen.has(existingId)) {
+              this.workspaces.delete(existingId);
+            }
+          }
+        }
+        this.lastWorkspacesRefreshAt = Date.now();
+        if (broadcastDiff && JSON.stringify(this.buildSortedWorkspaceDirectory()) !== prevSig) {
+          this.broadcastWorkspaceDirectory();
+          if (prevThreadSigs) {
+            this.broadcastChangedWorkspaceThreads(prevThreadSigs);
+          }
+        }
+      } catch {
+        // Best-effort: older Paseo hosts without fetch_workspaces fall back to flat cwd grouping
+      }
+    })().finally(() => {
+      if (this.workspacesRefreshInFlight?.promise === task) {
+        this.workspacesRefreshInFlight = null;
+      }
+    });
+    this.workspacesRefreshInFlight = { epoch: startEpoch, promise: task };
+    return task;
+  }
+
+  private snapshotWorkspaceThreadSummarySigs(): Map<string, string> {
+    const sigs = new Map<string, string>();
+    for (const [tid, state] of this.threads.entries()) {
+      if (state.agent.workspaceId?.trim()) {
+        sigs.set(tid, JSON.stringify(this.summaryFor(state)));
+      }
+    }
+    return sigs;
+  }
+
+  private broadcastChangedWorkspaceThreads(prevSigs: Map<string, string>): void {
+    for (const [tid, state] of this.threads.entries()) {
+      if (!state.agent.workspaceId?.trim()) continue;
+      const summary = this.summaryFor(state);
+      if (JSON.stringify(summary) !== prevSigs.get(tid)) {
+        this.broadcastAll({ type: "thread_updated", thread: summary });
+      }
+    }
+  }
+
+  private scheduleWorkspaceObservationRetry(): void {
+    if (this.shuttingDown || !this.workspaceSupportDetected || this.workspaceObsRetryTimer) return;
+    const timer = setTimeout(() => {
+      this.workspaceObsRetryTimer = undefined;
+      if (this.shuttingDown || !this.workspaceSupportDetected || this.workspaceObservation) return;
+      this.startWorkspaceObservation();
+    }, this.resubscribeRetryMs);
+    timer.unref?.();
+    this.workspaceObsRetryTimer = timer;
+  }
+
+  private startWorkspaceObservation(): void {
+    if (
+      this.shuttingDown ||
+      !this.workspaceSupportDetected ||
+      this.workspaceObservation ||
+      typeof this.client.observeWorkspaces !== "function"
+    ) {
+      return;
+    }
+    let obs: PaseoWorkspaceDirectoryObservation | null = null;
+    try {
+      obs = this.client.observeWorkspaces({
+        filter: { includeInternal: false, includeBackground: false },
+      });
+      this.workspaceObservation = obs;
+      this.workspaceObservationHealthy = true;
+      const unsub = obs.subscribe({
+        snapshot: ({ entries }) => {
+          if (this.shuttingDown) return;
+          this.workspaceSupportDetected = true;
+          this.workspaceObservationHealthy = true;
+          this.lastWorkspacesRefreshAt = Date.now();
+          this.workspaceMutationEpoch += 1;
+          const seen = new Set<string>();
+          for (const ws of entries ?? []) {
+            if (!isVisiblePaseoWorkspace(ws)) continue;
+            const { project: proj } = this.ensureProjectFromWorkspace(ws);
+            const desc = mapPaseoWorkspaceToDescriptor(ws, proj);
+            seen.add(desc.workspaceId);
+            this.workspaces.set(desc.workspaceId, desc);
+          }
+          for (const existingId of Array.from(this.workspaces.keys())) {
+            if (!seen.has(existingId)) {
+              this.workspaces.delete(existingId);
+            }
+          }
+          this.broadcastWorkspaceDirectory();
+          for (const state of this.threads.values()) {
+            if (state.agent.workspaceId) {
+              this.broadcastAll({
+                type: "thread_updated",
+                thread: this.summaryFor(state),
+              });
+            }
+          }
+        },
+        update: (msg) => {
+          if (this.shuttingDown || msg.type !== "workspace_update") return;
+          this.workspaceSupportDetected = true;
+          const payload = msg.payload;
+          if (payload.kind === "upsert" && payload.workspace && typeof payload.workspace === "object") {
+            const ws = payload.workspace as PaseoWorkspaceLike;
+            this.upsertWorkspaceFromPaseo(ws, true);
+          } else if (payload.kind === "remove" && typeof payload.workspaceId === "string") {
+            this.removeWorkspaceById(payload.workspaceId.trim(), true);
+          }
+        },
+        error: () => {
+          if (this.workspaceObservation === obs) {
+            this.workspaceObservationHealthy = false;
+            try {
+              this.workspaceUnsubscribe?.();
+            } catch {
+              // ignore
+            }
+            this.workspaceUnsubscribe = null;
+            this.workspaceObservation = null;
+            void obs!.release().catch(() => undefined);
+          }
+          this.scheduleWorkspaceObservationRetry();
+        },
+      });
+      if (this.workspaceObservation === obs) {
+        this.workspaceUnsubscribe = unsub;
+      } else {
+        try {
+          unsub();
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      if (obs && this.workspaceObservation === obs) {
+        this.workspaceObservation = null;
+        this.workspaceUnsubscribe = null;
+        void obs.release().catch(() => undefined);
+      }
+      this.workspaceObservationHealthy = false;
+      // Older Paseo hosts without workspace observation still work via fetchWorkspaces
+    }
+  }
+
+  async listWorkspaces(): Promise<WorkspaceDirectorySnapshot> {
+    this.assertReady();
+    if (
+      this.directoryCacheTtlMs > 0 &&
+      this.workspaceSupportDetected &&
+      this.workspaceObservationHealthy &&
+      this.lastWorkspacesRefreshAt > 0
+    ) {
+      if (Date.now() - this.lastWorkspacesRefreshAt >= this.directoryCacheTtlMs) {
+        void this.refreshWorkspacesDirectoryBackground().catch(() => undefined);
+      }
+    } else {
+      await Promise.all([this.refreshProjectsCache(), this.refreshWorkspacesCache()]);
+      if (this.workspaceSupportDetected && !this.workspaceObservation && !this.shuttingDown) {
+        this.startWorkspaceObservation();
+      }
+    }
+    return this.buildSortedWorkspaceDirectory();
+  }
+
+  private async refreshWorkspacesDirectoryBackground(): Promise<void> {
+    if (this.workspacesDirBgRefreshInFlight) {
+      return this.workspacesDirBgRefreshInFlight;
+    }
+    const task = (async () => {
+      const startEpoch = this.workspaceMutationEpoch;
+      const prevSig = JSON.stringify(this.buildSortedWorkspaceDirectory());
+      const prevThreadSigs = this.snapshotWorkspaceThreadSummarySigs();
+      await Promise.all([this.refreshProjectsCache(), this.refreshWorkspacesCache()]);
+      if (this.shuttingDown || this.workspaceMutationEpoch !== startEpoch) return;
+      if (JSON.stringify(this.buildSortedWorkspaceDirectory()) !== prevSig) {
+        this.broadcastWorkspaceDirectory();
+        this.broadcastChangedWorkspaceThreads(prevThreadSigs);
+      }
+    })().finally(() => {
+      if (this.workspacesDirBgRefreshInFlight === task) {
+        this.workspacesDirBgRefreshInFlight = null;
+      }
+    });
+    this.workspacesDirBgRefreshInFlight = task;
+    return task;
+  }
+
+  async createWorkspace(options: CreateWorkspaceOptions): Promise<WorkspaceDescriptor> {
+    this.assertReady();
+    if (typeof this.client.createWorkspace !== "function") {
+      throw createDaemonError("UNSUPPORTED_BY_BACKEND", "Connected Paseo host does not support workspace creation");
+    }
+
+    let source: Record<string, unknown>;
+    if (options.kind === "directory") {
+      let targetPath = options.path?.trim();
+      if (!targetPath && options.projectId) {
+        let proj = this.projects.get(options.projectId);
+        if (!proj) {
+          await this.refreshProjectsCache();
+          proj = this.projects.get(options.projectId);
+        }
+        targetPath = proj?.rootPath;
+        if (!targetPath) {
+          for (const ws of this.workspaces.values()) {
+            if (ws.projectId === options.projectId && ws.cwd) {
+              targetPath = ws.cwd;
+              break;
+            }
+          }
+        }
+      }
+      if (!targetPath) {
+        throw createDaemonError("INVALID_WORKSPACE", "Directory workspace requires a path or a known projectId");
+      }
+      source = {
+        kind: "directory",
+        path: toHostOsPath(targetPath),
+        ...(options.projectId ? { projectId: options.projectId } : {}),
+      };
+    } else {
+      const cwd = options.path?.trim() ? toHostOsPath(options.path.trim()) : undefined;
+      if (!cwd && !options.projectId) {
+        throw createDaemonError("INVALID_WORKSPACE", "Worktree workspace requires a projectId or repository path");
+      }
+      const action = options.mode ?? "branch-off";
+      source = {
+        kind: "worktree",
+        ...(cwd ? { cwd } : {}),
+        ...(options.projectId ? { projectId: options.projectId } : {}),
+        action,
+        ...(options.branchName
+          ? action === "checkout"
+            ? { refName: options.branchName, branchName: options.branchName }
+            : { branchName: options.branchName }
+          : {}),
+        ...(options.baseBranch ? { baseBranch: options.baseBranch } : {}),
+      };
+    }
+
+    const res = await this.client.createWorkspace({
+      source,
+      ...(options.title?.trim() ? { title: options.title.trim() } : {}),
+    });
+    if (typeof res?.error === "string" && res.error.trim().length > 0) {
+      throw createDaemonError("CREATE_WORKSPACE_FAILED", res.error.trim());
+    }
+
+    let rawWs = res?.creation?.workspace ?? res?.workspace ?? null;
+    const createdId = res?.creation?.workspaceId?.trim() || rawWs?.id?.trim();
+    if (!rawWs && createdId && typeof this.client.findWorkspace === "function") {
+      rawWs = await this.client.findWorkspace(createdId).catch(() => null);
+    }
+    if (!rawWs && createdId) {
+      await this.refreshWorkspacesCache({ forceFresh: true });
+      const cached = this.workspaces.get(createdId);
+      if (cached) {
+        this.broadcastWorkspaceDirectory();
+        return cached;
+      }
+    }
+    if (!rawWs || !isVisiblePaseoWorkspace(rawWs)) {
+      throw createDaemonError("CREATE_WORKSPACE_FAILED", "Paseo did not return the created workspace details");
+    }
+    this.workspaceSupportDetected = true;
+    if (!this.workspaceObservation && !this.shuttingDown) {
+      this.startWorkspaceObservation();
+    }
+    const desc = this.upsertWorkspaceFromPaseo(rawWs, true);
+    if (!desc) {
+      throw createDaemonError("CREATE_WORKSPACE_FAILED", "Created workspace is not visible");
+    }
+    return desc;
+  }
+
+  async renameWorkspace(workspaceId: string, titleInput: string): Promise<WorkspaceDescriptor> {
+    this.assertReady();
+    if (typeof this.client.setWorkspaceTitle !== "function") {
+      throw createDaemonError("UNSUPPORTED_BY_BACKEND", "Connected Paseo host does not support workspace renaming");
+    }
+    const cleanId = workspaceId.trim();
+    const trimmed = titleInput.trim();
+    if (!cleanId) {
+      throw createDaemonError("WORKSPACE_NOT_FOUND", "Workspace ID must not be empty");
+    }
+    if (!trimmed) {
+      throw createDaemonError("INVALID_TITLE", "Workspace title must not be empty");
+    }
+    let existing = this.workspaces.get(cleanId);
+    if (!existing && typeof this.client.findWorkspace === "function") {
+      const found = await this.client.findWorkspace(cleanId).catch(() => null);
+      if (found && isVisiblePaseoWorkspace(found)) {
+        existing = this.upsertWorkspaceFromPaseo(found, false) ?? undefined;
+      }
+    }
+    if (!existing) {
+      throw createDaemonError("WORKSPACE_NOT_FOUND", `Workspace not found in Paseo: ${cleanId}`);
+    }
+    const res = await this.client.setWorkspaceTitle(cleanId, trimmed);
+    if (res && res.accepted === false) {
+      throw createDaemonError("RENAME_WORKSPACE_FAILED", res.error?.trim() || "Failed to rename workspace in Paseo");
+    }
+    const latest = this.workspaces.get(cleanId);
+    if (!latest) {
+      throw createDaemonError("WORKSPACE_NOT_FOUND", `Workspace was removed during rename: ${cleanId}`);
+    }
+    this.workspaceMutationEpoch += 1;
+    const updated: WorkspaceDescriptor = {
+      ...latest,
+      title: clipStringBounded(res?.title?.trim() || trimmed, 160),
+    };
+    this.workspaces.set(cleanId, updated);
+    this.broadcastWorkspaceDirectory();
+    this.broadcastThreadsForWorkspace(cleanId);
+    return updated;
+  }
+
+  async archiveWorkspace(workspaceId: string): Promise<{ archived: true; workspaceId: string }> {
+    this.assertReady();
+    if (typeof this.client.archiveWorkspace !== "function") {
+      throw createDaemonError("UNSUPPORTED_BY_BACKEND", "Connected Paseo host does not support workspace archiving");
+    }
+    const cleanId = workspaceId.trim();
+    if (!cleanId) {
+      throw createDaemonError("WORKSPACE_NOT_FOUND", "Workspace ID must not be empty");
+    }
+    if (!this.workspaces.has(cleanId) && typeof this.client.findWorkspace === "function") {
+      const found = await this.client.findWorkspace(cleanId).catch(() => null);
+      if (!found || !isVisiblePaseoWorkspace(found)) {
+        throw createDaemonError("WORKSPACE_NOT_FOUND", `Workspace not found in Paseo: ${cleanId}`);
+      }
+    }
+    const res = await this.client.archiveWorkspace(cleanId);
+    if (res && typeof res === "object") {
+      if (typeof res.error === "string" && res.error.trim().length > 0) {
+        throw createDaemonError("ARCHIVE_WORKSPACE_FAILED", res.error.trim());
+      }
+      if (res.canceled === true) {
+        throw createDaemonError("ARCHIVE_WORKSPACE_FAILED", "Workspace archive was canceled");
+      }
+      if ("archivedAt" in res && (res.archivedAt === null || res.archivedAt === "")) {
+        throw createDaemonError("ARCHIVE_WORKSPACE_FAILED", "Workspace could not be archived");
+      }
+    }
+    this.workspaceMutationEpoch += 1;
+    this.workspaces.delete(cleanId);
+    for (const [tid, state] of Array.from(this.threads.entries())) {
+      if (state.agent.workspaceId?.trim() === cleanId) {
+        this.removeAgentState(tid, true);
+      }
+    }
+    this.broadcastWorkspaceDirectory();
+    return { archived: true, workspaceId: cleanId };
   }
 
   async renameThread(threadId: string, titleInput: string): Promise<ThreadSummary> {
@@ -2182,7 +3061,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
         settled: false,
         value: null,
       };
-      const subagentsPromise = fetchProviderSubagentsData(this.client, threadId, () => this.shuttingDown)
+      const subagentsPromise = this.fetchProviderSubagentsData(threadId)
         .catch(() => null)
         .then((res) => {
           subagentsBox.value = res;
@@ -2273,11 +3152,11 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       }
 
       if (subagentsBox.settled) {
-        applyHydratedProviderSubagents(state, subagentsBox.value, broadcastEnrichments, this.boundAppendEvent);
+        this.applyHydratedProviderSubagents(state, subagentsBox.value, broadcastEnrichments);
       } else {
         void subagentsPromise.then((data) => {
           if (!isStillValid() || !state.hydrated) return;
-          applyHydratedProviderSubagents(state, data, true, this.boundAppendEvent);
+          this.applyHydratedProviderSubagents(state, data, true);
         });
       }
 
@@ -2344,15 +3223,11 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
           }
           this.scheduleSnapshotPersist(state);
         }
-        await hydrateProviderSubagents({
-          client: this.client,
+        await this.hydrateProviderSubagents(
           state,
-          broadcast: true,
-          isStillValid: () =>
-            !this.shuttingDown && this.threads.get(threadId) === state && state.hydrationGeneration === gen,
-          isShuttingDown: () => this.shuttingDown,
-          appendEvent: this.boundAppendEvent,
-        });
+          true,
+          () => !this.shuttingDown && this.threads.get(threadId) === state && state.hydrationGeneration === gen,
+        );
         if (this.shuttingDown || this.threads.get(threadId) !== state || state.hydrationGeneration !== gen) {
           return;
         }
@@ -2456,7 +3331,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     }
 
     if (msg.type === "agent.provider_subagents.update") {
-      handleProviderSubagentUpdate(state, msg.payload, true, this.boundAppendEvent);
+      this.handleProviderSubagentUpdate(state, msg.payload, true);
       return;
     }
 
@@ -2865,7 +3740,7 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
   getCapabilities(): BackendCapabilitiesSnapshot {
     return buildPaseoCapabilitiesSnapshot({
       commandsSupported: this.commandsSupported,
-      workspaceSupportDetected: this.workspaceManager.isSupported,
+      workspaceSupportDetected: this.workspaceSupportDetected,
       providerUsageSupport: this.providerUsageSupport,
     });
   }
@@ -2892,7 +3767,22 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
       this.directoryObservation = null;
       releases.push(obs.release().catch(() => undefined));
     }
-    releases.push(...this.workspaceManager.shutdown());
+    try {
+      this.workspaceUnsubscribe?.();
+    } catch {
+      // ignore
+    }
+    this.workspaceUnsubscribe = null;
+    this.workspaceObservationHealthy = false;
+    if (this.workspaceObsRetryTimer) {
+      clearTimeout(this.workspaceObsRetryTimer);
+      this.workspaceObsRetryTimer = undefined;
+    }
+    if (this.workspaceObservation) {
+      const obs = this.workspaceObservation;
+      this.workspaceObservation = null;
+      releases.push(obs.release().catch(() => undefined));
+    }
     try {
       this.subagentsUnsubscribe?.();
     } catch {
@@ -2911,6 +3801,359 @@ export class PaseoBridgeBackend implements KiteonSessionBackend {
     this.threadSubscribers.clear();
     this.allSubscribers.clear();
     await this.client.close().catch(() => undefined);
+  }
+
+  // -------------------------------------------------------------------------
+  // Provider Subagents Hydration & Live Tracking
+  // -------------------------------------------------------------------------
+
+  private ensureSubagentState(
+    state: ThreadBridgeState,
+    descriptor: PaseoProviderSubagentDescriptorLike,
+  ): SubagentBridgeState {
+    let sub = state.subagents.get(descriptor.id);
+    const createdAtMs = descriptor.createdAt ? parseIsoTimestampMs(descriptor.createdAt) : undefined;
+    const updatedAtMs = descriptor.updatedAt ? parseIsoTimestampMs(descriptor.updatedAt) : undefined;
+    if (!sub) {
+      const preferredCallId =
+        typeof descriptor.toolCallId === "string" && descriptor.toolCallId.trim().length > 0
+          ? descriptor.toolCallId.trim()
+          : `subagent_${descriptor.id}`;
+      sub = {
+        id: descriptor.id,
+        toolCallId: preferredCallId,
+        descriptor,
+        steps: [],
+        stepIndexById: new Map(),
+        seenSourceSeqKeys: new Set(),
+        maxSeenSeqByEpoch: new Map(),
+        totalStepCount: 0,
+        startedAt: createdAtMs,
+        updatedAt: updatedAtMs,
+      };
+      state.subagents.set(descriptor.id, sub);
+      if (state.subagents.size > MAX_SUBAGENTS_PER_THREAD) {
+        // Pass 1: prefer evicting oldest completed/failed/cancelled subagents
+        for (const [oldId, oldSub] of state.subagents.entries()) {
+          if (oldId === descriptor.id) continue;
+          const st = normalizePaseoSubagentStatus(oldSub.descriptor.status);
+          if (st !== "in_progress") {
+            state.subagents.delete(oldId);
+            if (state.subagents.size <= MAX_SUBAGENTS_PER_THREAD) break;
+          }
+        }
+      }
+      if (state.subagents.size > MAX_SUBAGENTS_PER_THREAD) {
+        // Pass 2: if all remaining entries are in_progress, evict oldest overall
+        for (const oldId of state.subagents.keys()) {
+          if (oldId === descriptor.id) continue;
+          state.subagents.delete(oldId);
+          if (state.subagents.size <= MAX_SUBAGENTS_PER_THREAD) break;
+        }
+      }
+    } else {
+      if (
+        sub.toolCallId.startsWith("subagent_") &&
+        typeof descriptor.toolCallId === "string" &&
+        descriptor.toolCallId.trim().length > 0
+      ) {
+        sub.toolCallId = descriptor.toolCallId.trim();
+      }
+      const incomingNewerOrEqual =
+        updatedAtMs === undefined || sub.updatedAt === undefined || updatedAtMs >= sub.updatedAt;
+      sub.descriptor = {
+        ...sub.descriptor,
+        ...descriptor,
+        status: incomingNewerOrEqual ? descriptor.status : sub.descriptor.status,
+        title: descriptor.title ?? sub.descriptor.title,
+        description: descriptor.description ?? sub.descriptor.description,
+        subtitle: descriptor.subtitle ?? sub.descriptor.subtitle,
+        toolCallId: descriptor.toolCallId ?? sub.descriptor.toolCallId,
+      };
+      if (createdAtMs !== undefined && sub.startedAt === undefined) sub.startedAt = createdAtMs;
+      if (updatedAtMs !== undefined && incomingNewerOrEqual) sub.updatedAt = updatedAtMs;
+    }
+    return sub;
+  }
+
+  private recordOrSkipSubagentSeq(
+    sub: SubagentBridgeState,
+    epoch: string,
+    seqStart: number | undefined,
+    seqEnd: number | undefined,
+  ): boolean {
+    const effectiveEnd = seqEnd ?? seqStart;
+    if (effectiveEnd !== undefined) {
+      const prevMax = sub.maxSeenSeqByEpoch.get(epoch);
+      if (prevMax !== undefined && effectiveEnd <= prevMax) {
+        return true;
+      }
+      const key = `${epoch}:${seqStart ?? effectiveEnd}:${effectiveEnd}`;
+      if (sub.seenSourceSeqKeys.has(key)) {
+        return true;
+      }
+      sub.seenSourceSeqKeys.add(key);
+      if (sub.seenSourceSeqKeys.size > MAX_SUBAGENT_SOURCE_KEYS) {
+        const oldest = sub.seenSourceSeqKeys.values().next().value;
+        if (oldest !== undefined) sub.seenSourceSeqKeys.delete(oldest);
+      }
+      sub.maxSeenSeqByEpoch.set(epoch, Math.max(prevMax ?? 0, effectiveEnd));
+    }
+    return false;
+  }
+
+  private applySubagentStep(sub: SubagentBridgeState, step: SubagentStepSummary): void {
+    if (step.kind === "tool") {
+      const existingIdx = sub.stepIndexById.get(step.id);
+      if (existingIdx !== undefined && existingIdx < sub.steps.length) {
+        const prev = sub.steps[existingIdx]!;
+        sub.steps[existingIdx] = {
+          ...prev,
+          ...step,
+          title: step.title || prev.title,
+          toolKind: step.toolKind || prev.toolKind,
+          text: step.text || prev.text,
+        };
+      } else {
+        sub.stepIndexById.set(step.id, sub.steps.length);
+        sub.steps.push(step);
+        sub.totalStepCount += 1;
+      }
+      if (step.title) {
+        sub.lastActivity = clipStringBounded(step.title, 160);
+      }
+    } else {
+      sub.steps.push(step);
+      sub.totalStepCount += 1;
+      if (step.kind === "message" && step.text) {
+        sub.lastResult = clipStringBounded(step.text, 6_000);
+      } else if (step.kind === "thought" && step.text) {
+        const firstLine = step.text
+          .split(/\r?\n/)
+          .find((l) => l.trim().length > 0)
+          ?.trim();
+        if (firstLine) sub.lastActivity = clipStringBounded(firstLine, 160);
+      } else if (step.kind === "error" && step.text) {
+        sub.lastActivity = clipStringBounded(step.text, 160);
+        sub.lastResult = clipStringBounded(step.text, 6_000);
+      }
+    }
+
+    if (sub.steps.length > MAX_SUBAGENT_STEPS_PER_ITEM) {
+      sub.steps.splice(0, sub.steps.length - MAX_SUBAGENT_STEPS_PER_ITEM);
+      sub.stepIndexById.clear();
+      for (let i = 0; i < sub.steps.length; i += 1) {
+        const st = sub.steps[i]!;
+        if (st.kind === "tool") {
+          sub.stepIndexById.set(st.id, i);
+        }
+      }
+    }
+  }
+
+  private emitSubagentToolEvent(
+    state: ThreadBridgeState,
+    sub: SubagentBridgeState,
+    ts: number,
+    broadcast: boolean,
+  ): void {
+    const desc = sub.descriptor;
+    const status = normalizePaseoSubagentStatus(desc.status);
+    const titleStr = desc.title?.trim() || "";
+    const descStr = desc.description?.trim() || "";
+    const subtitleStr = desc.subtitle?.trim() || "";
+    const displayTitle =
+      titleStr && descStr && titleStr.toLowerCase() !== descStr.toLowerCase()
+        ? clipStringBounded(`${titleStr}: ${descStr}`, 120)
+        : clipStringBounded(titleStr || descStr || "Subagent", 120);
+
+    const lastStep = sub.steps.length > 0 ? sub.steps[sub.steps.length - 1]! : undefined;
+    const signature = [
+      sub.toolCallId,
+      status,
+      displayTitle,
+      subtitleStr,
+      sub.lastActivity ?? "",
+      String(sub.totalStepCount),
+      String(sub.steps.length),
+      lastStep?.id ?? "",
+      lastStep?.status ?? "",
+      String(lastStep?.text?.length ?? 0),
+      String(sub.lastResult?.length ?? 0),
+    ].join("|");
+    if (sub.lastEmittedSignature === signature) {
+      return;
+    }
+    sub.lastEmittedSignature = signature;
+
+    const payloadSubagent: SubagentSnapshotPayload = {
+      id: sub.id,
+      ...(desc.parentSubagentId ? { parentSubagentId: desc.parentSubagentId } : {}),
+      ...(titleStr ? { title: clipStringBounded(titleStr, 120) } : {}),
+      ...(descStr ? { description: clipStringBounded(descStr, 200) } : {}),
+      ...(subtitleStr ? { subtitle: clipStringBounded(subtitleStr, 160) } : {}),
+      status,
+      ...(sub.lastActivity || subtitleStr
+        ? { currentActivity: clipStringBounded(sub.lastActivity || subtitleStr, 160) }
+        : {}),
+      ...(sub.totalStepCount > 0 ? { stepCount: sub.totalStepCount } : {}),
+      ...(sub.steps.length > 0 ? { steps: sub.steps.map((s) => ({ ...s })) } : {}),
+      ...(sub.lastResult ? { result: sub.lastResult } : {}),
+      ...(sub.startedAt !== undefined ? { startedAt: sub.startedAt } : {}),
+      ...(sub.updatedAt !== undefined ? { updatedAt: sub.updatedAt } : {}),
+    };
+
+    const alreadySeen = recordSeenToolCallId(state.seenToolCallIds, sub.toolCallId);
+    this.appendEvent(
+      state,
+      alreadySeen ? "tool_call_update" : "tool_call",
+      {
+        toolCallId: sub.toolCallId,
+        name: "Agent",
+        title: displayTitle,
+        kind: "subagent",
+        status,
+        ...(sub.lastResult ? { rawOutput: sub.lastResult } : {}),
+        subagent: payloadSubagent,
+      },
+      ts,
+      broadcast,
+    );
+  }
+
+  private handleProviderSubagentUpdate(
+    state: ThreadBridgeState,
+    payload: Record<string, unknown>,
+    broadcast: boolean,
+  ): void {
+    const kind = typeof payload.kind === "string" ? payload.kind : "";
+    if (kind === "upsert" && payload.subagent && typeof payload.subagent === "object") {
+      const rawDesc = payload.subagent as PaseoProviderSubagentDescriptorLike;
+      if (typeof rawDesc.id !== "string" || rawDesc.id.length === 0) return;
+      const sub = this.ensureSubagentState(state, rawDesc);
+      const ts = parseIsoTimestampMs(rawDesc.updatedAt);
+      sub.updatedAt = ts;
+      this.emitSubagentToolEvent(state, sub, ts, broadcast);
+      return;
+    }
+    if (kind === "timeline") {
+      const subagentId = typeof payload.subagentId === "string" ? payload.subagentId : "";
+      const item = payload.item as PaseoTimelineItemLike | undefined;
+      if (!subagentId || !item) return;
+      const epoch = typeof payload.epoch === "string" ? payload.epoch : "";
+      const seq = typeof payload.seq === "number" ? payload.seq : undefined;
+      const ts = parseIsoTimestampMs(typeof payload.timestamp === "string" ? payload.timestamp : undefined);
+      const sub =
+        state.subagents.get(subagentId) ??
+        this.ensureSubagentState(state, {
+          id: subagentId,
+          parentAgentId: state.agent.id,
+          status: "running",
+          createdAt: new Date(ts).toISOString(),
+          updatedAt: new Date(ts).toISOString(),
+        });
+      if (seq !== undefined && this.recordOrSkipSubagentSeq(sub, epoch, seq, seq)) {
+        return;
+      }
+      const step = mapPaseoTimelineItemToSubagentStep(item, `sub_${subagentId}_${seq ?? sub.totalStepCount + 1}`, ts);
+      if (!step) return;
+      this.applySubagentStep(sub, step);
+      sub.updatedAt = ts;
+      this.emitSubagentToolEvent(state, sub, ts, broadcast);
+      return;
+    }
+    if (kind === "remove" && typeof payload.subagentId === "string") {
+      state.subagents.delete(payload.subagentId);
+    }
+  }
+
+  private async fetchProviderSubagentsData(threadId: string): Promise<HydratedProviderSubagentsData | null> {
+    if (typeof this.client.listProviderSubagents !== "function") return null;
+    let listed: { subagents?: PaseoProviderSubagentDescriptorLike[] } | null = null;
+    try {
+      listed = await this.client.listProviderSubagents(threadId);
+    } catch {
+      return null;
+    }
+    if (this.shuttingDown) return null;
+    const rawList = Array.isArray(listed?.subagents) ? listed.subagents : [];
+    const valid = rawList.filter((s): s is PaseoProviderSubagentDescriptorLike =>
+      Boolean(s && typeof s === "object" && typeof s.id === "string" && s.id.length > 0),
+    );
+    if (valid.length === 0) return null;
+
+    // Fetch timelines for the most recently updated subagents in parallel (bounded).
+    const newestFirst = [...valid].sort(
+      (a, b) => parseIsoTimestampMs(b.updatedAt, 0) - parseIsoTimestampMs(a.updatedAt, 0),
+    );
+    const toFetch = newestFirst.slice(0, MAX_HYDRATED_SUBAGENTS_PER_THREAD);
+    const timelinesById: HydratedProviderSubagentsData["timelinesById"] = new Map();
+    if (typeof this.client.fetchProviderSubagentTimeline === "function") {
+      await Promise.all(
+        toFetch.map(async (desc) => {
+          try {
+            const tl = await this.client.fetchProviderSubagentTimeline!(threadId, desc.id, {
+              direction: "tail",
+              limit: MAX_SUBAGENT_TIMELINE_ROWS,
+            });
+            if (tl) timelinesById.set(desc.id, tl);
+          } catch {
+            // Non-fatal: descriptor metadata still enriches the subagent card
+          }
+        }),
+      );
+    }
+    return { valid, timelinesById };
+  }
+
+  private applyHydratedProviderSubagents(
+    state: ThreadBridgeState,
+    data: HydratedProviderSubagentsData | null,
+    broadcast: boolean,
+  ): void {
+    if (!data || data.valid.length === 0) return;
+    // Apply oldest-first so synthesized entries stay chronological.
+    const oldestFirst = [...data.valid].sort(
+      (a, b) => parseIsoTimestampMs(a.createdAt, 0) - parseIsoTimestampMs(b.createdAt, 0),
+    );
+    for (const desc of oldestFirst) {
+      const sub = this.ensureSubagentState(state, desc);
+      const tl = data.timelinesById.get(desc.id);
+      if (tl && Array.isArray(tl.rows)) {
+        const epoch = typeof tl.epoch === "string" ? tl.epoch : "";
+        for (const row of tl.rows) {
+          if (!row?.item) continue;
+          const seqStart = typeof row.seqStart === "number" ? row.seqStart : row.seq;
+          const seqEnd = typeof row.seqEnd === "number" ? row.seqEnd : seqStart;
+          if (this.recordOrSkipSubagentSeq(sub, epoch, seqStart, seqEnd)) {
+            continue;
+          }
+          const rowTs = parseIsoTimestampMs(row.timestamp);
+          const step = mapPaseoTimelineItemToSubagentStep(
+            row.item,
+            `sub_${desc.id}_${seqEnd ?? sub.totalStepCount + 1}`,
+            rowTs,
+          );
+          if (step) {
+            this.applySubagentStep(sub, step);
+          }
+        }
+      }
+      const ts = parseIsoTimestampMs(desc.updatedAt ?? desc.createdAt);
+      this.emitSubagentToolEvent(state, sub, ts, broadcast);
+    }
+  }
+
+  private async hydrateProviderSubagents(
+    state: ThreadBridgeState,
+    broadcast: boolean,
+    isStillValid: () => boolean,
+  ): Promise<void> {
+    const data = await this.fetchProviderSubagentsData(state.agent.id);
+    if (!isStillValid()) {
+      return;
+    }
+    this.applyHydratedProviderSubagents(state, data, broadcast);
   }
 
   // -------------------------------------------------------------------------

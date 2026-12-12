@@ -5,7 +5,7 @@ import {
   UsageReportSnapshot,
   UsageWindowMetric,
 } from "@kiteon/protocol";
-import { PaseoDaemonClientLike } from "./paseo-bridge-types.js";
+import type { PaseoDaemonClientLike } from "./paseo-bridge.js";
 import { clipStringBounded, parseIsoTimestampMs } from "./translator.js";
 
 function nonEmptyStr(v: unknown): string {

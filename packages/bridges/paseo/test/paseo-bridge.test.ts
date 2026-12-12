@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
+  BUILTIN_CONNECTOR_MANIFESTS,
   DaemonCore,
   KiteonNodeClient,
   KiteonWsServer,
@@ -26,6 +27,8 @@ import {
   boundSyncBatchEvents,
   buildSessionConfigFromAgent,
   createPaseoBridgeBackend,
+  DEFAULT_PASEO_URL,
+  KITEON_CONNECTOR_MANIFEST,
   mapKiteonPermissionReplyToPaseo,
   mapPaseoAgentToThreadSummary,
   mapPaseoPermissionToKiteon,
@@ -4955,5 +4958,11 @@ describe("Batch 2 adversarial review regressions", () => {
       await minBridge.shutdown();
       fs.rmSync(minDataDir, { recursive: true, force: true });
     }
+  });
+
+  it("exports KITEON_CONNECTOR_MANIFEST directly from BUILTIN_CONNECTOR_MANIFESTS.paseo with matching defaultUrl", () => {
+    assert.strictEqual(KITEON_CONNECTOR_MANIFEST, BUILTIN_CONNECTOR_MANIFESTS.paseo);
+    assert.ok(Object.isFrozen(KITEON_CONNECTOR_MANIFEST));
+    assert.equal(KITEON_CONNECTOR_MANIFEST.defaultUrl, DEFAULT_PASEO_URL);
   });
 });
