@@ -39,8 +39,12 @@ function mapReviewChecks(raw: string | undefined): WorkspaceReviewChecks | undef
   return undefined;
 }
 
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
 function buildReviewBadge(wt: OrcaWorktreeRecord): WorkspaceReviewBadge | undefined {
-  if (wt.linkedPR && typeof wt.linkedPR.number === "number" && Number.isFinite(wt.linkedPR.number)) {
+  if (wt.linkedPR && isPositiveInt(wt.linkedPR.number)) {
     const checks = mapReviewChecks(wt.linkedPR.checksStatus);
     const url = sanitizeWorkspaceReviewUrl(wt.linkedPR.url);
     return {
@@ -51,7 +55,7 @@ function buildReviewBadge(wt: OrcaWorktreeRecord): WorkspaceReviewBadge | undefi
       ...(url ? { url } : {}),
     };
   }
-  if (typeof wt.linkedGitLabMR === "number" && Number.isFinite(wt.linkedGitLabMR)) {
+  if (isPositiveInt(wt.linkedGitLabMR)) {
     return {
       kind: "mr",
       number: wt.linkedGitLabMR,
@@ -196,7 +200,7 @@ export class OrcaCatalogCache {
         if (!id) continue;
         const linkedPrRec = asRecord(rec?.linkedPR);
         const linkedPR: OrcaLinkedPR | null =
-          linkedPrRec && typeof linkedPrRec.number === "number" && Number.isFinite(linkedPrRec.number)
+          linkedPrRec && isPositiveInt(linkedPrRec.number)
             ? {
                 number: linkedPrRec.number,
                 state: asString(linkedPrRec.state) ?? "unknown",
@@ -227,7 +231,7 @@ export class OrcaCatalogCache {
             ? { parentWorktreeId: rec.parentWorktreeId as string | null }
             : {}),
           ...(linkedPR ? { linkedPR } : {}),
-          ...(typeof rec?.linkedGitLabMR === "number" && Number.isFinite(rec.linkedGitLabMR)
+          ...(isPositiveInt(rec?.linkedGitLabMR)
             ? { linkedGitLabMR: rec.linkedGitLabMR }
             : {}),
           unread: rec?.unread === true,
@@ -237,6 +241,12 @@ export class OrcaCatalogCache {
           ...(updatedAt !== undefined ? { updatedAt } : {}),
           ...(typeof rec?.createdAt === "number" ? { createdAt: rec.createdAt } : {}),
         });
+      }
+      for (const staleId of Array.from(this.dirtyCountByWorktreeId.keys())) {
+        const wt = this.worktrees.get(staleId);
+        if (!wt || wt.isArchived) {
+          this.dirtyCountByWorktreeId.delete(staleId);
+        }
       }
     }
 
@@ -394,11 +404,36 @@ export class OrcaCatalogCache {
     }
 
     const visibleWorktreeIds = new Set<string>();
+    const eligibleParentIds = new Set<string>();
     for (const wt of this.worktrees.values()) {
       if (wt.isArchived) continue;
       if (!includeBotHome && wt.botHome === true) continue;
       visibleWorktreeIds.add(wt.id);
+      if (wt.botHome !== true) eligibleParentIds.add(wt.id);
     }
+
+    const resolveSafeParentId = (wt: OrcaWorktreeRecord): string | undefined => {
+      if (wt.botHome === true) return undefined;
+      const directParent = typeof wt.parentWorktreeId === "string" ? wt.parentWorktreeId : "";
+      if (!directParent || directParent === wt.id || !eligibleParentIds.has(directParent)) {
+        return undefined;
+      }
+      // Bounded cycle check: reject direct parent if walking ancestor links hits any cycle.
+      const visited = new Set<string>([wt.id]);
+      let cursor: string | undefined = directParent;
+      let steps = 0;
+      while (cursor && steps < 64) {
+        if (visited.has(cursor)) return undefined;
+        visited.add(cursor);
+        const parentWt = this.worktrees.get(cursor);
+        if (!parentWt || !eligibleParentIds.has(cursor)) break;
+        const nextParent = typeof parentWt.parentWorktreeId === "string" ? parentWt.parentWorktreeId : "";
+        if (!nextParent || !eligibleParentIds.has(nextParent)) break;
+        cursor = nextParent;
+        steps += 1;
+      }
+      return directParent;
+    };
 
     const workspaces: WorkspaceDescriptor[] = [];
     for (const wt of this.worktrees.values()) {
@@ -413,14 +448,7 @@ export class OrcaCatalogCache {
       const projName = proj && "displayName" in proj ? proj.displayName : proj?.name;
       const reviewBadge = isAssistant ? undefined : buildReviewBadge(wt);
       const dirtyCount = this.dirtyCountByWorktreeId.get(wt.id);
-      const parentId =
-        !isAssistant &&
-        typeof wt.parentWorktreeId === "string" &&
-        wt.parentWorktreeId.length > 0 &&
-        wt.parentWorktreeId !== wt.id &&
-        visibleWorktreeIds.has(wt.parentWorktreeId)
-          ? wt.parentWorktreeId
-          : undefined;
+      const parentId = resolveSafeParentId(wt);
       workspaces.push({
         workspaceId: wt.id,
         title: wt.displayName || wt.branch || wt.path || wt.id,

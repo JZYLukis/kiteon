@@ -263,10 +263,10 @@ function mapOrcaResolvedByDevice(resolution: Record<string, unknown> | undefined
   if (dev) {
     const devKind = asString(dev.kind);
     if (devKind === "named") {
-      const rawName = asString(dev.name);
+      const cleanedName = asString(dev.name)?.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 128);
       return {
         kind: isOrcaLocalResolver(resolvedBy) ? "desktop" : "other",
-        ...(rawName ? { name: rawName.slice(0, 128) } : {}),
+        ...(cleanedName ? { name: cleanedName } : {}),
       };
     }
     if (devKind === "current") {
@@ -294,12 +294,16 @@ function buildResolutionSummaryLabel(params: {
     if (params.interactionType === "plan") return "Plan dismissed";
     return "Cancelled";
   }
-  if (params.interactionType === "plan") {
-    return "Approved plan";
-  }
   if (params.optionId) {
     const matched = params.options.find((o) => o.optionId === params.optionId);
     if (matched?.name) return matched.name.slice(0, 240);
+    const token = `${matched?.kind ?? ""} ${params.optionId}`.toLowerCase();
+    if (token.includes("reject") || token.includes("deny") || token.includes("decline")) {
+      return params.interactionType === "plan" ? "Rejected plan" : "Rejected";
+    }
+  }
+  if (params.interactionType === "plan") {
+    return "Approved plan";
   }
   return params.interactionType === "question" ? "Answered" : "Resolved";
 }

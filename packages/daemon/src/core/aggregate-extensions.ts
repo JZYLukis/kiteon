@@ -94,6 +94,16 @@ export function resolveWorkspaceOrThreadRoute<TSlot extends ExtensionRouteSlot>(
   };
 }
 
+function isSlotFatalError<TSlot extends ExtensionRouteSlot>(
+  deps: AggregateExtensionDeps<TSlot>,
+  err: unknown,
+): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  // Single-RPC timeouts on slow repos or large diffs must never evict the connector slot.
+  if (code === "RPC_TIMEOUT") return false;
+  return deps.isFatalTransportError(err);
+}
+
 export async function aggregateGetWorkspaceChanges<TSlot extends ExtensionRouteSlot>(
   deps: AggregateExtensionDeps<TSlot>,
   options: WorkspaceChangesOptions,
@@ -112,7 +122,7 @@ export async function aggregateGetWorkspaceChanges<TSlot extends ExtensionRouteS
           : {}),
         ...(options.baseRef !== undefined ? { baseRef: options.baseRef } : {}),
       }),
-      deps.fanoutRpcTimeoutMs,
+      Math.max(deps.fanoutRpcTimeoutMs, 10_000),
       `connector "${slot.connectorId}" getWorkspaceChanges()`,
     );
     slot.consecutiveFailures = 0;
@@ -123,7 +133,7 @@ export async function aggregateGetWorkspaceChanges<TSlot extends ExtensionRouteS
         : {}),
     };
   } catch (err) {
-    if (deps.isFatalTransportError(err)) {
+    if (isSlotFatalError(deps, err)) {
       deps.recordSlotFailure(slot, err);
     }
     throw err;
@@ -158,7 +168,7 @@ export async function aggregateGetWorkspaceFileDiff<TSlot extends ExtensionRoute
     slot.consecutiveFailures = 0;
     return res;
   } catch (err) {
-    if (deps.isFatalTransportError(err)) {
+    if (isSlotFatalError(deps, err)) {
       deps.recordSlotFailure(slot, err);
     }
     throw err;

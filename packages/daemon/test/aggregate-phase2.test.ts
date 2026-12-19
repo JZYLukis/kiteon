@@ -216,4 +216,114 @@ describe("AggregateSessionBackend Phase 2A extensions", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("P1-1 & P2-5: RPC_TIMEOUT on diff/changes never evicts connector slot, offline slot does not pollute extensions, and rewriteThread keeps assistant metadata", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-agg-timeout-"));
+    try {
+      const host = new DaemonIdentityHost(tmpDir, "Agg Timeout Host");
+      let shouldTimeout = true;
+      let healthOk = true;
+      let broadcastFn: ((msg: unknown) => void) | undefined;
+
+      const orcaLike = makeStubBackend(host, {
+        caps: makeCaps("orca", "Orca", { workspaceDiff: true, resolvedByDevice: true }),
+        getWorkspaceChanges: async () => {
+          if (shouldTimeout) {
+            const err = new Error("getWorkspaceChanges timed out") as Error & { code: string };
+            err.code = "RPC_TIMEOUT";
+            throw err;
+          }
+          return { supported: true, workspaceId: "wt_1", entries: [] };
+        },
+        getWorkspaceFileDiff: async () => {
+          if (shouldTimeout) {
+            const err = new Error("getWorkspaceFileDiff timed out") as Error & { code: string };
+            err.code = "RPC_TIMEOUT";
+            throw err;
+          }
+          return { kind: "text", diff: { path: "a.ts", oldText: "", newText: "ok" } };
+        },
+      });
+      orcaLike.getConnectionHealth = () => ({ ok: healthOk, authRequired: !healthOk, error: healthOk ? undefined : "Auth revoked" });
+      orcaLike.registerConnection = (sub) => { broadcastFn = (msg) => sub.send(msg as never); };
+      orcaLike.listThreads = () => [
+        {
+          threadId: "t_home",
+          title: "Home Chat",
+          cwd: "/bot",
+          activeSegmentId: "seg_1",
+          activeEngineId: "codex",
+          status: "idle",
+          latestSeq: 0,
+          createdAt: 1,
+          updatedAt: 2,
+          isHomeThread: true,
+          workspaceCategory: "assistant",
+        },
+      ];
+
+      const agg = await AggregateSessionBackend.create({
+        identityHost: host,
+        allowAllOffline: true,
+        connectors: [
+          {
+            connectorId: "orca",
+            displayName: "Orca",
+            continuityMode: "live_desktop",
+            protocolSummary: "Orca",
+            deleteSemantics: "archive",
+            create: async () => orcaLike,
+          },
+          {
+            connectorId: "offline_one",
+            displayName: "Offline",
+            continuityMode: "headless_local",
+            protocolSummary: "Offline",
+            deleteSemantics: "delete",
+            create: async () => { throw new Error("down"); },
+          },
+        ],
+      });
+      try {
+        // Offline slot must not pollute top-level extensions
+        const initCaps = await agg.getCapabilities();
+        assert.deepEqual(initCaps.extensions, { workspaceDiff: true, resolvedByDevice: true });
+        assert.equal(initCaps.connectors?.find((c) => c.connectorId === "offline_one")?.extensions, undefined);
+
+        // RPC_TIMEOUT must NOT mark slot offline
+        await assert.rejects(() => agg.getWorkspaceChanges({ workspaceId: encodeNamespacedId("orca", "wt_1") }), (e: { code?: string }) => e.code === "RPC_TIMEOUT");
+        await assert.rejects(() => agg.getWorkspaceFileDiff({ workspaceId: encodeNamespacedId("orca", "wt_1"), path: "a.ts" }), (e: { code?: string }) => e.code === "RPC_TIMEOUT");
+        shouldTimeout = false;
+        const okAfter = await agg.getWorkspaceFileDiff({ workspaceId: encodeNamespacedId("orca", "wt_1"), path: "a.ts" });
+        assert.equal(okAfter.kind, "text");
+
+        // getConnectorConnectionHealth forwards real live state
+        assert.equal((await agg.getConnectorConnectionHealth("orca"))?.ok, true);
+        healthOk = false;
+        assert.equal((await agg.getConnectorConnectionHealth("orca"))?.ok, false);
+        assert.equal((await agg.getConnectorConnectionHealth("orca"))?.authRequired, true);
+
+        // rewriteThread preserves isHomeThread & workspaceCategory
+        const threads = await agg.listThreads();
+        const home = threads.find((t) => t.threadId === encodeNamespacedId("orca", "t_home"));
+        assert.equal(home?.isHomeThread, true);
+        assert.equal(home?.workspaceCategory, "assistant");
+
+        // workspaces_updated broadcast rewrites parentWorkspaceId
+        const received: Array<{ type: string; workspaces?: WorkspaceDescriptor[] }> = [];
+        agg.registerConnection({ clientId: "c1", send: (m) => received.push(m as never) });
+        broadcastFn?.({
+          type: "workspaces_updated",
+          projects: [],
+          workspaces: [{ workspaceId: "wt_c", title: "C", cwd: "/c", kind: "worktree", parentWorkspaceId: "wt_p" }],
+        });
+        const wsUpd = received.find((m) => m.type === "workspaces_updated");
+        assert.equal(wsUpd?.workspaces?.[0]?.parentWorkspaceId, encodeNamespacedId("orca", "wt_p"));
+      } finally {
+        await agg.shutdown();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

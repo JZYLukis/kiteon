@@ -42,15 +42,18 @@ import {
 
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const WINDOWS_DRIVE_PREFIX_RE = /^[a-zA-Z]:/;
+const HTTP_SCHEME_WITH_SLASHES_RE = /^https?:\/\//i;
+const LEADING_WS_DASH_RE = /^\s*-/;
+const GIT_PATHSPEC_PREFIX_RE = /^:\(/;
 const INVALID_GIT_REF_CHARS_RE = /[\s~^:?*\[\\]/;
 
 function parseOptionalEntityId(raw: unknown, fieldName: string): string | undefined {
   if (raw === undefined) return undefined;
-  if (typeof raw !== "string" || CONTROL_CHARS_RE.test(raw)) {
+  if (typeof raw !== "string" || raw.length > MAX_ENTITY_ID_CHARS || CONTROL_CHARS_RE.test(raw)) {
     throw new Error(`${fieldName} must be a valid string <= ${MAX_ENTITY_ID_CHARS} chars`);
   }
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_ENTITY_ID_CHARS) {
+  if (trimmed.length === 0) {
     throw new Error(`${fieldName} must be a non-empty string <= ${MAX_ENTITY_ID_CHARS} chars`);
   }
   return trimmed;
@@ -64,7 +67,8 @@ export function parseWorkspaceRelativeFilePath(raw: unknown, fieldName: string):
     throw new Error(`${fieldName} contains invalid characters`);
   }
   if (
-    raw.startsWith("-") ||
+    LEADING_WS_DASH_RE.test(raw) ||
+    GIT_PATHSPEC_PREFIX_RE.test(raw) ||
     raw.startsWith("/") ||
     raw.startsWith("\\") ||
     WINDOWS_DRIVE_PREFIX_RE.test(raw)
@@ -73,8 +77,14 @@ export function parseWorkspaceRelativeFilePath(raw: unknown, fieldName: string):
   }
   const segments = raw.split(/[\\/]/);
   for (const seg of segments) {
-    if (seg.length === 0 || seg === "." || seg === "..") {
-      throw new Error(`${fieldName} must not contain empty or traversal path segments`);
+    if (
+      seg.length === 0 ||
+      seg === "." ||
+      seg === ".." ||
+      seg.endsWith(".") ||
+      seg.endsWith(" ")
+    ) {
+      throw new Error(`${fieldName} must not contain empty, trailing-dot/space, or traversal path segments`);
     }
   }
   return segments.join("/");
@@ -83,7 +93,12 @@ export function parseWorkspaceRelativeFilePath(raw: unknown, fieldName: string):
 export function sanitizeWorkspaceReviewUrl(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_WORKSPACE_REVIEW_URL_CHARS || CONTROL_CHARS_RE.test(trimmed)) {
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_WORKSPACE_REVIEW_URL_CHARS ||
+    CONTROL_CHARS_RE.test(trimmed) ||
+    !HTTP_SCHEME_WITH_SLASHES_RE.test(trimmed)
+  ) {
     return undefined;
   }
   try {
@@ -91,7 +106,7 @@ export function sanitizeWorkspaceReviewUrl(raw: unknown): string | undefined {
     if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || !parsed.hostname) {
       return undefined;
     }
-    return trimmed;
+    return parsed.href;
   } catch {
     return undefined;
   }

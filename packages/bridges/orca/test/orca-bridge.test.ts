@@ -201,7 +201,7 @@ async function startMockOrcaServer(options: {
       else if (method === "agentSession.send") {
         if (options.failFirstSendRetryable && !failedSend) { failedSend = true; errReply("RPC_TIMEOUT", "temporary timeout"); return; }
         okReply({ accepted: true });
-      } else if (method === "agentSession.respondToApproval" || method === "agentSession.respondToQuestion" || method === "agentSession.setOption" || method === "agentSession.cancel" || method === "worktree.set") okReply({ ok: true });
+      } else if (method === "agentSession.respondToApproval" || method === "agentSession.respondToQuestion" || method === "agentSession.setOption" || method === "agentSession.cancel" || method === "agentSession.rename" || method === "worktree.set") okReply({ ok: true });
       else if (method === "agentSession.close") {
         if (options.failCloseWithMethodNotFound) errReply("method_not_found", "unsupported");
         else okReply({ closed: true });
@@ -872,5 +872,150 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
       { q1: "Fast mode" },
     );
     assert.deepEqual(mapped, { q1: "opt_fast" });
+  });
+
+  it("P1-3, P1-5, P1-6, P1-7, P2-1, P2-2 & P2-3: plan reject receipt, parent cycles/botHome, duplicate resolved dedup, renameThread conversationName, folder guard & integer PR number", async () => {
+    const { OrcaCatalogCache } = await import("../src/orca-catalog.js");
+    const { buildLocalReceiptMeta, translateJournalItem } = await import("../src/orca-translator.js");
+    const { handleJournalStreamEvent } = await import("../src/orca-stream.js");
+    const { OrcaTextAppendReader } = await import("../src/orca-translator.js");
+    const { BridgePermissionMediator, BridgeThreadTimeline } = await import("@kiteon/bridge-sdk");
+
+    // P1-5: Plan reject must NOT say "Approved plan"
+    const localPlanReject = buildLocalReceiptMeta({
+      pending: {
+        requestId: "p1@1",
+        threadId: "s1",
+        segmentId: "seg_1",
+        title: "Plan",
+        interactionType: "plan",
+        options: [
+          { optionId: "allow_once", name: "Approve plan", kind: "allow_once" },
+          { optionId: "reject_once", name: "Reject plan", kind: "reject_once" },
+        ],
+        createdAt: 1,
+      },
+      isQuestion: false,
+      outcome: "selected",
+      optionId: "reject_once",
+    });
+    assert.equal(localPlanReject.summaryLabel, "Reject plan");
+
+    const remotePlanReject = translateJournalItem(
+      {
+        itemId: "p2",
+        revision: 2,
+        sequence: 1,
+        observedAt: 10,
+        body: {
+          kind: "approval",
+          subject: { kind: "plan" },
+          resolution: { state: "resolved", selectedOptionId: "reject_once", resolvedBy: "local:desk", resolvedByDevice: { kind: "named", name: "  Dev\x00Box  " } },
+        },
+      },
+      "s1",
+      "seg_1",
+      new Map(),
+    );
+    assert.equal(remotePlanReject.events[0]?.payload.summaryLabel, "Reject");
+    assert.deepEqual(remotePlanReject.events[0]?.payload.resolvedByDevice, { kind: "desktop", name: "DevBox" });
+
+    const remotePlanCustomReject = translateJournalItem(
+      {
+        itemId: "p3",
+        revision: 2,
+        sequence: 2,
+        observedAt: 11,
+        body: {
+          kind: "approval",
+          subject: { kind: "plan" },
+          resolution: { state: "resolved", selectedOptionId: "deny_custom" },
+        },
+      },
+      "s1",
+      "seg_1",
+      new Map(),
+    );
+    assert.equal(remotePlanCustomReject.events[0]?.payload.summaryLabel, "Rejected plan");
+
+    // P1-6 & P2-2 #4 & P2-3: 2-node/3-node cycles, botHome parent ref, decimal/negative PR/MR, dirtyCount pruning
+    const catalog = new OrcaCatalogCache();
+    catalog.dirtyCountByWorktreeId.set("wt_gone", 9);
+    await catalog.refreshLightweight({
+      call: async (method: string) => {
+        if (method === "worktree.ps") {
+          return {
+            worktrees: [
+              { worktreeId: "c1", path: "/c1", parentWorktreeId: "c2" },
+              { worktreeId: "c2", path: "/c2", parentWorktreeId: "c1" },
+              { worktreeId: "t1", path: "/t1", parentWorktreeId: "t2" },
+              { worktreeId: "t2", path: "/t2", parentWorktreeId: "t3" },
+              { worktreeId: "t3", path: "/t3", parentWorktreeId: "t1" },
+              { worktreeId: "bot_p", path: "/bot", botHome: true, workspaceKind: "folder-workspace" },
+              { worktreeId: "child_of_bot", path: "/cb", parentWorktreeId: "bot_p", linkedPR: { number: 3.5, state: "open" }, linkedGitLabMR: -2 },
+            ],
+          };
+        }
+        return {};
+      },
+    } as never);
+    assert.equal(catalog.dirtyCountByWorktreeId.has("wt_gone"), false);
+    const wsList = catalog.listProjectsAndWorkspaces(true).workspaces;
+    assert.equal(wsList.find((w) => w.workspaceId === "c1")?.parentWorkspaceId, undefined);
+    assert.equal(wsList.find((w) => w.workspaceId === "t1")?.parentWorkspaceId, undefined);
+    assert.equal(wsList.find((w) => w.workspaceId === "child_of_bot")?.parentWorkspaceId, undefined);
+    assert.equal(wsList.find((w) => w.workspaceId === "child_of_bot")?.reviewBadge, undefined);
+
+    // P1-7: Remote double push & local double echo emit only 1 permission_resolved receipt
+    const pushed: Array<{ event?: { kind: string } }> = [];
+    const threadState = {
+      threadId: "s1",
+      timeline: new BridgeThreadTimeline({ syncEpochPrefix: "orca" }),
+      subscribers: new Set([{ clientId: "c1", send: (m: unknown) => pushed.push(m as never) }]),
+      attachGeneration: 0,
+      desyncResubscribeAttempts: 0,
+      textAppendReader: new OrcaTextAppendReader(),
+      toolOutputAppendEnabled: false,
+      previousTextByItemId: new Map<string, string>(),
+      pendingPermissions: new Map(),
+      activePermissionRequestIdByItemId: new Map<string, string>(),
+      resolvedPermissionRequestIdByItemId: new Map<string, string>(),
+      pendingDesyncReset: false,
+      config: { configOptions: [], availableCommands: [] },
+    };
+    const deps = {
+      permissionMediator: new BridgePermissionMediator(),
+      buildThreadSummary: () => ({ threadId: "s1", title: "S1", cwd: "", activeSegmentId: "seg_1", activeEngineId: "codex", status: "idle" as const, latestSeq: 0, createdAt: 1, updatedAt: 1 }),
+      buildSegments: () => [],
+      requestResubscribe: () => {},
+    };
+    handleJournalStreamEvent(threadState, { batch: { cursor: { epoch: "ep_1", sequence: 1 }, items: [{ itemId: "apr_dup", revision: 1, sequence: 1, observedAt: 10, body: { kind: "approval", status: "pending", options: [{ optionId: "allow", label: "Allow", kind: "allow_once" }] } }] } }, deps);
+    handleJournalStreamEvent(threadState, { batch: { cursor: { epoch: "ep_1", sequence: 2 }, items: [{ itemId: "apr_dup", revision: 2, sequence: 2, observedAt: 20, body: { kind: "approval", resolution: { state: "resolved", selectedOptionId: "allow" } } }] } }, deps);
+    handleJournalStreamEvent(threadState, { batch: { cursor: { epoch: "ep_1", sequence: 3 }, items: [{ itemId: "apr_dup", revision: 3, sequence: 3, observedAt: 30, body: { kind: "approval", resolution: { state: "resolved", selectedOptionId: "allow" } } }] } }, deps);
+    assert.equal(pushed.filter((p) => p.event?.kind === "permission_resolved").length, 1);
+
+    // P2-1 & P1-3 on real OrcaBridgeBackend (folder guard & renameThread conversationName)
+    const mock = await startMockOrcaServer();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-p2a-fixes-"));
+    try {
+      const creds = await runOrcaPairingHandshake(parseOrcaPairingInput(mock.makePairingUri()));
+      saveOrcaPairingCredentials(tmpDir, creds);
+      const bridge = await createOrcaBridgeBackend({ dataDir: tmpDir });
+      try {
+        await assert.rejects(() => bridge.renameWorkspace("id:folder:fld_1", "X"), (e: { code?: string }) => e.code === "UNSUPPORTED_IN_BRIDGE");
+        await assert.rejects(() => bridge.archiveWorkspace("id:folder:fld_1"), (e: { code?: string }) => e.code === "UNSUPPORTED_IN_BRIDGE");
+        await assert.rejects(() => bridge.renameWorkspace("wt_bot", "X"), (e: { code?: string }) => e.code === "UNSUPPORTED_IN_BRIDGE");
+        const stMap = (bridge as unknown as { catalog: { statusBySessionId: Map<string, Record<string, unknown>> } }).catalog.statusBySessionId;
+        stMap.set("sess_1", { sessionId: "sess_1", conversationName: "Old Name", title: "Old Name" });
+        const renamed = await bridge.renameThread("sess_1", "New Name");
+        assert.equal(renamed.title, "New Name");
+        assert.equal(stMap.get("sess_1")?.conversationName, "New Name");
+      } finally {
+        await bridge.shutdown();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await mock.close();
+    }
   });
 });

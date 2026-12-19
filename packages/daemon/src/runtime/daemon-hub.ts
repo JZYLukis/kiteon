@@ -31,6 +31,7 @@ import {
   loadOrcaBridgeModule,
   OrcaBridgeModuleLike,
 } from "./backend-factory.js";
+import { probeHttpBridgeEndpoint } from "./probe-helpers.js";
 import { listConnectorManifests, resolveExternalBridgeSecrets } from "./connector-registry.js";
 import { discoverLocalHostsAndEngines, hasValidOrcaPairingFile, LocalDiscoveryReport } from "./discovery.js";
 import {
@@ -722,97 +723,17 @@ export class DaemonHub {
       headers: Record<string, string>,
       allowInsecureRemote: boolean,
     ): Promise<LiveHandshakeProbeItem> => {
-      const started = Date.now();
       const managedStatus = this.managedServers.getStatus(kind, baseUrl);
-      const targetUrl = `${baseUrl.replace(/\/+$/, "")}${healthPath}`;
-      return new Promise<LiveHandshakeProbeItem>((resolve) => {
-        let settled = false;
-        let timer: NodeJS.Timeout | undefined;
-        const finish = (item: LiveHandshakeProbeItem) => {
-          if (settled) return;
-          settled = true;
-          if (timer) clearTimeout(timer);
-          resolve(item);
-        };
-        let parsed: URL;
-        try {
-          parsed = new URL(targetUrl);
-        } catch {
-          finish({
-            id: kind,
-            name: displayName,
-            kind,
-            ok: false,
-            latencyMs: Date.now() - started,
-            verificationTier: "contract_verified",
-            authRequired: false,
-            managedState: managedStatus.state,
-            error: "Invalid server URL",
-          });
-          return;
-        }
-        // Never send Authorization credentials over plaintext http:// to non-loopback hosts unless explicitly allowed.
-        if (parsed.protocol === "http:" && !isLoopbackHostname(parsed.hostname) && !allowInsecureRemote) {
-          finish({
-            id: kind,
-            name: displayName,
-            kind,
-            ok: false,
-            latencyMs: Date.now() - started,
-            verificationTier: "contract_verified",
-            authRequired: false,
-            managedState: managedStatus.state,
-            error: "Refused plaintext http:// probe to non-loopback host (use https:// or enable allowInsecureRemote)",
-          });
-          return;
-        }
-        const transport = parsed.protocol === "https:" ? https : http;
-        const req = transport.request(
-          parsed,
-          { method: "GET", timeout: 4_000, headers: { Accept: "application/json", ...headers } },
-          (res) => {
-            res.resume();
-            const code = res.statusCode ?? 0;
-            const authRequired = code === 401 || code === 403;
-            const ok = code >= 200 && code < 300;
-            finish({
-              id: kind,
-              name: displayName,
-              kind,
-              ok,
-              latencyMs: Date.now() - started,
-              verificationTier: "contract_verified",
-              authRequired,
-              managedState: managedStatus.state,
-              ...(ok
-                ? {}
-                : {
-                    error: authRequired
-                      ? `Server requires credentials (HTTP ${code})`
-                      : `Unexpected HTTP status ${code}`,
-                  }),
-            });
-          },
-        );
-        timer = setTimeout(() => {
-          req.destroy(new Error("Health check timed out"));
-        }, 4_500);
-        timer.unref();
-        req.on("timeout", () => req.destroy(new Error("Health check timed out")));
-        req.on("error", (err) => {
-          finish({
-            id: kind,
-            name: displayName,
-            kind,
-            ok: false,
-            latencyMs: Date.now() - started,
-            verificationTier: "contract_verified",
-            authRequired: false,
-            managedState: managedStatus.state,
-            error: this.logHub.redactText(managedStatus.error || err.message),
-          });
-        });
-        req.end();
+      return probeHttpBridgeEndpoint({
+        kind,
+        displayName,
+        baseUrl,
+        healthPath,
+        headers,
+        allowInsecureRemote,
+        managedState: managedStatus.state,
+        managedError: managedStatus.error,
+        redactText: (text) => this.logHub.redactText(text),
       });
     };
 
@@ -875,34 +796,46 @@ export class DaemonHub {
     if (this.config.enabledBackends.includes("orca")) {
       const conn = connectorMap.get("orca");
       const paired = hasValidOrcaPairingFile(this.dataDir);
-      let singleHealth: Awaited<ReturnType<NonNullable<typeof this.sessionBackend.getConnectionHealth>>> | undefined;
-      if (!conn && this.sessionBackend.currentBackend.getConnectionHealth) {
-        singleHealth = await Promise.resolve(this.sessionBackend.currentBackend.getConnectionHealth()).catch(
-          (err) => ({ ok: false, authRequired: !paired, error: err instanceof Error ? err.message : String(err) }),
-        );
+      const active = this.sessionBackend.currentBackend;
+      const connectorHealthFn = (
+        active as unknown as {
+          getConnectorConnectionHealth?: (id: string) =>
+            | Promise<{ ok: boolean; authRequired?: boolean; latencyMs?: number; error?: string }>
+            | { ok: boolean; authRequired?: boolean; latencyMs?: number; error?: string }
+            | undefined;
+        }
+      ).getConnectorConnectionHealth;
+      let liveHealth: { ok: boolean; authRequired?: boolean; latencyMs?: number; error?: string } | undefined;
+      try {
+        if (conn && typeof connectorHealthFn === "function") {
+          const maybe = connectorHealthFn.call(active, "orca");
+          if (maybe !== undefined) liveHealth = await Promise.resolve(maybe);
+        } else if (!conn && active.getConnectionHealth) {
+          liveHealth = await Promise.resolve(active.getConnectionHealth());
+        }
+      } catch (err) {
+        liveHealth = { ok: false, authRequired: !paired, error: err instanceof Error ? err.message : String(err) };
       }
-      const singleOnline =
-        !conn &&
-        (singleHealth !== undefined
-          ? singleHealth.ok
-          : caps.backendId === "orca" && caps.capabilities?.liveDesktopContinuity?.level === "native");
-      const ok = conn ? paired && conn.status === "online" : singleOnline && paired;
-      const authRequired = singleHealth?.authRequired ?? !paired;
+      const capOnline = conn
+        ? conn.status === "online" && conn.capabilities?.liveDesktopContinuity?.level === "native"
+        : caps.backendId === "orca" && caps.capabilities?.liveDesktopContinuity?.level === "native";
+      const ok = paired && (liveHealth !== undefined ? liveHealth.ok : capOnline);
+      const authRequired = liveHealth?.authRequired ?? !paired;
       results.push({
         id: "orca",
         name: "Orca Desktop Bridge",
         kind: "orca",
         ok,
-        latencyMs: singleHealth?.latencyMs ?? 0,
+        latencyMs: liveHealth?.latencyMs ?? 0,
         verificationTier: "contract_verified",
         authRequired,
         ...(!ok
           ? {
               error: this.logHub.redactText(
-                singleHealth?.error ||
+                liveHealth?.error ||
                   (!paired
                     ? "Orca is not paired yet (paste an orca://pair code in the console)"
-                    : conn?.error || "Orca bridge offline"),
+                    : conn?.capabilities?.liveDesktopContinuity?.reason || conn?.error || "Orca bridge offline"),
               ),
             }
           : {}),

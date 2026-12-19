@@ -240,8 +240,8 @@ export function ingestJournalItems(
     if (translated.resolvedRequestId) {
       const localResolvedId = state.resolvedPermissionRequestIdByItemId.get(rawItem.itemId);
       if (localResolvedId) {
-        // Already resolved and emitted locally on replyPermission; suppress mismatched revision+1 echo.
-        state.resolvedPermissionRequestIdByItemId.delete(rawItem.itemId);
+        // Already resolved (locally or remotely); keep LRU echo entry to suppress duplicate resolved revisions.
+        recordResolvedEcho(state, rawItem.itemId, localResolvedId);
         for (const ev of translated.events) {
           if (ev.kind === "permission_resolved") continue;
           const record = state.timeline.append({ threadId: state.threadId, segmentId: ev.segmentId, kind: ev.kind, payload: ev.payload, ts: ev.ts });
@@ -253,6 +253,7 @@ export function ingestJournalItems(
       state.activePermissionRequestIdByItemId.delete(rawItem.itemId);
       state.pendingPermissions.delete(activeId);
       deps.permissionMediator.remove(state.threadId, activeId);
+      recordResolvedEcho(state, rawItem.itemId, activeId);
       for (const ev of translated.events) {
         const payload = ev.kind === "permission_resolved" ? { ...ev.payload, requestId: activeId } : ev.payload;
         const record = state.timeline.append({ threadId: state.threadId, segmentId: ev.segmentId, kind: ev.kind, payload, ts: ev.ts });

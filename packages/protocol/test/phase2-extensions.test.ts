@@ -122,6 +122,10 @@ describe("Phase 2A protocol extensions & validation", () => {
       "src//double.ts",
       "./dot.ts",
       "dir/",
+      " -flag",
+      ":(icase)src/a.ts",
+      "foo/.. ",
+      "foo/. ",
     ];
     for (const p of badPaths) {
       assert.throws(
@@ -129,6 +133,13 @@ describe("Phase 2A protocol extensions & validation", () => {
         `Expected path to be rejected: ${JSON.stringify(p)}`,
       );
     }
+    assert.throws(() =>
+      parseClientMessage({
+        type: "get_workspace_changes",
+        reqId: "r3",
+        workspaceId: " ".repeat(300) + "wt_1",
+      }),
+    );
 
     assert.throws(() =>
       parseClientMessage({ type: "get_workspace_file_diff", reqId: "r2", path: "src/a.ts" }),
@@ -147,6 +158,7 @@ describe("Phase 2A protocol extensions & validation", () => {
   it("sanitizes workspace review URLs to http/https only", () => {
     assert.equal(sanitizeWorkspaceReviewUrl("https://github.com/org/repo/pull/42"), "https://github.com/org/repo/pull/42");
     assert.equal(sanitizeWorkspaceReviewUrl("http://localhost:3000/mr/1"), "http://localhost:3000/mr/1");
+    assert.equal(sanitizeWorkspaceReviewUrl("https:github.com/org/repo/pull/1"), undefined);
     assert.equal(sanitizeWorkspaceReviewUrl("javascript:alert(1)"), undefined);
     assert.equal(sanitizeWorkspaceReviewUrl("file:///etc/passwd"), undefined);
     assert.equal(sanitizeWorkspaceReviewUrl("data:text/html,hi"), undefined);

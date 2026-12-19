@@ -379,19 +379,24 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
   }
 
   async renameWorkspace(workspaceId: string, titleInput: string): Promise<WorkspaceDescriptor> {
-    if (workspaceId.startsWith("folder:")) throw createBridgeError("UNSUPPORTED_IN_BRIDGE", "Renaming folder workspaces is not supported via mobile RPC");
     const normId = normalizeWorktreeId(workspaceId);
+    const existing = this.catalog.worktrees.get(normId);
+    if (normId.startsWith("folder:") || existing?.workspaceKind === "folder-workspace" || this.catalog.folders.has(normId)) {
+      throw createBridgeError("UNSUPPORTED_IN_BRIDGE", "Renaming folder workspaces is not supported via mobile RPC");
+    }
+    if (existing?.botHome) throw createBridgeError("UNSUPPORTED_IN_BRIDGE", "Renaming bot home workspace is not permitted");
     const title = titleInput.trim();
     await this.callRpc("worktree.set", { worktree: `id:${normId}`, displayName: title }, 6_000);
-    const existing = this.catalog.worktrees.get(normId);
     if (existing) existing.displayName = title;
     return { workspaceId: normId, title, cwd: existing?.path ?? "", kind: "worktree" };
   }
 
   async archiveWorkspace(workspaceId: string): Promise<{ archived: true; workspaceId: string }> {
-    if (workspaceId.startsWith("folder:")) throw createBridgeError("UNSUPPORTED_IN_BRIDGE", "Archiving folder workspaces is not supported");
     const normId = normalizeWorktreeId(workspaceId);
     const wt = this.catalog.worktrees.get(normId);
+    if (normId.startsWith("folder:") || wt?.workspaceKind === "folder-workspace" || this.catalog.folders.has(normId)) {
+      throw createBridgeError("UNSUPPORTED_IN_BRIDGE", "Archiving folder workspaces is not supported");
+    }
     if (wt?.botHome) throw createBridgeError("UNSUPPORTED_IN_BRIDGE", "Archiving bot home workspace is not permitted");
     await this.callRpc("worktree.set", { worktree: `id:${normId}`, isArchived: true }, 6_000);
     if (wt) wt.isArchived = true;
@@ -417,7 +422,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     const nextTitle = titleInput.trim();
     await this.callRpc("agentSession.rename", { sessionId: threadId, name: nextTitle }, 6_000);
     const st = this.catalog.statusBySessionId.get(threadId);
-    if (st) st.title = nextTitle;
+    if (st) { st.title = nextTitle; st.conversationName = nextTitle; }
     const t = this.catalog.listVisibleThreads(this.includeBotHome).find((x) => x.threadId === threadId);
     return t ?? { threadId, title: nextTitle, cwd: "", activeSegmentId: "seg_1", activeEngineId: "codex", status: "idle", latestSeq: 0, createdAt: Date.now(), updatedAt: Date.now() };
   }

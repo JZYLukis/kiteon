@@ -39,16 +39,29 @@ function resolveTargetWorktree(
   if (!rawId) {
     return { unsupportedReason: "missing_workspace" };
   }
-  if (rawId.startsWith("folder:")) {
+  const normId = normalizeWorktreeId(rawId);
+  if (normId.startsWith("folder:")) {
     return { unsupportedReason: "folder_workspace" };
   }
-  const normId = normalizeWorktreeId(rawId);
   const wt = catalog.worktrees.get(normId);
   if (wt?.workspaceKind === "folder-workspace") {
     return { unsupportedReason: "folder_workspace" };
   }
   if (wt?.botHome === true) {
     return { unsupportedReason: "assistant_workspace" };
+  }
+  const directFolder = catalog.folders.get(normId);
+  if (directFolder) {
+    return {
+      unsupportedReason: directFolder.botHome === true ? "assistant_workspace" : "folder_workspace",
+    };
+  }
+  for (const f of catalog.folders.values()) {
+    if (f.folderPath && f.folderPath === normId) {
+      return {
+        unsupportedReason: f.botHome === true ? "assistant_workspace" : "folder_workspace",
+      };
+    }
   }
   return { worktreeId: normId };
 }
@@ -168,7 +181,13 @@ export async function fetchOrcaWorkspaceFileDiff(
       "Workspace diff is not available for non-git or assistant workspaces",
     );
   }
-  const staged = options.area === "staged" || options.staged === true;
+  if (options.area === "branch" || Boolean(options.baseRef)) {
+    throw createBridgeError(
+      "UNSUPPORTED_IN_BRIDGE",
+      "Branch compare file diff is not supported yet",
+    );
+  }
+  const staged = options.area !== undefined ? options.area === "staged" : options.staged === true;
   let res: OrcaGitDiffResult;
   try {
     res = await deps.callRpc<OrcaGitDiffResult>(
@@ -188,17 +207,26 @@ export async function fetchOrcaWorkspaceFileDiff(
     throw err;
   }
 
-  if (!res || res.kind === "binary") {
-    if (res && res.kind === "binary" && res.tooLarge === true) {
+  if (!res || typeof res !== "object") {
+    throw createBridgeError("BAD_GATEWAY", "Empty git.diff response from Orca host");
+  }
+  if (res.kind === "binary") {
+    if (res.tooLarge === true) {
       return { kind: "too_large", path: options.path, maxBytes: MAX_WORKSPACE_DIFF_RAW_BYTES };
     }
     return {
       kind: "binary",
       path: options.path,
-      ...(res?.mimeType ? { mimeType: res.mimeType } : {}),
-      ...(typeof res?.isImage === "boolean" ? { isImage: res.isImage } : {}),
-      ...(typeof res?.modifiedDeleted === "boolean" ? { deleted: res.modifiedDeleted } : {}),
+      ...(res.mimeType ? { mimeType: res.mimeType } : {}),
+      ...(typeof res.isImage === "boolean" ? { isImage: res.isImage } : {}),
+      ...(typeof res.modifiedDeleted === "boolean" ? { deleted: res.modifiedDeleted } : {}),
     };
+  }
+  if (res.kind !== "text") {
+    throw createBridgeError("BAD_GATEWAY", "Unsupported git.diff response kind from Orca host");
+  }
+  if (res.originalIsBinary === true || res.modifiedIsBinary === true) {
+    return { kind: "binary", path: options.path };
   }
 
   const originalContent = typeof res.originalContent === "string" ? res.originalContent : "";
@@ -206,7 +234,11 @@ export async function fetchOrcaWorkspaceFileDiff(
   const origBytes = Buffer.byteLength(originalContent, "utf8");
   const modBytes = Buffer.byteLength(modifiedContent, "utf8");
   const rawBytes = origBytes + modBytes;
-  if (origBytes > MAX_WORKSPACE_DIFF_RAW_BYTES || modBytes > MAX_WORKSPACE_DIFF_RAW_BYTES) {
+  if (
+    origBytes > MAX_WORKSPACE_DIFF_RAW_BYTES ||
+    modBytes > MAX_WORKSPACE_DIFF_RAW_BYTES ||
+    rawBytes > MAX_WORKSPACE_DIFF_RAW_BYTES
+  ) {
     return {
       kind: "too_large",
       path: options.path,
@@ -225,7 +257,7 @@ export async function fetchOrcaWorkspaceFileDiff(
   ) {
     const compacted = compactDiffTexts(originalContent, modifiedContent, {
       contextLines: 5,
-      maxChars: COMPACT_COMBINED_CHARS,
+      maxChars: COMPACT_SINGLE_SIDE_CHARS,
       minCompactChars: COMPACT_MIN_CHARS,
     });
     oldText = compacted.oldText;
@@ -233,17 +265,7 @@ export async function fetchOrcaWorkspaceFileDiff(
     truncated = true;
   }
 
-  const wireBytes = Buffer.byteLength(oldText ?? "", "utf8") + Buffer.byteLength(newText, "utf8");
-  if (wireBytes > MAX_WORKSPACE_DIFF_WIRE_BYTES) {
-    return {
-      kind: "too_large",
-      path: options.path,
-      byteLength: rawBytes,
-      maxBytes: MAX_WORKSPACE_DIFF_WIRE_BYTES,
-    };
-  }
-
-  return {
+  const payload: WorkspaceFileDiffResult = {
     kind: "text",
     diff: {
       path: options.path,
@@ -253,4 +275,15 @@ export async function fetchOrcaWorkspaceFileDiff(
     ...(truncated ? { truncated: true } : {}),
     byteLength: rawBytes,
   };
+  const serializedBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
+  if (serializedBytes > MAX_WORKSPACE_DIFF_WIRE_BYTES) {
+    return {
+      kind: "too_large",
+      path: options.path,
+      byteLength: rawBytes,
+      maxBytes: MAX_WORKSPACE_DIFF_WIRE_BYTES,
+    };
+  }
+
+  return payload;
 }

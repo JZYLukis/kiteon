@@ -32,6 +32,7 @@ import {
   mergeCapabilityExtensions,
 } from "./aggregate-extensions.js";
 import {
+  BackendConnectionHealth,
   ClientSubscriber,
   createDaemonError,
   CreateWorkspaceOptions,
@@ -154,7 +155,7 @@ function withTimeout<T>(valueOrPromise: T | Promise<T>, timeoutMs: number, label
   }
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
-      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+      reject(createDaemonError("RPC_TIMEOUT", `${label} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
     promise.then(
       (val) => {
@@ -1585,6 +1586,20 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       isFatalTransportError,
       recordSlotFailure: (slot: ConnectorSlot, err: unknown) => this.recordSlotFailure(slot, err),
     };
+  }
+
+  getConnectorConnectionHealth(
+    connectorId: string,
+  ): Promise<BackendConnectionHealth> | BackendConnectionHealth | undefined {
+    const slot = this.slotsById.get(connectorId);
+    if (!slot) return undefined;
+    if (slot.status !== "online" || !slot.backend) {
+      return { ok: false, error: slot.lastError ?? `${slot.displayName} is offline` };
+    }
+    if (slot.backend.getConnectionHealth) {
+      return slot.backend.getConnectionHealth();
+    }
+    return { ok: true };
   }
 
   getWorkspaceChanges(options: WorkspaceChangesOptions): Promise<WorkspaceChangesSnapshot> {
