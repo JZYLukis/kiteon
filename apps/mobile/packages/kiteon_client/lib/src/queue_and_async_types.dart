@@ -2,6 +2,7 @@ import 'package:meta/meta.dart';
 
 const int kMaxServerQueueItems = 64;
 const int kMaxQueueReturnedReasonChars = 256;
+const int kMaxQueueEditTextBytes = 256 * 1024;
 const int kMaxAsyncQuestionTextChars = 4096;
 
 @immutable

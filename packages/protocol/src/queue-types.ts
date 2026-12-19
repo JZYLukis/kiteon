@@ -16,7 +16,7 @@ export type QueueActionType = (typeof QUEUE_ACTION_TYPES)[number];
 export const MAX_SERVER_QUEUE_ITEMS = 64;
 export const MAX_QUEUE_MESSAGE_ID_CHARS = 128;
 export const MAX_QUEUE_RETURNED_REASON_CHARS = 256;
-export const MAX_QUEUE_EDIT_TEXT_BYTES = 512 * 1024;
+export const MAX_QUEUE_EDIT_TEXT_BYTES = 256 * 1024;
 export const MAX_ASYNC_QUESTION_ITEM_ID_CHARS = 512;
 export const MAX_ASYNC_QUESTION_TEXT_CHARS = 4096;
 

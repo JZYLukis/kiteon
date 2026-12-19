@@ -220,7 +220,7 @@ describe("Phase 2B queue & async question protocol validation", () => {
         threadId: "t1",
         action: "edit",
         messageId: "msg_1",
-        text: "a".repeat(512 * 1024 + 1),
+        text: "a".repeat(256 * 1024 + 1),
       }),
     );
     // move requires strict XOR of beforeMessageId and afterMessageId

@@ -915,7 +915,7 @@ export function parseClientMessage(raw: unknown): ClientMessage {
           /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(raw.text) ||
           Buffer.byteLength(raw.text, "utf8") > MAX_QUEUE_EDIT_TEXT_BYTES
         ) {
-          throw new Error("queue_action edit requires non-empty text within 512 KiB UTF-8 without control characters");
+          throw new Error("queue_action edit requires non-empty text within 256 KiB UTF-8 without control characters");
         }
         if (raw.beforeMessageId !== undefined || raw.afterMessageId !== undefined) {
           throw new Error("queue_action edit must not include beforeMessageId or afterMessageId");
