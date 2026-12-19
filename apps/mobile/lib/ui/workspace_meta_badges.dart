@@ -163,14 +163,17 @@ class _ReviewBadgeChip extends StatelessWidget {
             ),
             const SizedBox(width: 3),
           ],
-          Text(
-            label,
-            maxLines: 1,
-            style: TextStyle(
-              fontSize: compact ? 9.5 : 10.5,
-              fontWeight: FontWeight.w600,
-              color: fg,
-              height: 1.2,
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: compact ? 9.5 : 10.5,
+                fontWeight: FontWeight.w600,
+                color: fg,
+                height: 1.2,
+              ),
             ),
           ),
         ],

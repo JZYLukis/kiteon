@@ -2618,6 +2618,16 @@ export const CONSOLE_APP_JS = String.raw`(function () {
   window.kiteonSyncExternalStatus = function (nextStatus, opts) {
     if (!nextStatus) return;
     state.status = nextStatus;
+    if (nextStatus.discovery && nextStatus.discovery.orca) {
+      state.discovery = state.discovery || {};
+      state.discovery.orca = nextStatus.discovery.orca;
+      renderDiscovery();
+    } else if (state.discovery && state.discovery.orca) {
+      state.discovery.orca = Object.assign({}, state.discovery.orca, {
+        paired: Boolean(nextStatus.orcaPairing && nextStatus.orcaPairing.paired),
+      });
+      renderDiscovery();
+    }
     if (!opts || !opts.preserveDraft) {
       syncBackendFormFromStatus();
     }

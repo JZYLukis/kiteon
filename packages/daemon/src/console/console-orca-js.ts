@@ -26,6 +26,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       pairHint: "在 Orca 桌面端 Settings > Mobile (local-only) 复制 orca://pair 配对码。",
       inputPlaceholder: "粘贴 orca://pair?code=... 或裸配对码",
       previewBtn: "预检配对码",
+      emptyPairInput: "请先粘贴配对码。",
       confirmBtn: "确认信任并连接",
       cancelBtn: "取消",
       unpairBtn: "解除配对",
@@ -66,6 +67,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       pairHint: "Copy the orca://pair code from Settings > Mobile (local-only) in the Orca desktop app.",
       inputPlaceholder: "Paste orca://pair?code=... or raw pairing code",
       previewBtn: "Preview Pairing Code",
+      emptyPairInput: "Please paste a pairing code first.",
       confirmBtn: "Confirm Trust & Connect",
       cancelBtn: "Cancel",
       unpairBtn: "Unpair Orca",
@@ -226,7 +228,10 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
     if (prevBtn) {
       prevBtn.addEventListener("click", function() {
         var val = inputEl ? inputEl.value.trim() : "";
-        if (!val) return;
+        if (!val) {
+          setOrcaFeedback(feedbackEl, s.emptyPairInput, "error");
+          return;
+        }
         fetch("/api/orca/pair/preview", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -282,9 +287,8 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
             lastRenderedOrcaSig = null;
             if (data.status && window.kiteonSyncExternalStatus) {
               window.kiteonSyncExternalStatus(data.status);
-            } else {
-              renderOrcaPanel(data.status || status, effectiveLang, { force: true });
             }
+            renderOrcaPanel(data.status || status, effectiveLang, { force: true });
             setOrcaFeedback(document.getElementById("orca-pair-feedback"), s.pairedOk, "ok");
           })
           .catch(function(err) {
@@ -365,9 +369,8 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
             lastRenderedOrcaSig = null;
             if (data.status && window.kiteonSyncExternalStatus) {
               window.kiteonSyncExternalStatus(data.status);
-            } else {
-              renderOrcaPanel(data.status || { orcaPairing: { paired: false } }, effectiveLang, { force: true });
             }
+            renderOrcaPanel(data.status || { orcaPairing: { paired: false } }, effectiveLang, { force: true });
             setOrcaFeedback(document.getElementById("orca-pair-feedback"), s.unpairedOk, "ok");
           })
           .catch(function(err) {

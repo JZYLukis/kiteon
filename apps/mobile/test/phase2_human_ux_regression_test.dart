@@ -644,8 +644,94 @@ void main() {
     }
   });
 
+  testWidgets(
+      'P1-8: 220dp sidebar TaskHomeCompactWorkspaceRow(lineageDepth: 2) with PR #999 & PR #12345 has zero overflow in ZH/EN',
+      (tester) async {
+    final now = DateTime(2026, 12, 20, 12, 0);
+    final oldTs = now.subtract(const Duration(days: 3)).millisecondsSinceEpoch;
+    final recentTs =
+        now.subtract(const Duration(minutes: 5)).millisecondsSinceEpoch;
+    final wsOld = const WorkspaceDescriptor(
+      workspaceId: 'ws_gc_old',
+      projectId: 'p1',
+      title: 'grandChild-nested-worktree-old',
+      cwd: '/repo/gc-old',
+      kind: 'worktree',
+      dirtyCount: 7,
+      unread: true,
+      reviewBadge: WorkspaceReviewBadge(
+        kind: 'pr',
+        number: 999,
+        state: 'open',
+        checks: 'passing',
+        url: 'https://example.com/pr/999',
+      ),
+    );
+    final wsRecent = const WorkspaceDescriptor(
+      workspaceId: 'ws_gc_new',
+      projectId: 'p1',
+      title: 'grandChild-nested-worktree-new',
+      cwd: '/repo/gc-new',
+      kind: 'worktree',
+      dirtyCount: 14,
+      unread: true,
+      reviewBadge: WorkspaceReviewBadge(
+        kind: 'pr',
+        number: 12345,
+        state: 'merged',
+        checks: 'passing',
+        url: 'https://example.com/pr/12345',
+      ),
+    );
+
+    for (final strings in [sZh, sEn]) {
+      await tester.pumpWidget(_wrap(
+        SizedBox(
+          width: 220,
+          height: 400,
+          child: ListView(
+            children: [
+              TaskHomeCompactWorkspaceRow(
+                item: TaskHomeItem.workspaceCard(
+                  workspace: wsOld,
+                  threads: const [],
+                  running: 0,
+                  waiting: 0,
+                  unread: 1,
+                  latestActivityAt: oldTs,
+                  lineageDepth: 2,
+                ),
+                selected: false,
+                strings: strings,
+                now: now,
+                onTap: () {},
+              ),
+              TaskHomeCompactWorkspaceRow(
+                item: TaskHomeItem.workspaceCard(
+                  workspace: wsRecent,
+                  threads: const [],
+                  running: 0,
+                  waiting: 0,
+                  unread: 1,
+                  latestActivityAt: recentTs,
+                  lineageDepth: 2,
+                ),
+                selected: true,
+                strings: strings,
+                now: now,
+                onTap: () {},
+              ),
+            ],
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   test(
-      'P1-M9: PR/MR badges meet WCAG 2.1 AA >= 4.5:1 across all states, themes, and surfaces',
+      'P1-M9 & P2-2: PR/MR badges and diff R/C status token meet WCAG 2.1 AA >= 4.5:1 across light and dark themes',
       () {
     for (final brightness in [Brightness.light, Brightness.dark]) {
       final spec = brightness == Brightness.dark
@@ -665,6 +751,15 @@ void main() {
           );
         }
       }
+      final rcRatio = _contrastRatio(
+        spec.colors.interactionAskForeground,
+        spec.colors.background,
+      );
+      expect(
+        rcRatio,
+        greaterThanOrEqualTo(4.5),
+        reason: '$brightness R/C status color was ${rcRatio.toStringAsFixed(2)}:1',
+      );
     }
   });
 }

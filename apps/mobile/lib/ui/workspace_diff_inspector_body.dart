@@ -527,7 +527,7 @@ class WorkspaceChangesGroupedList extends StatelessWidget {
         final statusColor = switch (entry.status) {
           'added' || 'untracked' => c.diffAdded,
           'deleted' || 'conflicted' => c.diffRemoved,
-          'renamed' || 'copied' => c.linkBlue,
+          'renamed' || 'copied' => c.interactionAskForeground,
           _ => c.warning,
         };
         final slashIdx = entry.path.lastIndexOf('/');

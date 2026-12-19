@@ -886,4 +886,20 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
     assert.equal(CONSOLE_APP_JS.includes('h === "#backend" || h === "#relay" || h === "#diagnostics"'), true);
     assert.equal(CONSOLE_APP_JS.includes("history.replaceState"), true);
   });
+
+  it("final polish: force-redraws Orca panel on pair/unpair, guides empty preview, and syncs discovery row immediately", () => {
+    assert.equal(/style\s*=/i.test(CONSOLE_ORCA_PAIRING_JS), false);
+    assert.equal(/style\s*=/i.test(CONSOLE_APP_JS), false);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("emptyPairInput"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes('renderOrcaPanel(data.status || { orcaPairing: { paired: false } }, effectiveLang, { force: true });'), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes('renderOrcaPanel(data.status || status, effectiveLang, { force: true });'), true);
+    assert.equal(CONSOLE_APP_JS.includes("state.discovery.orca = Object.assign({}, state.discovery.orca"), true);
+    assert.equal(CONSOLE_APP_JS.includes("renderDiscovery();"), true);
+    // Ensure kiteonSyncExternalStatus itself invokes renderDiscovery when updating Orca pairing state
+    const syncStart = CONSOLE_APP_JS.indexOf("window.kiteonSyncExternalStatus = function");
+    assert.ok(syncStart !== -1);
+    const syncBody = CONSOLE_APP_JS.slice(syncStart, syncStart + 650);
+    assert.equal(syncBody.includes("state.discovery.orca"), true);
+    assert.equal(syncBody.includes("renderDiscovery();"), true);
+  });
 });
