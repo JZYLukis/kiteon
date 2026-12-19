@@ -43,7 +43,16 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       previewReady: "请核对端点与指纹后点击确认。",
       pairedOk: "已成功配对并热重载 Orca 桥接。",
       unpairedOk: "已解除 Orca 配对。",
-      pasteNotice: "已粘贴配对码。请点击「预检配对码」查看指纹，不会自动连接。"
+      pasteNotice: "已粘贴配对码。请点击「预检配对码」查看指纹，不会自动连接。",
+      discTitle: "Orca 桌面桥接（配对码接入）",
+      discDesc: "Orca 采用配对码接入（零端口扫描、零私有文件读取）。",
+      discGuideUnpaired: "未配对：请点击下方「Orca 桌面桥接」卡片，从桌面端 Settings > Mobile (local-only) 复制 orca://pair 配对码并粘贴。",
+      discGuidePaired: "已配对，可直接启用或在下方 Orca 卡片管理端点。",
+      discOpenBtn: "前往配对",
+      discUseBtn: "启用 Orca",
+      wizOrcaPaired: "已配对 · 可直连",
+      wizOrcaPairCode: "需配对码接入",
+      wizOrcaHint: "通过桌面端 Settings > Mobile 的 orca://pair 配对码接入（零端口扫描），选中后将引导至控制台粘贴配对码。"
     } : {
       cardTitle: "Orca Desktop Bridge",
       cardTag: "Live Desktop Continuity",
@@ -74,7 +83,16 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       previewReady: "Verify the endpoint and fingerprint, then click Confirm.",
       pairedOk: "Orca paired and hot-reloaded successfully.",
       unpairedOk: "Orca unpaired.",
-      pasteNotice: "Pairing code pasted. Click Preview Pairing Code to inspect the fingerprint."
+      pasteNotice: "Pairing code pasted. Click Preview Pairing Code to inspect the fingerprint.",
+      discTitle: "Orca Desktop Bridge (Pairing Code)",
+      discDesc: "Orca connects via pairing code (zero port scans, zero private file reads).",
+      discGuideUnpaired: "Not paired yet: select the Orca Desktop Bridge card below and paste an orca://pair code from Settings > Mobile (local-only).",
+      discGuidePaired: "Paired and ready. Enable it below or manage its endpoint in the Orca card.",
+      discOpenBtn: "Open Pairing",
+      discUseBtn: "Use Orca",
+      wizOrcaPaired: "Paired · Ready",
+      wizOrcaPairCode: "Pairing code",
+      wizOrcaHint: "Uses official Settings > Mobile orca://pair code (zero port scans). Selecting this opens the Orca pairing panel."
     };
   }
 
@@ -397,8 +415,66 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
     return readOrcaPatchRaw();
   }
 
+  function buildOrcaDiscoveryRow(orcaInfo, lang, onAction) {
+    var s = orcaStrings(lang || document.documentElement.lang || "en");
+    var paired = Boolean(orcaInfo && orcaInfo.paired);
+    var row = document.createElement("div");
+    row.className = "list-item row-between";
+    var left = document.createElement("div");
+    var head = document.createElement("div");
+    head.className = "row";
+    var title = document.createElement("strong");
+    title.textContent = s.discTitle;
+    var badge = document.createElement("span");
+    badge.className = paired ? "pill pill-ok" : "pill pill-info";
+    badge.textContent = paired ? s.pairedBadge : s.unpairedBadge;
+    head.appendChild(title);
+    head.appendChild(badge);
+    var desc = document.createElement("div");
+    desc.className = "small";
+    desc.textContent = s.discDesc + " " + (paired ? s.discGuidePaired : s.discGuideUnpaired);
+    left.appendChild(head);
+    left.appendChild(desc);
+    var btn = document.createElement("button");
+    btn.className = paired ? "btn btn-sm btn-primary" : "btn btn-sm";
+    btn.type = "button";
+    btn.textContent = paired ? s.discUseBtn : s.discOpenBtn;
+    btn.addEventListener("click", function() {
+      if (typeof onAction === "function") onAction(paired);
+    });
+    row.appendChild(left);
+    row.appendChild(btn);
+    return row;
+  }
+
+  function buildOrcaWizardMeta(orcaInfo, lang) {
+    var s = orcaStrings(lang || document.documentElement.lang || "en");
+    var paired = Boolean(orcaInfo && orcaInfo.paired);
+    return {
+      badge: paired ? s.wizOrcaPaired : s.wizOrcaPairCode,
+      badgeCls: paired ? "pill pill-ok" : "pill pill-info",
+      hint: s.wizOrcaHint
+    };
+  }
+
+  function buildOrcaAiPromptLines(orcaInfo, lang) {
+    var zh = (lang || document.documentElement.lang) === "zh";
+    var paired = Boolean(orcaInfo && orcaInfo.paired);
+    if (zh) {
+      return [
+        "   - 接入 Orca（" + (paired ? "已配对" : "未配对") + "）: 仅通过官方 orca://pair 配对码流程接入（严禁扫描端口或读取私有凭证文件）；引导我在 Orca 桌面端 Settings > Mobile (local-only) 复制 orca://pair 配对码，然后打开 Kiteon 本地控制台 #backend 的「Orca 桌面桥接」卡片完成两步预览指纹与确认配对。"
+      ];
+    }
+    return [
+      "   - Orca (" + (paired ? "paired" : "not paired") + "): use only the official orca://pair pairing flow (never scan ports or read private credential files). Guide me to copy an orca://pair code from Orca Settings > Mobile (local-only), then open Kiteon Local Console #backend -> Orca Desktop Bridge to preview the fingerprint and confirm pairing."
+    ];
+  }
+
   window.kiteonRenderOrcaPanel = renderOrcaPanel;
   window.kiteonSyncOrcaCardLang = syncOrcaCardLang;
   window.kiteonReadOrcaPatch = readOrcaPatch;
+  window.kiteonBuildOrcaDiscoveryRow = buildOrcaDiscoveryRow;
+  window.kiteonBuildOrcaWizardMeta = buildOrcaWizardMeta;
+  window.kiteonBuildOrcaAiPromptLines = buildOrcaAiPromptLines;
 })();
 `;

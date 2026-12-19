@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { CONSOLE_APP_JS } from "../src/console/console-client-js.js";
 import { CONSOLE_ORCA_PAIRING_JS } from "../src/console/console-orca-js.js";
 import { KiteonConsoleServer } from "../src/console/console-server.js";
 import { KiteonSessionBackend } from "../src/core/backend.js";
@@ -867,5 +868,22 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
     } finally {
       fs.rmSync(cliDir, { recursive: true, force: true });
     }
+  });
+
+  it("R2 P1-D2: includes Orca in wizard/discovery/AI prompt with zero inline style and preserves URL hash tabs on refresh", () => {
+    assert.equal(/style\s*=/i.test(CONSOLE_ORCA_PAIRING_JS), false);
+    assert.equal(/style\s*=/i.test(CONSOLE_APP_JS), false);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("kiteonBuildOrcaDiscoveryRow"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("kiteonBuildOrcaWizardMeta"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("kiteonBuildOrcaAiPromptLines"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("orca://pair"), true);
+    assert.equal(CONSOLE_APP_JS.includes("kiteonBuildOrcaDiscoveryRow(d.orca"), true);
+    assert.equal(CONSOLE_APP_JS.includes('key: "bridge:orca"'), true);
+    assert.equal(CONSOLE_APP_JS.includes("kiteonBuildOrcaAiPromptLines"), true);
+    assert.equal(CONSOLE_APP_JS.includes("needsOrcaPairing"), true);
+    assert.equal(CONSOLE_APP_JS.includes("resolveInitialHashTab"), true);
+    assert.equal(CONSOLE_APP_JS.includes('h === "#pair" || h === "#pairing"'), true);
+    assert.equal(CONSOLE_APP_JS.includes('h === "#backend" || h === "#relay" || h === "#diagnostics"'), true);
+    assert.equal(CONSOLE_APP_JS.includes("history.replaceState"), true);
   });
 });

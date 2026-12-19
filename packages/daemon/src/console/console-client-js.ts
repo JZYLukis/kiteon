@@ -192,7 +192,7 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       wizS1Title: "How Do You Usually Code with AI on This Computer?",
       wizS1Desc: "We will match the cleanest setup without clutter.",
       wizQ1HubTitle: "Desktop Multi-Agent Hub",
-      wizQ1HubDesc: "Paseo, OpenCode, or Qwen Code — syncs the exact same live desktop conversation to your phone.",
+      wizQ1HubDesc: "Paseo, OpenCode, Qwen Code, or Orca — syncs the exact same live desktop conversation to your phone.",
       wizQ1SingleTitle: "Single AI Coding Tool",
       wizQ1SingleDesc: "Claude Code, Codex, Antigravity, ZCode, Kimi, Qoder, CodeBuddy, Trae, or DeepSeek Harness.",
       wizQ1RecTitle: "Not Installed Yet / Help Me Choose",
@@ -429,7 +429,7 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       wizS1Title: "你平时在电脑上怎么用 AI 编程？",
       wizS1Desc: "我们会按你的习惯精准匹配，不堆多余选项。",
       wizQ1HubTitle: "使用桌面聚合工作台",
-      wizQ1HubDesc: "Paseo、OpenCode、Qwen Code —— 电脑和手机实时同步看同一个对话。",
+      wizQ1HubDesc: "Paseo、OpenCode、Qwen Code 或 Orca —— 电脑和手机实时同步看同一个对话。",
       wizQ1SingleTitle: "直接使用单个 AI 编程工具",
       wizQ1SingleDesc: "Claude Code、Codex、Antigravity、ZCode、Kimi、Qoder、CodeBuddy、Trae、DeepSeek Harness 等。",
       wizQ1RecTitle: "还没装工具 / 不太确定选哪个",
@@ -1342,6 +1342,25 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       box.appendChild(qwenRow);
     }
 
+    if (d.orca && window.kiteonBuildOrcaDiscoveryRow) {
+      box.appendChild(
+        window.kiteonBuildOrcaDiscoveryRow(d.orca, state.lang, function (paired) {
+          if (state.enabledBackends.indexOf("orca") === -1) {
+            state.enabledBackends.push("orca");
+          }
+          renderBackendChoiceUi();
+          if (paired) {
+            saveBackendSettings();
+          } else {
+            var panel = document.getElementById("orca-pairing-panel");
+            if (panel && panel.scrollIntoView) panel.scrollIntoView({ behavior: "smooth", block: "center" });
+            var pairInput = document.getElementById("orca-pair-input");
+            if (pairInput && pairInput.focus) pairInput.focus();
+          }
+        })
+      );
+    }
+
     (d.engines || []).forEach(function (eng) {
       var verPill = eng.verification === "gate0_verified"
         ? el("span", { className: "pill pill-ok", textContent: tr("gate0Verified") })
@@ -1790,6 +1809,22 @@ export const CONSOLE_APP_JS = String.raw`(function () {
           : "pill pill-neutral",
       hint: tr("wizHubSyncHint"),
     });
+    var orcaInfo = d.orca || { bridgeAvailable: false, paired: false };
+    var orcaPaired = Boolean(orcaInfo.paired);
+    var orcaMeta = window.kiteonBuildOrcaWizardMeta
+      ? window.kiteonBuildOrcaWizardMeta(orcaInfo, state.lang)
+      : { badge: orcaPaired ? "Paired" : "Pairing code", badgeCls: orcaPaired ? "pill pill-ok" : "pill pill-info", hint: "orca://pair" };
+    items.push({
+      key: "bridge:orca",
+      kind: "orca",
+      category: "hub",
+      name: "Orca",
+      detected: Boolean(orcaInfo.bridgeAvailable && orcaPaired),
+      running: orcaPaired,
+      badge: orcaMeta.badge,
+      badgeCls: orcaMeta.badgeCls,
+      hint: orcaMeta.hint,
+    });
     (d.engines || []).forEach(function (eng) {
       items.push({
         key: "acp:" + eng.id,
@@ -1913,6 +1948,9 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       if (d.qwen && (d.qwen.reachable || d.qwen.cliInstalled)) {
         detectedLines.push("- Qwen Code (" + (d.qwen.reachable ? "running" : "CLI installed") + ")");
       }
+      if (d.orca && d.orca.paired) {
+        detectedLines.push("- Orca (paired via E2EE v2)");
+      }
       (d.engines || []).forEach(function (eng) {
         if (eng.installed) detectedLines.push("- " + eng.name + " (id: " + eng.id + ")");
       });
@@ -1936,6 +1974,9 @@ export const CONSOLE_APP_JS = String.raw`(function () {
         "   - 接入 Qwen Code: 设置 \"backend\": \"qwen\", \"enabledBackends\": [\"qwen\"], \"qwen.managed\": true",
         "   - 接入单个 ACP 工具（如 agy / zcode / claude-acp / codex-acp / kimi-acp / trae-acp / dsh-acp）: 设置 \"backend\": \"acp\", \"enabledBackends\": [\"acp\"] 并启用对应项",
       ];
+      if (window.kiteonBuildOrcaAiPromptLines) {
+        zhLines = zhLines.concat(window.kiteonBuildOrcaAiPromptLines(d && d.orca, "zh"));
+      }
       if (includeRelay) {
         zhLines.push("3. 同时帮我配好出门 4G/5G 远程连接：引导我把 Kiteon 自带的零知识盲中继（relay/ 或 packages/relay）部署到我自己的 Cloudflare Workers 免费套餐或 Docker，并将 wss:// 地址写入 config.json 的 relay.baseUrl 且设置 relay.enabled = true（访问令牌请通过本地 config.json 0600 权限或环境变量 KITEON_RELAY_TOKEN 配置，切勿把明文令牌打印在聊天里）。");
         zhLines.push("4. 全部改完后告诉我「已配置完成，请切回浏览器的 Kiteon 页面扫码连接」（页面会自动检测配置更新并弹出二维码）。");
@@ -1961,6 +2002,9 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       "   - Qwen Code: set \"backend\": \"qwen\", \"enabledBackends\": [\"qwen\"], \"qwen.managed\": true",
       "   - Single ACP tool (agy, zcode, claude-acp, codex-acp, etc.): set \"backend\": \"acp\", \"enabledBackends\": [\"acp\"] and enable the chosen tool.",
     ];
+    if (window.kiteonBuildOrcaAiPromptLines) {
+      enLines = enLines.concat(window.kiteonBuildOrcaAiPromptLines(d && d.orca, "en"));
+    }
     if (includeRelay) {
       enLines.push("3. Also guide me through deploying my personal zero-knowledge Blind Relay (in relay/ or packages/relay) on Cloudflare Workers Free tier or Docker, then set relay.enabled = true and relay.baseUrl = \"wss://...\" (keep the relay token local via 0600 config.json or KITEON_RELAY_TOKEN env var — never echo secrets in chat).");
       enLines.push("4. When finished, tell me to switch back to the Kiteon browser tab — it auto-detects config.json updates and shows the pairing QR code.");
@@ -2436,6 +2480,22 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       return;
     }
 
+    var needsOrcaPairing = chosen.some(function (it) { return it.kind === "orca" && !it.running; });
+    if (needsOrcaPairing) {
+      setViewMode("advanced");
+      switchTab("backend");
+      if (state.enabledBackends.indexOf("orca") === -1) {
+        state.enabledBackends.push("orca");
+      }
+      renderBackendChoiceUi();
+      var orcaPanel = document.getElementById("orca-pairing-panel");
+      if (orcaPanel && orcaPanel.scrollIntoView) orcaPanel.scrollIntoView({ behavior: "smooth", block: "center" });
+      var orcaInput = document.getElementById("orca-pair-input");
+      if (orcaInput && orcaInput.focus) orcaInput.focus();
+      showToast(state.lang === "zh" ? "请粘贴 Orca 的 orca://pair 配对码完成配对" : "Paste your orca://pair code below to pair Orca", false);
+      return;
+    }
+
     var enabledBackends = [];
     var enableAgy = false;
     var enableZcode = false;
@@ -2452,6 +2512,8 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       } else if (it.kind === "qwen") {
         if (enabledBackends.indexOf("qwen") === -1) enabledBackends.push("qwen");
         if (it.needsManaged) qwenManaged = true;
+      } else if (it.kind === "orca") {
+        if (enabledBackends.indexOf("orca") === -1) enabledBackends.push("orca");
       } else if (it.kind === "acp" && it.engine) {
         if (enabledBackends.indexOf("acp") === -1) enabledBackends.push("acp");
         if (it.engine.id === "agy") {
@@ -2588,13 +2650,13 @@ export const CONSOLE_APP_JS = String.raw`(function () {
         initSurveyDefaultsFromDiscovery();
       }
       if (!state.viewModeChosen) {
-        var explicitAdvHash =
-          window.location.hash === "#backend" ||
-          window.location.hash === "#relay" ||
-          window.location.hash === "#diagnostics" ||
-          window.location.hash === "#advanced";
+        var initTab = resolveInitialHashTab();
         var hasPaired = (state.status.pairedClients || []).length > 0;
-        setViewMode(!hasPaired && !explicitAdvHash ? "wizard" : "advanced");
+        var openAdv = Boolean(initTab) || hasPaired;
+        setViewMode(openAdv ? "advanced" : "wizard");
+        if (openAdv && initTab && initTab !== "advanced") {
+          switchTab(initTab);
+        }
       } else {
         renderWizardAll();
       }
@@ -2667,6 +2729,14 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       });
   }
 
+  function resolveInitialHashTab() {
+    var h = String(window.location.hash || "").toLowerCase();
+    if (h === "#pair" || h === "#pairing") return "pairing";
+    if (h === "#backend" || h === "#relay" || h === "#diagnostics") return h.slice(1);
+    if (h === "#advanced") return "advanced";
+    return null;
+  }
+
   function switchTab(tabName) {
     state.activeTab = tabName;
     ["pairing", "backend", "relay", "diagnostics"].forEach(function (name) {
@@ -2675,6 +2745,11 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       if (btn) btn.classList.toggle("active", name === tabName);
       if (panel) panel.classList.toggle("active", name === tabName);
     });
+    if (state.viewMode === "advanced" && typeof history !== "undefined" && history.replaceState) {
+      try {
+        history.replaceState(null, "", "#" + tabName);
+      } catch (e) {}
+    }
     if (tabName === "diagnostics") {
       void refreshLogs();
     }
@@ -2694,6 +2769,11 @@ export const CONSOLE_APP_JS = String.raw`(function () {
         setViewMode("advanced");
       } else {
         state.wizardScreen = "0";
+        if (typeof history !== "undefined" && history.replaceState) {
+          try {
+            history.replaceState(null, "", window.location.pathname + window.location.search);
+          } catch (e) {}
+        }
         setViewMode("wizard");
       }
     });
@@ -2996,8 +3076,9 @@ export const CONSOLE_APP_JS = String.raw`(function () {
   }
 
   bindEvents();
-  if (window.location.hash === "#pairing") {
-    switchTab("pairing");
+  var startupTab = resolveInitialHashTab();
+  if (startupTab && startupTab !== "advanced") {
+    switchTab(startupTab);
   }
 
   refreshStatus(true)
