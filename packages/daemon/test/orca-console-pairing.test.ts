@@ -279,4 +279,109 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("Phase 2A-0: probeAllConfigured uses live getConnectionHealth() in single-backend Orca mode", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-probe-"));
+    const cfg = createDefaultHostConfig("Orca Single");
+    cfg.backend = "orca";
+    cfg.enabledBackends = ["orca"];
+    cfg.externalBridges = [];
+
+    let healthState = { ok: true, authRequired: false, latencyMs: 12 };
+    const pairingPath = path.join(tmpDir, "orca-pairing.json");
+    fs.writeFileSync(
+      pairingPath,
+      JSON.stringify({
+        version: 1,
+        v: 2,
+        endpoint: "ws://127.0.0.1:19999",
+        endpointKind: "loopback",
+        hostPublicKeyB64: Buffer.alloc(32, 7).toString("base64"),
+        hostKeyFingerprint: "abcd:1234",
+        authKind: "token",
+        deviceToken: "tok_test",
+        hasRelay: false,
+        preferredCipher: "xsalsa20-poly1305",
+        v2Latched: true,
+        pairedAt: Date.now(),
+        updatedAt: Date.now(),
+      }),
+    );
+
+    const hub = new DaemonHub({
+      dataDir: tmpDir,
+      wsHost: "127.0.0.1",
+      wsPort: 0,
+      initialConfig: cfg,
+      backendFactory: async (params) => {
+        const host = params.identityHost;
+        return {
+          identityStore: host.identityStore,
+          issuePairingToken: (ttl) => host.issuePairingToken(ttl),
+          hasValidPairingTokenId: (id) => host.hasValidPairingTokenId(id),
+          verifyAndConsumePairingProof: (a, b, c) => host.verifyAndConsumePairingProof(a, b, c),
+          registerConnection: () => {},
+          unregisterConnection: () => {},
+          listEngines: () => ({ engines: [], defaultEngineId: "codex" }),
+          probeEngineModels: async () => ({ engines: [], defaultEngineId: "codex" }),
+          listThreads: () => [],
+          createThread: async () => { throw new Error("unused"); },
+          renameThread: async () => { throw new Error("unused"); },
+          deleteThread: async () => { throw new Error("unused"); },
+          switchEngine: async () => { throw new Error("unused"); },
+          subscribeThread: async () => { throw new Error("unused"); },
+          getThreadHistory: async () => { throw new Error("unused"); },
+          unsubscribeThread: () => {},
+          sendPrompt: async () => ({ accepted: true }),
+          cancelTurn: () => ({ cancelled: true }),
+          replyPermission: () => ({ resolved: true }),
+          setMode: async () => ({ configOptions: [], availableCommands: [] }),
+          setConfigOption: async () => ({ configOptions: [], availableCommands: [] }),
+          getConnectionHealth: () => healthState,
+          getCapabilities: () => ({
+            schemaVersion: 1,
+            backendId: "orca",
+            displayName: "Orca",
+            continuityMode: "live_desktop",
+            protocolSummary: "Orca",
+            deleteSemantics: "archive",
+            capabilities: {
+              compliantAccess: { level: "native" },
+              sessionCrud: { level: "emulated" },
+              turnStreaming: { level: "native" },
+              losslessSync: { level: "native" },
+              liveDesktopContinuity: { level: "native" },
+              processTransparency: { level: "native" },
+              structuredDiff: { level: "native" },
+              permissionApproval: { level: "native" },
+              runtimeControls: { level: "native" },
+              imageAttachments: { level: "emulated" },
+              historyPagination: { level: "emulated" },
+              commandsAndContext: { level: "native" },
+              workspaceHierarchy: { level: "native" },
+              crossEngineHandoff: { level: "unsupported" },
+              providerUsage: { level: "partial" },
+            },
+          }),
+          shutdown: async () => {},
+        };
+      },
+    });
+    await hub.start();
+    try {
+      const onlineItems = await hub.probeAllConfigured();
+      const onlineOrca = onlineItems.find((i) => i.id === "orca");
+      assert.equal(onlineOrca?.ok, true);
+
+      healthState = { ok: false, authRequired: true, latencyMs: 0, error: "Orca authentication rejected" } as never;
+      const offlineItems = await hub.probeAllConfigured();
+      const offlineOrca = offlineItems.find((i) => i.id === "orca");
+      assert.equal(offlineOrca?.ok, false);
+      assert.equal(offlineOrca?.authRequired, true);
+      assert.match(offlineOrca?.error ?? "", /authentication rejected/i);
+    } finally {
+      await hub.shutdown();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

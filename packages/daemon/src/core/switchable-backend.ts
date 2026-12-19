@@ -6,10 +6,13 @@ import {
   ThreadHistoryPage,
   ThreadSummary,
   UsageReportSnapshot,
+  WorkspaceChangesSnapshot,
   WorkspaceDescriptor,
   WorkspaceDirectorySnapshot,
+  WorkspaceFileDiffResult,
 } from "@kiteon/protocol";
 import {
+  BackendConnectionHealth,
   ClientSubscriber,
   createDaemonError,
   CreateWorkspaceOptions,
@@ -18,6 +21,8 @@ import {
   PermissionReplyExtra,
   SwitchEngineResult,
   ThreadSyncBatchMessage,
+  WorkspaceChangesOptions,
+  WorkspaceFileDiffOptions,
 } from "./backend.js";
 import { IssuedPairingToken, KiteonDaemonIdentityHost } from "./identity-host.js";
 import { IdentityAndTrustStore } from "../store/event-journal.js";
@@ -265,6 +270,29 @@ export class SwitchableSessionBackend implements KiteonSessionBackend {
         providerUsage: { level: this.activeBackend.getUsage ? "partial" : "unsupported" },
       },
     };
+  }
+
+  getConnectionHealth(): Promise<BackendConnectionHealth> | BackendConnectionHealth {
+    if (this.activeBackend.getConnectionHealth) {
+      return this.activeBackend.getConnectionHealth();
+    }
+    return { ok: true };
+  }
+
+  getWorkspaceChanges(options: WorkspaceChangesOptions): Promise<WorkspaceChangesSnapshot> | WorkspaceChangesSnapshot {
+    if (this.activeBackend.getWorkspaceChanges) {
+      return this.activeBackend.getWorkspaceChanges(options);
+    }
+    return { supported: false, entries: [] };
+  }
+
+  getWorkspaceFileDiff(options: WorkspaceFileDiffOptions): Promise<WorkspaceFileDiffResult> | WorkspaceFileDiffResult {
+    if (!this.activeBackend.getWorkspaceFileDiff) {
+      return Promise.reject(
+        createDaemonError("UNSUPPORTED_BY_BACKEND", "Workspace diff is not supported by this backend"),
+      );
+    }
+    return this.activeBackend.getWorkspaceFileDiff(options);
   }
 
   shutdown(): Promise<void> {

@@ -1,0 +1,166 @@
+import {
+  BACKEND_EXTENSION_KEYS,
+  BackendCapabilitiesSnapshot,
+  BackendCapabilityExtensions,
+  WorkspaceChangesSnapshot,
+  WorkspaceFileDiffResult,
+} from "@kiteon/protocol";
+import {
+  createDaemonError,
+  KiteonSessionBackend,
+  WorkspaceChangesOptions,
+  WorkspaceFileDiffOptions,
+} from "./backend.js";
+
+export interface ExtensionRouteSlot {
+  connectorId: string;
+  displayName: string;
+  status: "online" | "offline";
+  backend: KiteonSessionBackend | null;
+  lastError?: string | null;
+  consecutiveFailures: number;
+}
+
+export interface AggregateExtensionDeps<TSlot extends ExtensionRouteSlot> {
+  decodeNamespacedId: (externalId: string) => { connectorId: string; rawId: string } | null;
+  encodeNamespacedId: (connectorId: string, rawId: string) => string;
+  getSlot: (connectorId: string) => TSlot | undefined;
+  withTimeout: <T>(promise: Promise<T> | T, ms: number, label: string) => Promise<T>;
+  fanoutRpcTimeoutMs: number;
+  isFatalTransportError: (err: unknown) => boolean;
+  recordSlotFailure: (slot: TSlot, err: unknown) => void;
+}
+
+export function mergeCapabilityExtensions(
+  onlineCaps: readonly BackendCapabilitiesSnapshot[],
+): BackendCapabilityExtensions | undefined {
+  const merged: BackendCapabilityExtensions = {};
+  let hasAny = false;
+  for (const key of BACKEND_EXTENSION_KEYS) {
+    if (onlineCaps.some((cap) => cap.extensions?.[key] === true)) {
+      merged[key] = true;
+      hasAny = true;
+    }
+  }
+  return hasAny ? merged : undefined;
+}
+
+export interface ResolvedExtensionTarget<TSlot extends ExtensionRouteSlot> {
+  slot: TSlot;
+  backend: KiteonSessionBackend;
+  rawWorkspaceId?: string;
+  rawThreadId?: string;
+}
+
+export function resolveWorkspaceOrThreadRoute<TSlot extends ExtensionRouteSlot>(
+  deps: AggregateExtensionDeps<TSlot>,
+  options: { workspaceId?: string; threadId?: string },
+): ResolvedExtensionTarget<TSlot> {
+  const wsParsed = options.workspaceId ? deps.decodeNamespacedId(options.workspaceId) : null;
+  const threadParsed = options.threadId ? deps.decodeNamespacedId(options.threadId) : null;
+
+  if (options.workspaceId && !wsParsed) {
+    throw createDaemonError("WORKSPACE_NOT_FOUND", `Unknown workspaceId: ${options.workspaceId}`);
+  }
+  if (options.threadId && !threadParsed) {
+    throw createDaemonError("THREAD_NOT_FOUND", `Unknown threadId: ${options.threadId}`);
+  }
+  if (wsParsed && threadParsed && wsParsed.connectorId !== threadParsed.connectorId) {
+    throw createDaemonError(
+      "INVALID_MESSAGE",
+      "workspaceId and threadId must belong to the same connector",
+    );
+  }
+  const connectorId = wsParsed?.connectorId ?? threadParsed?.connectorId;
+  if (!connectorId) {
+    throw createDaemonError("INVALID_MESSAGE", "Either workspaceId or threadId is required");
+  }
+  const slot = deps.getSlot(connectorId);
+  if (!slot) {
+    const code = wsParsed ? "WORKSPACE_NOT_FOUND" : "THREAD_NOT_FOUND";
+    throw createDaemonError(code, `Unknown connector "${connectorId}"`);
+  }
+  if (slot.status !== "online" || !slot.backend) {
+    throw createDaemonError(
+      "CONNECTOR_OFFLINE",
+      `Connector "${slot.displayName}" is currently offline${slot.lastError ? ` (${slot.lastError})` : ""}`,
+    );
+  }
+  return {
+    slot,
+    backend: slot.backend,
+    ...(wsParsed ? { rawWorkspaceId: wsParsed.rawId } : {}),
+    ...(threadParsed ? { rawThreadId: threadParsed.rawId } : {}),
+  };
+}
+
+export async function aggregateGetWorkspaceChanges<TSlot extends ExtensionRouteSlot>(
+  deps: AggregateExtensionDeps<TSlot>,
+  options: WorkspaceChangesOptions,
+): Promise<WorkspaceChangesSnapshot> {
+  const { slot, backend, rawWorkspaceId, rawThreadId } = resolveWorkspaceOrThreadRoute(deps, options);
+  if (!backend.getWorkspaceChanges) {
+    return { supported: false, entries: [] };
+  }
+  try {
+    const res = await deps.withTimeout(
+      backend.getWorkspaceChanges({
+        ...(rawWorkspaceId !== undefined ? { workspaceId: rawWorkspaceId } : {}),
+        ...(rawThreadId !== undefined ? { threadId: rawThreadId } : {}),
+        ...(options.includeBranchCompare !== undefined
+          ? { includeBranchCompare: options.includeBranchCompare }
+          : {}),
+        ...(options.baseRef !== undefined ? { baseRef: options.baseRef } : {}),
+      }),
+      deps.fanoutRpcTimeoutMs,
+      `connector "${slot.connectorId}" getWorkspaceChanges()`,
+    );
+    slot.consecutiveFailures = 0;
+    return {
+      ...res,
+      ...(res.workspaceId
+        ? { workspaceId: deps.encodeNamespacedId(slot.connectorId, res.workspaceId) }
+        : {}),
+    };
+  } catch (err) {
+    if (deps.isFatalTransportError(err)) {
+      deps.recordSlotFailure(slot, err);
+    }
+    throw err;
+  }
+}
+
+export async function aggregateGetWorkspaceFileDiff<TSlot extends ExtensionRouteSlot>(
+  deps: AggregateExtensionDeps<TSlot>,
+  options: WorkspaceFileDiffOptions,
+): Promise<WorkspaceFileDiffResult> {
+  const { slot, backend, rawWorkspaceId, rawThreadId } = resolveWorkspaceOrThreadRoute(deps, options);
+  if (!backend.getWorkspaceFileDiff) {
+    throw createDaemonError(
+      "UNSUPPORTED_BY_BACKEND",
+      `Workspace diff is not supported by connector "${slot.displayName}"`,
+    );
+  }
+  try {
+    const res = await deps.withTimeout(
+      backend.getWorkspaceFileDiff({
+        ...(rawWorkspaceId !== undefined ? { workspaceId: rawWorkspaceId } : {}),
+        ...(rawThreadId !== undefined ? { threadId: rawThreadId } : {}),
+        path: options.path,
+        ...(options.area !== undefined ? { area: options.area } : {}),
+        ...(options.staged !== undefined ? { staged: options.staged } : {}),
+        ...(options.oldPath !== undefined ? { oldPath: options.oldPath } : {}),
+        ...(options.baseRef !== undefined ? { baseRef: options.baseRef } : {}),
+      }),
+      Math.max(deps.fanoutRpcTimeoutMs, 15_000),
+      `connector "${slot.connectorId}" getWorkspaceFileDiff()`,
+    );
+    slot.consecutiveFailures = 0;
+    return res;
+  } catch (err) {
+    if (deps.isFatalTransportError(err)) {
+      deps.recordSlotFailure(slot, err);
+    }
+    throw err;
+  }
+}

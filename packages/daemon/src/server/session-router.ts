@@ -1079,6 +1079,39 @@ export class KiteonSessionRouter {
           sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { capabilities } });
           return;
         }
+        case "get_workspace_changes": {
+          const snapshot = this.core.getWorkspaceChanges
+            ? await this.core.getWorkspaceChanges({
+                ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+                ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+                ...(msg.includeBranchCompare !== undefined
+                  ? { includeBranchCompare: msg.includeBranchCompare }
+                  : {}),
+                ...(msg.baseRef !== undefined ? { baseRef: msg.baseRef } : {}),
+              })
+            : { supported: false, entries: [] };
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...snapshot } });
+          return;
+        }
+        case "get_workspace_file_diff": {
+          if (!this.core.getWorkspaceFileDiff) {
+            throw createDaemonError(
+              "UNSUPPORTED_BY_BACKEND",
+              "Workspace diff is not supported by this backend",
+            );
+          }
+          const diffResult = await this.core.getWorkspaceFileDiff({
+            ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+            ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+            path: msg.path,
+            ...(msg.area !== undefined ? { area: msg.area } : {}),
+            ...(msg.staged !== undefined ? { staged: msg.staged } : {}),
+            ...(msg.oldPath !== undefined ? { oldPath: msg.oldPath } : {}),
+            ...(msg.baseRef !== undefined ? { baseRef: msg.baseRef } : {}),
+          });
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...diffResult } });
+          return;
+        }
       }
     } catch (err) {
       const code =

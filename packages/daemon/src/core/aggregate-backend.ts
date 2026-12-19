@@ -21,9 +21,16 @@ import {
   UsageProviderReport,
   UsageReportSnapshot,
   VerificationTier,
+  WorkspaceChangesSnapshot,
   WorkspaceDescriptor,
   WorkspaceDirectorySnapshot,
+  WorkspaceFileDiffResult,
 } from "@kiteon/protocol";
+import {
+  aggregateGetWorkspaceChanges,
+  aggregateGetWorkspaceFileDiff,
+  mergeCapabilityExtensions,
+} from "./aggregate-extensions.js";
 import {
   ClientSubscriber,
   createDaemonError,
@@ -33,6 +40,8 @@ import {
   PermissionReplyExtra,
   SwitchEngineResult,
   ThreadSyncBatchMessage,
+  WorkspaceChangesOptions,
+  WorkspaceFileDiffOptions,
 } from "./backend.js";
 import { IssuedPairingToken, KiteonDaemonIdentityHost } from "./identity-host.js";
 import { IdentityAndTrustStore } from "../store/event-journal.js";
@@ -729,6 +738,9 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       ...ws,
       workspaceId: encodeNamespacedId(slot.connectorId, ws.workspaceId),
       ...(ws.projectId ? { projectId: encodeNamespacedId(slot.connectorId, ws.projectId) } : {}),
+      ...(ws.parentWorkspaceId
+        ? { parentWorkspaceId: encodeNamespacedId(slot.connectorId, ws.parentWorkspaceId) }
+        : {}),
       connectorId: slot.connectorId,
       connectorName: slot.displayName,
     };
@@ -1493,6 +1505,7 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
                 deleteSemantics: cap.deleteSemantics,
                 ...(onlineTier ? { verificationTier: onlineTier } : {}),
                 capabilities: cap.capabilities,
+                ...(cap.extensions ? { extensions: cap.extensions } : {}),
               },
             };
           }
@@ -1546,6 +1559,8 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
         ? Array.from(distinctTiers)[0]
         : undefined;
 
+    const mergedExtensions = mergeCapabilityExtensions(onlineCaps);
+
     return {
       schemaVersion: 1,
       backendId: "aggregate",
@@ -1555,8 +1570,29 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       deleteSemantics: allOnlineArchive ? "archive" : "delete",
       ...(uniformTier ? { verificationTier: uniformTier } : {}),
       capabilities: mergedMap,
+      ...(mergedExtensions ? { extensions: mergedExtensions } : {}),
       connectors: connectorSummaries,
     };
+  }
+
+  private getExtensionDeps() {
+    return {
+      decodeNamespacedId,
+      encodeNamespacedId,
+      getSlot: (id: string) => this.slotsById.get(id),
+      withTimeout,
+      fanoutRpcTimeoutMs: this.fanoutRpcTimeoutMs,
+      isFatalTransportError,
+      recordSlotFailure: (slot: ConnectorSlot, err: unknown) => this.recordSlotFailure(slot, err),
+    };
+  }
+
+  getWorkspaceChanges(options: WorkspaceChangesOptions): Promise<WorkspaceChangesSnapshot> {
+    return aggregateGetWorkspaceChanges(this.getExtensionDeps(), options);
+  }
+
+  getWorkspaceFileDiff(options: WorkspaceFileDiffOptions): Promise<WorkspaceFileDiffResult> {
+    return aggregateGetWorkspaceFileDiff(this.getExtensionDeps(), options);
   }
 
   private aggregateCapabilityKey(

@@ -875,25 +875,34 @@ export class DaemonHub {
     if (this.config.enabledBackends.includes("orca")) {
       const conn = connectorMap.get("orca");
       const paired = hasValidOrcaPairingFile(this.dataDir);
+      let singleHealth: Awaited<ReturnType<NonNullable<typeof this.sessionBackend.getConnectionHealth>>> | undefined;
+      if (!conn && this.sessionBackend.currentBackend.getConnectionHealth) {
+        singleHealth = await Promise.resolve(this.sessionBackend.currentBackend.getConnectionHealth()).catch(
+          (err) => ({ ok: false, authRequired: !paired, error: err instanceof Error ? err.message : String(err) }),
+        );
+      }
       const singleOnline =
         !conn &&
-        caps.backendId === "orca" &&
-        caps.capabilities?.liveDesktopContinuity?.level === "native";
-      const ok = paired && (conn ? conn.status === "online" : singleOnline);
+        (singleHealth !== undefined
+          ? singleHealth.ok
+          : caps.backendId === "orca" && caps.capabilities?.liveDesktopContinuity?.level === "native");
+      const ok = conn ? paired && conn.status === "online" : singleOnline && paired;
+      const authRequired = singleHealth?.authRequired ?? !paired;
       results.push({
         id: "orca",
         name: "Orca Desktop Bridge",
         kind: "orca",
         ok,
-        latencyMs: 0,
+        latencyMs: singleHealth?.latencyMs ?? 0,
         verificationTier: "contract_verified",
-        authRequired: !paired,
+        authRequired,
         ...(!ok
           ? {
               error: this.logHub.redactText(
-                !paired
-                  ? "Orca is not paired yet (paste an orca://pair code in the console)"
-                  : conn?.error || "Orca bridge offline",
+                singleHealth?.error ||
+                  (!paired
+                    ? "Orca is not paired yet (paste an orca://pair code in the console)"
+                    : conn?.error || "Orca bridge offline"),
               ),
             }
           : {}),

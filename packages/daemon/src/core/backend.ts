@@ -8,11 +8,38 @@ import {
   ThreadSummary,
   ThreadHistoryPage,
   UsageReportSnapshot,
+  WorkspaceChangeArea,
+  WorkspaceChangesSnapshot,
   WorkspaceDescriptor,
   WorkspaceDirectorySnapshot,
+  WorkspaceFileDiffResult,
   WorkspaceKind,
 } from "@kiteon/protocol";
 import { KiteonDaemonIdentityHost } from "./identity-host.js";
+
+export interface BackendConnectionHealth {
+  ok: boolean;
+  authRequired?: boolean;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface WorkspaceChangesOptions {
+  workspaceId?: string;
+  threadId?: string;
+  includeBranchCompare?: boolean;
+  baseRef?: string;
+}
+
+export interface WorkspaceFileDiffOptions {
+  workspaceId?: string;
+  threadId?: string;
+  path: string;
+  area?: WorkspaceChangeArea;
+  staged?: boolean;
+  oldPath?: string;
+  baseRef?: string;
+}
 
 export interface CreateWorkspaceOptions {
   kind: WorkspaceKind;
@@ -124,6 +151,9 @@ export interface KiteonSessionBackend extends KiteonDaemonIdentityHost {
 
   getUsage?(options?: { forceRefresh?: boolean }): Promise<UsageReportSnapshot> | UsageReportSnapshot;
   getCapabilities?(): Promise<BackendCapabilitiesSnapshot> | BackendCapabilitiesSnapshot;
+  getConnectionHealth?(): Promise<BackendConnectionHealth> | BackendConnectionHealth;
+  getWorkspaceChanges?(options: WorkspaceChangesOptions): Promise<WorkspaceChangesSnapshot> | WorkspaceChangesSnapshot;
+  getWorkspaceFileDiff?(options: WorkspaceFileDiffOptions): Promise<WorkspaceFileDiffResult> | WorkspaceFileDiffResult;
 
   shutdown(): Promise<void>;
 }
