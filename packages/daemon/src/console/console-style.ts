@@ -541,8 +541,8 @@ body {
 
 .orca-panel-wrap { margin-top: 12px; }
 .orca-panel-header { display: flex; justify-content: space-between; align-items: center; }
-.orca-preview-box { border: 1px solid #d0d5dd; border-radius: 8px; padding: 10px; margin-top: 8px; }
-.orca-warn { color: #b42318; font-weight: 600; margin-top: 6px; }
+.orca-preview-box { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-top: 8px; }
+.orca-warn { color: var(--danger-text); font-weight: 600; margin-top: 6px; }
 .orca-fingerprint { letter-spacing: 0.06em; }
 .orca-row { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
 .orca-mt-4 { margin-top: 4px; }

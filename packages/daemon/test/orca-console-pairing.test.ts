@@ -95,6 +95,9 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
     assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("style="), false);
     assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("checkbox-row"), true);
     assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("kiteonSyncExternalStatus"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("confirmBtn.disabled = true"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("parseJsonSafe"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("installationIdPrefix"), true);
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-console-"));
     const cfg = createDefaultHostConfig("Test Hub");
@@ -135,11 +138,13 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
       const tooBig = await post("/api/orca/pair/preview", { pairingInput: "a".repeat(50 * 1024) }, sidA);
       assert.equal(tooBig.status, 400);
 
-      // Non-loopback ws:// requires explicit allowInsecureRemote confirm
+      // Non-loopback ws:// requires explicit allowInsecureRemote confirm (previewConsumed: false)
       const lan = makeFakePairingInput("ws://192.168.1.40:6768", 4, "tok_lan_secret_1111");
       const lanPrev = (await (await post("/api/orca/pair/preview", { pairingInput: lan.uri }, sidA)).json()) as { preview: { previewToken: string; requiresInsecureRemoteConfirm: boolean } };
       assert.equal(lanPrev.preview.requiresInsecureRemoteConfirm, true);
-      assert.equal((await post("/api/orca/pair/confirm", { previewToken: lanPrev.preview.previewToken, expectedFingerprint: lan.fingerprint }, sidA)).status, 400);
+      const lanDenyRes = await post("/api/orca/pair/confirm", { previewToken: lanPrev.preview.previewToken, expectedFingerprint: lan.fingerprint }, sidA);
+      assert.equal(lanDenyRes.status, 400);
+      assert.equal(((await lanDenyRes.json()) as { previewConsumed?: boolean }).previewConsumed, false);
 
       // Preview 9 times evicts oldest token (max 8)
       const tokens: string[] = [];
@@ -154,9 +159,11 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
       assert.equal((await post("/api/orca/pair/confirm", { previewToken, expectedFingerprint: sample.fingerprint }, sidB)).status, 403);
       assert.equal((await post("/api/orca/pair/confirm", { previewToken, expectedFingerprint: "0000 0000 0000 0000" }, sidA)).status, 400);
 
-      // Handshake failure leaves disk untouched & consumes previewToken
+      // Handshake failure leaves disk untouched & consumes previewToken (previewConsumed: true)
       modState.failHandshake = true;
-      assert.equal((await post("/api/orca/pair/confirm", { previewToken, expectedFingerprint: sample.fingerprint }, sidA)).status, 400);
+      const hsFailRes = await post("/api/orca/pair/confirm", { previewToken, expectedFingerprint: sample.fingerprint }, sidA);
+      assert.equal(hsFailRes.status, 400);
+      assert.equal(((await hsFailRes.json()) as { previewConsumed?: boolean }).previewConsumed, true);
       assert.equal(fs.existsSync(path.join(tmpDir, "orca-pairing.json")), false);
       assert.equal((await post("/api/orca/pair/confirm", { previewToken, expectedFingerprint: sample.fingerprint }, sidA)).status, 400);
 
@@ -167,9 +174,10 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
       assert.equal((await post("/api/orca/pair/confirm", { previewToken: pFail.preview.previewToken, expectedFingerprint: sample.fingerprint }, sidA)).status, 400);
       assert.equal(fs.existsSync(path.join(tmpDir, "orca-pairing.json")), false);
 
-      // Fresh confirm succeeds
+      // Fresh confirm succeeds & loopback pairing never persists allowInsecureRemote: true even if sent
       const pOk = (await (await post("/api/orca/pair/preview", { pairingInput: sample.uri }, sidA)).json()) as { preview: { previewToken: string } };
-      assert.equal((await post("/api/orca/pair/confirm", { previewToken: pOk.preview.previewToken, expectedFingerprint: sample.fingerprint }, sidA)).status, 200);
+      assert.equal((await post("/api/orca/pair/confirm", { previewToken: pOk.preview.previewToken, expectedFingerprint: sample.fingerprint, allowInsecureRemote: true }, sidA)).status, 200);
+      assert.equal(loadHostConfig(tmpDir).orca.allowInsecureRemote, false);
       const callsAfterFirstPair = backendFactoryCalls;
       const firstCredRaw = fs.readFileSync(path.join(tmpDir, "orca-pairing.json"), "utf8");
       assert.equal(fs.readFileSync(path.join(tmpDir, "config.json"), "utf8").includes("priv_super_secret"), false);
@@ -187,11 +195,12 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
       assert.equal((await post("/api/orca/pair/confirm", { previewToken: pRollback.preview.previewToken, expectedFingerprint: sample.fingerprint }, sidA)).status, 400);
       assert.equal(fs.readFileSync(path.join(tmpDir, "orca-pairing.json"), "utf8"), secondCredRaw);
 
-      // Logs scrub secrets
-      hub.logHub.info("security", `leaked? ${sample.uri} priv_super_secret_seed_value_2`);
+      // Logs scrub secrets including relayInviteToken
+      hub.logHub.info("security", `leaked? ${sample.uri} priv_super_secret_seed_value_2 {"relayInviteToken":"inv_secret_9999"}`);
       for (const entry of hub.listLogs({ limit: 50 })) {
         assert.equal(entry.message.includes("tok_secret_pair_987654"), false);
         assert.equal(entry.message.includes("priv_super_secret_seed_value_2"), false);
+        assert.equal(entry.message.includes("inv_secret_9999"), false);
       }
 
       // Unpair cleanly
@@ -223,6 +232,46 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
       assert.equal(caps?.backendId, "orca");
       const threads = await hub.sessionBackend.listThreads();
       assert.deepEqual(threads, []);
+      const unpairRes = await hub.unpairOrcaSerialized({});
+      assert.equal(unpairRes.unpaired, false);
+      assert.equal(unpairRes.pairing.paired, false);
+
+      // R3 P2-4: corrupt orca-pairing.json reports paired: false in getOrcaPairingStatus and discovery
+      fs.writeFileSync(path.join(tmpDir, "orca-pairing.json"), "{not-valid-json", { mode: 0o600 });
+      assert.equal(hub.getOrcaPairingStatus().paired, false);
+      const disc = await hub.discoverLocal({ skipNetworkProbe: true });
+      assert.equal(disc.orca?.paired, false);
+    } finally {
+      await hub.shutdown();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("R3 P1-1: orca with enabled external bridge stays cleanly unpaired instead of ORCA_UNPAIRED", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-ext-"));
+    const cfg = createDefaultHostConfig("Orca Plus Ext");
+    cfg.backend = "orca";
+    cfg.enabledBackends = ["orca"];
+    cfg.externalBridges = [{
+      connectorId: "ext-dummy",
+      packageName: "kiteon-bridge-dummy-nonexistent",
+      displayName: "Dummy External",
+      enabled: true,
+    }];
+    const hub = new DaemonHub({
+      dataDir: tmpDir,
+      wsHost: "127.0.0.1",
+      wsPort: 0,
+      initialConfig: cfg,
+      backendFactory: createBackendFromHostConfig,
+    });
+    await hub.start();
+    try {
+      const caps = await hub.sessionBackend.getCapabilities?.();
+      const orcaConn = caps?.connectors?.find((c) => c.connectorId === "orca");
+      assert.ok(orcaConn, "Expected orca connector slot");
+      assert.equal(orcaConn.status, "online");
+      assert.equal(orcaConn.error, undefined);
       const unpairRes = await hub.unpairOrcaSerialized({});
       assert.equal(unpairRes.pairing.paired, false);
     } finally {

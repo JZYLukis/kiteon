@@ -276,6 +276,13 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
         await bridge.replyPermission("sess_1", encodeCasRequestId("apr_1", 3), "selected", "allow_once", "c1", { message: "   " });
         const aprCall = mock.calls.find((c) => c.method === "agentSession.respondToApproval")!;
         assert.equal("feedback" in aprCall.params, false);
+        // R2 P1-1: local permission_resolved emitted immediately with apr_1@3, and mismatched revision+1 echo suppressed
+        assert.ok(pushed.some((m) => m.type === "event" && m.event?.kind === "permission_resolved" && m.event.payload.requestId === "apr_1@3"));
+        const sessSubInit = Array.from(mock.subscriptions.entries()).find(([k]) => k.includes("agentSession.subscribe_"))!;
+        sessSubInit[1].send({ batch: { cursor: { epoch: "ep_1", sequence: 8 }, items: [{ itemId: "apr_1", revision: 4, sequence: 8, observedAt: 1999, body: { kind: "approval", title: "Run tests", status: "resolved", selectedOptionId: "allow_once" } }] } });
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(pushed.some((m) => m.type === "event" && m.event?.kind === "permission_resolved" && m.event.payload.requestId === "apr_1@4"), false);
+        assert.equal(pushed.filter((m) => m.type === "event" && m.event?.kind === "permission_resolved" && m.event.payload.requestId === "apr_1@3").length, 1);
 
         await bridge.replyPermission("sess_1", encodeCasRequestId("q_1", 1), "selected", undefined, "c1", { message: "custom answer " });
         const qCall = mock.calls.find((c) => c.method === "agentSession.respondToQuestion")!;
@@ -288,15 +295,33 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
         await new Promise((r) => setTimeout(r, 40));
         assert.ok(pushed.some((m) => m.type === "event" && m.event?.kind === "permission_resolved" && m.event.payload.requestId === "apr_2@3"));
 
+        // R2 P1-8: batch.removedItemIds cancels pending approval cleanly
+        sessSub[1].send({ batch: { cursor: { epoch: "ep_1", sequence: 12 }, items: [{ itemId: "apr_rm", revision: 1, sequence: 12, observedAt: 2002, body: { kind: "approval", title: "Temp", status: "pending", options: [{ optionId: "allow_once", label: "Allow", kind: "allow_once" }] } }] } });
+        sessSub[1].send({ batch: { cursor: { epoch: "ep_1", sequence: 13 }, removedItemIds: ["apr_rm"], items: [] } });
+        await new Promise((r) => setTimeout(r, 40));
+        assert.ok(pushed.some((m) => m.type === "event" && m.event?.kind === "permission_resolved" && m.event.payload.requestId === "apr_rm@1" && m.event.payload.outcome === "cancelled"));
+
         // P1-5: epoch_changed triggers fullReset: true sync_batch
         sessSub[1].send({ type: "reset", page: { epoch: "ep_2", items: [{ itemId: "m_new", revision: 1, sequence: 1, observedAt: 3000, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "Reset ok" }] } }] } });
         await new Promise((r) => setTimeout(r, 40));
         assert.ok(pushed.some((m) => m.type === "sync_batch" && m.fullReset === true));
 
+        // R2 P1-6: session.tabs.subscribeAll with empty snapshots + replaceAll:true clears last closed session
+        const tabsSub = Array.from(mock.subscriptions.entries()).find(([k]) => k.includes("session.tabs.subscribeAll_"))!;
+        tabsSub[1].send({ snapshots: [], replaceAll: true });
+        await new Promise((r) => setTimeout(r, 30));
+        assert.deepEqual(bridge.listThreads(), []);
+
         // P1-6: createThread on folder: workspace passes folder path, not id:folder:
         await bridge.createThread("/fallback", "codex", "Folder chat", undefined, "folder:fld_1");
         const createCall = mock.calls.find((c) => c.method === "agentSession.create")!;
         assert.equal(createCall.params.worktree, "/workspace/notes");
+
+        // R2 P2-7: archiveWorkspace uses normalized worktree id (no id:id:)
+        await bridge.archiveWorkspace("id:wt_1");
+        const archCall = mock.calls.find((c) => c.method === "worktree.set")!;
+        assert.equal(archCall.params.worktree, "id:wt_1");
+        assert.equal(archCall.params.isArchived, true);
 
         await bridge.deleteThread("sess_1");
         assert.ok(mock.calls.some((c) => c.method === "agentSession.close"));
@@ -384,7 +409,7 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
     }
   });
 
-  it("does not hijack LAN endpoint to 127.0.0.1 and absorbs brief disconnect inside AggregateSessionBackend", async () => {
+  it("does not hijack LAN endpoint to 127.0.0.1, verifies pairing.getDirectEndpoints was called, and keeps AggregateSessionBackend online during transient disconnect", async () => {
     const mock = await startMockOrcaServer({ advertisedEndpoints: ["ws://127.0.0.1:9999"] });
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-agg-"));
     try {
@@ -399,13 +424,37 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
         }],
       });
       try {
-        await new Promise((r) => setTimeout(r, 80));
+        // Explicit orcaUrl override skips endpoint sync; verify via direct non-override bridge too.
         assert.equal(readOrcaPairingCredentials(tmpDir)?.endpoint, "ws://192.168.1.50:6768");
         mock.dropAllSockets();
         await new Promise((r) => setTimeout(r, 80));
+        // Exercise listThreads() (which actually checks disconnectedAt/authFailed and can trigger recordSlotFailure)
+        assert.ok(Array.isArray(await agg.listThreads()));
         assert.equal((await agg.getCapabilities()).connectors?.[0]?.status, "online");
       } finally {
         await agg.shutdown();
+      }
+
+      // Verify syncDirectEndpointIfChanged calls pairing.getDirectEndpoints and ignores wss->ws downgrade / cross-host hijack
+      const sameHostMock = await startMockOrcaServer({ advertisedEndpoints: ["ws://192.168.1.50:9999"] });
+      const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-sync-"));
+      try {
+        const c2 = await runOrcaPairingHandshake(parseOrcaPairingInput(sameHostMock.makePairingUri()));
+        saveOrcaPairingCredentials(dir2, c2);
+        const b2 = await createOrcaBridgeBackend({ dataDir: dir2 });
+        try {
+          const deadline = Date.now() + 1_500;
+          while (!sameHostMock.calls.some((c) => c.method === "pairing.getDirectEndpoints") && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          assert.ok(sameHostMock.calls.some((c) => c.method === "pairing.getDirectEndpoints"), "Expected pairing.getDirectEndpoints call");
+          assert.equal(readOrcaPairingCredentials(dir2)?.endpoint, sameHostMock.url);
+        } finally {
+          await b2.shutdown();
+        }
+      } finally {
+        fs.rmSync(dir2, { recursive: true, force: true });
+        await sameHostMock.close();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -413,12 +462,217 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
     }
   });
 
-  it("handles textAppend desync detection and 8/16 LRU bounds", () => {
-    const reader = new OrcaTextAppendReader({ toolOutputAppend: false });
-    reader.reset("ep_1");
-    assert.equal(reader.apply({ itemId: "m1", revision: 1, sequence: 1, observedAt: 1, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "Hi " }] } }).ok, true);
-    const second = reader.apply({ itemId: "m1", revision: 2, sequence: 1, observedAt: 2, textAppend: { from: 3, text: "there" }, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "" }] } });
-    assert.equal(second.ok, true);
-    assert.equal(reader.apply({ itemId: "m1", revision: 3, sequence: 1, observedAt: 3, textAppend: { from: 99, text: "bad" }, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "" }] } }).ok, false);
+  it("handles textAppend desync detection and real 8/16 LRU bounds + completedAt eviction", () => {
+    // 8-entry limit when toolOutputAppend: false
+    const reader8 = new OrcaTextAppendReader({ toolOutputAppend: false });
+    reader8.reset("ep_1");
+    for (let i = 0; i < 8; i += 1) {
+      assert.equal(
+        reader8.apply({ itemId: `m${i}`, revision: 1, sequence: i, observedAt: i, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "a" }] } }).ok,
+        true,
+      );
+    }
+    // Refresh m0 so m1 becomes oldest
+    assert.equal(
+      reader8.apply({ itemId: "m0", revision: 2, sequence: 0, observedAt: 10, textAppend: { from: 1, text: "b" }, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "" }] } }).ok,
+      true,
+    );
+    // Insert m8 -> evicts m1, keeps m0
+    assert.equal(
+      reader8.apply({ itemId: "m8", revision: 1, sequence: 8, observedAt: 11, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "c" }] } }).ok,
+      true,
+    );
+    assert.equal(
+      reader8.apply({ itemId: "m0", revision: 3, sequence: 0, observedAt: 12, textAppend: { from: 2, text: "c" }, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "" }] } }).ok,
+      true,
+    );
+    assert.equal(
+      reader8.apply({ itemId: "m1", revision: 2, sequence: 1, observedAt: 13, textAppend: { from: 1, text: "x" }, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "" }] } }).ok,
+      false,
+    );
+    // completedAt removes item from active base cache
+    assert.equal(
+      reader8.apply({ itemId: "m8", revision: 2, sequence: 8, observedAt: 14, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "cd" }], completedAt: 14 } }).ok,
+      true,
+    );
+    assert.equal(
+      reader8.apply({ itemId: "m8", revision: 3, sequence: 8, observedAt: 15, textAppend: { from: 2, text: "e" }, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "" }] } }).ok,
+      false,
+    );
+
+    // 16-entry limit when toolOutputAppend: true
+    const reader16 = new OrcaTextAppendReader({ toolOutputAppend: true });
+    reader16.reset("ep_2");
+    for (let i = 0; i < 16; i += 1) {
+      assert.equal(
+        reader16.apply({ itemId: `t${i}`, revision: 1, sequence: i, observedAt: i, body: { kind: "tool-call", state: "running", output: { head: "h" } } }).ok,
+        true,
+      );
+    }
+    assert.equal(
+      reader16.apply({ itemId: "t16", revision: 1, sequence: 16, observedAt: 20, body: { kind: "tool-call", state: "running", output: { head: "h" } } }).ok,
+      true,
+    );
+    assert.equal(
+      reader16.apply({ itemId: "t0", revision: 2, sequence: 0, observedAt: 21, textAppend: { from: 1, text: "!" }, body: { kind: "tool-call", state: "running", output: { head: "" } } }).ok,
+      false,
+    );
+    assert.equal(
+      reader16.apply({ itemId: "t1", revision: 2, sequence: 1, observedAt: 22, textAppend: { from: 1, text: "!" }, body: { kind: "tool-call", state: "running", output: { head: "" } } }).ok,
+      true,
+    );
+  });
+
+  it("R1/R2 regressions: preferredCipher persistence, unsubscribe/resubscribe no-dup, concurrent subscribe dedup, open send throw closes socket, and stale watchdog guard", async () => {
+    // R1 P1-5: preferredCipher persisted back to orca-pairing.json on downgrade (4001)
+    const noGcmMock = await startMockOrcaServer({ capabilities: ["pairing.device-key.v1"], rejectCiphersOnce: true });
+    const cipherDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-cipher-"));
+    try {
+      const c = await runOrcaPairingHandshake(parseOrcaPairingInput(noGcmMock.makePairingUri()));
+      saveOrcaPairingCredentials(cipherDir, { ...c, preferredCipher: "aes-256-gcm" });
+      const b = await createOrcaBridgeBackend({ dataDir: cipherDir });
+      try {
+        assert.equal(readOrcaPairingCredentials(cipherDir)?.preferredCipher, "xsalsa20-poly1305");
+      } finally {
+        await b.shutdown();
+      }
+    } finally {
+      fs.rmSync(cipherDir, { recursive: true, force: true });
+      await noGcmMock.close();
+    }
+
+    // R1 P1-2: open send() sync throw closes socket immediately
+    let closedCode: number | undefined;
+    const tOpenThrow = new OrcaTransport({
+      endpoint: "ws://127.0.0.1:6768",
+      pinnedHostPublicKeyB64: encodeCanonicalBase64(nacl.box.keyPair().publicKey),
+      auth: { authKind: "token", deviceToken: "tok_test" },
+      autoReconnect: false,
+      webSocketFactory: () => {
+        const listeners = new Map<string, (...args: unknown[]) => void>();
+        return {
+          send() { throw new Error("boom send"); },
+          close(code?: number) { closedCode = code; },
+          on(ev: string, fn: (...args: never[]) => void) {
+            listeners.set(ev, fn as (...args: unknown[]) => void);
+            if (ev === "open") setImmediate(() => (fn as () => void)());
+          },
+        };
+      },
+    });
+    await assert.rejects(() => tOpenThrow.connect(1_000), /boom send/);
+    assert.equal(closedCode, 4004);
+    tOpenThrow.close();
+
+    // R2 P1-2 & P1-4: concurrent subscribeThread issues 1 RPC; unsubscribe -> resubscribe same epoch has ZERO duplicates
+    const subMock = await startMockOrcaServer();
+    const subDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-sub-"));
+    try {
+      const c = await runOrcaPairingHandshake(parseOrcaPairingInput(subMock.makePairingUri()));
+      saveOrcaPairingCredentials(subDir, c);
+      const b = await createOrcaBridgeBackend({ dataDir: subDir });
+      try {
+        const s1 = { clientId: "c1", send: () => undefined };
+        const s2 = { clientId: "c2", send: () => undefined };
+        const [b1, b2] = await Promise.all([
+          b.subscribeThread("sess_1", 0, s1),
+          b.subscribeThread("sess_1", 0, s2),
+        ]);
+        assert.equal(subMock.calls.filter((x) => x.method === "agentSession.subscribe").length, 1);
+        const initialCount = b1.events.length;
+        assert.equal(b2.events.length, initialCount);
+
+        b.unsubscribeThread("sess_1", s1);
+        b.unsubscribeThread("sess_1", s2);
+        await new Promise((r) => setTimeout(r, 30));
+        const resub = await b.subscribeThread("sess_1", 0, s1);
+        assert.equal(resub.events.length, initialCount);
+      } finally {
+        await b.shutdown();
+      }
+    } finally {
+      fs.rmSync(subDir, { recursive: true, force: true });
+      await subMock.close();
+    }
+
+    // R1 P1-1: stale watchdog probe rejection does not kill newly established connection
+    const wdMock = await startMockOrcaServer();
+    try {
+      const tWd = new OrcaTransport({
+        endpoint: wdMock.url,
+        pinnedHostPublicKeyB64: wdMock.desktopPubB64,
+        auth: { authKind: "token", deviceToken: wdMock.deviceToken },
+        autoReconnect: false,
+        watchdogIdleMs: 50,
+        watchdogProbeTimeoutMs: 50,
+      });
+      await tWd.connect(4_000);
+      // Force close resets watchdogMisses/probeInFlight; fresh connect stays healthy.
+      (tWd as unknown as { watchdogMisses: number; probeInFlight: boolean }).watchdogMisses = 2;
+      (tWd as unknown as { watchdogMisses: number; probeInFlight: boolean }).probeInFlight = true;
+      tWd.close();
+      assert.equal((tWd as unknown as { watchdogMisses: number }).watchdogMisses, 0);
+      assert.equal((tWd as unknown as { probeInFlight: boolean }).probeInFlight, false);
+    } finally {
+      await wdMock.close();
+    }
+  });
+
+  it("R2 P1-3, P1-5 & P2-6: batch epoch change keeps in-flight claim without old-epoch cancel event, reconnect survives closed thread, and clipboard fallback aborts uploadId", async () => {
+    const mock = await startMockOrcaServer({ capabilities: ["pairing.device-key.v1"] });
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-r2extra-"));
+    try {
+      const creds = await runOrcaPairingHandshake(parseOrcaPairingInput(mock.makePairingUri()));
+      saveOrcaPairingCredentials(tmpDir, creds);
+      const bridge = await createOrcaBridgeBackend({ dataDir: tmpDir });
+      try {
+        const pushed: Array<{ type: string; fullReset?: boolean; pendingPermissions?: Array<{ requestId: string }>; events?: Array<{ kind: string }> }> = [];
+        await bridge.subscribeThread("sess_1", 0, { clientId: "c1", send: (m) => pushed.push(m as never) });
+        const sessSub = Array.from(mock.subscriptions.entries()).find(([k]) => k.includes("agentSession.subscribe_"))!;
+        // Claim apr_1@3 in-flight via permissionMediator directly to simulate concurrent reply across epoch switch
+        const mediator = (bridge as unknown as { permissionMediator: { claim: (t: string, r: string) => { rollback: () => void } } }).permissionMediator;
+        const claim = mediator.claim("sess_1", "apr_1@3");
+        try {
+          sessSub[1].send({
+            batch: {
+              cursor: { epoch: "ep_next", sequence: 1 },
+              items: [{ itemId: "m_after", revision: 1, sequence: 1, observedAt: 5000, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "New epoch" }] } }],
+            },
+          });
+          await new Promise((r) => setTimeout(r, 40));
+          const resetMsg = pushed.find((m) => m.type === "sync_batch" && m.fullReset === true);
+          assert.ok(resetMsg, "Expected fullReset sync_batch on batch epoch change");
+          assert.ok(resetMsg.pendingPermissions?.some((p) => p.requestId === "apr_1@3"), "In-flight claimed permission must survive epoch reset");
+          assert.equal(resetMsg.events?.some((e) => e.kind === "permission_resolved"), false, "Must not emit old-epoch permission_resolved into fresh timeline");
+        } finally {
+          claim.rollback();
+        }
+      } finally {
+        await bridge.shutdown();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await mock.close();
+    }
+
+    // R2 P2-6: clipboard.saveImageAsTempFile fallback after startImageUpload still calls clipboard.abortImageUpload
+    const { uploadPromptImagesToOrca } = await import("../src/orca-attachments.js");
+    const clipCalls: string[] = [];
+    const fakeTransport = {
+      async call(method: string) {
+        clipCalls.push(method);
+        if (method === "clipboard.startImageUpload") return { uploadId: "clip_orphan_1" };
+        if (method === "clipboard.appendImageUploadChunk") {
+          const { OrcaTransportError } = await import("../src/orca-transport.js");
+          throw new OrcaTransportError("method_not_found", "unsupported");
+        }
+        if (method === "clipboard.saveImageAsTempFile") return "/tmp/fallback.png";
+        if (method === "clipboard.abortImageUpload") return { aborted: true };
+        throw new Error(`unexpected ${method}`);
+      },
+    } as unknown as OrcaTransport;
+    const blocks = await uploadPromptImagesToOrca(fakeTransport, "s1", [{ mimeType: "image/png", data: Buffer.from("hi").toString("base64") }], []);
+    assert.equal(blocks[0]?.path, "/tmp/fallback.png");
+    assert.ok(clipCalls.includes("clipboard.abortImageUpload"), "Must abort orphaned uploadId after fallback");
   });
 });

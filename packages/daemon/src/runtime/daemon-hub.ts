@@ -32,7 +32,7 @@ import {
   OrcaBridgeModuleLike,
 } from "./backend-factory.js";
 import { listConnectorManifests, resolveExternalBridgeSecrets } from "./connector-registry.js";
-import { discoverLocalHostsAndEngines, LocalDiscoveryReport } from "./discovery.js";
+import { discoverLocalHostsAndEngines, hasValidOrcaPairingFile, LocalDiscoveryReport } from "./discovery.js";
 import {
   ACP_ENGINE_PRESETS,
   AcpEnginePresetDefinition,
@@ -534,8 +534,8 @@ export class DaemonHub {
   }
 
   getOrcaPairingStatus(): Record<string, unknown> {
+    if (!hasValidOrcaPairingFile(this.dataDir)) return { paired: false };
     const fp = path.join(this.dataDir, "orca-pairing.json");
-    if (!fs.existsSync(fp)) return { paired: false };
     try {
       const parsed = JSON.parse(fs.readFileSync(fp, "utf8")) as Record<string, unknown>;
       return {
@@ -570,8 +570,15 @@ export class DaemonHub {
   private restoreOrcaPairingAtomic(pairingPath: string, prevRaw: Buffer | null): void {
     if (prevRaw !== null) {
       const tmpPath = `${pairingPath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
-      fs.writeFileSync(tmpPath, prevRaw, { mode: 0o600 });
-      fs.renameSync(tmpPath, pairingPath);
+      try {
+        fs.writeFileSync(tmpPath, prevRaw, { mode: 0o600 });
+        fs.renameSync(tmpPath, pairingPath);
+      } catch (err) {
+        try {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        } catch { /* ignore cleanup error */ }
+        throw err;
+      }
     } else if (fs.existsSync(pairingPath)) {
       fs.unlinkSync(pairingPath);
     }
@@ -597,12 +604,21 @@ export class DaemonHub {
         const nextEnabled = this.config.enabledBackends.includes("orca")
           ? [...this.config.enabledBackends]
           : [...this.config.enabledBackends, "orca" as const];
-        const credsRec = nextCreds as { endpoint?: string };
+        const credsRec = nextCreds as { endpoint?: string; endpointKind?: string; relayUrl?: string };
+        let needsInsecureRemote = credsRec.endpointKind === "lan";
+        if (!needsInsecureRemote && typeof credsRec.relayUrl === "string" && credsRec.relayUrl) {
+          try {
+            const parsedRelay = new URL(credsRec.relayUrl);
+            needsInsecureRemote =
+              (parsedRelay.protocol === "http:" || parsedRelay.protocol === "ws:") &&
+              !isLoopbackHostname(parsedRelay.hostname);
+          } catch { /* ignore invalid relayUrl */ }
+        }
         const nextConfig = applyHostConfigPatch(this.config, {
           enabledBackends: nextEnabled,
           orca: {
             url: credsRec.endpoint ?? null,
-            allowInsecureRemote: options.allowInsecureRemote,
+            allowInsecureRemote: needsInsecureRemote && options.allowInsecureRemote,
           },
         });
         const applied = await this.applyNormalizedConfigInner(nextConfig, { skipSaveToDisk: false });
@@ -657,7 +673,8 @@ export class DaemonHub {
       }
       try {
         const applied = await this.applyNormalizedConfigInner(nextConfig, { skipSaveToDisk: false });
-        const unpaired = isOnlyOrca && !options.fallbackToAcp ? true : removePairingFile();
+        const removedNow = removePairingFile();
+        const unpaired = isOnlyOrca && !options.fallbackToAcp ? prevRaw !== null : removedNow;
         this.activeOrcaPairingHash = readOrcaPairingSecretsAndHash(this.dataDir).hash;
         this.syncRedactedSecrets();
         return {
@@ -857,7 +874,7 @@ export class DaemonHub {
 
     if (this.config.enabledBackends.includes("orca")) {
       const conn = connectorMap.get("orca");
-      const paired = fs.existsSync(path.join(this.dataDir, "orca-pairing.json"));
+      const paired = hasValidOrcaPairingFile(this.dataDir);
       const singleOnline =
         !conn &&
         caps.backendId === "orca" &&

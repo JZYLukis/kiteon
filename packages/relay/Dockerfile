@@ -5,10 +5,12 @@ WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/protocol/package.json packages/protocol/tsconfig.json ./packages/protocol/
 COPY packages/adapter-sdk/package.json ./packages/adapter-sdk/
+COPY packages/bridge-sdk/package.json ./packages/bridge-sdk/
 COPY packages/adapters/zcode-acp/package.json ./packages/adapters/zcode-acp/
 COPY packages/bridges/paseo/package.json ./packages/bridges/paseo/
 COPY packages/bridges/opencode/package.json ./packages/bridges/opencode/
 COPY packages/bridges/qwen/package.json ./packages/bridges/qwen/
+COPY packages/bridges/orca/package.json ./packages/bridges/orca/
 COPY packages/daemon/package.json ./packages/daemon/
 COPY packages/relay/package.json packages/relay/tsconfig.json ./packages/relay/
 
@@ -30,10 +32,12 @@ ENV RELAY_BASE_PATH=""
 COPY package.json package-lock.json ./
 COPY packages/protocol/package.json ./packages/protocol/
 COPY packages/adapter-sdk/package.json ./packages/adapter-sdk/
+COPY packages/bridge-sdk/package.json ./packages/bridge-sdk/
 COPY packages/adapters/zcode-acp/package.json ./packages/adapters/zcode-acp/
 COPY packages/bridges/paseo/package.json ./packages/bridges/paseo/
 COPY packages/bridges/opencode/package.json ./packages/bridges/opencode/
 COPY packages/bridges/qwen/package.json ./packages/bridges/qwen/
+COPY packages/bridges/orca/package.json ./packages/bridges/orca/
 COPY packages/daemon/package.json ./packages/daemon/
 COPY packages/relay/package.json ./packages/relay/
 

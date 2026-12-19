@@ -86,16 +86,25 @@ export interface OrcaDeviceEd25519KeyPair {
   privateKeyB64: string;
 }
 
-export function generateOrcaDeviceEd25519KeyPair(): OrcaDeviceEd25519KeyPair {
-  const seed = crypto.randomBytes(32);
-  const pkcs8Der = Buffer.concat([ED25519_PKCS8_PREFIX, seed]);
+export function deriveOrcaEd25519PublicKeyB64(privateKeySeedB64: string): string {
+  const seed = decodeCanonicalBase64(privateKeySeedB64, 32);
+  if (!seed) {
+    throw new Error("device Ed25519 private key seed must be canonical 32-byte base64");
+  }
+  const pkcs8Der = Buffer.concat([ED25519_PKCS8_PREFIX, Buffer.from(seed)]);
   const privKey = crypto.createPrivateKey({ key: pkcs8Der, format: "der", type: "pkcs8" });
   const pubKey = crypto.createPublicKey(privKey);
   const spkiDer = pubKey.export({ format: "der", type: "spki" });
   const rawPub = spkiDer.subarray(spkiDer.length - 32);
+  return encodeCanonicalBase64(new Uint8Array(rawPub));
+}
+
+export function generateOrcaDeviceEd25519KeyPair(): OrcaDeviceEd25519KeyPair {
+  const seed = crypto.randomBytes(32);
+  const privateKeyB64 = encodeCanonicalBase64(new Uint8Array(seed));
   return {
-    publicKeyB64: encodeCanonicalBase64(new Uint8Array(rawPub)),
-    privateKeyB64: encodeCanonicalBase64(new Uint8Array(seed)),
+    publicKeyB64: deriveOrcaEd25519PublicKeyB64(privateKeyB64),
+    privateKeyB64,
   };
 }
 

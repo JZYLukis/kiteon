@@ -108,4 +108,58 @@ describe("unified-patch-to-diff converter", () => {
     assert.equal(diffs[1]!.oldText, "alpha");
     assert.equal(diffs[1]!.newText, "beta");
   });
+
+  it("handles single-line hunks, no-newline markers, spaced paths, standalone binary markers, malformed @@ recovery, and --- lines when oldRemaining === 0", () => {
+    const singleLine = [
+      "diff --git a/my file.ts b/my file.ts",
+      "--- a/my file.ts",
+      "+++ b/my file.ts",
+      "@@ -1 +1 @@",
+      "-const oldVal = 1;",
+      "\\ No newline at end of file",
+      "+const newVal = 2;",
+      "\\ No newline at end of file",
+    ].join("\n");
+    const singleDiffs = parseUnifiedPatchToDiffContents(singleLine);
+    assert.equal(singleDiffs.length, 1);
+    assert.equal(singleDiffs[0]!.path, "my file.ts");
+    assert.equal(singleDiffs[0]!.oldText, "const oldVal = 1;");
+    assert.equal(singleDiffs[0]!.newText, "const newVal = 2;");
+
+    const bareBinary = "Binary files a/img/logo.webp and b/img/logo.webp differ";
+    const binDiffs = parseUnifiedPatchToDiffContents(bareBinary);
+    assert.equal(binDiffs.length, 1);
+    assert.equal(binDiffs[0]!.path, "img/logo.webp");
+    assert.equal(binDiffs[0]!.newText, "[binary file changed]");
+
+    const malformedHunk = [
+      "diff --git a/first.txt b/first.txt",
+      "@@ invalid header @@",
+      "-old",
+      "diff --git a/second.txt b/second.txt",
+      "--- a/second.txt",
+      "+++ b/second.txt",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+    ].join("\n");
+    const recovered = parseUnifiedPatchToDiffContents(malformedHunk);
+    assert.equal(recovered.length, 2);
+    assert.equal(recovered[1]!.path, "second.txt");
+    assert.equal(recovered[1]!.newText, "b");
+
+    const addOnlyWithDashes = [
+      "diff --git a/doc.md b/doc.md",
+      "--- /dev/null",
+      "+++ b/doc.md",
+      "@@ -0,0 +1,2 @@",
+      "+title: demo",
+      "--- standalone divider",
+      "+body",
+    ].join("\n");
+    const addDiffs = parseUnifiedPatchToDiffContents(addOnlyWithDashes);
+    assert.equal(addDiffs.length, 1);
+    assert.equal(addDiffs[0]!.path, "doc.md");
+    assert.equal(addDiffs[0]!.newText, "title: demo\nbody");
+  });
 });

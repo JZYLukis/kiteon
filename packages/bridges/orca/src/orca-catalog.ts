@@ -182,13 +182,15 @@ export class OrcaCatalogCache {
     }
     for (const snap of snapshots) {
       if (!snap || typeof snap.worktree !== "string") continue;
+      const normKey = snap.worktree.startsWith("id:") ? snap.worktree.slice(3) : snap.worktree;
       if (!replaceAll) {
         for (const [sid, ref] of Array.from(this.tabRefBySessionId.entries())) {
-          if (ref.worktree === snap.worktree) this.tabRefBySessionId.delete(sid);
+          const refNorm = ref.worktree.startsWith("id:") ? ref.worktree.slice(3) : ref.worktree;
+          if (refNorm === normKey) this.tabRefBySessionId.delete(sid);
         }
       }
       const tabs = Array.isArray(snap.tabs) ? snap.tabs : [];
-      this.tabsByWorktree.set(snap.worktree, tabs);
+      this.tabsByWorktree.set(normKey, tabs);
       for (const tab of tabs) {
         const sid = tab.sessionId ?? (tab.kind === "agent-session" ? tab.tabId : undefined);
         if (sid) {
@@ -227,10 +229,11 @@ export class OrcaCatalogCache {
     const ref = this.tabRefBySessionId.get(sessionId);
     this.tabRefBySessionId.delete(sessionId);
     if (ref) {
-      const existing = this.tabsByWorktree.get(ref.worktree);
+      const normKey = ref.worktree.startsWith("id:") ? ref.worktree.slice(3) : ref.worktree;
+      const existing = this.tabsByWorktree.get(normKey);
       if (existing) {
         this.tabsByWorktree.set(
-          ref.worktree,
+          normKey,
           existing.filter((t) => (t.sessionId ?? t.tabId) !== sessionId),
         );
       }
@@ -365,6 +368,7 @@ export class OrcaCatalogCache {
       const wt = this.worktrees.get(normalizedWtId);
       const folderId = normalizedWtId.startsWith("folder:") ? normalizedWtId.slice(7) : normalizedWtId;
       const folder = !wt ? this.folders.get(folderId) : undefined;
+      if (wt?.isArchived || folder?.isArchived) continue;
       if (!includeBotHome && (wt?.botHome === true || folder?.botHome === true)) continue;
 
       for (const tab of tabs) {

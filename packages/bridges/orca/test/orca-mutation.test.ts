@@ -140,6 +140,41 @@ describe("Orca mutation envelope & payloadFingerprint contract (H1)", () => {
       assert.deepEqual(replay.cachedBody, { blocks: [{ type: "image-ref", path: "/tmp/a.png" }] });
       assert.equal(tracker2.getStatus("client_msg_1", "sess_1"), "unknown");
       assert.equal(tracker2.getStatus("client_msg_1", "sess_2"), "pending");
+
+      // R2 P1-7: persisted pending record with cachedBody is promoted to unknown on load()
+      const crashOp = tracker2.getOrCreateOperationId("crash_msg", "sess_1");
+      tracker2.cacheBody("crash_msg", "sess_1", { blocks: [{ type: "image-ref", path: "/tmp/crash.png" }] });
+      const tracker3 = new OrcaOperationTracker(tmpDir);
+      const recovered = tracker3.getOrCreateOperationId("crash_msg", "sess_1");
+      assert.equal(recovered.operationId, crashOp.operationId);
+      assert.equal(recovered.replayedUnknown, true);
+      assert.deepEqual(recovered.cachedBody, { blocks: [{ type: "image-ref", path: "/tmp/crash.png" }] });
+
+      // clearCachedBody(..., true) discards pending record
+      tracker3.getOrCreateOperationId("oversized_msg", "sess_1");
+      tracker3.cacheBody("oversized_msg", "sess_1", { blocks: [{ type: "text", text: "big" }] });
+      tracker3.clearCachedBody("oversized_msg", "sess_1", true);
+      assert.equal(tracker3.getStatus("oversized_msg", "sess_1"), undefined);
+
+      // R2 P2-4: colon delimiter collision safety
+      const colA = tracker3.getOrCreateOperationId("b:c", "a");
+      const colB = tracker3.getOrCreateOperationId("c", "a:b");
+      assert.notEqual(colA.operationId, colB.operationId);
+      assert.equal(tracker3.getStatus("c"), "pending");
+      assert.equal(tracker3.getStatus("c", "a:b"), "pending");
+
+      // R2 P2-4: true LRU eviction (touching oldest refreshes it so second-oldest is evicted)
+      const lruTracker = new OrcaOperationTracker();
+      const firstLru = lruTracker.getOrCreateOperationId("lru_0", "s");
+      lruTracker.getOrCreateOperationId("lru_1", "s");
+      for (let i = 2; i < 512; i += 1) {
+        lruTracker.getOrCreateOperationId(`lru_${i}`, "s");
+      }
+      // Refresh lru_0 so lru_1 becomes oldest
+      assert.equal(lruTracker.getOrCreateOperationId("lru_0", "s").operationId, firstLru.operationId);
+      lruTracker.getOrCreateOperationId("lru_512", "s");
+      assert.equal(lruTracker.getStatus("lru_0", "s"), "pending");
+      assert.equal(lruTracker.getStatus("lru_1", "s"), undefined);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

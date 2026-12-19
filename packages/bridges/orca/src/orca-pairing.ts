@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CONTROL_CHARS_RE, isLoopbackHostname, validateBridgeHttpUrl, validateBridgeWsUrl } from "@kiteon/bridge-sdk";
 import { writeJsonAtomic } from "@kiteon/daemon";
-import { generateOrcaDeviceEd25519KeyPair, signOrcaDeviceProof } from "./orca-e2ee-v2.js";
+import { deriveOrcaEd25519PublicKeyB64, generateOrcaDeviceEd25519KeyPair, signOrcaDeviceProof } from "./orca-e2ee-v2.js";
 import { OrcaTransport, OrcaWebSocketFactory } from "./orca-transport.js";
 import {
   decodeCanonicalBase64,
@@ -25,6 +25,13 @@ export const ORCA_DEFAULT_WS_URL = "ws://127.0.0.1:6768";
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MACHINE_BINDING_RE = /^[A-Za-z0-9_-]{43}$/;
 const RELAY_HOST_ID_RE = /^[A-Za-z0-9_-]{16}$/;
+const BARE_BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+
+function isAllZeroBytes(bytes: Uint8Array): boolean {
+  let acc = 0;
+  for (let i = 0; i < bytes.byteLength; i += 1) acc |= bytes[i]!;
+  return acc === 0;
+}
 
 export function getOrcaPairingFilePath(dataDir: string): string {
   return path.join(dataDir, ORCA_PAIRING_FILE_NAME);
@@ -46,12 +53,12 @@ export function classifyOrcaEndpointKind(endpoint: string): OrcaEndpointKind {
 }
 
 function extractCodeFromPairingInput(rawInput: string): string {
+  if (CONTROL_CHARS_RE.test(rawInput)) {
+    throw new Error("Orca pairing input must not contain control characters");
+  }
   const trimmed = rawInput.trim();
   if (!trimmed) {
     throw new Error("Orca pairing input must not be empty");
-  }
-  if (CONTROL_CHARS_RE.test(trimmed)) {
-    throw new Error("Orca pairing input must not contain control characters");
   }
   if (trimmed.toLowerCase().startsWith("orca:")) {
     let parsed: URL;
@@ -63,6 +70,9 @@ function extractCodeFromPairingInput(rawInput: string): string {
     if (parsed.protocol !== "orca:") {
       throw new Error("Orca pairing URI must use the orca:// scheme");
     }
+    if (parsed.username || parsed.password || parsed.port) {
+      throw new Error("Orca pairing URI must not contain userinfo or port");
+    }
     if (parsed.hostname !== "pair") {
       throw new Error("Orca pairing URI host must be exactly 'pair'");
     }
@@ -70,8 +80,9 @@ function extractCodeFromPairingInput(rawInput: string): string {
       throw new Error("Orca pairing URI must not include an unexpected path");
     }
     const queryCode = parsed.searchParams.get("code");
-    const hashCode = parsed.hash.startsWith("#") ? parsed.hash.slice(1) : "";
-    const candidate = queryCode?.trim() || hashCode.trim();
+    const rawHash = parsed.hash.startsWith("#") ? parsed.hash.slice(1).trim() : "";
+    const hashCode = rawHash.startsWith("code=") ? rawHash.slice(5).trim() : rawHash;
+    const candidate = queryCode?.trim() || hashCode;
     if (!candidate) {
       throw new Error("Orca pairing URI is missing the 'code' parameter");
     }
@@ -79,12 +90,16 @@ function extractCodeFromPairingInput(rawInput: string): string {
   }
 
   const hashIdx = trimmed.indexOf("#");
-  if (hashIdx >= 0) {
-    const afterHash = trimmed.slice(hashIdx + 1).trim();
-    if (afterHash.startsWith("code=")) {
-      return afterHash.slice(5).trim();
+  if (hashIdx === 0) {
+    const afterHash = trimmed.slice(1).trim();
+    const candidate = afterHash.startsWith("code=") ? afterHash.slice(5).trim() : afterHash;
+    if (!candidate || !BARE_BASE64URL_RE.test(candidate)) {
+      throw new Error("Orca pairing fragment must contain a canonical base64url code");
     }
-    return afterHash || trimmed.slice(0, hashIdx).trim();
+    return candidate;
+  }
+  if (!BARE_BASE64URL_RE.test(trimmed)) {
+    throw new Error("Orca pairing input must be an orca://pair URI, #fragment, or canonical base64url code");
   }
   return trimmed;
 }
@@ -127,7 +142,10 @@ export function parseOrcaPairingInput(
     throw new Error("Unsupported Orca pairing payload version (only E2EE v2 is accepted)");
   }
 
-  const rawEndpoint = typeof payload.endpoint === "string" ? payload.endpoint.trim() : "";
+  if (typeof payload.endpoint !== "string" || CONTROL_CHARS_RE.test(payload.endpoint)) {
+    throw new Error("Orca pairing payload is missing a valid 'endpoint'");
+  }
+  const rawEndpoint = payload.endpoint.trim();
   if (!rawEndpoint) {
     throw new Error("Orca pairing payload is missing 'endpoint'");
   }
@@ -136,13 +154,7 @@ export function parseOrcaPairingInput(
     allowInsecureRemote: true,
   });
   const endpointKind = classifyOrcaEndpointKind(normalizedEndpoint);
-  const requiresInsecureRemoteConfirm = endpointKind === "lan";
-
-  if (requiresInsecureRemoteConfirm && options.enforceInsecureRemote && !options.allowInsecureRemote) {
-    throw new Error(
-      "Non-loopback ws:// Orca endpoint requires explicit allowInsecureRemote confirmation",
-    );
-  }
+  let requiresInsecureRemoteConfirm = endpointKind === "lan";
 
   const rawPubKey =
     typeof payload.publicKeyB64 === "string"
@@ -151,8 +163,8 @@ export function parseOrcaPairingInput(
         ? payload.desktopPublicKeyB64
         : "";
   const hostPublicKeyBytes = decodeCanonicalBase64(rawPubKey, 32);
-  if (!hostPublicKeyBytes) {
-    throw new Error("Orca pairing payload must contain a canonical 32-byte base64 publicKeyB64");
+  if (!hostPublicKeyBytes || isAllZeroBytes(hostPublicKeyBytes)) {
+    throw new Error("Orca pairing payload must contain a valid non-zero 32-byte base64 publicKeyB64");
   }
   const hostKeyFingerprint = formatOrcaHostKeyFingerprint(hostPublicKeyBytes);
 
@@ -199,31 +211,44 @@ export function parseOrcaPairingInput(
     }
     hasRelay = true;
     const nowMs = options.nowMs ?? Date.now();
-    const inviteExpiresAt =
-      typeof payload.relay.inviteExpiresAt === "number" && Number.isFinite(payload.relay.inviteExpiresAt)
-        ? payload.relay.inviteExpiresAt
-        : undefined;
-    if (inviteExpiresAt !== undefined && inviteExpiresAt <= nowMs) {
-      throw new Error("Orca pairing relay invite has expired");
+    let inviteExpiresAt: number | undefined;
+    if (payload.relay.inviteExpiresAt !== undefined && payload.relay.inviteExpiresAt !== null) {
+      if (typeof payload.relay.inviteExpiresAt !== "number" || !Number.isFinite(payload.relay.inviteExpiresAt)) {
+        throw new Error("Orca pairing relay.inviteExpiresAt must be a finite number");
+      }
+      inviteExpiresAt = payload.relay.inviteExpiresAt;
+      if (inviteExpiresAt <= nowMs) {
+        throw new Error("Orca pairing relay invite has expired");
+      }
     }
     const relayHostId =
       typeof payload.relay.hostId === "string" ? payload.relay.hostId.trim() : undefined;
     if (relayHostId !== undefined && !RELAY_HOST_ID_RE.test(relayHostId)) {
       throw new Error("Orca pairing relay.hostId must be 16 base64url characters");
     }
-    const relayUrl = typeof payload.relay.url === "string" ? payload.relay.url.trim() : undefined;
-    if (relayUrl) {
-      const parsedRelay = new URL(relayUrl);
-      if (parsedRelay.protocol === "http:" || parsedRelay.protocol === "https:") {
-        validateBridgeHttpUrl(relayUrl, {
-          label: "Orca relay URL",
-          allowInsecureRemote: !options.enforceInsecureRemote || Boolean(options.allowInsecureRemote),
-        });
-      } else {
-        validateBridgeWsUrl(relayUrl, {
-          label: "Orca relay URL",
-          allowInsecureRemote: !options.enforceInsecureRemote || Boolean(options.allowInsecureRemote),
-        });
+    let normalizedRelayUrl: string | undefined;
+    if (payload.relay.url !== undefined && payload.relay.url !== null) {
+      if (typeof payload.relay.url !== "string" || CONTROL_CHARS_RE.test(payload.relay.url)) {
+        throw new Error("Orca pairing relay.url is invalid");
+      }
+      const trimmedRelayUrl = payload.relay.url.trim();
+      if (trimmedRelayUrl) {
+        let parsedRelay: URL;
+        try {
+          parsedRelay = new URL(trimmedRelayUrl);
+        } catch {
+          throw new Error("Orca pairing relay.url is not a valid URL");
+        }
+        const isHttp = parsedRelay.protocol === "http:" || parsedRelay.protocol === "https:";
+        normalizedRelayUrl = isHttp
+          ? validateBridgeHttpUrl(trimmedRelayUrl, { label: "Orca relay URL", allowInsecureRemote: true })
+          : validateBridgeWsUrl(trimmedRelayUrl, { label: "Orca relay URL", allowInsecureRemote: true });
+        if (
+          (parsedRelay.protocol === "http:" || parsedRelay.protocol === "ws:") &&
+          !isLoopbackHostname(parsedRelay.hostname)
+        ) {
+          requiresInsecureRemoteConfirm = true;
+        }
       }
     }
     const inviteToken =
@@ -232,11 +257,17 @@ export function parseOrcaPairingInput(
       throw new Error("Orca pairing relay.inviteToken is invalid");
     }
     relay = {
-      ...(relayUrl ? { url: relayUrl } : {}),
+      ...(normalizedRelayUrl ? { url: normalizedRelayUrl } : {}),
       ...(relayHostId ? { hostId: relayHostId } : {}),
       ...(inviteToken ? { inviteToken } : {}),
       ...(inviteExpiresAt !== undefined ? { inviteExpiresAt } : {}),
     };
+  }
+
+  if (requiresInsecureRemoteConfirm && options.enforceInsecureRemote && !options.allowInsecureRemote) {
+    throw new Error(
+      "Non-loopback plaintext Orca endpoint or relay URL requires explicit allowInsecureRemote confirmation",
+    );
   }
 
   return {
@@ -269,7 +300,7 @@ export function validateOrcaPairingCredentials(raw: unknown): OrcaPairingCredent
   });
   const hostPublicKeyB64 = typeof raw.hostPublicKeyB64 === "string" ? raw.hostPublicKeyB64 : "";
   const hostPubBytes = decodeCanonicalBase64(hostPublicKeyB64, 32);
-  if (!hostPubBytes) {
+  if (!hostPubBytes || isAllZeroBytes(hostPubBytes)) {
     throw new Error("Invalid hostPublicKeyB64 in orca-pairing.json");
   }
   const hostKeyFingerprint = formatOrcaHostKeyFingerprint(hostPubBytes);
@@ -278,13 +309,25 @@ export function validateOrcaPairingCredentials(raw: unknown): OrcaPairingCredent
     throw new Error("Invalid authKind in orca-pairing.json");
   }
   if (authKind === "device-key") {
-    if (
-      typeof raw.deviceId !== "string" ||
-      !raw.deviceId ||
-      !decodeCanonicalBase64(raw.deviceEd25519PublicKeyB64, 32) ||
-      !decodeCanonicalBase64(raw.deviceEd25519PrivateKeyB64, 32)
-    ) {
+    const validDeviceId =
+      typeof raw.deviceId === "string" &&
+      raw.deviceId.length >= 1 &&
+      raw.deviceId.length <= 128 &&
+      !CONTROL_CHARS_RE.test(raw.deviceId);
+    const pubBytes = decodeCanonicalBase64(raw.deviceEd25519PublicKeyB64, 32);
+    const privBytes = decodeCanonicalBase64(raw.deviceEd25519PrivateKeyB64, 32);
+    if (!validDeviceId || !pubBytes || !privBytes) {
       throw new Error("Incomplete device-key credentials in orca-pairing.json");
+    }
+    let derivedPubB64: string;
+    try {
+      derivedPubB64 = deriveOrcaEd25519PublicKeyB64(raw.deviceEd25519PrivateKeyB64 as string);
+    } catch {
+      throw new Error("Invalid Ed25519 private key seed in orca-pairing.json");
+    }
+    const derivedPubBytes = decodeCanonicalBase64(derivedPubB64, 32);
+    if (!derivedPubBytes || !crypto.timingSafeEqual(derivedPubBytes, pubBytes)) {
+      throw new Error("deviceEd25519PublicKeyB64 does not match private key seed in orca-pairing.json");
     }
   } else if (typeof raw.deviceToken !== "string" || !raw.deviceToken) {
     throw new Error("Missing deviceToken in token-mode orca-pairing.json");
@@ -303,13 +346,14 @@ export function validateOrcaPairingCredentials(raw: unknown): OrcaPairingCredent
     authKind,
     ...(typeof raw.deviceId === "string" && raw.deviceId ? { deviceId: raw.deviceId } : {}),
     ...(typeof raw.credentialRevision === "number" ? { credentialRevision: raw.credentialRevision } : {}),
-    ...(typeof raw.deviceEd25519PublicKeyB64 === "string"
+    ...(authKind === "device-key" && typeof raw.deviceEd25519PublicKeyB64 === "string"
       ? { deviceEd25519PublicKeyB64: raw.deviceEd25519PublicKeyB64 }
       : {}),
-    ...(typeof raw.deviceEd25519PrivateKeyB64 === "string"
+    ...(authKind === "device-key" && typeof raw.deviceEd25519PrivateKeyB64 === "string"
       ? { deviceEd25519PrivateKeyB64: raw.deviceEd25519PrivateKeyB64 }
       : {}),
-    ...(typeof raw.deviceToken === "string" && raw.deviceToken ? { deviceToken: raw.deviceToken } : {}),
+    // Drop any residual deviceToken in device-key mode.
+    ...(authKind === "token" && typeof raw.deviceToken === "string" && raw.deviceToken ? { deviceToken: raw.deviceToken } : {}),
     ...(typeof raw.scope === "string" && raw.scope ? { scope: raw.scope } : {}),
     ...(typeof raw.installationId === "string" && raw.installationId
       ? { installationId: raw.installationId }

@@ -41,9 +41,29 @@ function parseDiffGitHeader(line: string): { oldPath: string; newPath: string } 
   }
   const simple = /^a\/(.+?)\s+b\/(.+)$/.exec(rest);
   if (simple) {
+    // Handle identical paths containing spaces: "a/my file.txt b/my file.txt".
+    const half = Math.floor((rest.length - 1) / 2);
+    if (
+      rest.length >= 5 &&
+      rest.startsWith("a/") &&
+      rest[half] === " " &&
+      rest.slice(half + 1).startsWith("b/") &&
+      rest.slice(2, half) === rest.slice(half + 3)
+    ) {
+      const samePath = rest.slice(2, half);
+      return { oldPath: samePath, newPath: samePath };
+    }
     return { oldPath: simple[1]!, newPath: simple[2]! };
   }
   return null;
+}
+
+function parseBinaryFilesPath(line: string): string | null {
+  const m = /^Binary files (.+) and (.+) differ$/.exec(line);
+  if (!m) return null;
+  const oldP = stripDiffPrefix(m[1]!);
+  const newP = stripDiffPrefix(m[2]!);
+  return newP || oldP || null;
 }
 
 function finalizeSection(section: ParsedFileSection, fallbackPath?: string): DiffContent | null {
@@ -119,6 +139,26 @@ export function parseUnifiedPatchToDiffContents(
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
 
+    // Always break out of any active hunk (including malformed `@@` headers) on a new file marker.
+    if (line.startsWith("diff --git ")) {
+      const header = parseDiffGitHeader(line);
+      current = {
+        path: header ? header.newPath || header.oldPath : "",
+        isNewFile: false,
+        isDeletedFile: false,
+        isBinary: false,
+        oldLines: [],
+        newLines: [],
+        hasHunks: false,
+      };
+      sections.push(current);
+      inHunk = false;
+      hunkOldRemaining = 0;
+      hunkNewRemaining = 0;
+      hunkCountInSection = 0;
+      continue;
+    }
+
     // Track hunk line counts so lines like "--- comment" or "+++ value" inside a hunk
     // are parsed as diff content rather than file headers (P1-4).
     if (inHunk && (hunkOldRemaining > 0 || hunkNewRemaining > 0)) {
@@ -159,29 +199,23 @@ export function parseUnifiedPatchToDiffContents(
         if (hunkNewRemaining > 0) hunkNewRemaining -= 1;
         continue;
       }
-    }
-
-    if (line.startsWith("diff --git ")) {
-      const header = parseDiffGitHeader(line);
-      current = {
-        path: header ? header.newPath || header.oldPath : "",
-        isNewFile: false,
-        isDeletedFile: false,
-        isBinary: false,
-        oldLines: [],
-        newLines: [],
-        hasHunks: false,
-      };
-      sections.push(current);
-      inHunk = false;
-      hunkOldRemaining = 0;
-      hunkNewRemaining = 0;
-      hunkCountInSection = 0;
-      continue;
+      if (
+        hunkOldRemaining === 0 &&
+        hunkNewRemaining > 0 &&
+        line.startsWith("--- ") &&
+        !(lines[i + 1]?.startsWith("+++ "))
+      ) {
+        continue;
+      }
     }
 
     if (line.startsWith("Binary files ") || line.startsWith("GIT binary patch")) {
-      const sec = ensureSection(fallbackPath);
+      const binPath = line.startsWith("Binary files ") ? parseBinaryFilesPath(line) : null;
+      if (current && (current.hasHunks || current.isBinary) && binPath && current.path && current.path !== binPath) {
+        current = null;
+      }
+      const sec = ensureSection(binPath ?? fallbackPath);
+      if (!sec.path && binPath) sec.path = binPath;
       sec.isBinary = true;
       inHunk = false;
       hunkOldRemaining = 0;

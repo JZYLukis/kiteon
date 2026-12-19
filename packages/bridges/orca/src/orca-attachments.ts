@@ -136,7 +136,7 @@ async function uploadViaClipboardChunked(
         { timeoutMs: 10_000 },
       );
       if (typeof remotePath === "string" && remotePath) {
-        committed = true;
+        // Leave `committed = false` so `finally` still aborts any orphaned `uploadId` from `startImageUpload`.
         return { type: "image-ref", path: remotePath, mimeType, name: fileName };
       }
     }

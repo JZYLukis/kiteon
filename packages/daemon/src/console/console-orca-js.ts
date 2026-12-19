@@ -25,6 +25,11 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       unpairedBadge: "未配对",
       fingerprintLabel: "宿主机公钥指纹：",
       endpointLabel: "目标端点：",
+      installIdLabel: "安装 ID：",
+      scopeLabel: "作用域：",
+      relayLabel: "中继：",
+      relayYes: "已包含",
+      relayNo: "无",
       changedWarn: "警告：宿主机公钥指纹与当前已配对设备不同！确认将替换现有信任绑定。",
       previewReady: "请核对端点与指纹后点击确认。",
       pairedOk: "已成功配对并热重载 Orca 桥接。",
@@ -38,17 +43,31 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       confirmBtn: "Confirm Trust & Connect",
       cancelBtn: "Cancel",
       unpairBtn: "Unpair Orca",
-      insecureLabel: "Allow non-loopback ws:// endpoint (Orca still enforces E2EE v2 + pinned key)",
+      insecureLabel: "Allow non-loopback plaintext endpoint/relay (Orca still enforces E2EE v2 + pinned key)",
       pairedBadge: "Paired",
       unpairedBadge: "Unpaired",
       fingerprintLabel: "Host key fingerprint: ",
       endpointLabel: "Endpoint: ",
+      installIdLabel: "Installation ID: ",
+      scopeLabel: "Scope: ",
+      relayLabel: "Relay: ",
+      relayYes: "Included",
+      relayNo: "None",
       changedWarn: "Warning: host key fingerprint differs from the currently paired Orca host!",
       previewReady: "Verify the endpoint and fingerprint, then click Confirm.",
       pairedOk: "Orca paired and hot-reloaded successfully.",
       unpairedOk: "Orca unpaired.",
       pasteNotice: "Pairing code pasted. Click Preview Pairing Code to inspect the fingerprint."
     };
+  }
+
+  function parseJsonSafe(r) {
+    return r.text().then(function(text) {
+      if (!text) return { ok: false, error: "Empty response (HTTP " + r.status + ")" };
+      try { return JSON.parse(text); } catch (e) {
+        return { ok: false, error: "Unexpected response (HTTP " + r.status + "): " + text.slice(0, 120) };
+      }
+    });
   }
 
   function renderOrcaPanel(status, lang) {
@@ -72,10 +91,19 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       var insecureBox = pendingOrcaPreview.requiresInsecureRemoteConfirm
         ? '<label class="checkbox-row orca-mt-6"><input type="checkbox" id="orca-insecure-confirm" /> <span>' + s.insecureLabel + '</span></label>'
         : "";
+      var metaParts = [];
+      if (pendingOrcaPreview.installationIdPrefix) {
+        metaParts.push(s.installIdLabel + escapeHtml(pendingOrcaPreview.installationIdPrefix));
+      }
+      if (pendingOrcaPreview.scope) {
+        metaParts.push(s.scopeLabel + escapeHtml(pendingOrcaPreview.scope));
+      }
+      metaParts.push(s.relayLabel + (pendingOrcaPreview.hasRelay ? s.relayYes : s.relayNo));
       previewHtml =
         '<div class="orca-preview-box">' +
         '<div class="small mono">' + s.endpointLabel + escapeHtml(pendingOrcaPreview.endpoint) + ' (' + escapeHtml(pendingOrcaPreview.endpointKind) + ')</div>' +
         '<div class="small mono orca-mt-4">' + s.fingerprintLabel + '<strong class="orca-fingerprint">' + escapeHtml(pendingOrcaPreview.hostKeyFingerprint) + '</strong></div>' +
+        '<div class="small mono orca-mt-4">' + metaParts.join(' &middot; ') + '</div>' +
         warn + insecureBox +
         '<div class="orca-row">' +
         '<button class="btn btn-primary btn-sm" id="btn-orca-confirm" type="button">' + s.confirmBtn + '</button>' +
@@ -114,7 +142,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ pairingInput: val })
         })
-          .then(function(r) { return r.json(); })
+          .then(parseJsonSafe)
           .then(function(data) {
             if (!data.ok) {
               if (feedbackEl) feedbackEl.textContent = data.error || "Preview failed";
@@ -133,8 +161,11 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
     var confirmBtn = document.getElementById("btn-orca-confirm");
     if (confirmBtn && pendingOrcaPreview) {
       confirmBtn.addEventListener("click", function() {
+        var cancelBtnEl = document.getElementById("btn-orca-cancel");
         var insecureCheck = document.getElementById("orca-insecure-confirm");
         var allowInsecure = Boolean(insecureCheck && insecureCheck.checked);
+        confirmBtn.disabled = true;
+        if (cancelBtnEl) cancelBtnEl.disabled = true;
         fetch("/api/orca/pair/confirm", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -144,11 +175,19 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
             allowInsecureRemote: allowInsecure
           })
         })
-          .then(function(r) { return r.json(); })
+          .then(parseJsonSafe)
           .then(function(data) {
             if (!data.ok) {
+              var msg = data.error || "Confirm failed";
+              if (data.previewConsumed !== false) {
+                pendingOrcaPreview = null;
+                renderOrcaPanel(status, effectiveLang);
+              } else {
+                confirmBtn.disabled = false;
+                if (cancelBtnEl) cancelBtnEl.disabled = false;
+              }
               var fb = document.getElementById("orca-pair-feedback");
-              if (fb) fb.textContent = data.error || "Confirm failed";
+              if (fb) fb.textContent = msg;
               return;
             }
             pendingOrcaPreview = null;
@@ -161,6 +200,8 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
             if (fbOk) fbOk.textContent = s.pairedOk;
           })
           .catch(function(err) {
+            pendingOrcaPreview = null;
+            renderOrcaPanel(status, effectiveLang);
             var fb = document.getElementById("orca-pair-feedback");
             if (fb) fb.textContent = String(err);
           });
@@ -181,7 +222,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({})
         })
-          .then(function(r) { return r.json(); })
+          .then(parseJsonSafe)
           .then(function(data) {
             if (!data.ok) {
               var fb = document.getElementById("orca-pair-feedback");

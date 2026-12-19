@@ -228,17 +228,18 @@ export async function createSingleBackendForKind(
 
   if (kind === "orca") {
     const bridgeMod = await loadOrcaBridgeModule();
-    const isSoleBackend =
-      config.enabledBackends.length === 1 &&
-      config.enabledBackends[0] === "orca" &&
-      (config.externalBridges ?? []).filter((e) => e.enabled).length === 0;
+    // Keep allowUnpaired aligned with DaemonHub.unpairOrcaSerialized: when "orca" is the only
+    // built-in backend (even alongside enabled externalBridges, since enabledBackends cannot be []),
+    // allow booting cleanly in unpaired state instead of throwing ORCA_UNPAIRED.
+    const allowUnpaired =
+      config.enabledBackends.length === 1 && config.enabledBackends[0] === "orca";
     return bridgeMod.createOrcaBridgeBackend({
       dataDir,
       daemonName: config.daemonName,
       identityHost,
       ...(config.orca.url ? { orcaUrl: config.orca.url } : {}),
       allowInsecureRemote: config.orca.allowInsecureRemote,
-      allowUnpaired: isSoleBackend,
+      allowUnpaired,
       ...(config.acp.defaultEngineId ? { defaultEngineId: config.acp.defaultEngineId } : {}),
       ...(params.onLog ? { onLog: params.onLog } : {}),
     });

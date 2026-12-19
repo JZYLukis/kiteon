@@ -25,7 +25,7 @@ const SECRET_PATTERNS: Array<{ re: RegExp; replacement: string }> = [
   },
   // JSON / key-value secret fields
   {
-    re: /("(?:accessToken|relayToken|paseoPassword|opencodePassword|qwenToken|password|pairingToken|pairingProof|ipcSecret|launchToken|identityPrivateKey|secret|deviceToken|deviceEd25519PrivateKeyB64|deviceProofB64|inviteToken)"\s*:\s*")[^"]*(")/gi,
+    re: /("(?:accessToken|relayToken|paseoPassword|opencodePassword|qwenToken|password|pairingToken|pairingProof|ipcSecret|launchToken|identityPrivateKey|secret|deviceToken|deviceEd25519PrivateKeyB64|deviceProofB64|inviteToken|relayInviteToken)"\s*:\s*")[^"]*(")/gi,
     replacement: "$1[REDACTED]$2",
   },
   // Orca pairing URIs

@@ -78,7 +78,7 @@ export class OrcaPairingRouteHandler {
       return {
         ok: false,
         status: 400,
-        error: "Non-loopback ws:// Orca endpoint requires explicit allowInsecureRemote confirmation",
+        error: "Non-loopback plaintext Orca endpoint or relay URL requires explicit allowInsecureRemote confirmation",
       };
     }
     return { ok: true, entry, key: matchedKey };
@@ -199,20 +199,34 @@ export class OrcaPairingRouteHandler {
       allowInsecureRemote,
     );
     if (!verified.ok) {
-      return { status: verified.status, body: { ok: false, error: verified.error } };
+      return {
+        status: verified.status,
+        body: { ok: false, error: verified.error, previewConsumed: false },
+      };
     }
 
     // Consume strictly once before network handshake (prevents replay / double-click).
     this.previews.delete(verified.key);
 
-    const result = await this.hub.confirmOrcaPairingSerialized(verified.entry.parsed, {
-      allowInsecureRemote,
-    });
-    const status = await this.hub.getStatusSnapshot();
-    return {
-      status: 200,
-      body: { ok: true, pairing: result.pairing, config: result.config, status },
-    };
+    try {
+      const result = await this.hub.confirmOrcaPairingSerialized(verified.entry.parsed, {
+        allowInsecureRemote,
+      });
+      const status = await this.hub.getStatusSnapshot();
+      return {
+        status: 200,
+        body: { ok: true, pairing: result.pairing, config: result.config, status },
+      };
+    } catch (err) {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: this.hub.logHub.redactText(err instanceof Error ? err.message : String(err)),
+          previewConsumed: true,
+        },
+      };
+    }
   }
 
   private async handleUnpair(body: Record<string, unknown>): Promise<OrcaPairingRouteResult> {

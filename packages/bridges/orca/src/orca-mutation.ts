@@ -246,12 +246,14 @@ export type OrcaOperationStatus = "pending" | "committed" | "unknown";
 interface TrackedOperationRecord {
   operationId: string;
   sessionId: string;
+  clientMessageId?: string;
   status: OrcaOperationStatus;
   cachedBody?: Record<string, unknown>;
   updatedAt: number;
 }
 
 const MAX_TRACKED_OPERATIONS = 512;
+const MAX_CACHED_BODY_BYTES = 1_048_576;
 
 export class OrcaOperationTracker {
   private readonly filePath?: string;
@@ -265,7 +267,22 @@ export class OrcaOperationTracker {
   }
 
   private keyFor(clientMessageId: string, sessionId: string): string {
-    return `${sessionId}:${clientMessageId}`;
+    return JSON.stringify([sessionId, clientMessageId]);
+  }
+
+  private matchesClientMessageId(key: string, record: TrackedOperationRecord, clientMessageId: string): boolean {
+    if (record.clientMessageId !== undefined) {
+      return record.clientMessageId === clientMessageId;
+    }
+    // Support legacy keys stored as `${sessionId}:${clientMessageId}`.
+    try {
+      const parsed = JSON.parse(key) as unknown;
+      if (Array.isArray(parsed) && parsed.length === 2 && typeof parsed[1] === "string") {
+        return parsed[1] === clientMessageId;
+      }
+    } catch { /* legacy format */ }
+    const prefix = `${record.sessionId}:`;
+    return key.startsWith(prefix) && key.slice(prefix.length) === clientMessageId;
   }
 
   getOrCreateOperationId(clientMessageId: string | undefined, sessionId: string): {
@@ -280,6 +297,9 @@ export class OrcaOperationTracker {
     const existing = this.records.get(key);
     if (existing) {
       existing.updatedAt = Date.now();
+      // Refresh LRU insertion order.
+      this.records.delete(key);
+      this.records.set(key, existing);
       return {
         operationId: existing.operationId,
         replayedUnknown: existing.status === "unknown",
@@ -290,6 +310,7 @@ export class OrcaOperationTracker {
     this.setRecord(key, {
       operationId,
       sessionId,
+      clientMessageId,
       status: "pending",
       updatedAt: Date.now(),
     });
@@ -299,31 +320,65 @@ export class OrcaOperationTracker {
 
   cacheBody(clientMessageId: string | undefined, sessionId: string, body: Record<string, unknown>): void {
     if (!clientMessageId) return;
-    const entry = this.records.get(this.keyFor(clientMessageId, sessionId));
+    const key = this.keyFor(clientMessageId, sessionId);
+    const entry = this.records.get(key);
     if (!entry) return;
+    try {
+      if (Buffer.byteLength(JSON.stringify(body), "utf8") > MAX_CACHED_BODY_BYTES) {
+        delete entry.cachedBody;
+        this.persist();
+        return;
+      }
+    } catch {
+      return;
+    }
     entry.cachedBody = body;
     entry.updatedAt = Date.now();
+    this.records.delete(key);
+    this.records.set(key, entry);
+    this.persist();
+  }
+
+  clearCachedBody(clientMessageId: string | undefined, sessionId: string, discardPending = false): void {
+    if (!clientMessageId) return;
+    const key = this.keyFor(clientMessageId, sessionId);
+    const entry = this.records.get(key);
+    if (!entry) return;
+    if (discardPending && entry.status === "pending") {
+      this.records.delete(key);
+    } else {
+      delete entry.cachedBody;
+      entry.updatedAt = Date.now();
+    }
     this.persist();
   }
 
   markStatus(clientMessageId: string | undefined, status: OrcaOperationStatus, sessionId?: string): void {
     if (!clientMessageId) return;
-    const key = sessionId ? this.keyFor(clientMessageId, sessionId) : undefined;
-    const entry = key
-      ? this.records.get(key)
-      : Array.from(this.records.entries()).find(([k]) => k.endsWith(`:${clientMessageId}`))?.[1];
-    if (!entry) return;
+    const found = sessionId
+      ? (() => {
+          const k = this.keyFor(clientMessageId, sessionId);
+          const v = this.records.get(k);
+          return v ? ([k, v] as const) : undefined;
+        })()
+      : Array.from(this.records.entries()).find(([k, v]) => this.matchesClientMessageId(k, v, clientMessageId));
+    if (!found) return;
+    const [key, entry] = found;
     entry.status = status;
     if (status === "committed") {
       delete entry.cachedBody;
     }
     entry.updatedAt = Date.now();
+    this.records.delete(key);
+    this.records.set(key, entry);
     this.persist();
   }
 
   getStatus(clientMessageId: string, sessionId?: string): OrcaOperationStatus | undefined {
     if (sessionId) return this.records.get(this.keyFor(clientMessageId, sessionId))?.status;
-    return Array.from(this.records.entries()).find(([k]) => k.endsWith(`:${clientMessageId}`))?.[1]?.status;
+    return Array.from(this.records.entries()).find(([k, v]) =>
+      this.matchesClientMessageId(k, v, clientMessageId),
+    )?.[1]?.status;
   }
 
   private setRecord(key: string, value: TrackedOperationRecord): void {
@@ -350,13 +405,20 @@ export class OrcaOperationTracker {
           typeof rec.sessionId === "string" &&
           (rec.status === "pending" || rec.status === "committed" || rec.status === "unknown")
         ) {
+          const cachedBody =
+            rec.cachedBody && typeof rec.cachedBody === "object" && !Array.isArray(rec.cachedBody)
+              ? (rec.cachedBody as Record<string, unknown>)
+              : undefined;
+          // Promote interrupted pending records with cachedBody to unknown so crash recovery
+          // reuses the exact body and avoids fingerprintMismatch on retry.
+          const effectiveStatus: OrcaOperationStatus =
+            rec.status === "pending" && cachedBody ? "unknown" : rec.status;
           this.setRecord(key, {
             operationId: rec.operationId,
             sessionId: rec.sessionId,
-            status: rec.status,
-            ...(rec.cachedBody && typeof rec.cachedBody === "object" && !Array.isArray(rec.cachedBody)
-              ? { cachedBody: rec.cachedBody as Record<string, unknown> }
-              : {}),
+            ...(typeof rec.clientMessageId === "string" ? { clientMessageId: rec.clientMessageId } : {}),
+            status: effectiveStatus,
+            ...(cachedBody ? { cachedBody } : {}),
             updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : Date.now(),
           });
         }
