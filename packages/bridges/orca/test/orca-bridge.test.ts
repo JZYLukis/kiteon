@@ -14,7 +14,7 @@ import { computeOrcaPayloadFingerprint } from "../src/orca-mutation.js";
 import { parseOrcaPairingInput, readOrcaPairingCredentials, saveOrcaPairingCredentials } from "../src/orca-pairing.js";
 import { encodeCasRequestId, OrcaTextAppendReader } from "../src/orca-translator.js";
 import { OrcaTransport } from "../src/orca-transport.js";
-import { decodeCanonicalBase64, encodeCanonicalBase64, encodeCanonicalBase64Url } from "../src/orca-types.js";
+import { decodeCanonicalBase64, encodeCanonicalBase64, encodeCanonicalBase64Url, isPlainObject } from "../src/orca-types.js";
 
 interface MockRpcCall {
   method: string;
@@ -195,13 +195,32 @@ async function startMockOrcaServer(options: {
             },
           });
         }
-      } else if (method === "agentSession.unsubscribe") okReply({ ok: true });
+      } else if (method === "agentSession.unsubscribe") {
+        if (typeof params.sessionId !== "string" || !params.sessionId) { errReply("invalid_params", "agentSession.unsubscribe requires sessionId"); return; }
+        okReply({ ok: true });
+      }
       else if (method === "agentSession.options") okReply({ models: [{ id: "o3", label: "o3", isDefault: true, efforts: [{ value: "high", label: "High" }] }], current: { model: "o3", reportedModel: "o3-internal-snap", effort: "high", interactionMode: "default", permissionMode: "own", reportedPermissionMode: "ask" } });
       else if (method === "agentSession.modelCatalog") okReply({ origin: "probe", models: [{ id: "o3", label: "o3", isDefault: true, ...(options.largeModelDescription ? { description: "x".repeat(3_600_000) } : {}) }], fetchedAt: Date.now() });
       else if (method === "agentSession.create") okReply({ ok: true });
       else if (method === "agentSession.send") {
+        const bodyRec = isPlainObject(params.body) ? params.body : undefined;
+        if (!bodyRec || bodyRec.kind !== "message" || bodyRec.role !== "user" || !Array.isArray(bodyRec.blocks) || bodyRec.blocks.length === 0) {
+          errReply("invalid_params", "SendBodyStructure requires kind='message', role='user', and non-empty blocks"); return;
+        }
+        for (const blk of bodyRec.blocks) {
+          if (isPlainObject(blk) && blk.type === "image-ref") {
+            const allowedImgKeys = new Set(["type", "path", "url", "alt"]);
+            for (const k of Object.keys(blk)) {
+              if (!allowedImgKeys.has(k)) { errReply("invalid_params", `Forbidden SendImageRefBlock key: ${k}`); return; }
+            }
+          }
+        }
         if (options.failFirstSendRetryable && !failedSend) { failedSend = true; errReply("RPC_TIMEOUT", "temporary timeout"); return; }
         okReply({ accepted: true });
+      } else if (method === "worktree.create") {
+        if (typeof params.repo !== "string" || !params.repo) { errReply("invalid_params", "Missing repo selector"); return; }
+        if ("projectId" in params || "displayName" in params || "branchName" in params) { errReply("invalid_params", "Unexpected legacy worktree.create key"); return; }
+        okReply({ id: "wt_new", path: "/repo-new", displayName: params.name ?? "New" });
       } else if (method === "agentSession.respondToApproval" || method === "agentSession.respondToQuestion" || method === "agentSession.setOption" || method === "agentSession.cancel" || method === "agentSession.rename" || method === "worktree.set") okReply({ ok: true });
       else if (method === "agentSession.close") {
         if (options.failCloseWithMethodNotFound) errReply("method_not_found", "unsupported");
@@ -218,7 +237,10 @@ async function startMockOrcaServer(options: {
       else if (method === "clipboard.commitImageUpload") okReply("/tmp/clip_1.png");
       else if (method === "clipboard.abortImageUpload") okReply({ aborted: true });
       else if (method === "pairing.getDirectEndpoints") okReply({ endpoints: options.advertisedEndpoints ?? [url] });
-      else if (method === "agentSession.accountUsage") okReply({ windows: [{ id: "w1", label: "5h", usedPercent: 12 }] });
+      else if (method === "agentSession.accountUsage") {
+        if (typeof params.sessionId !== "string" || !params.sessionId || "provider" in params) { errReply("invalid_params", "accountUsage requires strict { sessionId }"); return; }
+        okReply({ windows: [{ id: "w1", label: "5h", usedPercent: 12 }] });
+      }
       else errReply("method_not_found", `Unknown mock method: ${method}`);
     });
   });
@@ -857,6 +879,11 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
     assert.ok(planOpt);
     assert.ok(permOpt);
     assert.equal(planOpt.currentValue, "plan");
+    assert.deepEqual(
+      permOpt.options.map((o) => o.value).slice(0, 5),
+      ["ask", "accept-edits", "auto", "full-access", "own"],
+    );
+    assert.equal(permOpt.options.some((o) => o.value === "default"), true);
     assert.equal(permOpt.options.some((o) => o.value === "plan"), false);
 
     // Question optionId normalization fallback

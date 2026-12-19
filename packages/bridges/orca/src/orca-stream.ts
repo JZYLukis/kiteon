@@ -22,6 +22,7 @@ import {
   projectAsyncQuestionFromStatus,
   resetOrcaThreadQueueState,
 } from "./orca-queue.js";
+import { assertOrcaMutationAccepted } from "./orca-rpc-helpers.js";
 import { OrcaSubscriptionHandle, OrcaTransport } from "./orca-transport.js";
 import {
   buildLocalReceiptMeta,
@@ -69,7 +70,7 @@ export interface OrcaStreamDeps {
   buildThreadSummary: (state: BridgedOrcaThread) => ThreadSummary;
   buildSegments: (state: BridgedOrcaThread) => EngineSegment[];
   isThreadRunning?: (threadId: string) => boolean;
-  getSteeringMode?: (threadId: string) => "inject" | "queue" | undefined;
+  getSteeringMode?: (threadId: string, stateSteeringMode?: "inject" | "queue") => "inject" | "queue" | undefined;
   requestResubscribe: (state: BridgedOrcaThread) => void;
   onLog?: (level: "info" | "warn" | "error", message: string) => void;
 }
@@ -163,7 +164,7 @@ export function broadcastFullReset(state: BridgedOrcaThread, deps: OrcaStreamDep
     ...batch,
     fullReset: true,
     ...(state.queueState.lastSnapshot ? { serverQueue: state.queueState.lastSnapshot } : {}),
-    ...(state.asyncQuestion !== null ? { asyncQuestion: state.asyncQuestion } : {}),
+    asyncQuestion: state.asyncQuestion,
   };
   for (const sub of state.subscribers) sub.send(resetMsg);
 }
@@ -339,8 +340,8 @@ export function handleJournalStreamEvent(
   const queueContainer = mergeQueueFieldsFromSources(ev, page ?? undefined, batch ?? undefined);
   const resolveQueueOpts = () => ({
     isRunning: deps.isThreadRunning?.(state.threadId) ?? false,
-    // Live status.steering takes precedence over cached options steeringMode.
-    steeringMode: deps.getSteeringMode?.(state.threadId) ?? state.steeringMode,
+    // Priority: live status.steering -> state.steeringMode -> agent.capabilities.steering.
+    steeringMode: deps.getSteeringMode?.(state.threadId, state.steeringMode) ?? state.steeringMode,
   });
 
   if (type === "snapshot" || type === "reset") {
@@ -378,6 +379,7 @@ export function handleJournalStreamEvent(
     const items = Array.isArray(batch.items) ? (batch.items as OrcaJournalRenderItem[]) : undefined;
     if (epoch && state.textAppendReader.handleEpoch(epoch)) {
       state.pendingDesyncReset = false;
+      resetOrcaThreadQueueState(state.queueState);
       applyQueueContainerUpdate(state.queueState, queueContainer, resolveQueueOpts());
       const ok = resetAndReconcileThread(state, epoch, items, removedIds, cursor, deps);
       if (ok) state.desyncResubscribeAttempts = 0;
@@ -453,7 +455,8 @@ export async function executeOrcaReplyPermission(params: {
         ...(effectiveOptionId !== undefined ? { optionId: effectiveOptionId } : {}),
         ...(answers !== undefined ? { answers } : {}),
       };
-      await transport.call("agentSession.respondToQuestion", { ...fields, envelope: buildRespondToQuestionEnvelope(threadId, fields) }, { timeoutMs: 8_000 });
+      const qRes = await transport.call("agentSession.respondToQuestion", { ...fields, envelope: buildRespondToQuestionEnvelope(threadId, fields) }, { timeoutMs: 8_000 });
+      assertOrcaMutationAccepted("agentSession.respondToQuestion", qRes, { permission: true, label: requestId });
       claim.commit();
       if (state) {
         rememberLocallyResolvedPermission(state, cas.itemId, requestId);
@@ -468,7 +471,8 @@ export async function executeOrcaReplyPermission(params: {
         optionId: chosenOption,
         ...(hasFeedback ? { feedback: extra!.message! } : {}),
       };
-      await transport.call("agentSession.respondToApproval", { ...fields, envelope: buildRespondToApprovalEnvelope(threadId, fields) }, { timeoutMs: 8_000 });
+      const aRes = await transport.call("agentSession.respondToApproval", { ...fields, envelope: buildRespondToApprovalEnvelope(threadId, fields) }, { timeoutMs: 8_000 });
+      assertOrcaMutationAccepted("agentSession.respondToApproval", aRes, { permission: true, label: requestId });
       claim.commit();
       if (state) {
         rememberLocallyResolvedPermission(state, cas.itemId, requestId);

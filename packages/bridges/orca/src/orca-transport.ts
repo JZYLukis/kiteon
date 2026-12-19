@@ -2,90 +2,38 @@ import crypto from "node:crypto";
 import { validateBridgeWsUrl } from "@kiteon/bridge-sdk";
 import WebSocket, { type RawData } from "ws";
 import { OrcaE2EEV2Session, signOrcaDeviceProof } from "./orca-e2ee-v2.js";
-import { isExactRecord, isPlainObject, OrcaAuthKind, OrcaCipherSuite, OrcaStatusResult } from "./orca-types.js";
+import {
+  OrcaRpcCallOptions,
+  OrcaSubscriptionHandle,
+  OrcaTransportAuthConfig,
+  OrcaTransportError,
+  OrcaTransportOptions,
+  OrcaTransportState,
+  OrcaWebSocketFactory,
+  OrcaWebSocketLike,
+  rawDataToInput,
+} from "./orca-rpc-helpers.js";
+import { isExactRecord, isPlainObject, OrcaCipherSuite, OrcaStatusResult } from "./orca-types.js";
+
+export { OrcaTransportError };
+export type {
+  OrcaRpcCallOptions,
+  OrcaSubscriptionHandle,
+  OrcaTransportAuthConfig,
+  OrcaTransportOptions,
+  OrcaTransportState,
+  OrcaWebSocketFactory,
+  OrcaWebSocketLike,
+};
 
 export const ORCA_MAX_OUTBOUND_FRAME_BYTES = 1_048_576; // 1 MiB
-export const ORCA_MAX_INBOUND_FRAME_BYTES = 8 * 1024 * 1024 + 64; // 8 MiB + 64 B
+// Enough headroom for 10 MiB raw text diffs after JSON escaping + E2EE + Base64 overhead.
+export const ORCA_MAX_INBOUND_FRAME_BYTES = 20 * 1024 * 1024; // 20 MiB
 export const ORCA_HANDSHAKE_TIMEOUT_MS = 10_000;
 export const ORCA_WATCHDOG_IDLE_MS = 20_000;
 export const ORCA_WATCHDOG_PROBE_TIMEOUT_MS = 8_000;
 export const ORCA_WATCHDOG_MAX_MISSES = 3;
 export const ORCA_BACKOFF_SCHEDULE_MS = [500, 1_000, 2_000, 4_000, 8_000] as const;
-
-export type OrcaTransportState = "idle" | "connecting" | "handshaking" | "authenticated" | "reconnecting" | "auth_failed" | "closed";
-
-export interface OrcaTransportAuthConfig {
-  authKind: OrcaAuthKind;
-  deviceToken?: string;
-  deviceId?: string;
-  deviceEd25519PrivateKeyB64?: string;
-}
-
-export interface OrcaWebSocketLike {
-  send(data: string | Uint8Array): void;
-  close(code?: number, reason?: string): void;
-  on(event: "open", listener: () => void): unknown;
-  on(event: "message", listener: (data: RawData, isBinary: boolean) => void): unknown;
-  on(event: "close", listener: (code: number, reason: Buffer) => void): unknown;
-  on(event: "error", listener: (err: Error) => void): unknown;
-  _socket?: { setNoDelay?: (noDelay: boolean) => void };
-}
-
-export type OrcaWebSocketFactory = (
-  url: string,
-  options: { perMessageDeflate: false; maxPayload: number; handshakeTimeout: number },
-) => OrcaWebSocketLike;
-
-export interface OrcaRpcCallOptions {
-  timeoutMs?: number;
-}
-
-export interface OrcaSubscriptionHandle {
-  subscriptionId: string;
-  unsubscribe(): Promise<void>;
-}
-
-export class OrcaTransportError extends Error {
-  readonly code: string;
-  readonly retryable: boolean;
-  constructor(code: string, message: string, retryable = false) {
-    super(message);
-    this.code = code;
-    this.retryable = retryable;
-  }
-}
-
-export interface OrcaTransportOptions {
-  endpoint: string;
-  pinnedHostPublicKeyB64: string;
-  auth: OrcaTransportAuthConfig;
-  allowInsecureRemote?: boolean;
-  preferredCipher?: OrcaCipherSuite;
-  clientCapabilities?: string[];
-  autoReconnect?: boolean;
-  watchdogIdleMs?: number;
-  watchdogProbeTimeoutMs?: number;
-  handshakeTimeoutMs?: number;
-  webSocketFactory?: OrcaWebSocketFactory;
-  onAuthenticated?: (status: OrcaStatusResult | null, cipher: OrcaCipherSuite) => void;
-  onDisconnected?: (reason: string, authFailed: boolean, code?: string) => void;
-  onEvent?: (method: string, params: unknown) => void;
-  onLog?: (level: "info" | "warn" | "error", message: string) => void;
-}
-
-function rawDataToInput(data: RawData, isBinary: boolean): string | Uint8Array {
-  if (!isBinary) {
-    if (typeof data === "string") return data;
-    if (Buffer.isBuffer(data)) return data.toString("utf8");
-    return (Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data)).toString("utf8");
-  }
-  if (Buffer.isBuffer(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  if (Array.isArray(data)) {
-    const merged = Buffer.concat(data);
-    return new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength);
-  }
-  return new Uint8Array(data);
-}
 
 interface PendingRpc {
   resolve: (value: unknown) => void;
@@ -435,6 +383,12 @@ export class OrcaTransport {
       }
       if (msg.type === "e2ee_error") {
         const code = typeof (isPlainObject(msg.error) ? msg.error.code : undefined) === "string" ? String((msg.error as { code: string }).code) : "auth_failed";
+        if (code === "registry_unavailable") {
+          this.onLog?.("warn", "Orca auth registry temporarily unavailable; retrying with backoff");
+          try { socket.close(4003, "Registry temporarily unavailable"); } catch { /* ignore */ }
+          finishErr(new OrcaTransportError(code, "Orca auth registry temporarily unavailable", true));
+          return;
+        }
         this.latchAuthFailure(code, `Orca rejected authentication (${code})`);
         finishErr(new OrcaTransportError(code, `Orca rejected authentication (${code})`));
       }
@@ -511,7 +465,14 @@ export class OrcaTransport {
       clearTimeout(pending.timer);
       if (msg.ok === false || isPlainObject(msg.error)) {
         const errObj = isPlainObject(msg.error) ? msg.error : {};
-        pending.reject(new OrcaTransportError(typeof errObj.code === "string" ? errObj.code : "rpc_error", typeof errObj.message === "string" ? errObj.message : `Orca RPC error (${pending.method})`));
+        pending.reject(
+          new OrcaTransportError(
+            typeof errObj.code === "string" ? errObj.code : "rpc_error",
+            typeof errObj.message === "string" ? errObj.message : `Orca RPC error (${pending.method})`,
+            false,
+            true,
+          ),
+        );
       } else {
         pending.resolve("result" in msg ? msg.result : msg);
       }
@@ -573,7 +534,13 @@ export class OrcaTransport {
     });
   }
 
-  async subscribe(method: string, params: Record<string, unknown>, onEvent: (event: unknown) => void, unsubscribeMethod?: string): Promise<OrcaSubscriptionHandle> {
+  async subscribe(
+    method: string,
+    params: Record<string, unknown>,
+    onEvent: (event: unknown) => void,
+    unsubscribeMethod?: string,
+    unsubscribeParams?: Record<string, unknown>,
+  ): Promise<OrcaSubscriptionHandle> {
     const subEpoch = this.connectEpoch;
     const subSocket = this.ws;
     const res = await this.call<Record<string, unknown>>(method, params, { timeoutMs: 8_000 });
@@ -596,7 +563,11 @@ export class OrcaTransport {
       unsubscribe: async () => {
         this.subscriptions.delete(subscriptionId);
         if (unsubscribeMethod && this.state === "authenticated" && this.connectEpoch === subEpoch) {
-          await this.call(unsubscribeMethod, { subscriptionId }, { timeoutMs: 4_000 }).catch(() => undefined);
+          await this.call(
+            unsubscribeMethod,
+            { ...(unsubscribeParams ?? {}), subscriptionId },
+            { timeoutMs: 4_000 },
+          ).catch(() => undefined);
         }
       },
     };

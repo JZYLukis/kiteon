@@ -17,6 +17,7 @@ import {
   computeOrcaPayloadFingerprint,
   stripOrcaSenderMetadata,
 } from "./orca-mutation.js";
+import { assertOrcaMutationAccepted } from "./orca-rpc-helpers.js";
 import {
   isPlainObject,
   OrcaMutationEnvelope,
@@ -34,6 +35,8 @@ export interface OrcaQueuedMessageCard {
   steers?: boolean;
   delivery?: string;
   paused?: boolean;
+  queuePaused?: boolean;
+  pausedReason?: string;
   pauseReason?: string;
   returnedReason?: string;
   reason?: string;
@@ -364,7 +367,11 @@ export function buildServerQueueSnapshot(
       : undefined;
     const isReturned = card.state === "returned" || card.returned === true;
     const steers = card.steers === true || card.delivery === "steer";
-    const paused = card.paused === true || Boolean(card.pauseReason);
+    const paused =
+      card.paused === true ||
+      card.queuePaused === true ||
+      Boolean(card.pausedReason) ||
+      Boolean(card.pauseReason);
     const editable = isQueuedCardEditable(card);
     items.push({
       messageId: id,
@@ -404,17 +411,11 @@ function assertOrcaQueueMutationResult(
   messageId?: string,
 ): void {
   if (!isPlainObject(rawResult)) return;
-  if (rawResult.ok === false) {
-    const refusal = isPlainObject(rawResult.refusal) ? rawResult.refusal : undefined;
-    const rawCode = typeof refusal?.code === "string" && refusal.code ? refusal.code : "QUEUE_REFUSED";
-    const safeMsg = typeof refusal?.message === "string" && refusal.message
-      ? refusal.message.slice(0, 240)
-      : `Queue action "${action}" was rejected by host (${rawCode})`;
-    const normalizedCode = rawCode.startsWith("QUEUE_") || rawCode.startsWith("agent_session_")
-      ? rawCode
-      : "QUEUE_REFUSED";
-    throw createBridgeError(normalizedCode, safeMsg);
-  }
+  assertOrcaMutationAccepted(`agentSession.queue:${action}`, rawResult, {
+    defaultCode: "QUEUE_REFUSED",
+    allowedPrefix: "QUEUE_",
+    label: messageId,
+  });
   const value = isPlainObject(rawResult.value) ? rawResult.value : undefined;
   if (!value) return;
   const label = messageId ? `"${messageId}" ` : "";
@@ -583,7 +584,7 @@ export function buildOrcaCapabilitiesSnapshot(params: {
       deleteSemantics: "archive", verificationTier: "contract_verified",
       capabilities: {
         compliantAccess: { level: "native", reason: "Not paired yet — paste an orca://pair code in the console" },
-        sessionCrud: { level: "emulated", reason }, turnStreaming: { level: "unsupported", reason },
+        sessionCrud: { level: "unsupported", reason }, turnStreaming: { level: "unsupported", reason },
         losslessSync: { level: "unsupported", reason }, liveDesktopContinuity: { level: "unsupported", reason },
         processTransparency: { level: "unsupported", reason }, structuredDiff: { level: "unsupported", reason },
         permissionApproval: { level: "unsupported", reason }, runtimeControls: { level: "unsupported", reason },

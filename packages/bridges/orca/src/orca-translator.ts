@@ -630,18 +630,25 @@ export function buildSessionConfigSnapshot(
     });
   }
 
-  const permissionModes =
-    current?.permissionMode === "plan"
-      ? ["default", "acceptEdits", "bypassPermissions", "plan", "own"]
-      : ["default", "acceptEdits", "bypassPermissions", "own"];
+  const basePermissionModes: Array<{ value: string; name: string }> = [
+    { value: "ask", name: "Ask" },
+    { value: "accept-edits", name: "Accept edits" },
+    { value: "auto", name: "Auto" },
+    { value: "full-access", name: "Full access" },
+    { value: "own", name: "Own" },
+  ];
   if (current?.permissionMode !== undefined || current?.reportedPermissionMode !== undefined) {
+    const activePerm = current?.permissionMode ?? "ask";
+    const optionsList = basePermissionModes.some((m) => m.value === activePerm)
+      ? basePermissionModes
+      : [...basePermissionModes, { value: activePerm, name: activePerm }];
     const reported = current?.reportedPermissionMode;
     configOptions.push({
       id: "permission_mode",
       name: reported ? `Permission (${reported})` : "Permission",
       category: "permission",
-      currentValue: current?.permissionMode ?? "default",
-      options: permissionModes.map((mode) => ({ value: mode, name: mode })),
+      currentValue: activePerm,
+      options: optionsList,
     });
   }
 

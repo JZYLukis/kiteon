@@ -70,8 +70,6 @@ function extractLatestPromptTitle(prompt: Record<string, unknown> | undefined): 
   return asString(prompt.text) ?? asString(prompt.title) ?? asString(prompt.summary);
 }
 
-const DEFAULT_USAGE_PROVIDERS = ["codex", "claude", "antigravity"] as const;
-
 export interface OrcaCatalogSnapshot {
   agents: OrcaRegisteredAgent[];
   modelsByAgent: Map<string, OrcaModelOption[]>;
@@ -297,9 +295,10 @@ export class OrcaCatalogCache {
     return false;
   }
 
-  getSteeringModeForSession(sessionId: string): "inject" | "queue" | undefined {
+  getSteeringModeForSession(sessionId: string, stateSteeringMode?: "inject" | "queue"): "inject" | "queue" | undefined {
     const st = this.statusBySessionId.get(sessionId);
     if (st?.steering === "inject" || st?.steering === "queue") return st.steering;
+    if (stateSteeringMode === "inject" || stateSteeringMode === "queue") return stateSteeringMode;
     const agentId = st?.agent ?? this.listVisibleThreads(true).find((t) => t.threadId === sessionId)?.activeEngineId;
     const agent = agentId ? this.agents.get(agentId) : undefined;
     const capSteering = agent?.capabilities?.steering;
@@ -597,14 +596,22 @@ export class OrcaCatalogCache {
     if (!force && Date.now() - this.usageFetchedAt < 60_000 && this.usageProviders.length > 0) {
       return;
     }
+    const targets: Array<{ provider: string; sessionId: string }> = [];
+    const seenProviders = new Set<string>();
+    for (const t of this.listVisibleThreads(true)) {
+      if (!t.threadId || seenProviders.has(t.activeEngineId)) continue;
+      seenProviders.add(t.activeEngineId);
+      targets.push({ provider: t.activeEngineId, sessionId: t.threadId });
+      if (targets.length >= 3) break;
+    }
+    if (targets.length === 0) return;
     this.usageRefreshInFlight = true;
-    const targets = DEFAULT_USAGE_PROVIDERS.slice(0, 3);
     void Promise.allSettled(
-      targets.map(async (provider): Promise<UsageProviderReport> => {
+      targets.map(async ({ provider, sessionId }): Promise<UsageProviderReport> => {
         try {
           const res = await transport.call<Record<string, unknown>>(
             "agentSession.accountUsage",
-            { provider },
+            { sessionId },
             { timeoutMs: 10_000 },
           );
           const windows = Array.isArray(res?.windows)

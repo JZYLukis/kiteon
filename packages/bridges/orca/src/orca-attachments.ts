@@ -8,8 +8,7 @@ export const ORCA_CLIPBOARD_SINGLE_FRAME_MAX_B64 = 256 * 1024;
 export interface OrcaImageRefBlock {
   type: "image-ref";
   path: string;
-  mimeType: string;
-  name?: string;
+  alt?: string;
 }
 
 function guessExtension(mimeType: string): string {
@@ -70,11 +69,11 @@ async function uploadViaAgentSessionAttachment(
       throw new Error("agentSessionAttachment.uploadCommit did not return path");
     }
     committed = true;
+    const alt = result.name ?? fileName;
     return {
       type: "image-ref",
       path: result.path,
-      mimeType,
-      name: result.name ?? fileName,
+      ...(alt ? { alt } : {}),
     };
   } finally {
     if (!committed) {
@@ -123,7 +122,7 @@ async function uploadViaClipboardChunked(
       throw new Error("clipboard.commitImageUpload did not return path string");
     }
     committed = true;
-    return { type: "image-ref", path: remotePath, mimeType, name: fileName };
+    return { type: "image-ref", path: remotePath, ...(fileName ? { alt: fileName } : {}) };
   } catch (err) {
     if (
       err instanceof OrcaTransportError &&
@@ -137,7 +136,7 @@ async function uploadViaClipboardChunked(
       );
       if (typeof remotePath === "string" && remotePath) {
         // Leave `committed = false` so `finally` still aborts any orphaned `uploadId` from `startImageUpload`.
-        return { type: "image-ref", path: remotePath, mimeType, name: fileName };
+        return { type: "image-ref", path: remotePath, ...(fileName ? { alt: fileName } : {}) };
       }
     }
     throw err;

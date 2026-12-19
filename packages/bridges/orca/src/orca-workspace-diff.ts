@@ -101,11 +101,11 @@ function mapChangeArea(entry: OrcaGitStatusEntry, status: WorkspaceChangeStatus)
 
 function isTooLargeError(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
-  if (typeof code === "string" && /too_large|frame_too_large|size_limit/i.test(code)) {
+  if (typeof code === "string" && /too_large|frame_too_large|size_limit|payload/i.test(code)) {
     return true;
   }
   const msg = err instanceof Error ? err.message : String(err);
-  return /too[_\s-]?large|exceeds.*(?:limit|budget|size)/i.test(msg);
+  return /too[_\s-]?large|oversized|max\s*payload|payload.*limit|\b1009\b|exceeds.*(?:limit|budget|size)/i.test(msg);
 }
 
 export async function fetchOrcaWorkspaceChanges(
