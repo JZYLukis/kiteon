@@ -16,6 +16,7 @@ import '../state/server_queue_controller.dart';
 import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
 import 'brand_logo.dart';
+import 'composer_dual_control_pills.dart';
 import 'conversation_composer.dart';
 import 'conversation_pane.dart';
 import 'image_annotator_page.dart';
@@ -1493,29 +1494,7 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
             width: needsInput || focused ? 1.5 : 0.75,
           ),
         ),
-        child: needsInput
-            ? Stack(fit: StackFit.expand, children: [
-                inner,
-                Positioned(
-                  top: 1, left: 0, right: 0,
-                  child: IgnorePointer(
-                    child: Center(
-                      child: Container(
-                        key: Key('multi_pane_needs_input_$slotIndex'),
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                        decoration: BoxDecoration(color: c.interactionAskForeground, borderRadius: BorderRadius.circular(AppRadius.pill)),
-                        child: Text(
-                          s.multiPaneNeedsInputBadge,
-                          textScaler: const TextScaler.linear(1.0),
-                          maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: c.onBrand),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ])
-            : inner,
+        child: inner,
       ),
     );
   }
@@ -2054,6 +2033,27 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                             }));
                           }
                         : null,
+                    planOption: ctrl.supportsRuntimeControlsFor(thread) &&
+                            hasDualPlanPermissionControls(timeline.config)
+                        ? findPlanConfigOption(timeline.config)
+                        : null,
+                    permissionOption: ctrl.supportsRuntimeControlsFor(thread) &&
+                            hasDualPlanPermissionControls(timeline.config)
+                        ? findPermissionConfigOption(timeline.config)
+                        : null,
+                    onTogglePlan: ctrl.supportsRuntimeControlsFor(thread) &&
+                            hasDualPlanPermissionControls(timeline.config)
+                        ? () {
+                            final planOpt =
+                                findPlanConfigOption(timeline.config);
+                            if (planOpt == null) return;
+                            unawaited(ctrl.setConfigOption(
+                              planOpt.id,
+                              nextPlanToggleValue(planOpt),
+                              threadId: thread.threadId,
+                            ));
+                          }
+                        : null,
                   ),
                 UnifiedComposerBar(
                   controller: widget.promptController,
@@ -2068,6 +2068,11 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                           (ctrl.isConnected &&
                               ctrl.supportsServerQueueFor(thread))) &&
                       tid != null,
+                  canSteer: ctrl.isConnected &&
+                      ctrl.supportsTurnSteeringFor(thread) &&
+                      tid != null,
+                  onSteer: () => unawaited(
+                      _submitFocusedPrompt(widget.promptController.text)),
                   statusColor: statusColor,
                   statusProgress: ctrl.supportsCommandsAndContextFor(thread)
                       ? contextRatio
@@ -2254,6 +2259,24 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
           panesArea = _buildFullGrid(context, hinge, availW);
         }
 
+        int? hiddenTopNeedsInputIdx;
+        if (focusedInBottom && availH >= 120.0) {
+          for (final slotIdx in [0, 1]) {
+            if (slotIdx < widget.paneSlots.length) {
+              final slotTid = widget.paneSlots[slotIdx];
+              if (slotTid != null) {
+                final t = widget.controller.threadById(slotTid);
+                final tl = widget.controller.timelineFor(slotTid);
+                if (t?.status == 'waiting_permission' ||
+                    (tl?.pendingPermissions.isNotEmpty ?? false)) {
+                  hiddenTopNeedsInputIdx = slotIdx;
+                  break;
+                }
+              }
+            }
+          }
+        }
+
         return Column(
           key: const Key('multi_pane_expanded_workspace'),
           children: [
@@ -2263,6 +2286,40 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                 child: panesArea,
               ),
             ),
+            if (hiddenTopNeedsInputIdx != null)
+              Material(
+                color: c.interactionAskSurface,
+                child: InkWell(
+                  key: Key('multi_pane_hidden_needs_input_$hiddenTopNeedsInputIdx'),
+                  onTap: () => widget.onFocusPane(hiddenTopNeedsInputIdx!),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Row(
+                      children: [
+                        Icon(Icons.front_hand_outlined,
+                            size: 14, color: c.interactionAskForeground),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            widget.strings.multiPaneHiddenNeedsInput(
+                                hiddenTopNeedsInputIdx + 1),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: AppType.uiXs,
+                              fontWeight: FontWeight.w600,
+                              color: c.interactionAskForeground,
+                            ),
+                          ),
+                        ),
+                        Icon(Icons.keyboard_arrow_up,
+                            size: 16, color: c.interactionAskForeground),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             _buildExpandedComposerDock(
               context,
               maxHeight: columnComposerMaxH,

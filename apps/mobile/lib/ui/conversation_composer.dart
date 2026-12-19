@@ -526,6 +526,8 @@ class UnifiedComposerBar extends StatelessWidget {
     required this.onQueue,
     required this.onStop,
     required this.onAddTap,
+    this.canSteer = false,
+    this.onSteer,
     this.statusProgress,
     this.onStatusTap,
     this.modelLabel = '',
@@ -557,6 +559,8 @@ class UnifiedComposerBar extends StatelessWidget {
   final VoidCallback onQueue;
   final VoidCallback onStop;
   final VoidCallback? onAddTap;
+  final bool canSteer;
+  final VoidCallback? onSteer;
   final double? maxHeight;
   final double? maxContentWidth;
 
@@ -746,14 +750,14 @@ class UnifiedComposerBar extends StatelessWidget {
                     );
                   }
 
-                  // Connected & running with draft typed -> outlined Stop + circular Queue send
+                  // Connected & running with draft typed -> outlined Stop + optional Steer + Queue send
                   if (connected && running && hasContent) {
                     return Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         SizedBox(
-                          width: 36,
-                          height: 36,
+                          width: 34,
+                          height: 34,
                           child: IconButton.outlined(
                             key: const Key('cancel_turn_btn'),
                             padding: EdgeInsets.zero,
@@ -765,14 +769,44 @@ class UnifiedComposerBar extends StatelessWidget {
                               shape: const CircleBorder(),
                             ),
                             onPressed: onStop,
-                            icon: const Icon(Icons.stop, size: 18),
+                            icon: const Icon(Icons.stop, size: 17),
                           ),
                         ),
-                        if (canQueue) ...[
-                          const SizedBox(width: 6),
+                        if (canSteer && onSteer != null) ...[
+                          const SizedBox(width: 4),
                           SizedBox(
-                            width: 36,
-                            height: 36,
+                            width: 34,
+                            height: 34,
+                            child: PressScale(
+                              child: IconButton.outlined(
+                                key: const Key('steer_prompt_btn'),
+                                padding: EdgeInsets.zero,
+                                visualDensity: VisualDensity.compact,
+                                tooltip: strings.steerPromptTooltip,
+                                style: IconButton.styleFrom(
+                                  foregroundColor: c.brandAccent,
+                                  side: BorderSide(
+                                    color: c.brandAccent.withValues(alpha: 0.65),
+                                  ),
+                                  shape: const CircleBorder(),
+                                ),
+                                onPressed: sending
+                                    ? null
+                                    : () {
+                                        unawaited(HapticFeedback.lightImpact()
+                                            .catchError((Object _) {}));
+                                        onSteer!();
+                                      },
+                                icon: const Icon(Icons.shortcut_rounded, size: 17),
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (canQueue) ...[
+                          const SizedBox(width: 4),
+                          SizedBox(
+                            width: 34,
+                            height: 34,
                             child: PressScale(
                               child: IconButton.filled(
                                 key: const Key('queue_prompt_btn'),
@@ -790,7 +824,7 @@ class UnifiedComposerBar extends StatelessWidget {
                                             .catchError((Object _) {}));
                                         onQueue();
                                       },
-                                icon: const Icon(Icons.arrow_upward, size: 20),
+                                icon: const Icon(Icons.schedule_send_outlined, size: 17),
                               ),
                             ),
                           ),

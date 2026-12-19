@@ -88,6 +88,31 @@ class WorkspaceMetaBadges extends StatelessWidget {
   }
 }
 
+/// Resolves WCAG 2.1 AA (>= 4.5:1) foreground and background alpha tint for
+/// PR/MR state badges across both light and dark surfaces.
+({Color foreground, double tintAlpha}) resolveReviewBadgeColors(
+  String state,
+  Brightness brightness,
+) {
+  final isDark = brightness == Brightness.dark;
+  if (isDark) {
+    return switch (state) {
+      'open' => (foreground: const Color(0xFF4ADE80), tintAlpha: 0.10),
+      'draft' => (foreground: const Color(0xFFD4D4D4), tintAlpha: 0.10),
+      'merged' => (foreground: const Color(0xFFC4B5FD), tintAlpha: 0.10),
+      'closed' => (foreground: const Color(0xFFFCA5A5), tintAlpha: 0.10),
+      _ => (foreground: const Color(0xFFD4D4D4), tintAlpha: 0.10),
+    };
+  }
+  return switch (state) {
+    'open' => (foreground: const Color(0xFF14532D), tintAlpha: 0.08),
+    'draft' => (foreground: const Color(0xFF404040), tintAlpha: 0.08),
+    'merged' => (foreground: const Color(0xFF5B21B6), tintAlpha: 0.08),
+    'closed' => (foreground: const Color(0xFF991B1B), tintAlpha: 0.08),
+    _ => (foreground: const Color(0xFF404040), tintAlpha: 0.08),
+  };
+}
+
 class _ReviewBadgeChip extends StatelessWidget {
   const _ReviewBadgeChip({
     required this.badge,
@@ -102,16 +127,16 @@ class _ReviewBadgeChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final fg = switch (badge.state) {
-      'open' => c.success,
-      'draft' => c.foregroundSubtle,
-      'merged' => c.quotaMonthly,
-      'closed' => c.destructive,
-      _ => c.foregroundSubtle,
-    };
+    final brightness = Theme.of(context).brightness;
+    final palette = resolveReviewBadgeColors(badge.state, brightness);
+    final fg = palette.foreground;
     final checkColor = switch (badge.checks) {
-      'passing' => c.success,
-      'failing' => c.destructive,
+      'passing' => brightness == Brightness.dark
+          ? const Color(0xFF4ADE80)
+          : const Color(0xFF14532D),
+      'failing' => brightness == Brightness.dark
+          ? const Color(0xFFFCA5A5)
+          : const Color(0xFF991B1B),
       'pending' => c.warning,
       _ => null,
     };
@@ -121,9 +146,9 @@ class _ReviewBadgeChip extends StatelessWidget {
 
     final chip = Container(
       key: Key('workspace_review_badge_${badge.kind}_${badge.number ?? 'x'}'),
-      padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 5, vertical: 1),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 6, vertical: 2),
       decoration: BoxDecoration(
-        color: fg.withValues(alpha: 0.12),
+        color: fg.withValues(alpha: palette.tintAlpha),
         borderRadius: BorderRadius.circular(AppRadius.pill),
         border: Border.all(color: fg.withValues(alpha: 0.28)),
       ),
@@ -153,9 +178,19 @@ class _ReviewBadgeChip extends StatelessWidget {
     );
 
     if (safeUrl == null) return chip;
-    return GestureDetector(
-      onTap: () => unawaited(copySafeReviewUrl(context, safeUrl, strings)),
-      child: chip,
+    return Tooltip(
+      message: strings.copyReviewLinkAction,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        onTap: () => unawaited(copySafeReviewUrl(context, safeUrl, strings)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 28),
+          child: Center(
+            widthFactor: 1.0,
+            child: chip,
+          ),
+        ),
+      ),
     );
   }
 }

@@ -2209,6 +2209,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                 const SizedBox(width: 4),
               ],
               Expanded(
+                flex: 2,
                 child: InkWell(
                   borderRadius: BorderRadius.circular(4),
                   onTap: focused ? widget.onSwapThread : null,
@@ -2230,6 +2231,31 @@ class _ConversationPaneState extends State<ConversationPane> {
                   ),
                 ),
               ),
+              if (isWaitingPerm) ...[
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Container(
+                    key: Key('multi_pane_needs_input_$idx'),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: c.interactionAskForeground,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                    ),
+                    child: Text(
+                      s.multiPaneNeedsInputBadge,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textScaler: MediaQuery.textScalerOf(context)
+                          .clamp(maxScaleFactor: 1.35),
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: c.onBrand,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
               if (widget.onSwapThread != null)
                 IconButton(
                   key: Key('pane_swap_btn_$idx'),
@@ -2777,11 +2803,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                     final planOpt = findPlanConfigOption(
                                         currentTimeline.config);
                                     if (planOpt == null) return;
-                                    final next =
-                                        planOpt.currentValue.toLowerCase() ==
-                                                'plan'
-                                            ? 'default'
-                                            : 'plan';
+                                    final next = nextPlanToggleValue(planOpt);
                                     unawaited(ctrl.setConfigOption(
                                       planOpt.id,
                                       next,
@@ -2803,6 +2825,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                       canQueue: ctrl.sendQueueStore != null ||
                           (ctrl.isConnected &&
                               ctrl.supportsServerQueueFor(currentThread)),
+                      canSteer: ctrl.isConnected &&
+                          ctrl.supportsTurnSteeringFor(currentThread),
+                      onSteer: () => unawaited(
+                          _submitPrompt(widget.promptController.text)),
                       statusColor: _composerStatusColor(ctrl, c),
                       statusProgress:
                           ctrl.supportsCommandsAndContextFor(currentThread)

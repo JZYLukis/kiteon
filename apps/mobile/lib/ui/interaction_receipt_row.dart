@@ -34,16 +34,9 @@ class InteractionReceiptRow extends StatelessWidget {
                 : Icons.devices_outlined;
 
     final deviceLabel = isCancelled
-        ? switch (device?.kind) {
-            'desktop' => (device?.name != null && device!.name!.isNotEmpty)
-                ? '${strings.receiptCancelledPrefix} (${device.name!})'
-                : strings.receiptCancelledPrefix,
-            'mobile' => strings.receiptCancelledPrefix,
-            'other' => (device?.name != null && device!.name!.isNotEmpty)
-                ? '${strings.receiptCancelledPrefix} (${device.name!})'
-                : strings.receiptCancelledPrefix,
-            _ => strings.receiptCancelledPrefix,
-          }
+        ? ((device?.name != null && device!.name!.isNotEmpty)
+            ? '${strings.receiptCancelledPrefix} (${device.name!})'
+            : strings.receiptCancelledPrefix)
         : switch (device?.kind) {
             'desktop' => (device?.name != null && device!.name!.isNotEmpty)
                 ? strings.receiptFromNamedDesktop(device.name!)

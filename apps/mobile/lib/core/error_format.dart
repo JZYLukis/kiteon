@@ -69,6 +69,39 @@ String formatUserFriendlyError(String raw, KiteonStrings s) {
   if (trimmed.contains('UNSUPPORTED_IN_BRIDGE')) {
     return s.errUnsupportedInBridge;
   }
+  if (trimmed.contains('ORCA_UNPAIRED')) {
+    return s.errOrcaUnpaired;
+  }
+  if (trimmed.contains('ORCA_RECONNECTING')) {
+    return s.errOrcaReconnecting;
+  }
+  if (trimmed.contains('RPC_TIMEOUT')) {
+    return s.errRpcTimeout;
+  }
+  if (trimmed.contains('QUEUE_EDIT_CONFLICT')) {
+    return s.errQueueEditConflict;
+  }
+  if (trimmed.contains('QUEUE_NOT_EDITABLE')) {
+    return s.errQueueNotEditable;
+  }
+  if (trimmed.contains('QUEUE_ITEM_NOT_FOUND')) {
+    return s.errQueueItemNotFound;
+  }
+  if (trimmed.contains('QUEUE_ITEM_ALREADY_SENT')) {
+    return s.errQueueItemAlreadySent;
+  }
+  if (trimmed.contains('QUEUE_MOVE_STALE')) {
+    return s.errQueueMoveStale;
+  }
+  if (trimmed.contains('QUEUE_REFUSED')) {
+    return s.errQueueRefused;
+  }
+  if (trimmed.contains('PERMISSION_STALE')) {
+    return s.errPermissionStale;
+  }
+  if (trimmed.contains('ORCA_MUTATION_REFUSED')) {
+    return s.errOrcaMutationRefused;
+  }
   if (trimmed.contains('INVALID_WORKSPACE')) {
     return s.errInvalidWorkspace;
   }

@@ -3,11 +3,12 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+import '../core/error_format.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/server_queue_controller.dart';
 
-const int _kMaxQueueEditTextBytes = 512 * 1024;
+const int _kMaxQueueEditTextBytes = 256 * 1024;
 
 /// Displays server-side queued prompts (distinct from local offline [QueueStrip])
 /// with steer / interrupt & send, reorder, edit, delete, and paused-queue resume.
@@ -80,15 +81,45 @@ class ServerQueueSection extends StatelessWidget {
     );
   }
 
+  Future<void> _handleSendAction(
+    BuildContext context,
+    ServerQueuedMessageItem item,
+  ) async {
+    if (item.sendActionHint == 'interrupt') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(strings.serverQueueInterruptConfirmTitle),
+          content: Text(strings.serverQueueInterruptConfirmBody),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(strings.cancel),
+            ),
+            FilledButton(
+              key: Key('server_queue_interrupt_confirm_${item.messageId}'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(strings.serverQueueInterruptLabel),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    await controller.sendNow(threadId, item.messageId);
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (snapshot.isEmpty) return const SizedBox.shrink();
     final c = context.colors;
 
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
         final error = controller.errorFor(threadId);
+        if (snapshot.isEmpty && (error == null || error.isEmpty)) {
+          return const SizedBox.shrink();
+        }
         final resumeBusy = controller.isResumeBusy(threadId);
         return Semantics(
           container: true,
@@ -162,7 +193,7 @@ class ServerQueueSection extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Text(
-                            error,
+                            formatUserFriendlyError(error, strings),
                             key: const Key('server_queue_error_text'),
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
@@ -189,12 +220,15 @@ class ServerQueueSection extends StatelessWidget {
                     constraints: BoxConstraints(maxHeight: maxListHeight),
                     child: LayoutBuilder(
                       builder: (context, constraints) {
-                        final compact = constraints.maxWidth < 360;
+                        final textScale = MediaQuery.textScalerOf(context).scale(1.0);
                         return ListView.builder(
                           shrinkWrap: true,
                           itemCount: snapshot.items.length,
                           itemBuilder: (context, idx) {
                             final item = snapshot.items[idx];
+                            final compact = constraints.maxWidth < 360 * textScale ||
+                                (item.sendActionHint == 'interrupt' &&
+                                    constraints.maxWidth < 430 * textScale);
                             final busy =
                                 controller.isMessageBusy(threadId, item.messageId);
                             final canMoveUp = idx > 0 && !busy;
@@ -252,8 +286,7 @@ class ServerQueueSection extends StatelessWidget {
                                 ),
                                 onPressed: busy
                                     ? null
-                                    : () => controller.sendNow(
-                                        threadId, item.messageId),
+                                    : () => _handleSendAction(context, item),
                                 child: Text(
                                   _sendLabel(item),
                                   style: const TextStyle(fontSize: AppType.uiXs),
@@ -300,7 +333,7 @@ class ServerQueueSection extends StatelessWidget {
                                   constraints: const BoxConstraints(
                                       minWidth: 28, minHeight: 28),
                                   padding: EdgeInsets.zero,
-                                  tooltip: strings.editQueuedTooltip,
+                                  tooltip: strings.serverQueueEditTooltip,
                                   icon:
                                       const Icon(Icons.edit_outlined, size: 14),
                                   onPressed: busy
@@ -375,6 +408,7 @@ class _ServerQueueEditDialog extends StatefulWidget {
 class _ServerQueueEditDialogState extends State<_ServerQueueEditDialog> {
   late final TextEditingController _textCtrl =
       TextEditingController(text: widget.item.text);
+  bool _dirty = false;
 
   @override
   void dispose() {
@@ -385,6 +419,8 @@ class _ServerQueueEditDialogState extends State<_ServerQueueEditDialog> {
   @override
   Widget build(BuildContext context) {
     final id = widget.item.messageId;
+    final isImageOnly = widget.item.text.trim().isEmpty &&
+        (widget.item.attachmentCount ?? 0) > 0;
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: _textCtrl,
       builder: (context, value, _) {
@@ -392,9 +428,10 @@ class _ServerQueueEditDialogState extends State<_ServerQueueEditDialog> {
         final tooLarge =
             utf8.encode(value.text).length > _kMaxQueueEditTextBytes;
         final canSave = !isEmpty && !tooLarge;
+        final showEmptyError = isEmpty && (!isImageOnly || _dirty);
         final errText = tooLarge
             ? widget.strings.serverQueueEditTooLarge
-            : isEmpty
+            : showEmptyError
                 ? widget.strings.serverQueueEditEmpty
                 : null;
         return AlertDialog(
@@ -405,6 +442,9 @@ class _ServerQueueEditDialogState extends State<_ServerQueueEditDialog> {
             autofocus: true,
             minLines: 2,
             maxLines: 6,
+            onChanged: (_) {
+              if (!_dirty) setState(() => _dirty = true);
+            },
             decoration: InputDecoration(
               hintText: widget.strings.serverQueueEditHint,
               errorText: errText,

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+import '../core/error_format.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/workspace_diff_controller.dart';
@@ -139,7 +140,7 @@ class _WorkspaceDiffInspectorBodyState
                     constraints:
                         const BoxConstraints(minWidth: 28, minHeight: 28),
                     padding: EdgeInsets.zero,
-                    tooltip: s.workspaceDiffRetry,
+                    tooltip: s.workspaceDiffRefreshTooltip,
                     icon: Icon(Icons.refresh,
                         size: 16, color: c.foregroundSubtle),
                     onPressed: loading
@@ -195,7 +196,7 @@ class _WorkspaceDiffInspectorBodyState
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(error,
+              Text(formatUserFriendlyError(error, s),
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: c.destructive, fontSize: AppType.uiXs)),
@@ -240,7 +241,7 @@ class _WorkspaceDiffInspectorBodyState
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                snap.readError!,
+                formatUserFriendlyError(snap.readError!, s),
                 maxLines: 4,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
@@ -321,7 +322,7 @@ class _WorkspaceDiffInspectorBodyState
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             color: c.surface,
             child: Text(
-              snap.readError!,
+              formatUserFriendlyError(snap.readError!, s),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: AppType.uiXs, color: c.destructive),
@@ -333,9 +334,10 @@ class _WorkspaceDiffInspectorBodyState
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             color: c.surface,
             child: Text(
-              snap.totalCount != null
-                  ? '${snap.entries.length} / ${snap.totalCount}'
-                  : '${snap.entries.length}+',
+              s.workspaceDiffTruncatedCount(
+                snap.entries.length,
+                snap.totalCount,
+              ),
               style: TextStyle(fontSize: AppType.uiXs, color: c.warning),
             ),
           ),
@@ -443,6 +445,7 @@ class _SelectedFileBar extends StatelessWidget {
       child: Row(
         children: [
           IconButton(
+            tooltip: strings.backAction,
             visualDensity: VisualDensity.compact,
             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
             padding: EdgeInsets.zero,
@@ -512,6 +515,25 @@ class WorkspaceChangesGroupedList extends StatelessWidget {
         ),
       ));
       for (final entry in list) {
+        final statusLetter = switch (entry.status) {
+          'added' => 'A',
+          'deleted' => 'D',
+          'renamed' => 'R',
+          'untracked' => 'U',
+          'copied' => 'C',
+          'conflicted' => '!',
+          _ => 'M',
+        };
+        final statusColor = switch (entry.status) {
+          'added' || 'untracked' => c.diffAdded,
+          'deleted' || 'conflicted' => c.diffRemoved,
+          'renamed' || 'copied' => c.linkBlue,
+          _ => c.warning,
+        };
+        final slashIdx = entry.path.lastIndexOf('/');
+        final fileName = slashIdx >= 0 ? entry.path.substring(slashIdx + 1) : entry.path;
+        final dirPrefix = slashIdx > 0 ? entry.path.substring(0, slashIdx) : null;
+        final hasRename = entry.oldPath != null && entry.oldPath!.trim().isNotEmpty;
         rows.add(InkWell(
           key: Key('workspace_diff_entry_${entry.area}_${entry.path}'),
           onTap: () => onSelect(entry),
@@ -519,16 +541,57 @@ class WorkspaceChangesGroupedList extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             child: Row(
               children: [
-                Expanded(
+                SizedBox(
+                  width: 16,
                   child: Text(
-                    entry.path,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    statusLetter,
                     style: TextStyle(
-                      fontSize: AppType.uiSm,
+                      fontSize: AppType.uiXs,
+                      fontWeight: FontWeight.w700,
                       fontFamily: 'monospace',
-                      color: c.foreground,
+                      color: statusColor,
                     ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        fileName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: AppType.uiSm,
+                          fontFamily: 'monospace',
+                          color: c.foreground,
+                        ),
+                      ),
+                      if (hasRename)
+                        Text(
+                          '${entry.oldPath} → ${entry.path}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontFamily: 'monospace',
+                            color: c.foregroundSubtlest,
+                          ),
+                        )
+                      else if (dirPrefix != null)
+                        Text(
+                          dirPrefix,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontFamily: 'monospace',
+                            color: c.foregroundSubtlest,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
                 if (entry.additions != null && entry.additions! > 0) ...[
@@ -592,15 +655,19 @@ class WorkspaceFileDiffBody extends StatelessWidget {
     }
     if (error != null && result == null) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(error!,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: c.destructive, fontSize: AppType.uiXs)),
-            TextButton(onPressed: onRetry, child: Text(strings.workspaceDiffRetry)),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(formatUserFriendlyError(error!, strings),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: c.destructive, fontSize: AppType.uiXs)),
+              TextButton(onPressed: onRetry, child: Text(strings.workspaceDiffRetry)),
+            ],
+          ),
         ),
       );
     }

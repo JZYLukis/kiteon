@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+import '../core/error_format.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/workspace_diff_controller.dart';
@@ -129,6 +130,7 @@ class _WorkspaceDiffSheetBodyState extends State<_WorkspaceDiffSheetBody> {
                     children: [
                       if (activeEntry != null)
                         IconButton(
+                          tooltip: s.backAction,
                           visualDensity: VisualDensity.compact,
                           icon: const Icon(Icons.arrow_back_ios_new, size: 15),
                           onPressed: () => setState(() => _selectedEntry = null),
@@ -177,7 +179,7 @@ class _WorkspaceDiffSheetBodyState extends State<_WorkspaceDiffSheetBody> {
                       ),
                       if (activeEntry == null)
                         IconButton(
-                          tooltip: s.workspaceDiffRetry,
+                          tooltip: s.workspaceDiffRefreshTooltip,
                           icon: const Icon(Icons.refresh, size: 18),
                           onPressed: loading
                               ? null
@@ -208,7 +210,7 @@ class _WorkspaceDiffSheetBodyState extends State<_WorkspaceDiffSheetBody> {
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         Text(
-                                          error,
+                                          formatUserFriendlyError(error, s),
                                           maxLines: 4,
                                           overflow: TextOverflow.ellipsis,
                                           textAlign: TextAlign.center,
@@ -245,7 +247,7 @@ class _WorkspaceDiffSheetBodyState extends State<_WorkspaceDiffSheetBody> {
                                               mainAxisSize: MainAxisSize.min,
                                               children: [
                                                 Text(
-                                                  snap.readError!,
+                                                  formatUserFriendlyError(snap.readError!, s),
                                                   maxLines: 4,
                                                   overflow: TextOverflow.ellipsis,
                                                   textAlign: TextAlign.center,
@@ -276,6 +278,23 @@ class _WorkspaceDiffSheetBodyState extends State<_WorkspaceDiffSheetBody> {
                                               crossAxisAlignment:
                                                   CrossAxisAlignment.stretch,
                                               children: [
+                                                if (snap.readError != null &&
+                                                    snap.readError!.trim().isNotEmpty)
+                                                  Container(
+                                                    key: const Key('workspace_diff_sheet_partial_error'),
+                                                    padding: const EdgeInsets.symmetric(
+                                                        horizontal: 14, vertical: 6),
+                                                    color: c.surface,
+                                                    child: Text(
+                                                      formatUserFriendlyError(
+                                                          snap.readError!, s),
+                                                      maxLines: 2,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                          fontSize: AppType.uiXs,
+                                                          color: c.destructive),
+                                                    ),
+                                                  ),
                                                 if (snap.truncated)
                                                   Container(
                                                     padding:
@@ -284,9 +303,10 @@ class _WorkspaceDiffSheetBodyState extends State<_WorkspaceDiffSheetBody> {
                                                             vertical: 4),
                                                     color: c.surface,
                                                     child: Text(
-                                                      snap.totalCount != null
-                                                          ? '${snap.entries.length} / ${snap.totalCount}'
-                                                          : '${snap.entries.length}+',
+                                                      s.workspaceDiffTruncatedCount(
+                                                        snap.entries.length,
+                                                        snap.totalCount,
+                                                      ),
                                                       style: TextStyle(
                                                           fontSize: AppType.uiXs,
                                                           color: c.warning),

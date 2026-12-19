@@ -111,7 +111,8 @@ void main() {
       );
       expect(find.byKey(const Key('diff_source_workspace_pill')), findsOneWidget);
       expect(find.byKey(const Key('diff_source_session_pill')), findsOneWidget);
-      expect(find.text('lib/app.dart'), findsOneWidget);
+      expect(find.text('app.dart'), findsOneWidget);
+      expect(find.text('lib'), findsOneWidget);
 
       // Strictly read-only: zero Stage / Commit / Push controls
       expect(find.text('Stage'), findsNothing);

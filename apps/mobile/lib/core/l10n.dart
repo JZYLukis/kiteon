@@ -102,6 +102,7 @@ class KiteonStrings {
       isZh ? '例如 C:\\Projects\\my-app 或 /workspace' : 'e.g. /workspace/my-app';
   String get create => isZh ? '创建' : 'Create';
   String get cancel => isZh ? '取消' : 'Cancel';
+  String get backAction => isZh ? '返回' : 'Back';
   String get stopTurn => isZh ? '停止' : 'Stop';
   String get send => isZh ? '发送' : 'Send';
   String get promptHint => isZh ? '发送消息' : 'Send a message';
@@ -492,6 +493,10 @@ class KiteonStrings {
       isZh ? '[$count 张图片]' : '[$count image(s)]';
   String get autoSendQueueLabel => isZh ? '空闲时自动发送' : 'Auto-send';
   String get editQueuedTooltip => isZh ? '移回输入框编辑' : 'Edit in composer';
+  String get serverQueueEditTooltip =>
+      isZh ? '编辑排队消息' : 'Edit queued message';
+  String get steerPromptTooltip =>
+      isZh ? '立即插话引导' : 'Steer running turn';
   String get removeQueuedTooltip => isZh ? '移除此条' : 'Remove';
   String get queueFullError =>
       isZh ? '待发送队列已满，请先清理或等待发送完成。' : 'Send queue is full.';
@@ -731,6 +736,39 @@ class KiteonStrings {
   String get errUnsupportedInBridge => isZh
       ? '当前桌面桥接后端暂不支持该操作（如跨供应商引擎切换）。'
       : 'This action is not supported by the active desktop bridge backend.';
+  String get errOrcaUnpaired => isZh
+      ? 'Orca 尚未配对，请在桌面控制台粘贴 orca://pair 配对码。'
+      : 'Orca is not paired yet. Paste an orca://pair code in the desktop console.';
+  String get errOrcaReconnecting => isZh
+      ? 'Orca 正在重连同步，请稍后重试。'
+      : 'Orca is briefly reconnecting and re-syncing. Please retry shortly.';
+  String get errRpcTimeout => isZh
+      ? '请求超时，桌面端未及时响应，请稍后重试。'
+      : 'Request timed out waiting for the desktop host. Please retry.';
+  String get errQueueEditConflict => isZh
+      ? '该排队消息已在另一端修改，请刷新后重试。'
+      : 'This queued message was modified elsewhere. Please refresh and retry.';
+  String get errQueueNotEditable => isZh
+      ? '该排队项不支持编辑。'
+      : 'This queued item cannot be edited.';
+  String get errQueueItemNotFound => isZh
+      ? '未找到该排队消息，可能已被发送或移除。'
+      : 'Queued message not found — it may have already been sent or removed.';
+  String get errQueueItemAlreadySent => isZh
+      ? '该排队消息已发送，无法再修改或移除。'
+      : 'This queued message has already been sent.';
+  String get errQueueMoveStale => isZh
+      ? '队列顺序已变化，请刷新后再调整。'
+      : 'Queue order changed. Please refresh and try again.';
+  String get errQueueRefused => isZh
+      ? '桌面端拒绝了该队列操作。'
+      : 'The desktop host refused this queue action.';
+  String get errPermissionStale => isZh
+      ? '该审批已在桌面端或其他设备处理。'
+      : 'This approval was already resolved elsewhere.';
+  String get errOrcaMutationRefused => isZh
+      ? 'Orca 拒绝了该操作，请检查当前会话状态后重试。'
+      : 'Orca refused this action. Check the session state and try again.';
   String get errInvalidWorkspace => isZh
       ? '工作区路径或项目配置无效，请检查后重试。'
       : 'Invalid workspace path or project configuration.';
@@ -1070,6 +1108,11 @@ class KiteonStrings {
       isZh ? '内容已按上下文截断以节省流量' : 'Diff compacted around changed hunks';
   String get workspaceDiffReadOnlyHint =>
       isZh ? '只读预览' : 'Read-only';
+  String get workspaceDiffRefreshTooltip =>
+      isZh ? '刷新' : 'Refresh';
+  String workspaceDiffTruncatedCount(int shown, int? total) => isZh
+      ? (total != null ? '仅显示前 $shown / $total 项' : '仅显示前 $shown+ 项')
+      : (total != null ? 'Showing first $shown of $total items' : 'Showing first $shown+ items');
   String get assistantsSectionTitle => isZh ? '助手' : 'Assistants';
   String get assistantThreadPrefix => isZh ? '助手' : 'Assistant';
   String get homeThreadBadge => isZh ? '主对话' : 'Home';
@@ -1087,14 +1130,19 @@ class KiteonStrings {
   String get dualControlPlanLabel => isZh ? '计划' : 'Plan';
   String get dualControlPlanOn => isZh ? '计划 · 开' : 'Plan: On';
   String get dualControlPermissionHeading => isZh ? '权限模式' : 'Permission Mode';
-  String get dualControlPlanHeading => isZh ? '交互模式' : 'Interaction Mode';
+  String get dualControlPlanHeading => isZh ? '规划模式' : 'Plan Mode';
   String get questionStepAnsweredHint => isZh ? '已答' : 'Answered';
 
   // Phase 2B: Server queue, steering, non-blocking async question & multi-pane focus
   String serverQueueTitle(int n) =>
-      isZh ? '服务端队列 ($n)' : 'Server queue ($n)';
-  String get serverQueueSteerLabel => isZh ? '转向 ↳' : 'Steer ↳';
+      isZh ? '待发送队列 ($n)' : 'Pending queue ($n)';
+  String get serverQueueSteerLabel => isZh ? '插话 ↳' : 'Steer ↳';
   String get serverQueueInterruptLabel => isZh ? '打断并发送' : 'Interrupt & send';
+  String get serverQueueInterruptConfirmTitle =>
+      isZh ? '打断当前生成并发送？' : 'Interrupt current turn and send?';
+  String get serverQueueInterruptConfirmBody => isZh
+      ? '这将中止当前正在运行的回复并立即发送该排队消息。'
+      : 'This stops the active turn and sends this queued message immediately.';
   String get serverQueueSendNowLabel => isZh ? '立即发送' : 'Send now';
   String get serverQueueResumeLabel => isZh ? '恢复队列' : 'Resume queue';
   String get serverQueuePausedStopped =>
@@ -1105,7 +1153,7 @@ class KiteonStrings {
       isZh ? '队列已暂停（服务已重启）' : 'Queue paused (restarted)';
   String get serverQueuePausedOther =>
       isZh ? '队列已暂停' : 'Queue paused';
-  String get serverQueueSteerBadge => isZh ? '转向' : 'Steer';
+  String get serverQueueSteerBadge => isZh ? '插话' : 'Steer';
   String get serverQueueReturnedBadge => isZh ? '已退回' : 'Returned';
   String get serverQueueItemPausedBadge => isZh ? '已暂停' : 'Paused';
   String get serverQueueEditTitle => isZh ? '编辑排队消息' : 'Edit queued message';
@@ -1113,16 +1161,19 @@ class KiteonStrings {
   String get serverQueueMoveUpTooltip => isZh ? '上移' : 'Move up';
   String get serverQueueMoveDownTooltip => isZh ? '下移' : 'Move down';
   String get asyncQuestionBadge =>
-      isZh ? '异步提问（不阻断输入）' : 'Async question (non-blocking)';
+      isZh ? '附加提问 · 可继续输入' : 'Async question · keep typing';
   String get asyncQuestionReplyAction => isZh ? '回复' : 'Reply';
   String get asyncQuestionSkipAction => isZh ? '跳过' : 'Skip';
   String serverQueueAttachmentCount(int n) =>
-      isZh ? '$n 张附件' : '$n img';
+      isZh ? '$n 张图片' : '$n img';
   String get serverQueueEditTooLarge =>
-      isZh ? '内容超过 512 KiB 上限' : 'Message exceeds 512 KiB limit';
+      isZh ? '内容超过 256 KB 上限' : 'Message exceeds 256 KB limit';
   String get serverQueueEditEmpty =>
       isZh ? '消息内容不能为空' : 'Message cannot be empty';
   String get serverQueueDismissErrorTooltip =>
       isZh ? '关闭错误提示' : 'Dismiss error';
-  String get multiPaneNeedsInputBadge => isZh ? '待处理' : 'Needs input';
+  String get multiPaneNeedsInputBadge => isZh ? '待审批' : 'Needs input';
+  String multiPaneHiddenNeedsInput(int paneNumber) => isZh
+      ? '窗格 $paneNumber 待审批 · 点击查看'
+      : 'Pane $paneNumber needs input · View';
 }

@@ -458,7 +458,12 @@ List<TaskHomeItem> buildTaskHomeItems({
       for (final b in TaskHomeTimeBucket.values) b: <ThreadSummary>[],
     };
     for (final t in filtered) {
-      buckets[taskHomeTimeBucket(t.updatedAt, now: refNow)]!.add(t);
+      final isActive =
+          t.status == 'waiting_permission' || t.status == 'running';
+      final bucket = isActive
+          ? TaskHomeTimeBucket.today
+          : taskHomeTimeBucket(t.updatedAt, now: refNow);
+      buckets[bucket]!.add(t);
     }
 
     String labelFor(TaskHomeTimeBucket b) => switch (b) {

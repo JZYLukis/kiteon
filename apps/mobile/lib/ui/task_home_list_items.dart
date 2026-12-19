@@ -1140,6 +1140,15 @@ class TaskHomeCompactThreadRow extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 4),
+                    if (thread.isAssistantThread) ...[
+                      Icon(
+                        Icons.smart_toy_outlined,
+                        key: Key('compact_thread_assistant_icon_${thread.threadId}'),
+                        size: 12,
+                        color: c.foregroundSubtle,
+                      ),
+                      const SizedBox(width: 4),
+                    ],
                     Expanded(
                       child: spans != null
                           ? Text.rich(
