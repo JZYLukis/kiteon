@@ -157,6 +157,10 @@ export interface DaemonHostConfig {
     token?: string;
     managed?: boolean;
   };
+  orca: {
+    url?: string;
+    allowInsecureRemote: boolean;
+  };
   acp: {
     agyCommand: string;
     enableAgy: boolean;
@@ -225,6 +229,10 @@ export interface PublicDaemonHostConfig {
     managed: boolean;
     tokenStatus: SecretStatusView;
   };
+  orca: {
+    url?: string;
+    allowInsecureRemote: boolean;
+  };
   acp: {
     agyCommand: string;
     enableAgy: boolean;
@@ -276,6 +284,10 @@ export interface DaemonHostConfigPatch {
     allowInsecureRemote?: boolean;
     managed?: boolean;
     tokenPatch?: SecretPatch;
+  };
+  orca?: {
+    url?: string | null;
+    allowInsecureRemote?: boolean;
   };
   acp?: {
     agyCommand?: string;
@@ -339,6 +351,9 @@ export function createDefaultHostConfig(daemonName = "Kiteon Host"): DaemonHostC
       url: DEFAULT_QWEN_SERVER_URL,
       allowInsecureRemote: false,
       managed: false,
+    },
+    orca: {
+      allowInsecureRemote: false,
     },
     acp: {
       agyCommand: DEFAULT_AGY_ENGINE.command,
@@ -539,6 +554,13 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
   const qwenManaged = rawQwen.managed === true;
   const qwenToken = normalizeOptionalString(rawQwen.token, "qwen.token", 512);
 
+  const rawOrca = (obj.orca && typeof obj.orca === "object" && !Array.isArray(obj.orca)
+    ? obj.orca
+    : {}) as Record<string, unknown>;
+  const orcaUrlRaw = normalizeOptionalString(rawOrca.url, "orca.url", 512);
+  const orcaUrl = orcaUrlRaw ? assertStrictWebSocketUrl(orcaUrlRaw, "orca.url").toString() : undefined;
+  const orcaAllowInsecureRemote = rawOrca.allowInsecureRemote === true;
+
   const rawAcp = (obj.acp && typeof obj.acp === "object" && !Array.isArray(obj.acp)
     ? obj.acp
     : {}) as Record<string, unknown>;
@@ -613,6 +635,10 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
       allowInsecureRemote: qwenAllowInsecureRemote,
       managed: qwenManaged,
       ...(qwenToken ? { token: qwenToken } : {}),
+    },
+    orca: {
+      ...(orcaUrl ? { url: orcaUrl } : {}),
+      allowInsecureRemote: orcaAllowInsecureRemote,
     },
     acp: {
       agyCommand,
@@ -748,6 +774,18 @@ export function applyHostConfigPatch(
       managed:
         patch.qwen?.managed !== undefined ? patch.qwen.managed : Boolean(current.qwen.managed),
       token: applySecretPatch(current.qwen.token, patch.qwen?.tokenPatch, "qwen.token"),
+    },
+    orca: {
+      url:
+        patch.orca?.url === null
+          ? undefined
+          : patch.orca?.url !== undefined
+            ? patch.orca.url
+            : current.orca.url,
+      allowInsecureRemote:
+        patch.orca?.allowInsecureRemote !== undefined
+          ? patch.orca.allowInsecureRemote
+          : current.orca.allowInsecureRemote,
     },
     acp: {
       agyCommand: patch.acp?.agyCommand !== undefined ? patch.acp.agyCommand : current.acp.agyCommand,
@@ -943,6 +981,10 @@ export function toPublicHostConfig(
         hasSavedConfigSecret: Boolean(config.qwen.token?.trim()),
         hasEnvSecret: Boolean(env.QWEN_SERVER_TOKEN?.trim()),
       },
+    },
+    orca: {
+      ...(config.orca.url ? { url: config.orca.url } : {}),
+      allowInsecureRemote: config.orca.allowInsecureRemote,
     },
     acp: {
       agyCommand: config.acp.agyCommand,

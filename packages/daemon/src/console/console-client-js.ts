@@ -1371,6 +1371,7 @@ export const CONSOLE_APP_JS = String.raw`(function () {
 
   function renderCapabilityCard() {
     var s = state.status;
+    if (window.kiteonRenderOrcaPanel) { window.kiteonRenderOrcaPanel(s); }
     var body = document.getElementById("capability-card-body");
     var pill = document.getElementById("cap-continuity-pill");
     if (!s || !s.capabilities || !body) return;

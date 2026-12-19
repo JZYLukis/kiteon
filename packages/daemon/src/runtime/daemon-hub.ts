@@ -28,6 +28,8 @@ import {
   buildAcpEngineConfigs,
   createBackendFromHostConfig,
   CreateBackendParams,
+  loadOrcaBridgeModule,
+  OrcaBridgeModuleLike,
 } from "./backend-factory.js";
 import { listConnectorManifests, resolveExternalBridgeSecrets } from "./connector-registry.js";
 import { discoverLocalHostsAndEngines, LocalDiscoveryReport } from "./discovery.js";
@@ -88,7 +90,7 @@ export interface EngineVerificationEntry {
 export interface LiveHandshakeProbeItem {
   id: string;
   name: string;
-  kind: "paseo" | "opencode" | "qwen" | "acp" | "external";
+  kind: "paseo" | "opencode" | "qwen" | "orca" | "acp" | "external";
   ok: boolean;
   latencyMs: number;
   verificationTier: VerificationTier;
@@ -132,6 +134,7 @@ export interface DaemonStatusSnapshot {
   connectedClients: ConnectedClientInfo[];
   pairedClients: PairedClientRecord[];
   config: PublicDaemonHostConfig;
+  orcaPairing?: Record<string, unknown>;
   managedServers: Record<ManagedServerKind, ManagedServerStatus>;
   discovery?: LocalDiscoveryReport;
 }
@@ -145,20 +148,43 @@ export interface DaemonHubOptions {
   env?: NodeJS.ProcessEnv;
   daemonVersion?: string;
   backendFactory?: (params: CreateBackendParams) => Promise<KiteonSessionBackend>;
+  orcaBridgeLoader?: () => Promise<OrcaBridgeModuleLike>;
   managedServerOptions?: Omit<ManagedServerSupervisorOptions, "env" | "logHub">;
   onStateChange?: () => void;
   onRequestQuit?: () => void;
+}
+
+function readOrcaPairingSecretsAndHash(dataDir: string): { hash: string; secrets: string[] } {
+  const fp = path.join(dataDir, "orca-pairing.json");
+  if (!fs.existsSync(fp)) return { hash: "", secrets: [] };
+  try {
+    const raw = fs.readFileSync(fp);
+    const hash = crypto.createHash("sha256").update(raw).digest("hex");
+    const parsed = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
+    const secrets: string[] = [];
+    for (const key of ["deviceToken", "deviceEd25519PrivateKeyB64", "relayInviteToken"]) {
+      const val = parsed?.[key];
+      if (typeof val === "string" && val.trim().length > 0) {
+        secrets.push(val.trim());
+      }
+    }
+    return { hash, secrets };
+  } catch {
+    return { hash: "", secrets: [] };
+  }
 }
 
 function backendConfigSignature(
   config: DaemonHostConfig,
   secrets: EffectiveSecrets,
   env: NodeJS.ProcessEnv,
+  orcaPairingHash = "",
 ): string {
   const enabled = config.enabledBackends;
   const hasPaseo = enabled.includes("paseo");
   const hasOpenCode = enabled.includes("opencode");
   const hasQwen = enabled.includes("qwen");
+  const hasOrca = enabled.includes("orca");
   const hasAcp = enabled.includes("acp");
   const externalBridges = (config.externalBridges ?? [])
     .filter((ext) => ext.enabled)
@@ -192,6 +218,13 @@ function backendConfigSignature(
           allowInsecureRemote: config.qwen.allowInsecureRemote,
           managed: Boolean(config.qwen.managed),
           token: secrets.qwenToken ?? "",
+        }
+      : null,
+    orca: hasOrca
+      ? {
+          url: config.orca.url ?? "",
+          allowInsecureRemote: config.orca.allowInsecureRemote,
+          pairingHash: orcaPairingHash,
         }
       : null,
     acp: hasAcp
@@ -236,6 +269,7 @@ export class DaemonHub {
   private readonly cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string; qwenToken?: string };
   private readonly env: NodeJS.ProcessEnv;
   private readonly backendFactory: (params: CreateBackendParams) => Promise<KiteonSessionBackend>;
+  private readonly orcaBridgeLoader: () => Promise<OrcaBridgeModuleLike>;
   private readonly onStateChange?: () => void;
   private readonly onRequestQuit?: () => void;
 
@@ -262,6 +296,7 @@ export class DaemonHub {
     this.env = options.env ?? process.env;
     this.daemonVersion = options.daemonVersion ?? "1.0.2";
     this.backendFactory = options.backendFactory ?? createBackendFromHostConfig;
+    this.orcaBridgeLoader = options.orcaBridgeLoader ?? loadOrcaBridgeModule;
     this.onStateChange = options.onStateChange;
     this.onRequestQuit = options.onRequestQuit;
     this.identityHost = new DaemonIdentityHost(this.dataDir, this.config.daemonName);
@@ -334,6 +369,7 @@ export class DaemonHub {
 
   private syncRedactedSecrets(): void {
     const secrets = this.getEffectiveSecrets();
+    const orcaSecrets = readOrcaPairingSecretsAndHash(this.dataDir).secrets;
     this.logHub.setRedactedSecrets([
       secrets.relayToken,
       secrets.paseoPassword,
@@ -352,6 +388,7 @@ export class DaemonHub {
       this.env.OPENCODE_SERVER_PASSWORD,
       this.env.QWEN_SERVER_TOKEN,
       ...resolveExternalBridgeSecrets(this.config, this.env),
+      ...orcaSecrets,
     ]);
   }
 
@@ -488,9 +525,140 @@ export class DaemonHub {
     const report = await discoverLocalHostsAndEngines(this.config, {
       env: this.env,
       skipNetworkProbe: options?.skipNetworkProbe,
+      dataDir: this.dataDir,
     });
     this.latestDiscovery = report;
     return report;
+  }
+
+  getOrcaPairingStatus(): Record<string, unknown> {
+    const fp = path.join(this.dataDir, "orca-pairing.json");
+    if (!fs.existsSync(fp)) return { paired: false };
+    try {
+      const parsed = JSON.parse(fs.readFileSync(fp, "utf8")) as Record<string, unknown>;
+      return {
+        paired: true,
+        ...(typeof parsed.authKind === "string" ? { authKind: parsed.authKind } : {}),
+        ...(typeof parsed.endpoint === "string" ? { endpoint: parsed.endpoint } : {}),
+        ...(typeof parsed.endpointKind === "string" ? { endpointKind: parsed.endpointKind } : {}),
+        ...(typeof parsed.hostKeyFingerprint === "string"
+          ? { hostKeyFingerprint: parsed.hostKeyFingerprint }
+          : {}),
+        ...(typeof parsed.scope === "string" ? { scope: parsed.scope } : {}),
+        hasRelay: parsed.hasRelay === true,
+        ...(typeof parsed.installationId === "string"
+          ? { installationIdPrefix: parsed.installationId.slice(0, 8) }
+          : {}),
+        ...(typeof parsed.deviceId === "string" ? { deviceId: parsed.deviceId } : {}),
+        ...(typeof parsed.preferredCipher === "string"
+          ? { preferredCipher: parsed.preferredCipher }
+          : {}),
+        ...(typeof parsed.pairedAt === "number" ? { pairedAt: parsed.pairedAt } : {}),
+        ...(typeof parsed.updatedAt === "number" ? { updatedAt: parsed.updatedAt } : {}),
+      };
+    } catch {
+      return { paired: false };
+    }
+  }
+
+  async loadOrcaModule(): Promise<OrcaBridgeModuleLike> {
+    return this.orcaBridgeLoader();
+  }
+
+  async confirmOrcaPairingSerialized(
+    parsed: unknown,
+    options: { allowInsecureRemote: boolean; deviceLabel?: string },
+  ): Promise<{ pairing: Record<string, unknown>; config: PublicDaemonHostConfig }> {
+    const run = this.configQueue.then(async () => {
+      const mod = await this.orcaBridgeLoader();
+      const pairingPath = path.join(this.dataDir, "orca-pairing.json");
+      const prevRaw = fs.existsSync(pairingPath) ? fs.readFileSync(pairingPath) : null;
+      const nextCreds = await mod.runOrcaPairingHandshake(parsed, {
+        allowInsecureRemote: options.allowInsecureRemote,
+        timeoutMs: 10_000,
+      });
+      for (const secret of mod.extractOrcaSecrets(nextCreds)) {
+        this.logHub.addRedactedSecret(secret);
+      }
+      mod.saveOrcaPairingCredentials(this.dataDir, nextCreds);
+      try {
+        const nextEnabled = this.config.enabledBackends.includes("orca")
+          ? [...this.config.enabledBackends]
+          : [...this.config.enabledBackends, "orca" as const];
+        const credsRec = nextCreds as { endpoint?: string };
+        const nextConfig = applyHostConfigPatch(this.config, {
+          enabledBackends: nextEnabled,
+          orca: {
+            url: credsRec.endpoint ?? null,
+            allowInsecureRemote: options.allowInsecureRemote,
+          },
+        });
+        const applied = await this.applyNormalizedConfigInner(nextConfig, { skipSaveToDisk: false });
+        return {
+          pairing: mod.toPublicOrcaPairingStatus(nextCreds),
+          config: applied.config,
+        };
+      } catch (err) {
+        // Atomic rollback of orca-pairing.json if live reload fails
+        if (prevRaw !== null) {
+          fs.writeFileSync(pairingPath, prevRaw, { mode: 0o600 });
+        } else if (fs.existsSync(pairingPath)) {
+          fs.unlinkSync(pairingPath);
+        }
+        this.syncRedactedSecrets();
+        throw err;
+      }
+    });
+    this.configQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  async unpairOrcaSerialized(options: {
+    fallbackToAcp?: boolean;
+  }): Promise<{ unpaired: boolean; pairing: Record<string, unknown>; config: PublicDaemonHostConfig }> {
+    const run = this.configQueue.then(async () => {
+      const pairingPath = path.join(this.dataDir, "orca-pairing.json");
+      const removePairingFile = () => {
+        if (fs.existsSync(pairingPath)) {
+          fs.unlinkSync(pairingPath);
+          return true;
+        }
+        return false;
+      };
+      const enabled = this.config.enabledBackends;
+      const isOnlyOrca = enabled.length === 1 && enabled[0] === "orca";
+      let nextConfig: DaemonHostConfig;
+      if (isOnlyOrca && options.fallbackToAcp) {
+        nextConfig = applyHostConfigPatch(this.config, {
+          backend: "acp",
+          enabledBackends: ["acp"],
+          orca: { url: null, allowInsecureRemote: false },
+        });
+      } else if (isOnlyOrca) {
+        // Keep "orca" enabled in unpaired state without throwing "At least one backend must be enabled".
+        removePairingFile();
+        nextConfig = applyHostConfigPatch(this.config, {
+          orca: { url: null, allowInsecureRemote: false },
+        });
+      } else {
+        const remaining = enabled.filter((k) => k !== "orca");
+        nextConfig = applyHostConfigPatch(this.config, {
+          enabledBackends: remaining,
+          backend: this.config.backend === "orca" ? remaining[0]! : this.config.backend,
+          orca: { url: null, allowInsecureRemote: false },
+        });
+      }
+      const applied = await this.applyNormalizedConfigInner(nextConfig, { skipSaveToDisk: false });
+      const unpaired = isOnlyOrca && !options.fallbackToAcp ? true : removePairingFile();
+      this.syncRedactedSecrets();
+      return {
+        unpaired,
+        pairing: { paired: false },
+        config: applied.config,
+      };
+    });
+    this.configQueue = run.catch(() => undefined);
+    return run;
   }
 
   async probeActiveBackend(): Promise<{ engines: EngineDescriptor[]; defaultEngineId: string }> {
@@ -669,6 +837,30 @@ export class DaemonHub {
           this.config.qwen.allowInsecureRemote,
         ),
       );
+    }
+
+    if (this.config.enabledBackends.includes("orca")) {
+      const conn = connectorMap.get("orca");
+      const paired = fs.existsSync(path.join(this.dataDir, "orca-pairing.json"));
+      const ok = paired && (conn ? conn.status === "online" : false);
+      results.push({
+        id: "orca",
+        name: "Orca Desktop Bridge",
+        kind: "orca",
+        ok,
+        latencyMs: 0,
+        verificationTier: "contract_verified",
+        authRequired: !paired,
+        ...(!ok
+          ? {
+              error: this.logHub.redactText(
+                !paired
+                  ? "Orca is not paired yet (paste an orca://pair code in the console)"
+                  : conn?.error || "Orca bridge offline",
+              ),
+            }
+          : {}),
+      });
     }
 
     if (this.config.enabledBackends.includes("acp")) {
@@ -978,9 +1170,10 @@ export class DaemonHub {
       buildAcpEngineConfigs(nextConfig);
     }
 
+    const orcaPairingHash = readOrcaPairingSecretsAndHash(this.dataDir).hash;
     const needBackendSwap =
-      backendConfigSignature(prevConfig, prevSecrets, this.env) !==
-      backendConfigSignature(nextConfig, nextSecrets, this.env);
+      backendConfigSignature(prevConfig, prevSecrets, this.env, orcaPairingHash) !==
+      backendConfigSignature(nextConfig, nextSecrets, this.env, orcaPairingHash);
     const needRelayReload =
       relayConfigSignature(prevConfig, prevSecrets) !==
       relayConfigSignature(nextConfig, nextSecrets);
@@ -1154,7 +1347,7 @@ export class DaemonHub {
           modelsCount: eng.models?.length ?? 0,
         };
       }
-      if (origin === "opencode" || origin === "qwen") {
+      if (origin === "opencode" || origin === "qwen" || origin === "orca") {
         return {
           id: eng.id,
           name: eng.connectorName ? `${eng.name} (${eng.connectorName})` : eng.name,
@@ -1214,6 +1407,7 @@ export class DaemonHub {
       connectedClients: this.wsServer ? this.wsServer.sessionRouter.listConnectedClients() : [],
       pairedClients: this.identityHost.identityStore.listPairedClients(),
       config: toPublicHostConfig(this.config, this.cliSecrets, this.env),
+      orcaPairing: this.getOrcaPairingStatus(),
       managedServers: this.managedServers.getAllStatuses(this.config),
       ...(this.latestDiscovery ? { discovery: this.latestDiscovery } : {}),
     };

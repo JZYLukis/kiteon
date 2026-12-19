@@ -9,6 +9,8 @@ import { DaemonHostConfigPatch } from "../runtime/host-config.js";
 import { DaemonHub, PairingOfferSnapshot } from "../runtime/daemon-hub.js";
 import { DaemonLogLevel } from "../runtime/log-hub.js";
 import { CONSOLE_APP_JS, CONSOLE_LOCKED_JS } from "./console-client-js.js";
+import { CONSOLE_ORCA_PAIRING_JS } from "./console-orca-js.js";
+import { OrcaPairingRouteHandler } from "./orca-pairing-routes.js";
 import {
   BRAND_MARK_SVG,
   CONSOLE_APP_HTML,
@@ -94,6 +96,7 @@ export class KiteonConsoleServer {
   private readonly launchTokens = new Map<string, PendingLaunchToken>();
   private readonly sessions = new Map<string, ActiveSession>();
   private readonly pairingSvgs = new Map<string, CachedPairingSvg>();
+  private readonly orcaPairingRoutes: OrcaPairingRouteHandler;
 
   constructor(options: KiteonConsoleServerOptions) {
     this.hub = options.hub;
@@ -111,6 +114,7 @@ export class KiteonConsoleServer {
       options.setShortcuts ??
       ((mutation) => updateDesktopShortcuts({ dataDir: this.hub.dataDir }, mutation));
     this.hub.logHub.pinRedactedSecret(this.ipcSecret);
+    this.orcaPairingRoutes = new OrcaPairingRouteHandler(this.hub);
   }
 
   get port(): number {
@@ -224,6 +228,7 @@ export class KiteonConsoleServer {
     this.launchTokens.clear();
     this.sessions.clear();
     this.pairingSvgs.clear();
+    this.orcaPairingRoutes.clear();
     if (!this.httpServer) return;
     const srv = this.httpServer;
     this.httpServer = null;
@@ -287,11 +292,11 @@ export class KiteonConsoleServer {
     return sid;
   }
 
-  private isAuthenticatedSession(req: IncomingMessage): boolean {
+  private getAuthenticatedSessionId(req: IncomingMessage): string | null {
     const now = Date.now();
     this.pruneExpiredSessions(now);
     const candidates = parseCookieValues(req.headers.cookie, CONSOLE_COOKIE_NAME);
-    if (candidates.length === 0) return false;
+    if (candidates.length === 0) return null;
     let matchedKey: string | null = null;
     for (const candidate of candidates) {
       if (!candidate || candidate.length > 256) continue;
@@ -301,11 +306,11 @@ export class KiteonConsoleServer {
         }
       }
     }
-    if (!matchedKey) return false;
+    if (!matchedKey) return null;
     const entry = this.sessions.get(matchedKey);
-    if (!entry) return false;
+    if (!entry) return null;
     entry.lastSeenAt = now;
-    return true;
+    return matchedKey;
   }
 
   private cachePairingSvg(offer: PairingOfferSnapshot): string {
@@ -570,7 +575,8 @@ export class KiteonConsoleServer {
     }
 
     // 6. Session Gate for Console UI & Authenticated APIs
-    const authed = this.isAuthenticatedSession(req);
+    const consoleSid = this.getAuthenticatedSessionId(req);
+    const authed = consoleSid !== null;
 
     if ((method === "GET" || method === "HEAD") && (pathname === "/" || pathname === "/index.html")) {
       if (!authed) {
@@ -591,6 +597,20 @@ export class KiteonConsoleServer {
         200,
         "application/javascript; charset=utf-8",
         method === "HEAD" ? "" : CONSOLE_APP_JS,
+      );
+      return;
+    }
+
+    if ((method === "GET" || method === "HEAD") && pathname === "/console-orca.js") {
+      if (!authed) {
+        this.sendJson(res, 401, { ok: false, error: "Authentication required" });
+        return;
+      }
+      this.sendText(
+        res,
+        200,
+        "application/javascript; charset=utf-8",
+        method === "HEAD" ? "" : CONSOLE_ORCA_PAIRING_JS,
       );
       return;
     }
@@ -668,6 +688,14 @@ export class KiteonConsoleServer {
       }
 
       try {
+        if (pathname.startsWith("/api/orca/")) {
+          const orcaRes = await this.orcaPairingRoutes.handle(pathname, body, consoleSid!);
+          if (orcaRes) {
+            this.sendJson(res, orcaRes.status, orcaRes.body);
+            return;
+          }
+        }
+
         if (pathname === "/api/pairing/issue") {
           const interfaceUrl = typeof body.interfaceUrl === "string" ? body.interfaceUrl : undefined;
           const ttlSeconds = typeof body.ttlSeconds === "number" ? body.ttlSeconds : undefined;

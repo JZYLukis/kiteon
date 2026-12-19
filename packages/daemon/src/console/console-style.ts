@@ -1366,6 +1366,8 @@ export const CONSOLE_APP_HTML = `<!doctype html>
           </label>
         </div>
 
+        <div id="orca-pairing-panel"></div>
+
         <div id="acp-settings">
           <div class="grid-2">
             <div>
@@ -1529,6 +1531,7 @@ RELAY_ACCESS_TOKEN="replace-with-strong-secret" docker compose up -d --build</di
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/console-orca.js"></script>
   <script src="/console.js"></script>
 </body>
 </html>

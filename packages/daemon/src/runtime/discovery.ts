@@ -46,11 +46,17 @@ export interface DiscoveredQwenHost {
   detail?: string;
 }
 
+export interface DiscoveredOrcaHost {
+  bridgeAvailable: boolean;
+  paired: boolean;
+}
+
 export interface LocalDiscoveryReport {
   scannedAt: number;
   paseo: DiscoveredPaseoHost;
   opencode: DiscoveredOpenCodeHost;
   qwen: DiscoveredQwenHost;
+  orca: DiscoveredOrcaHost;
   engines: DiscoveredAcpEngine[];
 }
 
@@ -173,6 +179,15 @@ export function isQwenBridgePackageAvailable(): boolean {
   return candidates.some((cand) => fs.existsSync(cand));
 }
 
+export function isOrcaBridgePackageAvailable(): boolean {
+  const candidates = [
+    path.resolve(import.meta.dirname, "../../../../bridges/orca/dist/src/index.js"),
+    path.resolve(import.meta.dirname, "../../../../bridge-orca/dist/src/index.js"),
+    path.resolve(import.meta.dirname, "../../../../../node_modules/@kiteon/bridge-orca/dist/src/index.js"),
+  ];
+  return candidates.some((cand) => fs.existsSync(cand));
+}
+
 function probeTcpReachable(host: string, port: number, timeoutMs = 800): Promise<{ ok: boolean; latencyMs?: number }> {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -212,12 +227,16 @@ function isLoopbackHost(hostname: string): boolean {
  */
 export async function discoverLocalHostsAndEngines(
   config: DaemonHostConfig,
-  options?: { env?: NodeJS.ProcessEnv; skipNetworkProbe?: boolean },
+  options?: { env?: NodeJS.ProcessEnv; skipNetworkProbe?: boolean; dataDir?: string },
 ): Promise<LocalDiscoveryReport> {
   const env = options?.env ?? process.env;
   const bridgeAvailable = isPaseoBridgePackageAvailable();
   const opencodeBridgeAvailable = isOpenCodeBridgePackageAvailable();
   const qwenBridgeAvailable = isQwenBridgePackageAvailable();
+  const orcaBridgeAvailable = isOrcaBridgePackageAvailable();
+  const orcaPaired = Boolean(
+    options?.dataDir && fs.existsSync(path.join(options.dataDir, "orca-pairing.json")),
+  );
   const opencodeCliPath = resolveCommandOnPath("opencode", env);
   const qwenCliPath = resolveCommandOnPath("qwen", env);
 
@@ -405,6 +424,10 @@ export async function discoverLocalHostsAndEngines(
       ...(qwenCliPath ? { cliPath: qwenCliPath } : {}),
       ...(qwenLatencyMs !== undefined ? { latencyMs: qwenLatencyMs } : {}),
       ...(qwenDetail ? { detail: qwenDetail } : {}),
+    },
+    orca: {
+      bridgeAvailable: orcaBridgeAvailable,
+      paired: orcaPaired,
     },
     engines,
   };

@@ -1,0 +1,209 @@
+/**
+ * Standalone bilingual Orca two-step pairing UI script fragment for the local
+ * Kiteon Daemon management console.
+ *
+ * Security rule: pasting an `orca://pair` code ONLY fills the input — it NEVER
+ * auto-submits. Users must preview the endpoint & host key fingerprint first
+ * and explicitly click Confirm before any handshake occurs.
+ */
+export const CONSOLE_ORCA_PAIRING_JS = String.raw`
+(function() {
+  var pendingOrcaPreview = null;
+
+  function orcaStrings() {
+    var zh = document.documentElement.lang === "zh";
+    return zh ? {
+      title: "Orca 桌面桥接（E2EE v2 两步配对）",
+      desc: "仅通过官方 Orca E2EE v2 配对 WebSocket 接入结构化会话（零私有文件读取、零端口扫描）。粘贴配对码不会自动连接。",
+      inputPlaceholder: "粘贴 orca://pair?code=... 或裸配对码",
+      previewBtn: "预检配对码",
+      confirmBtn: "确认信任并连接",
+      cancelBtn: "取消",
+      unpairBtn: "解除配对",
+      insecureLabel: "允许非回环 ws:// 地址（Orca 仍启用 E2EE v2 与公钥钉扎）",
+      pairedBadge: "已配对",
+      unpairedBadge: "未配对",
+      fingerprintLabel: "宿主机公钥指纹：",
+      endpointLabel: "目标端点：",
+      changedWarn: "警告：宿主机公钥指纹与当前已配对设备不同！确认将替换现有信任绑定。",
+      previewReady: "请核对端点与指纹后点击确认。",
+      pairedOk: "已成功配对并热重载 Orca 桥接。",
+      unpairedOk: "已解除 Orca 配对。",
+      pasteNotice: "已粘贴配对码。请点击「预检配对码」查看指纹，不会自动连接。"
+    } : {
+      title: "Orca Desktop Bridge (E2EE v2 Two-Step Pairing)",
+      desc: "Connects to structured Orca sessions over paired E2EE v2 WebSocket (zero private files, zero port scans). Pasting never auto-connects.",
+      inputPlaceholder: "Paste orca://pair?code=... or raw pairing code",
+      previewBtn: "Preview Pairing Code",
+      confirmBtn: "Confirm Trust & Connect",
+      cancelBtn: "Cancel",
+      unpairBtn: "Unpair Orca",
+      insecureLabel: "Allow non-loopback ws:// endpoint (Orca still enforces E2EE v2 + pinned key)",
+      pairedBadge: "Paired",
+      unpairedBadge: "Unpaired",
+      fingerprintLabel: "Host key fingerprint: ",
+      endpointLabel: "Endpoint: ",
+      changedWarn: "Warning: host key fingerprint differs from the currently paired Orca host!",
+      previewReady: "Verify the endpoint and fingerprint, then click Confirm.",
+      pairedOk: "Orca paired and hot-reloaded successfully.",
+      unpairedOk: "Orca unpaired.",
+      pasteNotice: "Pairing code pasted. Click Preview Pairing Code to inspect the fingerprint."
+    };
+  }
+
+  function renderOrcaPanel(status) {
+    var host = document.getElementById("orca-pairing-panel");
+    if (!host) return;
+    var s = orcaStrings();
+    var p = (status && status.orcaPairing) || { paired: false };
+    var badgeText = p.paired ? s.pairedBadge : s.unpairedBadge;
+    var badgeCls = p.paired ? "pill pill-ok" : "pill";
+    var summaryHtml = p.paired
+      ? '<div class="small mono">' + s.endpointLabel + escapeHtml(p.endpoint || "") +
+        ' &middot; ' + s.fingerprintLabel + '<strong>' + escapeHtml(p.hostKeyFingerprint || "") + '</strong>' +
+        ' &middot; ' + escapeHtml(p.authKind || "") + '</div>'
+      : "";
+    var previewHtml = "";
+    if (pendingOrcaPreview) {
+      var warn = pendingOrcaPreview.existingHostKeyChanged
+        ? '<div class="small" style="color:#b42318;font-weight:600;margin-top:6px;">' + s.changedWarn + '</div>'
+        : "";
+      var insecureBox = pendingOrcaPreview.requiresInsecureRemoteConfirm
+        ? '<label class="check-row" style="margin-top:6px;"><input type="checkbox" id="orca-insecure-confirm" /> <span>' + s.insecureLabel + '</span></label>'
+        : "";
+      previewHtml =
+        '<div style="border:1px solid #d0d5dd;border-radius:8px;padding:10px;margin-top:8px;">' +
+        '<div class="small mono">' + s.endpointLabel + escapeHtml(pendingOrcaPreview.endpoint) + ' (' + escapeHtml(pendingOrcaPreview.endpointKind) + ')</div>' +
+        '<div class="small mono" style="margin-top:4px;">' + s.fingerprintLabel + '<strong style="letter-spacing:0.06em;">' + escapeHtml(pendingOrcaPreview.hostKeyFingerprint) + '</strong></div>' +
+        warn + insecureBox +
+        '<div class="row" style="gap:8px;margin-top:8px;">' +
+        '<button class="btn btn-primary btn-sm" id="btn-orca-confirm" type="button">' + s.confirmBtn + '</button>' +
+        '<button class="btn btn-sm" id="btn-orca-cancel" type="button">' + s.cancelBtn + '</button>' +
+        '</div></div>';
+    }
+    host.innerHTML =
+      '<div class="field" style="margin-top:12px;">' +
+      '<div class="row" style="justify-content:space-between;align-items:center;">' +
+      '<strong>' + s.title + '</strong><span class="' + badgeCls + '">' + badgeText + '</span></div>' +
+      '<div class="small" style="margin-top:4px;">' + s.desc + '</div>' +
+      summaryHtml +
+      '<div class="row" style="gap:8px;margin-top:8px;">' +
+      '<input class="input mono" id="orca-pair-input" type="password" autocomplete="off" placeholder="' + s.inputPlaceholder + '" />' +
+      '<button class="btn btn-sm" id="btn-orca-preview" type="button">' + s.previewBtn + '</button>' +
+      (p.paired ? '<button class="btn btn-sm" id="btn-orca-unpair" type="button">' + s.unpairBtn + '</button>' : '') +
+      '</div>' +
+      '<div class="small" id="orca-pair-feedback" style="margin-top:4px;"></div>' +
+      previewHtml +
+      '</div>';
+
+    var inputEl = document.getElementById("orca-pair-input");
+    var feedbackEl = document.getElementById("orca-pair-feedback");
+    if (inputEl && feedbackEl) {
+      inputEl.addEventListener("paste", function() {
+        feedbackEl.textContent = s.pasteNotice;
+      });
+    }
+    var prevBtn = document.getElementById("btn-orca-preview");
+    if (prevBtn) {
+      prevBtn.addEventListener("click", function() {
+        var val = inputEl ? inputEl.value.trim() : "";
+        if (!val) return;
+        fetch("/api/orca/pair/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pairingInput: val })
+        })
+          .then(function(r) { return r.json(); })
+          .then(function(data) {
+            if (!data.ok) {
+              if (feedbackEl) feedbackEl.textContent = data.error || "Preview failed";
+              return;
+            }
+            pendingOrcaPreview = data.preview;
+            renderOrcaPanel(status);
+            var fb = document.getElementById("orca-pair-feedback");
+            if (fb) fb.textContent = s.previewReady;
+          })
+          .catch(function(err) {
+            if (feedbackEl) feedbackEl.textContent = String(err);
+          });
+      });
+    }
+    var confirmBtn = document.getElementById("btn-orca-confirm");
+    if (confirmBtn && pendingOrcaPreview) {
+      confirmBtn.addEventListener("click", function() {
+        var insecureCheck = document.getElementById("orca-insecure-confirm");
+        var allowInsecure = Boolean(insecureCheck && insecureCheck.checked);
+        fetch("/api/orca/pair/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            previewToken: pendingOrcaPreview.previewToken,
+            expectedFingerprint: pendingOrcaPreview.hostKeyFingerprint,
+            allowInsecureRemote: allowInsecure
+          })
+        })
+          .then(function(r) { return r.json(); })
+          .then(function(data) {
+            if (!data.ok) {
+              var fb = document.getElementById("orca-pair-feedback");
+              if (fb) fb.textContent = data.error || "Confirm failed";
+              return;
+            }
+            pendingOrcaPreview = null;
+            renderOrcaPanel(data.status || status);
+            var fbOk = document.getElementById("orca-pair-feedback");
+            if (fbOk) fbOk.textContent = s.pairedOk;
+          })
+          .catch(function(err) {
+            var fb = document.getElementById("orca-pair-feedback");
+            if (fb) fb.textContent = String(err);
+          });
+      });
+    }
+    var cancelBtn = document.getElementById("btn-orca-cancel");
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", function() {
+        pendingOrcaPreview = null;
+        renderOrcaPanel(status);
+      });
+    }
+    var unpairBtn = document.getElementById("btn-orca-unpair");
+    if (unpairBtn) {
+      unpairBtn.addEventListener("click", function() {
+        fetch("/api/orca/unpair", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({})
+        })
+          .then(function(r) { return r.json(); })
+          .then(function(data) {
+            if (!data.ok) {
+              var fb = document.getElementById("orca-pair-feedback");
+              if (fb) fb.textContent = data.error || "Unpair failed";
+              return;
+            }
+            pendingOrcaPreview = null;
+            renderOrcaPanel(data.status || { orcaPairing: { paired: false } });
+            var fbOk = document.getElementById("orca-pair-feedback");
+            if (fbOk) fbOk.textContent = s.unpairedOk;
+          })
+          .catch(function(err) {
+            var fb = document.getElementById("orca-pair-feedback");
+            if (fb) fb.textContent = String(err);
+          });
+      });
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  window.kiteonRenderOrcaPanel = renderOrcaPanel;
+})();
+`;

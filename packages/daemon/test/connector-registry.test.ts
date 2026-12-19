@@ -165,6 +165,8 @@ test("connector-registry: built-in manifests, lossless v1 migration, and strict 
   assert.equal(BUILTIN_CONNECTOR_MANIFESTS.paseo.verificationTier, "gate0_verified");
   assert.equal(BUILTIN_CONNECTOR_MANIFESTS.opencode.verificationTier, "contract_verified");
   assert.equal(BUILTIN_CONNECTOR_MANIFESTS.qwen.verificationTier, "contract_verified");
+  assert.equal(BUILTIN_CONNECTOR_MANIFESTS.orca.verificationTier, "contract_verified");
+  assert.equal(BUILTIN_CONNECTOR_MANIFESTS.orca.deleteSemantics, "archive");
 
   // Dynamic ACP tier reflects verified built-ins vs custom presets
   const cfg = createDefaultHostConfig("Test Host");
@@ -205,10 +207,10 @@ test("connector-registry: built-in manifests, lossless v1 migration, and strict 
   assert.ok(!JSON.stringify(pub).includes("super-secret-dsh-tok"));
 
   const manifests = listConnectorManifests(patched);
-  assert.equal(manifests.length, 5);
-  assert.equal(manifests[4]?.connectorId, "dsh-local");
-  assert.equal(manifests[4]?.verificationTier, "unverified_custom");
-  assert.equal(manifests[4]?.source, "npm_package");
+  assert.equal(manifests.length, 6);
+  assert.equal(manifests[5]?.connectorId, "dsh-local");
+  assert.equal(manifests[5]?.verificationTier, "unverified_custom");
+  assert.equal(manifests[5]?.source, "npm_package");
 
   // Security negative cases
   assert.throws(
