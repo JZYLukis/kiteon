@@ -250,8 +250,15 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
         assert.equal(caps.capabilities.imageAttachments.level, "native");
 
         const wsSnap = bridge.listWorkspaces();
-        assert.equal(wsSnap.workspaces.some((w) => w.workspaceId === "wt_bot"), false);
-        assert.deepEqual(bridge.listThreads().map((t) => t.threadId), ["sess_1"]);
+        const botWs = wsSnap.workspaces.find((w) => w.workspaceId === "wt_bot");
+        assert.equal(botWs?.category, "assistant");
+        assert.equal(botWs?.kind, "directory");
+        assert.equal(botWs?.projectId, undefined);
+        const visibleThreads = bridge.listThreads();
+        assert.ok(visibleThreads.some((t) => t.threadId === "sess_1"));
+        assert.equal(visibleThreads.find((t) => t.threadId === "sess_bot")?.workspaceCategory, "assistant");
+        assert.equal(caps.extensions?.workspaceDiff, true);
+        assert.equal(caps.extensions?.resolvedByDevice, true);
 
         // P1-5: subscribeThread delivers initial events in batch with zero duplicate pushes
         const pushed: Array<{ type: string; fullReset?: boolean; event?: { kind: string; payload: Record<string, unknown> } }> = [];
@@ -674,5 +681,196 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
     const blocks = await uploadPromptImagesToOrca(fakeTransport, "s1", [{ mimeType: "image/png", data: Buffer.from("hi").toString("base64") }], []);
     assert.equal(blocks[0]?.path, "/tmp/fallback.png");
     assert.ok(clipCalls.includes("clipboard.abortImageUpload"), "Must abort orphaned uploadId after fallback");
+  });
+
+  it("Phase 2A-0 & 2A-2: real worktree.ps fields, resolution/plan/patch.head, resolvedByDevice perspectives, and dual plan+permission config", async () => {
+    const { OrcaCatalogCache } = await import("../src/orca-catalog.js");
+    const { buildSessionConfigSnapshot, normalizeQuestionAnswerValues, translateJournalItem } = await import("../src/orca-translator.js");
+
+    const catalog = new OrcaCatalogCache();
+    await catalog.refreshLightweight({
+      call: async (method: string) => {
+        if (method === "agentSession.agents") return { agents: [{ agent: "codex", capabilities: { rewind: false, compact: false, threadGoal: false, contextUsage: false, imagePrompts: false, steering: "queue", approvalEnforcement: "orca" } }] };
+        if (method === "project.list") return [{ id: "p1", displayName: "Proj", sourceRepoIds: [] }];
+        if (method === "repo.list") return [];
+        if (method === "worktree.ps") {
+          return {
+            worktrees: [
+              {
+                worktreeId: "wt_root",
+                path: "/repo",
+                projectId: "p1",
+                displayName: "Main",
+                workspaceKind: "git",
+                isPinned: true,
+                lastActivityAt: 999,
+                unread: true,
+                linkedPR: { number: 7, state: "open", checksStatus: "passing", url: "https://github.com/org/repo/pull/7" },
+              },
+              {
+                worktreeId: "wt_child",
+                path: "/repo-child",
+                projectId: "p1",
+                parentWorktreeId: "wt_root",
+                linkedPR: { number: 8, state: "draft", url: "javascript:alert(1)" },
+              },
+              {
+                worktreeId: "wt_bot",
+                path: "/bot",
+                projectId: "p1",
+                workspaceKind: "folder-workspace",
+                botHome: true,
+                displayName: "Helper Bot",
+              },
+              {
+                worktreeId: "wt_archived",
+                path: "/old",
+                projectId: "p1",
+                isArchived: true,
+              },
+              {
+                worktreeId: "wt_dangling",
+                path: "/dangling",
+                projectId: "p1",
+                parentWorktreeId: "wt_archived",
+              },
+            ],
+          };
+        }
+        if (method === "folderWorkspace.list") {
+          return { folderWorkspaces: [{ id: "wt_bot", folderPath: "/bot", name: "Helper Bot", isArchived: false, botHome: true }] };
+        }
+        if (method === "session.tabs.listAll") {
+          return {
+            snapshots: [
+              { worktree: "id:wt_bot", activeTabId: "t_home", tabs: [{ tabId: "t_home", sessionId: "s_home", kind: "agent-session", agent: "codex" }] },
+              { worktree: "id:wt_root", activeTabId: "t_work", tabs: [{ tabId: "t_work", sessionId: "s_work", kind: "agent-session", agent: "codex" }] },
+            ],
+          };
+        }
+        return {};
+      },
+    } as never);
+
+    catalog.applyStatusEvent({ sessionId: "s_home", status: "working", conversationName: "Home Chat", keepRunningOnClose: true, updatedAt: 200 });
+    catalog.applyStatusEvent({ sessionId: "s_work", status: "attention", latestPrompt: { text: "Fix build" }, updatedAt: 300 });
+
+    const { workspaces } = catalog.listProjectsAndWorkspaces(true);
+    const root = workspaces.find((w) => w.workspaceId === "wt_root");
+    const child = workspaces.find((w) => w.workspaceId === "wt_child");
+    const bot = workspaces.find((w) => w.workspaceId === "wt_bot");
+    const dangling = workspaces.find((w) => w.workspaceId === "wt_dangling");
+    assert.equal(root?.pinned, true);
+    assert.equal(root?.updatedAt, 999);
+    assert.equal(root?.unread, true);
+    assert.equal(root?.reviewBadge?.url, "https://github.com/org/repo/pull/7");
+    assert.equal(child?.parentWorkspaceId, "wt_root");
+    assert.equal(child?.reviewBadge?.url, undefined, "Unsafe javascript: URL must be dropped");
+    assert.equal(bot?.category, "assistant");
+    assert.equal(bot?.kind, "directory");
+    assert.equal(bot?.projectId, undefined, "Assistant workspace must not belong to code project");
+    assert.equal(workspaces.filter((w) => w.workspaceId === "wt_bot" || w.workspaceId === "folder:wt_bot").length, 1);
+    assert.equal(dangling?.parentWorkspaceId, undefined, "Archived parent reference must be omitted");
+
+    const threads = catalog.listVisibleThreads(true);
+    const home = threads.find((t) => t.threadId === "s_home");
+    const work = threads.find((t) => t.threadId === "s_work");
+    assert.equal(home?.status, "running");
+    assert.equal(home?.title, "Home Chat");
+    assert.equal(home?.isHomeThread, true);
+    assert.equal(home?.workspaceCategory, "assistant");
+    assert.equal(work?.status, "waiting_permission");
+    assert.equal(work?.title, "Fix build");
+
+    // Diff bounded payload { head }
+    const diffRes = translateJournalItem(
+      { itemId: "d1", revision: 1, sequence: 1, observedAt: 10, body: { kind: "diff", path: "a.ts", patch: { head: "--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n", byteLength: 42, truncated: false } } },
+      "s1",
+      "seg_1",
+      new Map(),
+    );
+    assert.equal(diffRes.events.length, 1);
+
+    // Plan approval + desktop resolvedByDevice
+    const planRes = translateJournalItem(
+      {
+        itemId: "p1",
+        revision: 2,
+        sequence: 2,
+        observedAt: 20,
+        body: {
+          kind: "approval",
+          subject: { kind: "plan" },
+          title: "Plan review",
+          resolution: { state: "resolved", selectedOptionId: "approve", resolvedBy: "local:desktop", resolvedByDevice: { kind: "named", name: "Workstation" } },
+        },
+      },
+      "s1",
+      "seg_1",
+      new Map(),
+    );
+    assert.equal(planRes.events[0]?.payload.interactionType, "plan");
+    assert.deepEqual(planRes.events[0]?.payload.resolvedByDevice, { kind: "desktop", name: "Workstation" });
+    assert.equal(planRes.events[0]?.payload.summaryLabel, "Approved plan");
+
+    // Other device + current mobile + cancelCause
+    const otherRes = translateJournalItem(
+      {
+        itemId: "a2",
+        revision: 1,
+        sequence: 3,
+        observedAt: 30,
+        body: {
+          kind: "approval",
+          resolution: { state: "cancelled", cancelCause: "dismissed", resolvedBy: "peer:2", resolvedByDevice: { kind: "named", name: "Tablet" } },
+        },
+      },
+      "s1",
+      "seg_1",
+      new Map(),
+    );
+    assert.deepEqual(otherRes.events[0]?.payload.resolvedByDevice, { kind: "other", name: "Tablet" });
+    assert.equal(otherRes.events[0]?.payload.summaryLabel, "Dismissed");
+
+    const mobileRes = translateJournalItem(
+      {
+        itemId: "a3",
+        revision: 1,
+        sequence: 4,
+        observedAt: 40,
+        body: { kind: "approval", resolution: { state: "resolved", resolvedByDevice: { kind: "current" } } },
+      },
+      "s1",
+      "seg_1",
+      new Map(),
+    );
+    assert.deepEqual(mobileRes.events[0]?.payload.resolvedByDevice, { kind: "mobile" });
+
+    // Dual plan + permission config snapshot (no duplicate "plan" in permission_mode)
+    const cfgSnap = buildSessionConfigSnapshot({
+      models: [{ id: "m1", label: "M1", isDefault: true }],
+      current: { model: "m1", interactionMode: "plan", permissionMode: "default", reportedPermissionMode: "ask" },
+    });
+    const planOpt = cfgSnap.configOptions.find((o) => o.category === "plan");
+    const permOpt = cfgSnap.configOptions.find((o) => o.category === "permission");
+    assert.ok(planOpt);
+    assert.ok(permOpt);
+    assert.equal(planOpt.currentValue, "plan");
+    assert.equal(permOpt.options.some((o) => o.value === "plan"), false);
+
+    // Question optionId normalization fallback
+    const mapped = normalizeQuestionAnswerValues(
+      {
+        requestId: "q1@1",
+        threadId: "s1",
+        segmentId: "seg_1",
+        title: "Q",
+        options: [],
+        createdAt: 1,
+        questions: [{ id: "q1", question: "Pick", options: [{ optionId: "opt_fast", label: "Fast mode" }] }],
+      },
+      { q1: "Fast mode" },
+    );
+    assert.deepEqual(mapped, { q1: "opt_fast" });
   });
 });

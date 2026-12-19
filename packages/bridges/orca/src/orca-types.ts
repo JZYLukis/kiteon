@@ -224,9 +224,11 @@ export interface OrcaSessionStatusSummary {
   agent?: string;
   status?: string;
   stopping?: boolean;
-  awaitsApproval?: boolean;
-  awaitsQuestion?: boolean;
+  awaitsApproval?: boolean | Record<string, unknown>;
+  awaitsQuestion?: boolean | Record<string, unknown>;
+  awaitsBlockingQuestion?: Record<string, unknown>;
   latestPrompt?: Record<string, unknown>;
+  conversationName?: string;
   title?: string;
   preview?: string;
   updatedAt?: number;
@@ -259,6 +261,68 @@ export interface OrcaSessionTabsSnapshot {
   snapshotVersion?: number;
 }
 
+export interface OrcaLinkedPR {
+  number: number;
+  state: string;
+  title?: string;
+  url?: string;
+  checksStatus?: string;
+  checksSummary?: string;
+}
+
+export interface OrcaResolvedByDevice {
+  kind: "current" | "named";
+  name?: string;
+}
+
+export interface OrcaJournalResolution {
+  state?: "pending" | "resolved" | "cancelled";
+  selectedOptionId?: string | null;
+  answers?: unknown;
+  feedback?: string | null;
+  resolvedBy?: string | null;
+  resolvedByDevice?: OrcaResolvedByDevice;
+  resolvedAt?: number | null;
+  cancelCause?: string | null;
+}
+
+export interface OrcaGitStatusEntry {
+  path: string;
+  status?: string;
+  area?: string;
+  oldPath?: string;
+  added?: number;
+  removed?: number;
+  conflictKind?: string;
+  conflictStatus?: string;
+  binary?: boolean;
+}
+
+export interface OrcaGitStatusResult {
+  entries?: OrcaGitStatusEntry[];
+  branch?: string;
+  head?: string;
+  upstreamStatus?: string;
+  conflictOperation?: string;
+  readError?: string;
+}
+
+export type OrcaGitDiffResult =
+  | {
+      kind: "text";
+      originalContent?: string;
+      modifiedContent?: string;
+      originalIsBinary?: boolean;
+      modifiedIsBinary?: boolean;
+    }
+  | {
+      kind: "binary";
+      isImage?: boolean;
+      mimeType?: string;
+      modifiedDeleted?: boolean;
+      tooLarge?: boolean;
+    };
+
 export interface OrcaWorktreeRecord {
   id: string;
   path: string;
@@ -267,7 +331,13 @@ export interface OrcaWorktreeRecord {
   displayName?: string;
   branch?: string;
   isArchived?: boolean;
+  workspaceKind?: "git" | "folder-workspace";
+  parentWorktreeId?: string | null;
+  linkedPR?: OrcaLinkedPR | null;
+  linkedGitLabMR?: number | null;
+  unread?: boolean;
   botHome?: boolean;
+  bot?: string;
   updatedAt?: number;
   createdAt?: number;
   pinned?: boolean;

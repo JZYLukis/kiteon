@@ -1,53 +1,32 @@
 import crypto from "node:crypto";
 import { asRecord, asString, BridgePermissionMediator, BridgeThreadTimeline, ConnectorManifestV1, createBridgeError } from "@kiteon/bridge-sdk";
 import {
-  BUILTIN_CONNECTOR_MANIFESTS,
-  ClientSubscriber,
-  CreateWorkspaceOptions,
-  DaemonIdentityHost,
-  EngineListResult,
-  IdentityAndTrustStore,
-  IssuedPairingToken,
-  KiteonDaemonIdentityHost,
-  KiteonSessionBackend,
-  PermissionReplyExtra,
-  SwitchEngineResult,
-  ThreadSyncBatchMessage,
+  BackendConnectionHealth, BUILTIN_CONNECTOR_MANIFESTS, ClientSubscriber, CreateWorkspaceOptions,
+  DaemonIdentityHost, EngineListResult, IdentityAndTrustStore, IssuedPairingToken,
+  KiteonDaemonIdentityHost, KiteonSessionBackend, PermissionReplyExtra, SwitchEngineResult,
+  ThreadSyncBatchMessage, WorkspaceChangesOptions, WorkspaceFileDiffOptions,
 } from "@kiteon/daemon";
 import {
-  BackendCapabilitiesSnapshot,
-  EngineSegment,
-  PromptImageAttachment,
-  SessionConfigSnapshot,
-  ThreadHistoryPage,
-  ThreadSummary,
-  UsageReportSnapshot,
-  WorkspaceDescriptor,
-  WorkspaceDirectorySnapshot,
+  BackendCapabilitiesSnapshot, EngineSegment, PromptImageAttachment, SessionConfigSnapshot,
+  ThreadHistoryPage, ThreadSummary, UsageReportSnapshot, WorkspaceChangesSnapshot,
+  WorkspaceDescriptor, WorkspaceDirectorySnapshot, WorkspaceFileDiffResult,
 } from "@kiteon/protocol";
 import { uploadPromptImagesToOrca } from "./orca-attachments.js";
 import { OrcaCatalogCache } from "./orca-catalog.js";
 import {
-  buildCancelEnvelope,
-  buildCreateWorktreeEnvelope,
-  buildRespondToApprovalEnvelope,
-  buildRespondToQuestionEnvelope,
-  buildSendEnvelope,
-  buildSetOptionEnvelope,
-  normalizeOrcaSendText,
-  OrcaOperationTracker,
+  buildCancelEnvelope, buildCreateWorktreeEnvelope, buildRespondToApprovalEnvelope,
+  buildRespondToQuestionEnvelope, buildSendEnvelope, buildSetOptionEnvelope,
+  normalizeOrcaSendText, OrcaOperationTracker,
 } from "./orca-mutation.js";
 import { classifyOrcaEndpointKind, readOrcaPairingCredentials, runOrcaPairingHandshake, saveOrcaPairingCredentials } from "./orca-pairing.js";
 import {
-  BridgedOrcaThread,
-  emitPermissionResolved,
-  handleJournalStreamEvent,
-  OrcaStreamDeps,
-  rememberLocallyResolvedPermission,
+  BridgedOrcaThread, emitPermissionResolved, handleJournalStreamEvent,
+  OrcaStreamDeps, rememberLocallyResolvedPermission,
 } from "./orca-stream.js";
-import { buildSessionConfigSnapshot, decodeCasRequestId, OrcaTextAppendReader } from "./orca-translator.js";
+import { buildLocalReceiptMeta, buildSessionConfigSnapshot, decodeCasRequestId, normalizeQuestionAnswerValues, OrcaTextAppendReader } from "./orca-translator.js";
 import { OrcaSubscriptionHandle, OrcaTransport, OrcaTransportError, OrcaWebSocketFactory } from "./orca-transport.js";
 import { OrcaCipherSuite, OrcaPairingCredentials, OrcaSessionOptionsResult } from "./orca-types.js";
+import { fetchOrcaWorkspaceChanges, fetchOrcaWorkspaceFileDiff } from "./orca-workspace-diff.js";
 
 export { runOrcaPairingHandshake };
 export const KITEON_CONNECTOR_MANIFEST: ConnectorManifestV1 = BUILTIN_CONNECTOR_MANIFESTS.orca;
@@ -100,7 +79,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     this.creds = creds;
     this.hasExplicitEndpointOverride = Boolean(options.orcaUrl);
     this.unpaired = creds === null;
-    this.includeBotHome = options.includeBotHome === true;
+    this.includeBotHome = options.includeBotHome ?? true;
     this.defaultEngineId = options.defaultEngineId;
     this.onLog = options.onLog;
     this.identityHost = options.identityHost ?? new DaemonIdentityHost(options.dataDir, options.daemonName ?? "Kiteon Host");
@@ -300,6 +279,16 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
   registerConnection(sub: ClientSubscriber): void { this.clients.add(sub); }
   unregisterConnection(sub: ClientSubscriber): void { this.clients.delete(sub); for (const t of this.threads.values()) t.subscribers.delete(sub); }
 
+  getConnectionHealth(): BackendConnectionHealth {
+    if (this.unpaired || !this.transport) return { ok: false, authRequired: true, error: "Orca is not paired yet (paste an orca://pair code in the console)" };
+    if (this.authFailed) return { ok: false, authRequired: true, error: "Orca authentication rejected; re-pair in console" };
+    if (this.disconnectedAt !== null && Date.now() - this.disconnectedAt >= HARD_OFFLINE_MS) {
+      return { ok: false, authRequired: false, error: "Orca host unreachable past grace window" };
+    }
+    if (this.transport.currentState !== "authenticated") return { ok: false, authRequired: false, error: "Orca bridge is reconnecting" };
+    return { ok: true, authRequired: false };
+  }
+
   getCapabilities(): BackendCapabilitiesSnapshot {
     if (this.unpaired) {
       const reason = "Not paired yet";
@@ -319,14 +308,18 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
         },
       };
     }
+    const hardOffline = this.authFailed || (this.disconnectedAt !== null && Date.now() - this.disconnectedAt >= HARD_OFFLINE_MS);
+    const offlineReason = this.authFailed ? "Orca authentication rejected; re-pair in console" : "Orca host unreachable past grace window";
     const hasSessionAttach = this.hostCapabilities.includes("agent-session.attachments.v1") && this.hostCapabilities.includes("agent-session.attachments.phone.v1");
     return {
       schemaVersion: 1, backendId: "orca", displayName: KITEON_CONNECTOR_MANIFEST.displayName,
       continuityMode: "live_desktop", protocolSummary: KITEON_CONNECTOR_MANIFEST.protocolSummary,
       deleteSemantics: "archive", verificationTier: "contract_verified",
+      ...(hardOffline ? {} : { extensions: { workspaceDiff: true, resolvedByDevice: true } }),
       capabilities: {
         compliantAccess: { level: "native" }, sessionCrud: { level: "emulated", reason: "delete_thread closes tab via agentSession.close" },
-        turnStreaming: { level: "native" }, losslessSync: { level: "native" }, liveDesktopContinuity: { level: "native" },
+        turnStreaming: { level: "native" }, losslessSync: { level: "native" },
+        liveDesktopContinuity: hardOffline ? { level: "unsupported", reason: offlineReason } : { level: "native" },
         processTransparency: { level: "native" }, structuredDiff: { level: "native" }, permissionApproval: { level: "native" },
         runtimeControls: { level: "native" }, imageAttachments: { level: hasSessionAttach ? "native" : "emulated" },
         historyPagination: { level: "emulated", reason: "Paginates bounded in-memory timeline" },
@@ -334,6 +327,14 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
         crossEngineHandoff: { level: "unsupported" }, providerUsage: { level: "partial" },
       },
     };
+  }
+
+  getWorkspaceChanges(options: WorkspaceChangesOptions): Promise<WorkspaceChangesSnapshot> {
+    return fetchOrcaWorkspaceChanges({ catalog: this.catalog, callRpc: (m, p, t) => this.callRpc(m, p, t) }, options);
+  }
+
+  getWorkspaceFileDiff(options: WorkspaceFileDiffOptions): Promise<WorkspaceFileDiffResult> {
+    return fetchOrcaWorkspaceFileDiff({ catalog: this.catalog, callRpc: (m, p, t) => this.callRpc(m, p, t) }, options);
   }
 
   listEngines(): EngineListResult {
@@ -612,35 +613,31 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     try {
       if (isQuestion) {
         const hasAnswers = Boolean(extra?.answers && Object.keys(extra.answers).length > 0);
+        const normalizedAnswers = hasAnswers ? normalizeQuestionAnswerValues(pending, extra!.answers!) : undefined;
         const hasFreeText = typeof extra?.message === "string" && extra.message.trim().length > 0;
-        const answers = hasAnswers
-          ? Object.entries(extra!.answers!).map(([questionId, val], idx, arr) => ({
-              questionId,
-              optionIds: Array.isArray(val) ? val : [val],
+        const answers = normalizedAnswers
+          ? Object.entries(normalizedAnswers).map(([questionId, val], idx, arr) => ({
+              questionId, optionIds: Array.isArray(val) ? val : [val],
               ...(hasFreeText && idx === arr.length - 1 ? { other: extra!.message! } : {}),
             }))
-          : hasFreeText
-            ? [{ questionId: pending?.questions?.[0]?.id ?? "0", optionIds: [], other: extra!.message! }]
-            : undefined;
+          : hasFreeText ? [{ questionId: pending?.questions?.[0]?.id ?? "0", optionIds: [], other: extra!.message! }] : undefined;
         const effectiveOptionId = answers ? undefined : (optionId ?? "cancel");
         const fields = { itemId: cas.itemId, expectedRevision: cas.expectedRevision, ...(effectiveOptionId !== undefined ? { optionId: effectiveOptionId } : {}), ...(answers !== undefined ? { answers } : {}) };
-        const envelope = buildRespondToQuestionEnvelope(threadId, fields);
-        await transport.call("agentSession.respondToQuestion", { ...fields, envelope }, { timeoutMs: 8_000 });
+        await transport.call("agentSession.respondToQuestion", { ...fields, envelope: buildRespondToQuestionEnvelope(threadId, fields) }, { timeoutMs: 8_000 });
         claim.commit();
         if (state) {
           rememberLocallyResolvedPermission(state, cas.itemId, requestId);
-          emitPermissionResolved(state, requestId, outcome, effectiveOptionId);
+          emitPermissionResolved(state, requestId, outcome, effectiveOptionId, buildLocalReceiptMeta({ pending, isQuestion: true, outcome, optionId: effectiveOptionId }));
         }
       } else {
         const chosenOption = outcome === "cancelled" ? (optionId ?? "reject_once") : (optionId ?? "allow_once");
         const hasFeedback = typeof extra?.message === "string" && extra.message.trim().length > 0;
         const fields = { itemId: cas.itemId, expectedRevision: cas.expectedRevision, optionId: chosenOption, ...(hasFeedback ? { feedback: extra!.message! } : {}) };
-        const envelope = buildRespondToApprovalEnvelope(threadId, fields);
-        await transport.call("agentSession.respondToApproval", { ...fields, envelope }, { timeoutMs: 8_000 });
+        await transport.call("agentSession.respondToApproval", { ...fields, envelope: buildRespondToApprovalEnvelope(threadId, fields) }, { timeoutMs: 8_000 });
         claim.commit();
         if (state) {
           rememberLocallyResolvedPermission(state, cas.itemId, requestId);
-          emitPermissionResolved(state, requestId, outcome, chosenOption);
+          emitPermissionResolved(state, requestId, outcome, chosenOption, buildLocalReceiptMeta({ pending, isQuestion: false, outcome, optionId: chosenOption }));
         }
       }
       return { resolved: true };

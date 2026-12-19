@@ -2,13 +2,18 @@ import { asRecord, asString } from "@kiteon/bridge-sdk";
 import {
   EngineDescriptor,
   ProjectDescriptor,
+  sanitizeWorkspaceReviewUrl,
   ThreadSummary,
   UsageProviderReport,
   WorkspaceDescriptor,
+  WorkspaceReviewBadge,
+  WorkspaceReviewChecks,
+  WorkspaceReviewState,
 } from "@kiteon/protocol";
 import { OrcaTransport } from "./orca-transport.js";
 import {
   OrcaFolderWorkspaceRecord,
+  OrcaLinkedPR,
   OrcaModelCatalogResult,
   OrcaModelOption,
   OrcaProjectRecord,
@@ -19,6 +24,47 @@ import {
   OrcaSessionTabsSnapshot,
   OrcaWorktreeRecord,
 } from "./orca-types.js";
+
+function mapReviewState(raw: string | undefined): WorkspaceReviewState {
+  const s = (raw ?? "").toLowerCase();
+  if (s === "open" || s === "draft" || s === "merged" || s === "closed") return s;
+  return "unknown";
+}
+
+function mapReviewChecks(raw: string | undefined): WorkspaceReviewChecks | undefined {
+  const s = (raw ?? "").toLowerCase();
+  if (s === "passing" || s === "success" || s === "passed") return "passing";
+  if (s === "failing" || s === "failure" || s === "failed" || s === "error") return "failing";
+  if (s === "pending" || s === "running" || s === "in_progress") return "pending";
+  return undefined;
+}
+
+function buildReviewBadge(wt: OrcaWorktreeRecord): WorkspaceReviewBadge | undefined {
+  if (wt.linkedPR && typeof wt.linkedPR.number === "number" && Number.isFinite(wt.linkedPR.number)) {
+    const checks = mapReviewChecks(wt.linkedPR.checksStatus);
+    const url = sanitizeWorkspaceReviewUrl(wt.linkedPR.url);
+    return {
+      kind: "pr",
+      number: wt.linkedPR.number,
+      state: mapReviewState(wt.linkedPR.state),
+      ...(checks ? { checks } : {}),
+      ...(url ? { url } : {}),
+    };
+  }
+  if (typeof wt.linkedGitLabMR === "number" && Number.isFinite(wt.linkedGitLabMR)) {
+    return {
+      kind: "mr",
+      number: wt.linkedGitLabMR,
+      state: "unknown",
+    };
+  }
+  return undefined;
+}
+
+function extractLatestPromptTitle(prompt: Record<string, unknown> | undefined): string | undefined {
+  if (!prompt) return undefined;
+  return asString(prompt.text) ?? asString(prompt.title) ?? asString(prompt.summary);
+}
 
 const DEFAULT_USAGE_PROVIDERS = ["codex", "claude", "antigravity"] as const;
 
@@ -53,6 +99,7 @@ export class OrcaCatalogCache {
   readonly tabsByWorktree = new Map<string, OrcaSessionTab[]>();
   readonly statusBySessionId = new Map<string, OrcaSessionStatusSummary>();
   readonly tabRefBySessionId = new Map<string, { worktree: string; tabId: string }>();
+  readonly dirtyCountByWorktreeId = new Map<string, number>();
 
   private usageProviders: UsageProviderReport[] = [];
   private usageFetchedAt = 0;
@@ -70,6 +117,7 @@ export class OrcaCatalogCache {
     this.tabsByWorktree.clear();
     this.statusBySessionId.clear();
     this.tabRefBySessionId.clear();
+    this.dirtyCountByWorktreeId.clear();
   }
 
   async refreshLightweight(transport: OrcaTransport): Promise<void> {
@@ -144,8 +192,28 @@ export class OrcaCatalogCache {
       this.worktrees.clear();
       for (const entry of worktreesRes.value.worktrees) {
         const rec = asRecord(entry);
-        const id = asString(rec?.id);
+        const id = asString(rec?.worktreeId) ?? asString(rec?.id);
         if (!id) continue;
+        const linkedPrRec = asRecord(rec?.linkedPR);
+        const linkedPR: OrcaLinkedPR | null =
+          linkedPrRec && typeof linkedPrRec.number === "number" && Number.isFinite(linkedPrRec.number)
+            ? {
+                number: linkedPrRec.number,
+                state: asString(linkedPrRec.state) ?? "unknown",
+                ...(asString(linkedPrRec.title) ? { title: asString(linkedPrRec.title) } : {}),
+                ...(asString(linkedPrRec.url) ? { url: asString(linkedPrRec.url) } : {}),
+                ...(asString(linkedPrRec.checksStatus) ? { checksStatus: asString(linkedPrRec.checksStatus) } : {}),
+                ...(asString(linkedPrRec.checksSummary) ? { checksSummary: asString(linkedPrRec.checksSummary) } : {}),
+              }
+            : null;
+        const rawKind = asString(rec?.workspaceKind);
+        const workspaceKind = rawKind === "folder-workspace" ? "folder-workspace" : rawKind === "git" ? "git" : undefined;
+        const updatedAt =
+          typeof rec?.lastActivityAt === "number" && Number.isFinite(rec.lastActivityAt)
+            ? rec.lastActivityAt
+            : typeof rec?.updatedAt === "number" && Number.isFinite(rec.updatedAt)
+              ? rec.updatedAt
+              : undefined;
         this.worktrees.set(id, {
           id,
           path: asString(rec?.path) ?? "",
@@ -154,9 +222,19 @@ export class OrcaCatalogCache {
           ...(asString(rec?.displayName) ? { displayName: asString(rec?.displayName) } : {}),
           ...(asString(rec?.branch) ? { branch: asString(rec?.branch) } : {}),
           isArchived: rec?.isArchived === true,
+          ...(workspaceKind ? { workspaceKind } : {}),
+          ...(typeof rec?.parentWorktreeId === "string" || rec?.parentWorktreeId === null
+            ? { parentWorktreeId: rec.parentWorktreeId as string | null }
+            : {}),
+          ...(linkedPR ? { linkedPR } : {}),
+          ...(typeof rec?.linkedGitLabMR === "number" && Number.isFinite(rec.linkedGitLabMR)
+            ? { linkedGitLabMR: rec.linkedGitLabMR }
+            : {}),
+          unread: rec?.unread === true,
           botHome: rec?.botHome === true,
-          pinned: rec?.pinned === true,
-          ...(typeof rec?.updatedAt === "number" ? { updatedAt: rec.updatedAt } : {}),
+          ...(asString(rec?.bot) ? { bot: asString(rec?.bot) } : {}),
+          pinned: rec?.isPinned === true || rec?.pinned === true,
+          ...(updatedAt !== undefined ? { updatedAt } : {}),
           ...(typeof rec?.createdAt === "number" ? { createdAt: rec.createdAt } : {}),
         });
       }
@@ -289,7 +367,7 @@ export class OrcaCatalogCache {
     }
   }
 
-  listProjectsAndWorkspaces(includeBotHome = false): {
+  listProjectsAndWorkspaces(includeBotHome = true): {
     projects: ProjectDescriptor[];
     workspaces: WorkspaceDescriptor[];
   } {
@@ -315,22 +393,46 @@ export class OrcaCatalogCache {
       }
     }
 
-    const workspaces: WorkspaceDescriptor[] = [];
+    const visibleWorktreeIds = new Set<string>();
     for (const wt of this.worktrees.values()) {
       if (wt.isArchived) continue;
       if (!includeBotHome && wt.botHome === true) continue;
-      const proj =
-        (wt.projectId ? this.projects.get(wt.projectId) : undefined) ??
-        (wt.repoId ? projectByRepo.get(wt.repoId) : undefined);
+      visibleWorktreeIds.add(wt.id);
+    }
+
+    const workspaces: WorkspaceDescriptor[] = [];
+    for (const wt of this.worktrees.values()) {
+      if (!visibleWorktreeIds.has(wt.id)) continue;
+      const isAssistant = wt.botHome === true;
+      const isFolder = wt.workspaceKind === "folder-workspace";
+      const proj = isAssistant
+        ? undefined
+        : (wt.projectId ? this.projects.get(wt.projectId) : undefined) ??
+          (wt.repoId ? projectByRepo.get(wt.repoId) : undefined);
       const projId = proj && "id" in proj ? proj.id : proj?.projectId;
       const projName = proj && "displayName" in proj ? proj.displayName : proj?.name;
+      const reviewBadge = isAssistant ? undefined : buildReviewBadge(wt);
+      const dirtyCount = this.dirtyCountByWorktreeId.get(wt.id);
+      const parentId =
+        !isAssistant &&
+        typeof wt.parentWorktreeId === "string" &&
+        wt.parentWorktreeId.length > 0 &&
+        wt.parentWorktreeId !== wt.id &&
+        visibleWorktreeIds.has(wt.parentWorktreeId)
+          ? wt.parentWorktreeId
+          : undefined;
       workspaces.push({
         workspaceId: wt.id,
         title: wt.displayName || wt.branch || wt.path || wt.id,
         cwd: wt.path,
         ...(projId ? { projectId: projId } : {}),
         ...(projName ? { projectName: projName } : {}),
-        kind: "worktree",
+        kind: isAssistant || isFolder ? "directory" : "worktree",
+        ...(isAssistant ? { category: "assistant" as const } : {}),
+        ...(parentId ? { parentWorkspaceId: parentId } : {}),
+        ...(reviewBadge ? { reviewBadge } : {}),
+        ...(dirtyCount !== undefined ? { dirtyCount } : {}),
+        ...(wt.unread === true ? { unread: true } : {}),
         ...(wt.branch ? { branch: wt.branch } : {}),
         ...(wt.pinned ? { pinned: true } : {}),
         ...(wt.createdAt ? { createdAt: wt.createdAt } : {}),
@@ -341,13 +443,17 @@ export class OrcaCatalogCache {
     for (const f of this.folders.values()) {
       if (f.isArchived) continue;
       if (!includeBotHome && f.botHome === true) continue;
-      const proj = f.projectId ? this.projects.get(f.projectId) : undefined;
+      // Avoid duplicating folder-workspace entries already emitted by worktree.ps
+      if (visibleWorktreeIds.has(f.id) || visibleWorktreeIds.has(`folder:${f.id}`)) continue;
+      const isAssistant = f.botHome === true;
+      const proj = !isAssistant && f.projectId ? this.projects.get(f.projectId) : undefined;
       workspaces.push({
         workspaceId: `folder:${f.id}`,
         title: f.name || f.folderPath || f.id,
         cwd: f.folderPath,
         ...(proj ? { projectId: proj.id, projectName: proj.displayName } : {}),
         kind: "directory",
+        ...(isAssistant ? { category: "assistant" as const } : {}),
       });
     }
 
@@ -358,7 +464,7 @@ export class OrcaCatalogCache {
    * Lists visible threads strictly from `tabsByWorktree` (H2 §1).
    * `statusBySessionId` only decorates status/title/timestamps.
    */
-  listVisibleThreads(includeBotHome = false): ThreadSummary[] {
+  listVisibleThreads(includeBotHome = true): ThreadSummary[] {
     const out: ThreadSummary[] = [];
     const seen = new Set<string>();
     const defaultAgent = this.agents.keys().next().value ?? "codex";
@@ -369,7 +475,8 @@ export class OrcaCatalogCache {
       const folderId = normalizedWtId.startsWith("folder:") ? normalizedWtId.slice(7) : normalizedWtId;
       const folder = !wt ? this.folders.get(folderId) : undefined;
       if (wt?.isArchived || folder?.isArchived) continue;
-      if (!includeBotHome && (wt?.botHome === true || folder?.botHome === true)) continue;
+      const isAssistantWorkspace = wt?.botHome === true || folder?.botHome === true;
+      if (!includeBotHome && isAssistantWorkspace) continue;
 
       for (const tab of tabs) {
         if (!includeBotHome && tab.botHome === true) continue;
@@ -379,17 +486,21 @@ export class OrcaCatalogCache {
 
         const st = this.statusBySessionId.get(sessionId);
         const mappedStatus: ThreadSummary["status"] =
-          st?.awaitsApproval || st?.awaitsQuestion
+          st?.awaitsApproval ||
+          st?.awaitsBlockingQuestion ||
+          st?.status === "attention" ||
+          st?.awaitsQuestion === true
             ? "waiting_permission"
-            : st?.status === "running" || st?.status === "busy" || st?.stopping
+            : st?.status === "working" || st?.status === "running" || st?.status === "busy" || st?.stopping
               ? "running"
               : st?.status === "error"
                 ? "error"
                 : "idle";
         const now = Date.now();
+        const isAssistantThread = isAssistantWorkspace || tab.botHome === true;
         out.push({
           threadId: sessionId,
-          title: st?.title || tab.title || sessionId,
+          title: st?.conversationName || st?.title || extractLatestPromptTitle(st?.latestPrompt) || tab.title || sessionId,
           cwd: wt?.path ?? folder?.folderPath ?? "",
           activeSegmentId: "seg_1",
           activeEngineId: st?.agent || tab.agent || defaultAgent,
@@ -398,11 +509,18 @@ export class OrcaCatalogCache {
           createdAt: st?.createdAt ?? tab.createdAt ?? wt?.createdAt ?? now,
           updatedAt: st?.updatedAt ?? tab.updatedAt ?? wt?.updatedAt ?? now,
           ...(wt
-            ? { workspaceId: wt.id, workspaceTitle: wt.displayName || wt.branch || wt.id, workspaceKind: "worktree" }
+            ? {
+                workspaceId: wt.id,
+                workspaceTitle: wt.displayName || wt.branch || wt.id,
+                workspaceKind:
+                  wt.botHome === true || wt.workspaceKind === "folder-workspace" ? "directory" : "worktree",
+              }
             : folder
               ? { workspaceId: `folder:${folder.id}`, workspaceTitle: folder.name || folder.folderPath || folder.id, workspaceKind: "directory" }
               : {}),
           ...(wt?.branch ? { branch: wt.branch } : {}),
+          ...(st?.keepRunningOnClose === true ? { isHomeThread: true } : {}),
+          ...(isAssistantThread ? { workspaceCategory: "assistant" as const } : {}),
         });
       }
     }

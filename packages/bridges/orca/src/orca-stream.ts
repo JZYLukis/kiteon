@@ -1,10 +1,12 @@
 import { asRecord, asString, BridgePermissionMediator, BridgeThreadTimeline } from "@kiteon/bridge-sdk";
 import { ClientSubscriber, ThreadSyncBatchMessage } from "@kiteon/daemon";
 import {
+  EngineSegment,
+  InteractionType,
   PendingPermission,
+  PermissionResolvedDevice,
   SessionConfigSnapshot,
   ThreadSummary,
-  EngineSegment,
 } from "@kiteon/protocol";
 import { OrcaSubscriptionHandle } from "./orca-transport.js";
 import { decodeCasRequestId, OrcaTextAppendReader, translateJournalItem } from "./orca-translator.js";
@@ -67,17 +69,33 @@ export function rememberLocallyResolvedPermission(
   recordResolvedEcho(state, itemId, requestId);
 }
 
+export interface PermissionResolvedMeta {
+  resolutionState?: "resolved" | "cancelled";
+  resolvedByDevice?: PermissionResolvedDevice;
+  summaryLabel?: string;
+  interactionType?: InteractionType;
+}
+
 export function emitPermissionResolved(
   state: BridgedOrcaThread,
   requestId: string,
   outcome: "selected" | "cancelled",
   optionId?: string,
+  meta?: PermissionResolvedMeta,
 ): void {
   const record = state.timeline.append({
     threadId: state.threadId,
     segmentId: "seg_1",
     kind: "permission_resolved",
-    payload: { requestId, outcome, ...(optionId ? { optionId } : {}) },
+    payload: {
+      requestId,
+      outcome,
+      ...(optionId ? { optionId } : {}),
+      ...(meta?.resolutionState ? { resolutionState: meta.resolutionState } : {}),
+      ...(meta?.resolvedByDevice ? { resolvedByDevice: meta.resolvedByDevice } : {}),
+      ...(meta?.summaryLabel ? { summaryLabel: meta.summaryLabel } : {}),
+      ...(meta?.interactionType ? { interactionType: meta.interactionType } : {}),
+    },
   });
   for (const sub of state.subscribers) sub.send({ type: "event", event: record });
 }

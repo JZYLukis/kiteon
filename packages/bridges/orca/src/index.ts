@@ -62,14 +62,21 @@ export {
   validateOrcaPairingCredentials,
 } from "./orca-pairing.js";
 export {
+  buildLocalReceiptMeta,
   buildSessionConfigSnapshot,
   decodeCasRequestId,
   encodeCasRequestId,
   MAX_REPLY_APPEND_BASES,
   MAX_TEXT_APPEND_BASES,
+  normalizeQuestionAnswerValues,
   OrcaTextAppendReader,
   translateJournalItem,
 } from "./orca-translator.js";
+export {
+  fetchOrcaWorkspaceChanges,
+  fetchOrcaWorkspaceFileDiff,
+  OrcaWorkspaceDiffDeps,
+} from "./orca-workspace-diff.js";
 export {
   ORCA_BACKOFF_SCHEDULE_MS,
   ORCA_HANDSHAKE_TIMEOUT_MS,

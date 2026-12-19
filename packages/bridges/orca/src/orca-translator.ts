@@ -9,8 +9,10 @@ import {
   DiffContent,
   EventRecord,
   InteractionQuestion,
+  InteractionType,
   PendingPermission,
   PermissionOption,
+  PermissionResolvedDevice,
   SessionConfigSnapshot,
   SlashCommandInfo,
   ThreadEventKind,
@@ -221,16 +223,21 @@ function extractQuestions(rawQuestions: unknown): InteractionQuestion[] {
     const options = optsRaw
       .map((o) => asRecord(o))
       .filter((o): o is Record<string, unknown> => Boolean(o))
-      .map((o) => ({
-        label: asString(o.label) ?? asString(o.name) ?? asString(o.optionId) ?? asString(o.id) ?? "Option",
-        ...(asString(o.description) ? { description: asString(o.description) } : {}),
-        ...(typeof o.value === "string" ? { value: o.value } : {}),
-        ...(typeof o.optionId === "string"
-          ? { optionId: o.optionId }
-          : typeof o.id === "string"
-            ? { optionId: o.id }
-            : {}),
-      }));
+      .map((o) => {
+        const optionId =
+          typeof o.optionId === "string"
+            ? o.optionId
+            : typeof o.id === "string"
+              ? o.id
+              : undefined;
+        const value = typeof o.value === "string" ? o.value : optionId;
+        return {
+          label: asString(o.label) ?? asString(o.name) ?? optionId ?? "Option",
+          ...(asString(o.description) ? { description: asString(o.description) } : {}),
+          ...(value !== undefined ? { value } : {}),
+          ...(optionId !== undefined ? { optionId } : {}),
+        };
+      });
     out.push({
       ...(id !== undefined ? { id } : {}),
       ...(header ? { header } : {}),
@@ -241,6 +248,112 @@ function extractQuestions(rawQuestions: unknown): InteractionQuestion[] {
     });
   }
   return out;
+}
+
+function isOrcaLocalResolver(resolvedBy: string | undefined): boolean {
+  if (!resolvedBy) return false;
+  const lower = resolvedBy.toLowerCase();
+  return lower === "local" || lower.startsWith("local:") || lower.startsWith("desktop");
+}
+
+function mapOrcaResolvedByDevice(resolution: Record<string, unknown> | undefined): PermissionResolvedDevice | undefined {
+  if (!resolution) return undefined;
+  const resolvedBy = asString(resolution.resolvedBy);
+  const dev = asRecord(resolution.resolvedByDevice);
+  if (dev) {
+    const devKind = asString(dev.kind);
+    if (devKind === "named") {
+      const rawName = asString(dev.name);
+      return {
+        kind: isOrcaLocalResolver(resolvedBy) ? "desktop" : "other",
+        ...(rawName ? { name: rawName.slice(0, 128) } : {}),
+      };
+    }
+    if (devKind === "current") {
+      return { kind: "mobile" };
+    }
+  }
+  if (resolvedBy) {
+    return { kind: isOrcaLocalResolver(resolvedBy) ? "desktop" : "other" };
+  }
+  return undefined;
+}
+
+function buildResolutionSummaryLabel(params: {
+  interactionType: InteractionType;
+  outcome: "selected" | "cancelled";
+  optionId?: string;
+  cancelCause?: string;
+  options: PermissionOption[];
+}): string {
+  if (params.outcome === "cancelled") {
+    const cause = (params.cancelCause ?? "").toLowerCase();
+    if (cause === "dismissed") return "Dismissed";
+    if (cause === "aborted") return "Aborted";
+    if (cause === "turnended" || cause === "turn_ended") return "Turn ended";
+    if (params.interactionType === "plan") return "Plan dismissed";
+    return "Cancelled";
+  }
+  if (params.interactionType === "plan") {
+    return "Approved plan";
+  }
+  if (params.optionId) {
+    const matched = params.options.find((o) => o.optionId === params.optionId);
+    if (matched?.name) return matched.name.slice(0, 240);
+  }
+  return params.interactionType === "question" ? "Answered" : "Resolved";
+}
+
+function extractPatchText(rawPatch: unknown): string {
+  if (typeof rawPatch === "string") return rawPatch;
+  const rec = asRecord(rawPatch);
+  return typeof rec?.head === "string" ? rec.head : "";
+}
+
+export function normalizeQuestionAnswerValues(
+  pending: PendingPermission | undefined,
+  rawAnswers: Record<string, string | string[]>,
+): Record<string, string | string[]> {
+  if (!pending?.questions || pending.questions.length === 0) return rawAnswers;
+  const out: Record<string, string | string[]> = {};
+  for (const [questionId, val] of Object.entries(rawAnswers)) {
+    const q = pending.questions.find((item) => item.id === questionId);
+    const mapOne = (v: string): string => {
+      if (!q) return v;
+      if (q.options.some((o) => o.optionId === v)) return v;
+      const byLabel = q.options.find((o) => o.label === v && o.optionId);
+      return byLabel?.optionId ?? v;
+    };
+    out[questionId] = Array.isArray(val) ? val.map(mapOne) : mapOne(val);
+  }
+  return out;
+}
+
+export function buildLocalReceiptMeta(params: {
+  pending: PendingPermission | undefined;
+  isQuestion: boolean;
+  outcome: "selected" | "cancelled";
+  optionId?: string;
+}): {
+  resolutionState: "resolved" | "cancelled";
+  resolvedByDevice: PermissionResolvedDevice;
+  summaryLabel: string;
+  interactionType: InteractionType;
+} {
+  const interactionType: InteractionType =
+    params.pending?.interactionType ?? (params.isQuestion ? "question" : "permission");
+  const summaryLabel = buildResolutionSummaryLabel({
+    interactionType,
+    outcome: params.outcome,
+    optionId: params.optionId,
+    options: params.pending?.options ?? [],
+  });
+  return {
+    resolutionState: params.outcome === "cancelled" ? "cancelled" : "resolved",
+    resolvedByDevice: { kind: "mobile" },
+    summaryLabel,
+    interactionType,
+  };
 }
 
 export function translateJournalItem(
@@ -322,7 +435,7 @@ export function translateJournalItem(
   }
 
   if (kind === "diff") {
-    const patch = typeof body.patch === "string" ? body.patch : "";
+    const patch = extractPatchText(body.patch);
     const itemPath = asString(body.path);
     const paths = Array.isArray(body.paths)
       ? body.paths.filter((p): p is string => typeof p === "string")
@@ -344,21 +457,52 @@ export function translateJournalItem(
 
   if (kind === "approval" || kind === "question") {
     const requestId = encodeCasRequestId(item.itemId, item.revision);
-    const status = asString(body.status) ?? "pending";
-    if (status === "resolved" || status === "answered" || status === "cancelled" || status === "expired") {
+    const subjectRec = asRecord(body.subject);
+    const interactionType: InteractionType =
+      kind === "question" ? "question" : subjectRec?.kind === "plan" ? "plan" : "permission";
+    const options = extractPermissionOptions(body.options);
+    const resolution = asRecord(body.resolution) ?? undefined;
+    const resolutionStateRaw = asString(resolution?.state);
+    const legacyStatus = asString(body.status) ?? "pending";
+    const isResolved =
+      resolutionStateRaw === "resolved" ||
+      resolutionStateRaw === "cancelled" ||
+      legacyStatus === "resolved" ||
+      legacyStatus === "answered" ||
+      legacyStatus === "cancelled" ||
+      legacyStatus === "expired";
+    if (isResolved) {
+      const outcome: "selected" | "cancelled" =
+        resolutionStateRaw === "cancelled" || legacyStatus === "cancelled" || legacyStatus === "expired"
+          ? "cancelled"
+          : "selected";
+      const selectedOptionId = asString(resolution?.selectedOptionId) ?? asString(body.selectedOptionId);
+      const cancelCause = asString(resolution?.cancelCause);
+      const resolvedByDevice = mapOrcaResolvedByDevice(resolution);
+      const summaryLabel = buildResolutionSummaryLabel({
+        interactionType,
+        outcome,
+        optionId: selectedOptionId,
+        cancelCause,
+        options,
+      });
       return {
         events: [
           baseEvent("permission_resolved", {
             requestId,
-            outcome: status === "cancelled" || status === "expired" ? "cancelled" : "selected",
-            ...(asString(body.selectedOptionId) ? { optionId: asString(body.selectedOptionId) } : {}),
+            outcome,
+            ...(selectedOptionId ? { optionId: selectedOptionId } : {}),
+            resolutionState: outcome === "cancelled" ? "cancelled" : "resolved",
+            ...(resolvedByDevice ? { resolvedByDevice } : {}),
+            summaryLabel,
+            interactionType,
           }),
         ],
         resolvedRequestId: requestId,
       };
     }
 
-    const patchText = typeof body.patch === "string" ? body.patch : "";
+    const patchText = extractPatchText(body.patch);
     const diffs = patchText
       ? parseUnifiedPatchToDiffContents(patchText, { itemPath: asString(body.path) })
       : [];
@@ -368,12 +512,12 @@ export function translateJournalItem(
       threadId,
       segmentId,
       toolCallId: asString(body.toolCallId) ?? item.itemId,
-      title: asString(body.title) ?? (kind === "question" ? "Question" : "Approval required"),
-      interactionType: kind === "question" ? "question" : "permission",
+      title: asString(body.title) ?? (interactionType === "question" ? "Question" : interactionType === "plan" ? "Plan review" : "Approval required"),
+      interactionType,
       ...(asString(body.description) ? { description: asString(body.description) } : {}),
       ...(questions.length > 0 ? { questions } : {}),
       ...(diffs.length > 0 ? { diffs } : {}),
-      options: extractPermissionOptions(body.options),
+      options,
       createdAt: ts,
     };
     return {
@@ -465,7 +609,27 @@ export function buildSessionConfigSnapshot(
     });
   }
 
-  const permissionModes = ["default", "acceptEdits", "bypassPermissions", "plan", "own"];
+  if (
+    current?.interactionMode !== undefined ||
+    current?.permissionMode !== undefined ||
+    current?.reportedPermissionMode !== undefined
+  ) {
+    configOptions.push({
+      id: "interactionMode",
+      name: "Interaction Mode",
+      category: "plan",
+      currentValue: current?.interactionMode ?? "default",
+      options: [
+        { value: "default", name: "Default" },
+        { value: "plan", name: "Plan" },
+      ],
+    });
+  }
+
+  const permissionModes =
+    current?.permissionMode === "plan"
+      ? ["default", "acceptEdits", "bypassPermissions", "plan", "own"]
+      : ["default", "acceptEdits", "bypassPermissions", "own"];
   if (current?.permissionMode !== undefined || current?.reportedPermissionMode !== undefined) {
     const reported = current?.reportedPermissionMode;
     configOptions.push({
