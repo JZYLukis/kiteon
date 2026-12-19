@@ -49,6 +49,7 @@ BUNDLED_WORKSPACES: Tuple[Tuple[str, str], ...] = (
     ("@kiteon/bridge-paseo", "packages/bridges/paseo"),
     ("@kiteon/bridge-opencode", "packages/bridges/opencode"),
     ("@kiteon/bridge-qwen", "packages/bridges/qwen"),
+    ("@kiteon/bridge-orca", "packages/bridges/orca"),
 )
 
 # Forbidden path fragments that must never ship inside a public portable bundle
@@ -1165,9 +1166,11 @@ def smoke_test_extracted_bundle(zip_path: Path, semver: str) -> None:
                     "import * as p from '@kiteon/bridge-paseo';"
                     "import * as o from '@kiteon/bridge-opencode';"
                     "import * as q from '@kiteon/bridge-qwen';"
+                    "import * as r from '@kiteon/bridge-orca';"
                     "if (typeof p.createPaseoBridgeBackend !== 'function' || "
                     "typeof o.createOpenCodeBridgeBackend !== 'function' || "
-                    "typeof q.createQwenBridgeBackend !== 'function') process.exit(2);"
+                    "typeof q.createQwenBridgeBackend !== 'function' || "
+                    "typeof r.createOrcaBridgeBackend !== 'function') process.exit(2);"
                 ),
             ],
             cwd=str(root),

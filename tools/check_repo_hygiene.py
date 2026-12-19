@@ -34,6 +34,7 @@ NODE_WORKSPACES: Tuple[Tuple[str, str], ...] = (
     ("@kiteon/bridge-paseo", "packages/bridges/paseo"),
     ("@kiteon/bridge-opencode", "packages/bridges/opencode"),
     ("@kiteon/bridge-qwen", "packages/bridges/qwen"),
+    ("@kiteon/bridge-orca", "packages/bridges/orca"),
 )
 
 SOURCE_ROOTS: Tuple[str, ...] = (
