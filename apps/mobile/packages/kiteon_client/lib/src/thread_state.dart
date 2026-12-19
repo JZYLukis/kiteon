@@ -780,15 +780,11 @@ class ThreadTimelineState {
       ..clear()
       ..addEntries(
           batch.pendingPermissions.map((p) => MapEntry(p.requestId, p)));
-    if (batch.serverQueue != null) {
+    if (batch.hasServerQueue || shouldReset) {
       _serverQueue = batch.serverQueue;
-    } else if (shouldReset) {
-      _serverQueue = null;
     }
-    if (batch.asyncQuestion != null) {
+    if (batch.hasAsyncQuestion || shouldReset) {
       _asyncQuestion = batch.asyncQuestion;
-    } else if (shouldReset) {
-      _asyncQuestion = null;
     }
     _revision += 1;
   }
@@ -1146,6 +1142,8 @@ class ThreadTimelineState {
         final recovered = p['recovered'] == true;
         if (isHandoff) {
           _pendingPermissions.clear();
+          _serverQueue = null;
+          _asyncQuestion = null;
           _config = const SessionConfigSnapshot();
           _status = 'idle';
         } else if (recovered && _status == 'error') {
@@ -1542,13 +1540,23 @@ class ThreadTimelineState {
         return true;
 
       case 'server_queue_updated':
+        final hasQueueKey = p.containsKey('items') ||
+            p.containsKey('pausedReason') ||
+            p.containsKey('nextMessageId') ||
+            p.containsKey('steeringMode');
+        final nextQueue = ServerQueueSnapshot.tryFromJson(p);
+        if (!hasQueueKey || nextQueue == null) return false;
         _lastSeq = event.seq;
-        _serverQueue = ServerQueueSnapshot.tryFromJson(p);
+        _serverQueue = nextQueue;
         return true;
 
       case 'async_question_updated':
+        if (!p.containsKey('question')) return false;
+        final rawQ = p['question'];
+        final nextQ = rawQ == null ? null : AsyncQuestionNotice.tryFromJson(rawQ);
+        if (rawQ != null && nextQ == null) return false;
         _lastSeq = event.seq;
-        _asyncQuestion = AsyncQuestionNotice.tryFromJson(p['question']);
+        _asyncQuestion = nextQ;
         return true;
 
       case 'error':

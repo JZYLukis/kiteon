@@ -1116,5 +1116,13 @@ class KiteonStrings {
       isZh ? '异步提问（不阻断输入）' : 'Async question (non-blocking)';
   String get asyncQuestionReplyAction => isZh ? '回复' : 'Reply';
   String get asyncQuestionSkipAction => isZh ? '跳过' : 'Skip';
+  String serverQueueAttachmentCount(int n) =>
+      isZh ? '$n 张附件' : '$n img';
+  String get serverQueueEditTooLarge =>
+      isZh ? '内容超过 512 KiB 上限' : 'Message exceeds 512 KiB limit';
+  String get serverQueueEditEmpty =>
+      isZh ? '消息内容不能为空' : 'Message cannot be empty';
+  String get serverQueueDismissErrorTooltip =>
+      isZh ? '关闭错误提示' : 'Dismiss error';
   String get multiPaneNeedsInputBadge => isZh ? '待处理' : 'Needs input';
 }

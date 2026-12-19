@@ -348,6 +348,14 @@ class SessionController extends ChangeNotifier
     return _backendCapabilities?.extensions?.serverQueue ?? false;
   }
 
+  bool supportsTurnSteeringFor(ThreadSummary? thread) {
+    if (thread == null) return false;
+    final conn = connectorForThread(thread);
+    if (conn != null) return conn.extensions?.turnSteering ?? false;
+    if (isMultiConnector) return false;
+    return _backendCapabilities?.extensions?.turnSteering ?? false;
+  }
+
   bool supportsAsyncQuestionsFor(ThreadSummary? thread) {
     if (thread == null) return false;
     final conn = connectorForThread(thread);
@@ -2561,6 +2569,7 @@ class SessionController extends ChangeNotifier
     _busy = false;
     _activeTransport = ActiveTransportKind.none;
     _detachCurrentClient();
+    serverQueueController.clear();
     _connectionState = KiteonConnectionState.disconnected;
     await _localCache?.flushAll();
     await _draftStore?.flush();

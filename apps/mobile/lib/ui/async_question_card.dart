@@ -15,6 +15,8 @@ class AsyncQuestionCard extends StatelessWidget {
     required this.onReply,
     required this.onSkip,
     this.skipBusy = false,
+    this.errorText,
+    this.onDismissError,
   });
 
   final AsyncQuestionNotice question;
@@ -22,83 +24,124 @@ class AsyncQuestionCard extends StatelessWidget {
   final VoidCallback onReply;
   final VoidCallback onSkip;
   final bool skipBusy;
+  final String? errorText;
+  final VoidCallback? onDismissError;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Container(
-      key: const Key('async_question_card'),
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: c.card,
-        border: Border(
-          top: BorderSide(color: c.border),
-          left: BorderSide(color: c.brandAccent, width: 3),
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      child: Container(
+        key: const Key('async_question_card'),
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: c.card,
+          border: Border(
+            top: BorderSide(color: c.border),
+            left: BorderSide(color: c.brandAccent, width: 3),
+          ),
         ),
-      ),
-      padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.help_outline, size: 16, color: c.brandAccentBright),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
+        padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
               crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  strings.asyncQuestionBadge,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                    color: c.foregroundSubtlest,
+                Icon(Icons.help_outline, size: 16, color: c.brandAccentBright),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        strings.asyncQuestionBadge,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: c.foregroundSubtlest,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        question.text,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: AppType.uiSm,
+                          color: c.foreground,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  question.text,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: AppType.uiSm,
-                    color: c.foreground,
+                const SizedBox(width: 6),
+                TextButton(
+                  key: const Key('async_question_reply_btn'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 32),
+                  ),
+                  onPressed: onReply,
+                  child: Text(
+                    strings.asyncQuestionReplyAction,
+                    style: const TextStyle(fontSize: AppType.uiXs),
+                  ),
+                ),
+                TextButton(
+                  key: const Key('async_question_skip_btn'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 32),
+                  ),
+                  onPressed: skipBusy ? null : onSkip,
+                  child: Text(
+                    strings.asyncQuestionSkipAction,
+                    style: TextStyle(
+                      fontSize: AppType.uiXs,
+                      color: c.foregroundSubtle,
+                    ),
                   ),
                 ),
               ],
             ),
-          ),
-          const SizedBox(width: 6),
-          TextButton(
-            key: const Key('async_question_reply_btn'),
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: const Size(0, 32),
-            ),
-            onPressed: onReply,
-            child: Text(
-              strings.asyncQuestionReplyAction,
-              style: const TextStyle(fontSize: AppType.uiXs),
-            ),
-          ),
-          TextButton(
-            key: const Key('async_question_skip_btn'),
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: const Size(0, 32),
-            ),
-            onPressed: skipBusy ? null : onSkip,
-            child: Text(
-              strings.asyncQuestionSkipAction,
-              style: TextStyle(
-                fontSize: AppType.uiXs,
-                color: c.foregroundSubtle,
+            if (errorText != null && errorText!.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        errorText!,
+                        key: const Key('async_question_error_text'),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: AppType.uiXs,
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                    if (onDismissError != null)
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                        padding: EdgeInsets.zero,
+                        tooltip: strings.serverQueueDismissErrorTooltip,
+                        icon: const Icon(Icons.close, size: 14),
+                        onPressed: onDismissError,
+                      ),
+                  ],
+                ),
               ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

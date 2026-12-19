@@ -12,6 +12,7 @@ import '../core/error_format.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/send_queue_store.dart';
+import '../state/server_queue_controller.dart';
 import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
 import 'brand_logo.dart';
@@ -736,10 +737,26 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
 
     setState(() => _sending = true);
     try {
+      final activeThread = widget.controller.threadById(tid);
+      final activeTimeline = widget.controller.timelineFor(tid);
+      final effectiveStatus =
+          (activeTimeline != null && !activeTimeline.isCachedPreview)
+              ? activeTimeline.status
+              : activeThread?.status;
+      final delivery = resolvePromptDelivery(
+        isConnected: widget.controller.isConnected,
+        effectiveStatus: effectiveStatus,
+        supportsServerQueue:
+            widget.controller.supportsServerQueueFor(activeThread),
+        supportsTurnSteering:
+            widget.controller.supportsTurnSteeringFor(activeThread),
+        preferQueue: false,
+      );
       final ok = await widget.controller.sendPrompt(
         text,
         attachments: protocolAtts,
         threadId: tid,
+        delivery: delivery,
       );
       if (ok) {
         if (hostKey != null && hostKey.isNotEmpty) {
@@ -789,6 +806,54 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
     final hostKey = widget.controller.activeHostKey;
     setState(() => _queueing = true);
     try {
+      final activeThread = widget.controller.threadById(tid);
+      final activeTimeline = widget.controller.timelineFor(tid);
+      final effectiveStatus =
+          (activeTimeline != null && !activeTimeline.isCachedPreview)
+              ? activeTimeline.status
+              : activeThread?.status;
+      final queueDelivery = resolvePromptDelivery(
+        isConnected: widget.controller.isConnected,
+        effectiveStatus: effectiveStatus,
+        supportsServerQueue:
+            widget.controller.supportsServerQueueFor(activeThread),
+        supportsTurnSteering:
+            widget.controller.supportsTurnSteeringFor(activeThread),
+        preferQueue: true,
+      );
+      if (queueDelivery == 'queue') {
+        final ok = await widget.controller.sendPrompt(
+          text,
+          attachments: protocolAtts,
+          threadId: tid,
+          delivery: 'queue',
+        );
+        if (!ok) {
+          if (mounted) {
+            final rawErr = widget.controller.lastError;
+            _showNotice(
+              rawErr != null && rawErr.trim().isNotEmpty
+                  ? formatUserFriendlyError(rawErr, widget.strings)
+                  : widget.strings.sendPromptFailedError,
+            );
+          }
+          return;
+        }
+        if (hostKey != null && hostKey.isNotEmpty) {
+          widget.controller.draftStore?.clearDraft(hostKey, tid);
+        }
+        _ephemeralDrafts.remove(tid);
+        final stillSame = widget.controller.activeHostKey == hostKey &&
+            _focusedThreadId == tid;
+        if (stillSame && widget.promptController.text == text) {
+          widget.promptController.clear();
+        }
+        if (mounted) {
+          if (stillSame) setState(() => _pendingAttachments.clear());
+          _collapseReplyDock();
+        }
+        return;
+      }
       final queued = await widget.controller.enqueuePrompt(
         text,
         attachments: protocolAtts,
@@ -1356,6 +1421,14 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
               _suppressNextPointerFocus = true;
               _reuseUserPromptFromCell(slotIndex, promptText);
             },
+            onReplyAsyncQuestion: () {
+              _suppressNextPointerFocus = true;
+              widget.onFocusPane(slotIndex);
+              widget.onReplyExpandedChanged(true);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _promptFocusNode.requestFocus();
+              });
+            },
             onInspectDiff: (diffs, {initialPath}) {
               _suppressNextPointerFocus = true;
               widget.onInspectDiff(tid, diffs, initialPath: initialPath);
@@ -1435,7 +1508,7 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                           s.multiPaneNeedsInputBadge,
                           textScaler: const TextScaler.linear(1.0),
                           maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: c.surface),
+                          style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: c.onBrand),
                         ),
                       ),
                     ),
@@ -1991,7 +2064,10 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
                   sending: _sending || _queueing,
                   hasAttachments: ctrl.supportsImageAttachmentsFor(thread) &&
                       _pendingAttachments.isNotEmpty,
-                  canQueue: ctrl.sendQueueStore != null && tid != null,
+                  canQueue: (ctrl.sendQueueStore != null ||
+                          (ctrl.isConnected &&
+                              ctrl.supportsServerQueueFor(thread))) &&
+                      tid != null,
                   statusColor: statusColor,
                   statusProgress: ctrl.supportsCommandsAndContextFor(thread)
                       ? contextRatio

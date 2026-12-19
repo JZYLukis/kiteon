@@ -35,6 +35,7 @@ import 'motion.dart';
 import 'async_question_card.dart';
 import 'queue_strip.dart';
 import 'server_queue_section.dart';
+import '../state/server_queue_controller.dart';
 import 'session_controls_sheet.dart';
 import 'slash_command_menu.dart';
 import 'task_home_model.dart';
@@ -96,6 +97,7 @@ class ConversationPane extends StatefulWidget {
     this.onEditQueuedPrompt,
     this.onInsertStarterCommand,
     this.onReuseUserPrompt,
+    this.onReplyAsyncQuestion,
     this.now,
   });
 
@@ -141,6 +143,7 @@ class ConversationPane extends StatefulWidget {
   final ValueChanged<QueuedPrompt>? onEditQueuedPrompt;
   final ValueChanged<String>? onInsertStarterCommand;
   final ValueChanged<String>? onReuseUserPrompt;
+  final VoidCallback? onReplyAsyncQuestion;
   final DateTime? now;
 
   @override
@@ -832,11 +835,21 @@ class _ConversationPaneState extends State<ConversationPane> {
     try {
       final activeThread =
           threadId != null ? widget.controller.threadById(threadId) : null;
-      final isRunningNow = activeThread?.status == 'running';
-      final delivery = isRunningNow &&
-              widget.controller.supportsServerQueueFor(activeThread)
-          ? 'steer'
-          : null;
+      final activeTimeline =
+          threadId != null ? widget.controller.timelineFor(threadId) : null;
+      final effectiveStatus =
+          (activeTimeline != null && !activeTimeline.isCachedPreview)
+              ? activeTimeline.status
+              : activeThread?.status;
+      final delivery = resolvePromptDelivery(
+        isConnected: widget.controller.isConnected,
+        effectiveStatus: effectiveStatus,
+        supportsServerQueue:
+            widget.controller.supportsServerQueueFor(activeThread),
+        supportsTurnSteering:
+            widget.controller.supportsTurnSteeringFor(activeThread),
+        preferQueue: false,
+      );
       final ok = await widget.controller.sendPrompt(
         text,
         attachments: protocolAtts,
@@ -897,9 +910,22 @@ class _ConversationPaneState extends State<ConversationPane> {
     try {
       final activeThread =
           threadId != null ? widget.controller.threadById(threadId) : null;
-      if (widget.controller.isConnected &&
-          activeThread?.status == 'running' &&
-          widget.controller.supportsServerQueueFor(activeThread)) {
+      final activeTimeline =
+          threadId != null ? widget.controller.timelineFor(threadId) : null;
+      final effectiveStatus =
+          (activeTimeline != null && !activeTimeline.isCachedPreview)
+              ? activeTimeline.status
+              : activeThread?.status;
+      final queueDelivery = resolvePromptDelivery(
+        isConnected: widget.controller.isConnected,
+        effectiveStatus: effectiveStatus,
+        supportsServerQueue:
+            widget.controller.supportsServerQueueFor(activeThread),
+        supportsTurnSteering:
+            widget.controller.supportsTurnSteeringFor(activeThread),
+        preferQueue: true,
+      );
+      if (queueDelivery == 'queue') {
         final ok = await widget.controller.sendPrompt(
           text,
           attachments: protocolAtts,
@@ -1512,6 +1538,12 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 snapshot: timeline.serverQueue!,
                                 controller: ctrl.serverQueueController,
                                 strings: widget.strings,
+                                activeHostKey: ctrl.activeHostKey,
+                                getCurrentHostKey: () => ctrl.activeHostKey,
+                                maxListHeight: math.max(
+                                  48.0,
+                                  math.min(140.0, availableBottom * 0.35),
+                                ),
                               ),
                             if (effectiveTid != null &&
                                 thread != null &&
@@ -1522,17 +1554,35 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 listenable: ctrl.serverQueueController,
                                 builder: (context, _) {
                                   final aq = timeline.asyncQuestion!;
+                                  final aqErr = ctrl.serverQueueController
+                                      .asyncErrorFor(effectiveTid);
                                   return AsyncQuestionCard(
                                     question: aq,
                                     strings: widget.strings,
-                                    skipBusy: ctrl.serverQueueController.isBusy(
+                                    skipBusy: ctrl.serverQueueController
+                                        .isAsyncSkipBusy(
                                       effectiveTid,
-                                      'async::${aq.itemId}',
+                                      aq.itemId,
                                     ),
-                                    onReply: () => _promptFocusNode.requestFocus(),
+                                    errorText: aqErr != null
+                                        ? formatUserFriendlyError(
+                                            aqErr,
+                                            widget.strings,
+                                          )
+                                        : null,
+                                    onDismissError: () => ctrl
+                                        .serverQueueController
+                                        .clearAsyncError(effectiveTid),
+                                    onReply: () =>
+                                        widget.onReplyAsyncQuestion != null
+                                            ? widget.onReplyAsyncQuestion!()
+                                            : _promptFocusNode.requestFocus(),
                                     onSkip: () => unawaited(
                                       ctrl.serverQueueController
-                                          .skipAsyncQuestion(effectiveTid, aq.itemId),
+                                          .skipAsyncQuestion(
+                                        effectiveTid,
+                                        aq.itemId,
+                                      ),
                                     ),
                                   );
                                 },
@@ -2750,7 +2800,9 @@ class _ConversationPaneState extends State<ConversationPane> {
                       hasAttachments:
                           ctrl.supportsImageAttachmentsFor(currentThread) &&
                               _pendingAttachments.isNotEmpty,
-                      canQueue: ctrl.sendQueueStore != null,
+                      canQueue: ctrl.sendQueueStore != null ||
+                          (ctrl.isConnected &&
+                              ctrl.supportsServerQueueFor(currentThread)),
                       statusColor: _composerStatusColor(ctrl, c),
                       statusProgress:
                           ctrl.supportsCommandsAndContextFor(currentThread)

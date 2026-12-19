@@ -127,7 +127,7 @@ class ServerQueueSnapshot {
   final String? nextMessageId;
   final String? steeringMode; // inject | queue
 
-  bool get isEmpty => items.isEmpty && pausedReason == null;
+  bool get isEmpty => items.isEmpty && !isPaused;
   bool get isPaused => pausedReason != null && pausedReason!.isNotEmpty;
 
   Map<String, Object?> toJson() => {

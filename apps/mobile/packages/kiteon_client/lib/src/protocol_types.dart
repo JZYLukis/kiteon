@@ -2067,7 +2067,9 @@ class SyncBatch {
     this.hasOlder = false,
     this.historyCursor,
     this.historyError,
+    this.hasServerQueue = false,
     this.serverQueue,
+    this.hasAsyncQuestion = false,
     this.asyncQuestion,
   });
 
@@ -2083,7 +2085,9 @@ class SyncBatch {
   final bool hasOlder;
   final String? historyCursor;
   final String? historyError;
+  final bool hasServerQueue;
   final ServerQueueSnapshot? serverQueue;
+  final bool hasAsyncQuestion;
   final AsyncQuestionNotice? asyncQuestion;
 
   factory SyncBatch.fromJson(Map<String, Object?> json) {
@@ -2125,7 +2129,9 @@ class SyncBatch {
       fullReset: json['fullReset'] == true,
       hasOlder: json['hasOlder'] == true,
       historyCursor: _optString(json, 'historyCursor'),
+      hasServerQueue: json.containsKey('serverQueue'),
       serverQueue: ServerQueueSnapshot.tryFromJson(json['serverQueue']),
+      hasAsyncQuestion: json.containsKey('asyncQuestion'),
       asyncQuestion: AsyncQuestionNotice.tryFromJson(json['asyncQuestion']),
     );
   }
@@ -2142,7 +2148,9 @@ class SyncBatch {
       config: config,
       syncEpoch: syncEpoch,
       fullReset: true,
+      hasServerQueue: hasServerQueue,
       serverQueue: serverQueue,
+      hasAsyncQuestion: hasAsyncQuestion,
       asyncQuestion: asyncQuestion,
     );
   }
@@ -2165,7 +2173,9 @@ class SyncBatch {
       hasOlder: hasOlder,
       historyCursor: historyCursor,
       historyError: historyError,
+      hasServerQueue: hasServerQueue,
       serverQueue: serverQueue,
+      hasAsyncQuestion: hasAsyncQuestion,
       asyncQuestion: asyncQuestion,
     );
   }
@@ -2184,7 +2194,9 @@ class SyncBatch {
       hasOlder: true,
       historyCursor: historyCursor,
       historyError: message,
+      hasServerQueue: hasServerQueue,
       serverQueue: serverQueue,
+      hasAsyncQuestion: hasAsyncQuestion,
       asyncQuestion: asyncQuestion,
     );
   }

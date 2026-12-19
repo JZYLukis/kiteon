@@ -1696,6 +1696,10 @@ class KiteonClient {
     String? beforeMessageId,
     String? afterMessageId,
   }) async {
+    assert(
+      includeBeforeMessageId || beforeMessageId == null,
+      'Pass includeBeforeMessageId: true when specifying beforeMessageId',
+    );
     final resp = await _request({
       'type': 'queue_action',
       'threadId': threadId,
