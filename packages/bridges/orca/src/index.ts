@@ -91,6 +91,7 @@ export {
   executeOrcaQueueAction,
   executeSkipAsyncQuestion,
   mapSendPromptDeliveryToOrca,
+  mergeQueueFieldsFromSources,
   OrcaQueuedMessageCard,
   OrcaThreadQueueState,
   projectAsyncQuestionFromStatus,

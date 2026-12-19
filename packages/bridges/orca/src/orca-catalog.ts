@@ -290,7 +290,7 @@ export class OrcaCatalogCache {
 
   hasAnySteeringCapability(): boolean {
     for (const agent of this.agents.values()) {
-      if (agent.capabilities?.steering === "inject" || agent.capabilities?.steering === "queue") {
+      if (agent.capabilities?.steering === "inject") {
         return true;
       }
     }

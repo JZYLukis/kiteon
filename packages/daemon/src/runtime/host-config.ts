@@ -15,6 +15,7 @@ import {
 } from "../cli-args.js";
 import { DEFAULT_AGY_ENGINE } from "../core/daemon-core.js";
 import { writeJsonAtomic } from "../store/event-journal.js";
+import { isLoopbackHostname } from "./managed-servers.js";
 
 export type SecretSource = "cli" | "env" | "config" | "none";
 export type ConsoleLanguage = "en" | "zh";
@@ -558,8 +559,19 @@ export function validateAndNormalizeHostConfig(raw: unknown): DaemonHostConfig {
     ? obj.orca
     : {}) as Record<string, unknown>;
   const orcaUrlRaw = normalizeOptionalString(rawOrca.url, "orca.url", 512);
-  const orcaUrl = orcaUrlRaw ? assertStrictWebSocketUrl(orcaUrlRaw, "orca.url").toString() : undefined;
+  const orcaParsedUrl = orcaUrlRaw ? assertStrictWebSocketUrl(orcaUrlRaw, "orca.url") : undefined;
   const orcaAllowInsecureRemote = rawOrca.allowInsecureRemote === true;
+  if (
+    orcaParsedUrl &&
+    orcaParsedUrl.protocol === "ws:" &&
+    !isLoopbackHostname(orcaParsedUrl.hostname) &&
+    !orcaAllowInsecureRemote
+  ) {
+    throw new Error(
+      "Non-loopback plaintext ws:// orca.url requires explicit allowInsecureRemote confirmation",
+    );
+  }
+  const orcaUrl = orcaParsedUrl?.toString();
 
   const rawAcp = (obj.acp && typeof obj.acp === "object" && !Array.isArray(obj.acp)
     ? obj.acp

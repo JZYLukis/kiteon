@@ -106,7 +106,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
         '</div>'
       : "";
     var summaryHtml = p.paired
-      ? '<div class="small mono orca-mt-4">' + s.endpointLabel + escapeHtml(p.endpoint || "") +
+      ? '<div class="small mono orca-mt-4">' + s.endpointLabel + escapeHtml(currentUrl) +
         ' &middot; ' + s.fingerprintLabel + '<strong>' + escapeHtml(p.hostKeyFingerprint || "") + '</strong>' +
         ' &middot; ' + escapeHtml(p.authKind || "") + '</div>'
       : "";
@@ -262,7 +262,18 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
               return;
             }
             if (data.status && window.kiteonSyncExternalStatus) {
+              var orcaCard = document.getElementById("choice-orca");
+              var orcaSettings = document.getElementById("orca-settings");
+              var wasExpanded = Boolean(orcaSettings && !orcaSettings.classList.contains("hidden"));
+              var wasPressed = Boolean(orcaCard && orcaCard.getAttribute("aria-pressed") === "true");
               window.kiteonSyncExternalStatus(data.status);
+              if (wasExpanded && orcaSettings) {
+                orcaSettings.classList.remove("hidden");
+                if (orcaCard && wasPressed) {
+                  orcaCard.classList.add("selected");
+                  orcaCard.setAttribute("aria-pressed", "true");
+                }
+              }
             }
             var fbOk = document.getElementById("orca-pair-feedback");
             if (fbOk) fbOk.textContent = s.endpointUpdatedOk;
@@ -311,7 +322,8 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function syncOrcaCardLang(lang) {

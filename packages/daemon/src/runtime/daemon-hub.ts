@@ -1174,6 +1174,32 @@ export class DaemonHub {
           env: this.env,
           onLog: (level, msg) => this.logHub.log(level, "backend", msg),
         });
+        const orcaEndpointChanged =
+          prevConfig.orca.url !== nextConfig.orca.url ||
+          prevConfig.orca.allowInsecureRemote !== nextConfig.orca.allowInsecureRemote;
+        if (
+          orcaEndpointChanged &&
+          nextConfig.enabledBackends.includes("orca") &&
+          hasValidOrcaPairingFile(this.dataDir)
+        ) {
+          const aggHealthFn = (
+            nextBackend as unknown as {
+              getConnectorConnectionHealth?: (id: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | undefined;
+            }
+          ).getConnectorConnectionHealth;
+          const health = typeof aggHealthFn === "function"
+            ? await aggHealthFn.call(nextBackend, "orca")
+            : nextBackend.getConnectionHealth
+              ? await nextBackend.getConnectionHealth()
+              : undefined;
+          if (health && !health.ok) {
+            await nextBackend.shutdown().catch(() => undefined);
+            nextBackend = null;
+            throw new Error(
+              `Updated Orca endpoint failed health verification: ${health.error ?? "connector offline"}`,
+            );
+          }
+        }
       } catch (err) {
         // Restore managed server state for previous config if reconcile or hot-swap fails
         await this.managedServers.reconcile(prevConfig, prevSecrets).catch(() => undefined);

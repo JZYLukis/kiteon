@@ -203,6 +203,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
   private async handleReconnect(): Promise<void> {
     if (!this.transport) return;
     try {
+      this.catalog.statusBySessionId.clear();
       await this.catalog.refreshLightweight(this.transport);
       await this.attachGlobalSubscriptions();
       const toolOutputAppend = this.hostCapabilities.includes("agent-session.tool-output-append.v1");
@@ -214,7 +215,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
         }
         t.pendingDesyncReset = true;
         resetOrcaThreadQueueState(t.queueState);
-        t.asyncQuestion = null;
+        t.asyncQuestion = projectAsyncQuestionFromStatus(this.catalog.statusBySessionId.get(t.threadId));
         try {
           await this.attachThreadSubscription(t, false);
         } catch (err) {
@@ -568,6 +569,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     if (state.subscribers.size === 0 && (state.subHandle || state.attachInFlight)) {
       state.attachGeneration += 1;
       state.pendingDesyncReset = true;
+      resetOrcaThreadQueueState(state.queueState);
       const handle = state.subHandle;
       state.subHandle = undefined;
       if (handle) void handle.unsubscribe().catch(() => undefined);
@@ -578,17 +580,21 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
   async sendPrompt(threadId: string, text: string, clientMessageId?: string, attachments?: PromptImageAttachment[], options?: SendPromptOptions): Promise<{ accepted: true }> {
     const transport = this.requireWriteTransport();
     const op = this.operations.getOrCreateOperationId(clientMessageId, threadId);
+    const supportsQueue = this.hostCapabilities.includes("agent-session.queued-messages.v2");
+    const requestedDelivery = supportsQueue ? mapSendPromptDeliveryToOrca(options?.delivery) : undefined;
     let body: Record<string, unknown>;
+    let orcaDelivery: "queue-if-active" | undefined;
     if (op.replayedUnknown && op.cachedBody) {
       body = op.cachedBody;
+      orcaDelivery = op.cachedDelivery === "queue-if-active" ? "queue-if-active" : undefined;
     } else {
       const imageBlocks = attachments && attachments.length > 0
         ? await uploadPromptImagesToOrca(transport, threadId, attachments, this.hostCapabilities)
         : [];
       body = { blocks: [{ type: "text", text: normalizeOrcaSendText(text) }, ...imageBlocks.map((b) => ({ ...b }))] };
-      this.operations.cacheBody(clientMessageId, threadId, body);
+      orcaDelivery = requestedDelivery;
+      this.operations.cacheBody(clientMessageId, threadId, body, orcaDelivery);
     }
-    const orcaDelivery = mapSendPromptDeliveryToOrca(options?.delivery);
     const envelope = buildSendEnvelope(threadId, body, orcaDelivery ? { delivery: orcaDelivery } : {}, op.operationId);
     try {
       // P0-2: envelope belongs ONLY in params.envelope, no duplicate params.sessionId.
@@ -607,21 +613,22 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
   }
 
   performQueueAction(threadId: string, options: QueueActionOptions): Promise<QueueActionResult> {
-    const state = this.getOrCreateThreadState(threadId);
-    return executeOrcaQueueAction(threadId, state.queueState, options, {
+    const state = this.threads.get(threadId);
+    return executeOrcaQueueAction(threadId, state?.queueState ?? createOrcaThreadQueueState(), options, {
       callRpc: (m, p, t) => this.callRpc(m, p, t),
       isRunning: () => this.catalog.isSessionRunning(threadId),
-      getSteeringMode: () => state.steeringMode ?? this.catalog.getSteeringModeForSession(threadId),
+      getSteeringMode: () => this.catalog.getSteeringModeForSession(threadId) ?? state?.steeringMode,
+      hostCapabilities: this.hostCapabilities,
     });
   }
 
   skipAsyncQuestion(threadId: string, itemId: string): Promise<SkipAsyncQuestionResult> {
-    const state = this.getOrCreateThreadState(threadId);
+    const state = this.threads.get(threadId);
     return executeSkipAsyncQuestion(threadId, itemId, (m, p, t) => this.callRpc(m, p, t), () => {
       const st = this.catalog.statusBySessionId.get(threadId);
-      if (st) { st.awaitsAnswer = false; st.asyncQuestionsSkippedThrough = itemId; }
-      state.asyncQuestion = null;
-      emitAsyncQuestionUpdated(state, null);
+      const qRec = st ? asRecord(st.awaitsQuestion) : undefined;
+      if (st && qRec?.itemId === itemId) { st.awaitsAnswer = false; st.asyncQuestionsSkippedThrough = itemId; }
+      if (state && state.asyncQuestion?.itemId === itemId) { state.asyncQuestion = null; emitAsyncQuestionUpdated(state, null); }
     });
   }
 
@@ -652,7 +659,10 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     await this.callRpc("agentSession.setOption", { key, value, envelope }, 6_000);
     const state = this.getOrCreateThreadState(threadId);
     const opts = this.transport ? await this.transport.call<OrcaSessionOptionsResult>("agentSession.options", { sessionId: threadId }, { timeoutMs: 4_000 }).catch(() => null) : null;
-    if (opts) state.config = buildSessionConfigSnapshot(opts, undefined, this.getCatalogModelsForThread(threadId));
+    if (opts) {
+      state.config = buildSessionConfigSnapshot(opts, undefined, this.getCatalogModelsForThread(threadId));
+      if (opts.steering === "inject" || opts.steering === "queue") state.steeringMode = opts.steering;
+    }
     return state.config;
   }
 

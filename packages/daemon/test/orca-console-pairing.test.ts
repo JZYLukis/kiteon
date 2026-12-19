@@ -528,56 +528,136 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
     assert.equal(CONSOLE_APP_JS.includes("kiteonSyncOrcaCardLang"), true);
     assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("Orca 桌面桥接"), true);
     assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("Orca Desktop Bridge"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("&#39;"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("escapeHtml(currentUrl)"), true);
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-endpoint-"));
-    const cfg = createDefaultHostConfig("Orca Endpoint");
-    cfg.backend = "orca";
-    cfg.enabledBackends = ["orca"];
+    const cfg = createDefaultHostConfig("Orca Multi Endpoint");
+    cfg.backend = "acp";
+    cfg.enabledBackends = ["acp", "orca"];
     cfg.orca = { url: "ws://127.0.0.1:4199/ws", allowInsecureRemote: false };
+    fs.writeFileSync(
+      path.join(tmpDir, "orca-pairing.json"),
+      JSON.stringify({
+        version: 1,
+        v: 2,
+        endpoint: "ws://127.0.0.1:4199/ws",
+        endpointKind: "loopback",
+        hostPublicKeyB64: Buffer.alloc(32, 7).toString("base64"),
+        hostKeyFingerprint: "abcd:1234",
+        authKind: "token",
+        deviceToken: "tok_test",
+        hasRelay: false,
+        preferredCipher: "xsalsa20-poly1305",
+        v2Latched: true,
+        pairedAt: Date.now(),
+        updatedAt: Date.now(),
+      }),
+    );
+
+    const { AggregateSessionBackend } = await import("../src/core/aggregate-backend.js");
+    const makeStub = (host: { identityStore: unknown; issuePairingToken: (ttl?: number) => unknown; hasValidPairingTokenId: (id: string) => boolean; verifyAndConsumePairingProof: (a: string, b: Uint8Array, c: Uint8Array) => boolean }, health: { ok: boolean; error?: string }) => ({
+      identityStore: host.identityStore,
+      issuePairingToken: (ttl?: number) => host.issuePairingToken(ttl),
+      hasValidPairingTokenId: (id: string) => host.hasValidPairingTokenId(id),
+      verifyAndConsumePairingProof: (a: string, b: Uint8Array, c: Uint8Array) => host.verifyAndConsumePairingProof(a, b, c),
+      registerConnection: () => {},
+      unregisterConnection: () => {},
+      listEngines: () => ({ engines: [], defaultEngineId: "codex" }),
+      probeEngineModels: async () => ({ engines: [], defaultEngineId: "codex" }),
+      listThreads: () => [],
+      createThread: async () => { throw new Error("unused"); },
+      renameThread: async () => { throw new Error("unused"); },
+      deleteThread: async () => { throw new Error("unused"); },
+      switchEngine: async () => { throw new Error("unused"); },
+      subscribeThread: async () => { throw new Error("unused"); },
+      getThreadHistory: async () => { throw new Error("unused"); },
+      unsubscribeThread: () => {},
+      sendPrompt: async () => ({ accepted: true as const }),
+      cancelTurn: () => ({ cancelled: true }),
+      replyPermission: () => ({ resolved: true as const }),
+      setMode: async () => ({ configOptions: [], availableCommands: [] }),
+      setConfigOption: async () => ({ configOptions: [], availableCommands: [] }),
+      getConnectionHealth: () => health,
+      shutdown: async () => {},
+    });
+
     const hub = new DaemonHub({
       dataDir: tmpDir,
       wsHost: "127.0.0.1",
       wsPort: 0,
       initialConfig: cfg,
       backendFactory: async (params) => {
-        const host = params.identityHost;
-        return {
-          identityStore: host.identityStore,
-          issuePairingToken: (ttl) => host.issuePairingToken(ttl),
-          hasValidPairingTokenId: (id) => host.hasValidPairingTokenId(id),
-          verifyAndConsumePairingProof: (a, b, c) => host.verifyAndConsumePairingProof(a, b, c),
-          registerConnection: () => {},
-          unregisterConnection: () => {},
-          listEngines: () => ({ engines: [], defaultEngineId: "codex" }),
-          probeEngineModels: async () => ({ engines: [], defaultEngineId: "codex" }),
-          listThreads: () => [],
-          createThread: async () => { throw new Error("unused"); },
-          renameThread: async () => { throw new Error("unused"); },
-          deleteThread: async () => { throw new Error("unused"); },
-          switchEngine: async () => { throw new Error("unused"); },
-          subscribeThread: async () => { throw new Error("unused"); },
-          getThreadHistory: async () => { throw new Error("unused"); },
-          unsubscribeThread: () => {},
-          sendPrompt: async () => ({ accepted: true }),
-          cancelTurn: () => ({ cancelled: true }),
-          replyPermission: () => ({ resolved: true }),
-          setMode: async () => ({ configOptions: [], availableCommands: [] }),
-          setConfigOption: async () => ({ configOptions: [], availableCommands: [] }),
-          shutdown: async () => {},
-        };
+        const orcaOk = params.config.orca.url !== "ws://127.0.0.1:4999/bad";
+        return AggregateSessionBackend.create({
+          identityHost: params.identityHost,
+          allowAllOffline: true,
+          connectors: [
+            {
+              connectorId: "acp",
+              displayName: "ACP",
+              continuityMode: "headless_local",
+              protocolSummary: "ACP",
+              deleteSemantics: "delete",
+              create: async () => makeStub(params.identityHost, { ok: true }) as never,
+            },
+            {
+              connectorId: "orca",
+              displayName: "Orca",
+              continuityMode: "live_desktop",
+              protocolSummary: "Orca",
+              deleteSemantics: "archive",
+              create: async () =>
+                makeStub(
+                  params.identityHost,
+                  orcaOk ? { ok: true } : { ok: false, error: "bad endpoint handshake" },
+                ) as never,
+            },
+          ],
+        });
       },
     });
     await hub.start();
+    const server = new KiteonConsoleServer({ hub, port: 0 });
+    await server.start();
     try {
-      const updated = await hub.applyConfigAndReload({
+      const cookie = await loginConsole(server);
+      const postConfig = (body: unknown) =>
+        fetch(`${server.baseUrl}/api/config`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookie, Origin: server.baseUrl },
+          body: JSON.stringify(body),
+        });
+
+      // P1-3: Non-loopback plaintext ws:// without allowInsecureRemote MUST be rejected via HTTP 400
+      const insecureRes = await postConfig({
+        orca: { url: "ws://192.168.1.50:4199/ws", allowInsecureRemote: false },
+      });
+      assert.equal(insecureRes.status, 400);
+      assert.match(await insecureRes.text(), /allowInsecureRemote/i);
+
+      // P1-3: Multi-connector failing Orca endpoint rolls back atomically & preserves config.json
+      const badRes = await postConfig({
+        orca: { url: "ws://127.0.0.1:4999/bad", allowInsecureRemote: false },
+      });
+      assert.equal(badRes.status, 400);
+      assert.match(await badRes.text(), /failed health verification/i);
+      const statusAfterFail = await hub.getStatusSnapshot();
+      assert.equal(statusAfterFail.config.orca.url, "ws://127.0.0.1:4199/ws");
+
+      // Valid in-place loopback update succeeds
+      const okRes = await postConfig({
         orca: { url: "ws://127.0.0.1:4201/ws", allowInsecureRemote: false },
       });
-      assert.equal(updated.config.orca.url, "ws://127.0.0.1:4201/ws");
-      assert.deepEqual(updated.config.enabledBackends, ["orca"]);
-      await assert.rejects(
-        () => hub.applyConfigAndReload({ enabledBackends: [] }),
-      );
+      assert.equal(okRes.status, 200);
+      const okBody = (await okRes.json()) as { config: { orca: { url?: string }; enabledBackends: string[] } };
+      assert.equal(okBody.config.orca.url, "ws://127.0.0.1:4201/ws");
+      assert.deepEqual(okBody.config.enabledBackends, ["acp", "orca"]);
+
+      const emptyRes = await postConfig({ enabledBackends: [] });
+      assert.equal(emptyRes.status, 400);
     } finally {
+      await server.close();
       await hub.shutdown();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -97,13 +97,32 @@ export function resolveWorkspaceOrThreadRoute<TSlot extends ExtensionRouteSlot>(
   };
 }
 
+const NON_FATAL_APP_ERROR_CODES = new Set([
+  "RPC_TIMEOUT",
+  "ORCA_RECONNECTING",
+  "ORCA_UNPAIRED",
+  "THREAD_NOT_FOUND",
+  "WORKSPACE_NOT_FOUND",
+  "method_not_found",
+]);
+
 function isSlotFatalError<TSlot extends ExtensionRouteSlot>(
   deps: AggregateExtensionDeps<TSlot>,
   err: unknown,
 ): boolean {
   const code = (err as { code?: unknown } | null)?.code;
-  // Single-RPC timeouts on slow repos or large diffs must never evict the connector slot.
-  if (code === "RPC_TIMEOUT") return false;
+  // Single-RPC timeouts and known business/application errors must never evict the connector slot.
+  if (typeof code === "string") {
+    if (
+      NON_FATAL_APP_ERROR_CODES.has(code) ||
+      code.startsWith("QUEUE_") ||
+      code.startsWith("INVALID_") ||
+      code.startsWith("UNSUPPORTED_") ||
+      code.startsWith("agent_session_")
+    ) {
+      return false;
+    }
+  }
   return deps.isFatalTransportError(err);
 }
 

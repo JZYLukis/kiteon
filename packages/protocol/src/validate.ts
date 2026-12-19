@@ -865,6 +865,8 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         raw.reqId.trim() !== raw.reqId ||
         CONTROL_CHARS_RE.test(raw.reqId) ||
         !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS) ||
+        raw.threadId.trim().length === 0 ||
+        raw.threadId.trim() !== raw.threadId ||
         CONTROL_CHARS_RE.test(raw.threadId)
       ) {
         throw new Error("queue_action requires valid reqId and threadId");
@@ -910,10 +912,10 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         if (
           typeof raw.text !== "string" ||
           raw.text.trim().length === 0 ||
-          raw.text.includes("\x00") ||
+          /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(raw.text) ||
           Buffer.byteLength(raw.text, "utf8") > MAX_QUEUE_EDIT_TEXT_BYTES
         ) {
-          throw new Error("queue_action edit requires non-empty text within 512 KiB UTF-8");
+          throw new Error("queue_action edit requires non-empty text within 512 KiB UTF-8 without control characters");
         }
         if (raw.beforeMessageId !== undefined || raw.afterMessageId !== undefined) {
           throw new Error("queue_action edit must not include beforeMessageId or afterMessageId");
@@ -985,6 +987,8 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         raw.reqId.trim() !== raw.reqId ||
         CONTROL_CHARS_RE.test(raw.reqId) ||
         !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS) ||
+        raw.threadId.trim().length === 0 ||
+        raw.threadId.trim() !== raw.threadId ||
         CONTROL_CHARS_RE.test(raw.threadId)
       ) {
         throw new Error("skip_async_question requires valid reqId and threadId");

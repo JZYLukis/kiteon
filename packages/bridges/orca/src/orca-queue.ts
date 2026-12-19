@@ -216,12 +216,65 @@ function extractCardAttachmentCount(card: OrcaQueuedMessageCard): number {
   if (count === 0 && body && Array.isArray(body.blocks)) {
     for (const blk of body.blocks) {
       if (!isPlainObject(blk)) continue;
-      if (blk.type === "image" || blk.type === "image_ref" || blk.type === "attachment") {
+      if (
+        blk.type === "image-ref" ||
+        blk.type === "image_ref" ||
+        blk.type === "image" ||
+        blk.type === "attachment"
+      ) {
         count += 1;
       }
     }
   }
   return count;
+}
+
+function isQueuedCardEditable(card: OrcaQueuedMessageCard): boolean {
+  if (card.editable === false) return false;
+  const body = isPlainObject(card.body) ? card.body : undefined;
+  if (!body) return false;
+  if (body.command !== undefined && body.command !== null) return false;
+  if (body.origin === "automation-run") return false;
+  if (!Array.isArray(body.blocks)) return false;
+  for (const blk of body.blocks) {
+    if (!isPlainObject(blk)) return false;
+    if (blk.type !== "text" && blk.type !== "image-ref") return false;
+  }
+  return true;
+}
+
+function extractStrictSkillsForEdit(rawSkills: unknown): Array<{ name: string; path: string }> | undefined {
+  if (!Array.isArray(rawSkills) || rawSkills.length === 0) return undefined;
+  const out: Array<{ name: string; path: string }> = [];
+  for (const entry of rawSkills) {
+    if (out.length >= 16) break;
+    if (!isPlainObject(entry)) continue;
+    const name = typeof entry.name === "string" ? entry.name : "";
+    const skillPath = typeof entry.path === "string" ? entry.path : "";
+    if (!name || !skillPath) continue;
+    out.push({ name, path: skillPath });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+const QUEUE_FRAME_KEYS = ["queuedMessages", "queuePause", "nextQueuedMessageId"] as const;
+
+/**
+ * Merges Orca queue state fields per-key with exact wire precedence:
+ * top-level `ev` (real Orca `boundedFrames` & subscriber frames) -> `page` -> `batch`.
+ */
+export function mergeQueueFieldsFromSources(
+  ev: Record<string, unknown>,
+  page?: Record<string, unknown>,
+  batch?: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of QUEUE_FRAME_KEYS) {
+    if (hasOwn(ev, key)) out[key] = ev[key];
+    else if (page && hasOwn(page, key)) out[key] = page[key];
+    else if (batch && hasOwn(batch, key)) out[key] = batch[key];
+  }
+  return out;
 }
 
 function computeSendActionHint(
@@ -312,7 +365,7 @@ export function buildServerQueueSnapshot(
     const isReturned = card.state === "returned" || card.returned === true;
     const steers = card.steers === true || card.delivery === "steer";
     const paused = card.paused === true || Boolean(card.pauseReason);
-    const editable = isPlainObject(card.body) && card.editable !== false;
+    const editable = isQueuedCardEditable(card);
     items.push({
       messageId: id,
       position: i,
@@ -342,6 +395,51 @@ export interface OrcaQueueRpcDeps {
   callRpc: <T = unknown>(method: string, params: Record<string, unknown>, timeoutMs: number) => Promise<T>;
   isRunning: () => boolean;
   getSteeringMode: () => "inject" | "queue" | undefined;
+  hostCapabilities?: readonly string[];
+}
+
+function assertOrcaQueueMutationResult(
+  action: QueueActionOptions["action"],
+  rawResult: unknown,
+  messageId?: string,
+): void {
+  if (!isPlainObject(rawResult)) return;
+  if (rawResult.ok === false) {
+    const refusal = isPlainObject(rawResult.refusal) ? rawResult.refusal : undefined;
+    const rawCode = typeof refusal?.code === "string" && refusal.code ? refusal.code : "QUEUE_REFUSED";
+    const safeMsg = typeof refusal?.message === "string" && refusal.message
+      ? refusal.message.slice(0, 240)
+      : `Queue action "${action}" was rejected by host (${rawCode})`;
+    const normalizedCode = rawCode.startsWith("QUEUE_") || rawCode.startsWith("agent_session_")
+      ? rawCode
+      : "QUEUE_REFUSED";
+    throw createBridgeError(normalizedCode, safeMsg);
+  }
+  const value = isPlainObject(rawResult.value) ? rawResult.value : undefined;
+  if (!value) return;
+  const label = messageId ? `"${messageId}" ` : "";
+  if (action === "edit") {
+    if (value.status === "changed") {
+      throw createBridgeError("QUEUE_EDIT_CONFLICT", `Queued message ${label}was modified elsewhere; refresh and retry`);
+    }
+    if (value.status === "not-editable") {
+      throw createBridgeError("QUEUE_NOT_EDITABLE", `Queued message ${label}cannot be edited`);
+    }
+    if (value.status === "gone") {
+      throw createBridgeError("QUEUE_ITEM_NOT_FOUND", `Queued message ${label}is no longer present in the host queue snapshot`);
+    }
+  } else if (action === "move") {
+    if (value.status === "gone") {
+      throw createBridgeError("QUEUE_ITEM_NOT_FOUND", `Queued message ${label}is no longer present in the host queue snapshot`);
+    }
+    if (value.status === "stale") {
+      throw createBridgeError("QUEUE_MOVE_STALE", `Queue order changed while moving ${label}; refresh and retry`);
+    }
+  } else if (action === "delete") {
+    if (value.deleted === false && value.disposition === "dispatched") {
+      throw createBridgeError("QUEUE_ITEM_ALREADY_SENT", `Queued message ${label}was already sent`);
+    }
+  }
 }
 
 export async function executeOrcaQueueAction(
@@ -355,13 +453,15 @@ export async function executeOrcaQueueAction(
     case "send_now": {
       const messageId = options.messageId!;
       const envelope = buildQueuedMessageSendEnvelope(threadId, messageId);
-      await deps.callRpc("agentSession.queuedMessageSend", { messageId, envelope }, 10_000);
+      const res = await deps.callRpc("agentSession.queuedMessageSend", { messageId, envelope }, 10_000);
+      assertOrcaQueueMutationResult("send_now", res, messageId);
       return { ok: true, ...(queueState.lastSnapshot ? { serverQueue: queueState.lastSnapshot } : {}) };
     }
     case "delete": {
       const messageId = options.messageId!;
       const envelope = buildQueuedMessageDeleteEnvelope(threadId, messageId);
-      await deps.callRpc("agentSession.queuedMessageDelete", { messageId, envelope }, 10_000);
+      const res = await deps.callRpc("agentSession.queuedMessageDelete", { messageId, envelope }, 10_000);
+      assertOrcaQueueMutationResult("delete", res, messageId);
       return { ok: true, ...(queueState.lastSnapshot ? { serverQueue: queueState.lastSnapshot } : {}) };
     }
     case "edit": {
@@ -370,45 +470,54 @@ export async function executeOrcaQueueAction(
       if (!card || !isPlainObject(card.body)) {
         throw createBridgeError(
           "QUEUE_ITEM_NOT_FOUND",
-          `Queued message "${messageId}" is unavailable for editing (missing host snapshot body)`,
+          `Queued message "${messageId}" is no longer present in the host queue snapshot`,
+        );
+      }
+      if (!isQueuedCardEditable(card)) {
+        throw createBridgeError(
+          "QUEUE_NOT_EDITABLE",
+          `Queued message "${messageId}" cannot be edited`,
         );
       }
       const expectedBodyFingerprint = computeExpectedBodyFingerprint(threadId, card.body);
-      const images = Array.isArray(card.images)
-        ? card.images
-        : Array.isArray(card.body.images)
-          ? card.body.images
-          : undefined;
-      const skills = Array.isArray(card.skills)
-        ? card.skills
-        : Array.isArray(card.body.skills)
-          ? card.body.skills
-          : undefined;
+      const allowSkillsEdit =
+        deps.hostCapabilities?.includes("agent-session.queued-message-skills-edit.v1") === true;
+      // Omit `images` on text edit so Orca automatically preserves existing image-ref blocks.
+      const skills = allowSkillsEdit ? extractStrictSkillsForEdit(card.body.skills) : undefined;
       const text = options.text!;
       const fields = {
         messageId,
         expectedBodyFingerprint,
         text,
-        ...(images !== undefined ? { images } : {}),
         ...(skills !== undefined ? { skills } : {}),
       };
       const envelope = buildQueuedMessageUpdateEnvelope(threadId, fields);
-      await deps.callRpc("agentSession.queuedMessageUpdate", { ...fields, envelope }, 10_000);
+      const res = await deps.callRpc("agentSession.queuedMessageUpdate", { ...fields, envelope }, 10_000);
+      assertOrcaQueueMutationResult("edit", res, messageId);
       return { ok: true, ...(queueState.lastSnapshot ? { serverQueue: queueState.lastSnapshot } : {}) };
     }
     case "move": {
       const messageId = options.messageId!;
       const hasBefore = options.beforeMessageId !== undefined;
+      const hasAfter = options.afterMessageId !== undefined;
+      if (hasBefore === hasAfter) {
+        throw createBridgeError(
+          "INVALID_REQUEST",
+          "queuedMessageMove requires strictly one of beforeMessageId or afterMessageId",
+        );
+      }
       const moveParams = hasBefore
         ? { messageId, beforeMessageId: options.beforeMessageId ?? null }
         : { messageId, afterMessageId: options.afterMessageId! };
       const envelope = buildQueuedMessageMoveEnvelope(threadId, moveParams);
-      await deps.callRpc("agentSession.queuedMessageMove", { ...moveParams, envelope }, 10_000);
+      const res = await deps.callRpc("agentSession.queuedMessageMove", { ...moveParams, envelope }, 10_000);
+      assertOrcaQueueMutationResult("move", res, messageId);
       return { ok: true, ...(queueState.lastSnapshot ? { serverQueue: queueState.lastSnapshot } : {}) };
     }
     case "resume": {
       const envelope = buildQueuedMessagesResumeEnvelope(threadId);
-      await deps.callRpc("agentSession.queuedMessagesResume", { envelope }, 10_000);
+      const res = await deps.callRpc("agentSession.queuedMessagesResume", { envelope }, 10_000);
+      assertOrcaQueueMutationResult("resume", res);
       return { ok: true, ...(queueState.lastSnapshot ? { serverQueue: queueState.lastSnapshot } : {}) };
     }
   }
@@ -444,7 +553,14 @@ export async function executeSkipAsyncQuestion(
   onCleared: () => void,
 ): Promise<SkipAsyncQuestionResult> {
   // H1 §1.2: agentSession.skipAsyncQuestions does NOT use MutationEnvelope.
-  await callRpc("agentSession.skipAsyncQuestions", { sessionId: threadId, itemId }, 8_000);
+  try {
+    await callRpc("agentSession.skipAsyncQuestions", { sessionId: threadId, itemId }, 8_000);
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === "method_not_found") {
+      throw createBridgeError("UNSUPPORTED_BY_BACKEND", "Async question skipping is not supported by this host");
+    }
+    throw err;
+  }
   onCleared();
   return { skipped: true, asyncQuestion: null };
 }
@@ -482,6 +598,7 @@ export function buildOrcaCapabilitiesSnapshot(params: {
   const hasSessionAttach = params.hostCapabilities.includes("agent-session.attachments.v1") && params.hostCapabilities.includes("agent-session.attachments.phone.v1");
   const hasServerQueue = params.hostCapabilities.includes("agent-session.queued-messages.v2");
   const hasTurnSteering = hasServerQueue || params.hasAnySteering;
+  const hasAsyncQuestions = params.hostCapabilities.includes("agent-session.skip-async-questions.v1");
   return {
     schemaVersion: 1, backendId: "orca", displayName: params.displayName,
     continuityMode: "live_desktop", protocolSummary: params.protocolSummary,
@@ -492,7 +609,7 @@ export function buildOrcaCapabilitiesSnapshot(params: {
         resolvedByDevice: true,
         ...(hasServerQueue ? { serverQueue: true } : {}),
         ...(hasTurnSteering ? { turnSteering: true } : {}),
-        asyncQuestions: true,
+        ...(hasAsyncQuestions ? { asyncQuestions: true } : {}),
       },
     }),
     capabilities: {

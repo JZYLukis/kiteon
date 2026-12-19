@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import {
   BACKEND_CAPABILITY_KEYS,
   BackendCapabilitiesSnapshot,
+  generateIdentityKeyPair,
   SendPromptDelivery,
 } from "@kiteon/protocol";
 import {
@@ -13,7 +14,9 @@ import {
   createDaemonError,
   DaemonIdentityHost,
   encodeNamespacedId,
+  KiteonNodeClient,
   KiteonSessionBackend,
+  KiteonWsServer,
   QueueActionOptions,
 } from "../src/index.js";
 
@@ -186,9 +189,113 @@ describe("AggregateSessionBackend Phase 2B queue & async question routing", () =
         () => agg.performQueueAction(orcaTid, { action: "resume" }),
         (err: { code?: string }) => err.code === "RPC_TIMEOUT",
       );
-      const capsAfter = await agg.getCapabilities();
+      let capsAfter = await agg.getCapabilities();
       assert.equal(capsAfter.connectors?.find((c) => c.connectorId === "orca")?.status, "online");
 
+      // P1-2: business error containing "unavailable" must NOT kill the healthy connector slot
+      await assert.rejects(
+        () =>
+          agg.performQueueAction(orcaTid, {
+            action: "edit",
+            messageId: "stale_m",
+            text: "x",
+          }),
+        (err: { code?: string }) => err.code === "RPC_TIMEOUT",
+      );
+      capsAfter = await agg.getCapabilities();
+      assert.equal(capsAfter.connectors?.find((c) => c.connectorId === "orca")?.status, "online");
+
+      await agg.shutdown();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps Orca slot online on QUEUE_ITEM_NOT_FOUND with 'unavailable' wording and serializes queue_action in KiteonSessionRouter", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-router-p2b-"));
+    try {
+      const host = new DaemonIdentityHost(tmpDir, "Router P2B Host");
+      const order: string[] = [];
+      let releaseFirstPrompt!: () => void;
+      const firstPromptGate = new Promise<void>((resolve) => {
+        releaseFirstPrompt = resolve;
+      });
+
+      const orca = makeStubBackend(host, {
+        caps: makeCaps("orca", "Orca", { serverQueue: true, turnSteering: true, asyncQuestions: true }),
+        sendPrompt: async () => {
+          order.push("send_start");
+          await firstPromptGate;
+          order.push("send_end");
+          return { accepted: true };
+        },
+        performQueueAction: async (_tid, opts) => {
+          order.push(`queue_${opts.action}`);
+          if (opts.messageId === "gone") {
+            throw createDaemonError("QUEUE_ITEM_NOT_FOUND", 'Queued message "gone" is unavailable in snapshot');
+          }
+          if (opts.messageId === "conflict") {
+            throw createDaemonError("QUEUE_EDIT_CONFLICT", "conflict");
+          }
+          return { ok: true };
+        },
+        skipAsyncQuestion: async (_tid, itemId) => {
+          order.push(`skip_${itemId}`);
+          return { skipped: true, asyncQuestion: null };
+        },
+      });
+
+      const agg = await AggregateSessionBackend.create({
+        identityHost: host,
+        connectors: [
+          { connectorId: "orca", displayName: "Orca", continuityMode: "live_desktop", protocolSummary: "E2EE v2", deleteSemantics: "archive", create: async () => orca },
+        ],
+      });
+      const orcaTid = encodeNamespacedId("orca", "s1");
+
+      await assert.rejects(
+        () => agg.performQueueAction(orcaTid, { action: "edit", messageId: "gone", text: "x" }),
+        (err: { code?: string }) => err.code === "QUEUE_ITEM_NOT_FOUND",
+      );
+      await assert.rejects(
+        () => agg.performQueueAction(orcaTid, { action: "edit", messageId: "conflict", text: "x" }),
+        (err: { code?: string }) => err.code === "QUEUE_EDIT_CONFLICT",
+      );
+      assert.equal(
+        (await agg.getCapabilities()).connectors?.find((c) => c.connectorId === "orca")?.status,
+        "online",
+      );
+
+      // Verify KiteonWsServer + KiteonSessionRouter serializes queue_action behind send_prompt on same threadId over real E2EE
+      const wsServer = new KiteonWsServer(agg, { host: "127.0.0.1", port: 0 });
+      const addr = await wsServer.start();
+      const pair = host.issuePairingToken(60_000);
+      const client = new KiteonNodeClient({
+        url: `ws://127.0.0.1:${addr.port}${addr.wsPath}`,
+        clientId: "c_p2b_router",
+        clientIdentity: generateIdentityKeyPair(),
+        pinnedDaemonIdentityPub: host.identityStore.identityPublicKeyBase64Url,
+        pairingToken: pair.token,
+      });
+      await client.connect();
+      try {
+        const p1 = client.request({ type: "send_prompt", threadId: orcaTid, text: "first", delivery: "queue" } as never);
+        const p2 = client.request({ type: "queue_action", threadId: orcaTid, action: "resume" } as never);
+        const p3 = client.request({ type: "skip_async_question", threadId: orcaTid, itemId: "aq_9" } as never);
+        const r3 = await p3;
+        assert.equal(r3.ok, true);
+        assert.equal(order.includes("queue_resume"), false, "queue_action must wait behind in-flight send_prompt");
+        assert.equal(order.includes("skip_aq_9"), true, "skip_async_question must not block behind send_prompt");
+
+        releaseFirstPrompt();
+        const [r1, r2] = await Promise.all([p1, p2]);
+        assert.equal(r1.ok, true);
+        assert.equal(r2.ok, true);
+        assert.ok(order.indexOf("send_end") < order.indexOf("queue_resume"));
+      } finally {
+        await client.close();
+        await wsServer.close();
+      }
       await agg.shutdown();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

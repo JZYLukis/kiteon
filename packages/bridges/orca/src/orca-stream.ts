@@ -17,6 +17,7 @@ import {
 import {
   applyQueueContainerUpdate,
   buildServerQueueSnapshot,
+  mergeQueueFieldsFromSources,
   OrcaThreadQueueState,
   projectAsyncQuestionFromStatus,
   resetOrcaThreadQueueState,
@@ -334,10 +335,12 @@ export function handleJournalStreamEvent(
   const type = asString(ev.type);
   const page = asRecord(ev.page);
   const batch = asRecord(ev.batch);
-  const queueContainer = page ?? batch ?? ev;
+  // Real Orca emits queue fields at top-level `ev` (boundedFrames side-frame & subscriber frames).
+  const queueContainer = mergeQueueFieldsFromSources(ev, page ?? undefined, batch ?? undefined);
   const resolveQueueOpts = () => ({
     isRunning: deps.isThreadRunning?.(state.threadId) ?? false,
-    steeringMode: state.steeringMode ?? deps.getSteeringMode?.(state.threadId),
+    // Live status.steering takes precedence over cached options steeringMode.
+    steeringMode: deps.getSteeringMode?.(state.threadId) ?? state.steeringMode,
   });
 
   if (type === "snapshot" || type === "reset") {
@@ -350,7 +353,7 @@ export function handleJournalStreamEvent(
       (Boolean(epoch) && state.textAppendReader.currentEpoch !== null && epoch !== state.textAppendReader.currentEpoch);
     state.pendingDesyncReset = false;
     if (shouldFullReset) {
-      if (type === "reset") resetOrcaThreadQueueState(state.queueState);
+      resetOrcaThreadQueueState(state.queueState);
       applyQueueContainerUpdate(state.queueState, queueContainer, resolveQueueOpts());
       const ok = resetAndReconcileThread(state, epoch, items, [], cursor, deps);
       if (ok) state.desyncResubscribeAttempts = 0;
@@ -401,7 +404,7 @@ export function syncThreadStatusDerivedState(
   if (state.queueState.hasReceivedQueue) {
     const snap = buildServerQueueSnapshot(state.queueState, {
       isRunning: opts.isRunning,
-      steeringMode: state.steeringMode ?? opts.steeringMode,
+      steeringMode: opts.steeringMode ?? state.steeringMode,
     });
     const json = JSON.stringify(snap);
     if (json !== state.queueState.lastEmittedSnapshotJson) {

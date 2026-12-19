@@ -265,6 +265,28 @@ describe("Phase 2B queue & async question protocol validation", () => {
         text: "nope",
       }),
     );
+    // Whitespace-only or padded threadId rejected; non-whitespace control chars rejected in edit.text while \t\n\r allowed
+    assert.throws(() =>
+      parseClientMessage({ type: "queue_action", reqId: "e13", threadId: "   ", action: "resume" }),
+    );
+    assert.throws(() =>
+      parseClientMessage({ type: "queue_action", reqId: "e14", threadId: " t1 ", action: "resume" }),
+    );
+    assert.throws(() =>
+      parseClientMessage({ type: "queue_action", reqId: "e15", threadId: "t1", action: "edit", messageId: "m1", text: "bad\x07text" }),
+    );
+    const multilineEdit = parseClientMessage({
+      type: "queue_action",
+      reqId: "e16",
+      threadId: "t1",
+      action: "edit",
+      messageId: "m1",
+      text: "line1\n\tline2\r\n",
+    });
+    assert.equal(multilineEdit.type, "queue_action");
+    assert.throws(() =>
+      parseClientMessage({ type: "skip_async_question", reqId: "e17", threadId: "   ", itemId: "aq_1" }),
+    );
   });
 
   it("validates skip_async_question strictly", () => {

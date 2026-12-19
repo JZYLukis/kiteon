@@ -249,6 +249,7 @@ interface TrackedOperationRecord {
   clientMessageId?: string;
   status: OrcaOperationStatus;
   cachedBody?: Record<string, unknown>;
+  cachedDelivery?: string;
   updatedAt: number;
 }
 
@@ -289,6 +290,7 @@ export class OrcaOperationTracker {
     operationId: string;
     replayedUnknown: boolean;
     cachedBody?: Record<string, unknown>;
+    cachedDelivery?: string;
   } {
     if (!clientMessageId) {
       return { operationId: generateOrcaOperationId(), replayedUnknown: false };
@@ -304,6 +306,7 @@ export class OrcaOperationTracker {
         operationId: existing.operationId,
         replayedUnknown: existing.status === "unknown",
         ...(existing.cachedBody ? { cachedBody: existing.cachedBody } : {}),
+        ...(existing.cachedDelivery ? { cachedDelivery: existing.cachedDelivery } : {}),
       };
     }
     const operationId = generateOrcaOperationId();
@@ -318,7 +321,7 @@ export class OrcaOperationTracker {
     return { operationId, replayedUnknown: false };
   }
 
-  cacheBody(clientMessageId: string | undefined, sessionId: string, body: Record<string, unknown>): void {
+  cacheBody(clientMessageId: string | undefined, sessionId: string, body: Record<string, unknown>, delivery?: string): void {
     if (!clientMessageId) return;
     const key = this.keyFor(clientMessageId, sessionId);
     const entry = this.records.get(key);
@@ -326,6 +329,7 @@ export class OrcaOperationTracker {
     try {
       if (Buffer.byteLength(JSON.stringify(body), "utf8") > MAX_CACHED_BODY_BYTES) {
         delete entry.cachedBody;
+        delete entry.cachedDelivery;
         this.persist();
         return;
       }
@@ -333,6 +337,8 @@ export class OrcaOperationTracker {
       return;
     }
     entry.cachedBody = body;
+    if (delivery) entry.cachedDelivery = delivery;
+    else delete entry.cachedDelivery;
     entry.updatedAt = Date.now();
     this.records.delete(key);
     this.records.set(key, entry);
@@ -348,6 +354,7 @@ export class OrcaOperationTracker {
       this.records.delete(key);
     } else {
       delete entry.cachedBody;
+      delete entry.cachedDelivery;
       entry.updatedAt = Date.now();
     }
     this.persist();
@@ -367,6 +374,7 @@ export class OrcaOperationTracker {
     entry.status = status;
     if (status === "committed") {
       delete entry.cachedBody;
+      delete entry.cachedDelivery;
     }
     entry.updatedAt = Date.now();
     this.records.delete(key);
@@ -419,6 +427,7 @@ export class OrcaOperationTracker {
             ...(typeof rec.clientMessageId === "string" ? { clientMessageId: rec.clientMessageId } : {}),
             status: effectiveStatus,
             ...(cachedBody ? { cachedBody } : {}),
+            ...(typeof rec.cachedDelivery === "string" && rec.cachedDelivery ? { cachedDelivery: rec.cachedDelivery } : {}),
             updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : Date.now(),
           });
         }
