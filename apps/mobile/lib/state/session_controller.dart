@@ -1280,6 +1280,9 @@ class SessionController extends ChangeNotifier
     bool notify = false,
     bool isReconnect = false,
   }) async {
+    if (isReconnect) {
+      workspaceDiffController.clear();
+    }
     final capEpoch = ++_capabilitiesEpoch;
     _capabilitiesRefreshInFlight = true;
     try {
@@ -1323,9 +1326,6 @@ class SessionController extends ChangeNotifier
       if (isExplicitUnsupported || isReconnect) {
         final hadValue = _backendCapabilities != null;
         _backendCapabilities = null;
-        if (isReconnect) {
-          workspaceDiffController.clear();
-        }
         if (notify && hadValue) {
           _safeNotify();
         }
@@ -2555,6 +2555,7 @@ class SessionController extends ChangeNotifier
       _capabilitiesRefreshInFlight = false;
       _capabilitiesRefreshPending = false;
       _capabilitiesPendingInitialSync = false;
+      workspaceDiffController.clear();
     }
     _connectionState = KiteonConnectionState.disconnected;
     _safeNotify();

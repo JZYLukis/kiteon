@@ -214,6 +214,17 @@ class _WorkspaceDiffInspectorBodyState
         ),
       );
     }
+    if (snap == null && !loading && error == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.workspaceDiffSupported) {
+          _ensureLoaded();
+        }
+      });
+      return Center(
+        child: Text(s.workspaceDiffLoading,
+            style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiSm)),
+      );
+    }
     if (snap == null || !snap.supported) {
       return Center(
         child: Text(s.workspaceDiffUnsupported,
