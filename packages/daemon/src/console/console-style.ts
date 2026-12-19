@@ -452,6 +452,12 @@ body {
   margin: 10px 0 14px;
 }
 
+@media (min-width: 960px) {
+  .backend-choice {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 640px) {
   .backend-choice {
     grid-template-columns: 1fr;
@@ -545,6 +551,11 @@ body {
 .orca-warn { color: var(--danger-text); font-weight: 600; margin-top: 6px; }
 .orca-fingerprint { letter-spacing: 0.06em; }
 .orca-row { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+.orca-row .input { flex: 1; min-width: 0; }
+.orca-row .btn { flex-shrink: 0; white-space: nowrap; }
+.orca-hint { margin-top: 4px; color: var(--text-muted, #64748b); }
+.orca-feedback-ok { color: var(--ok-text, #15803d); font-weight: 500; }
+.orca-feedback-err { color: var(--danger-text); font-weight: 500; }
 .orca-mt-4 { margin-top: 4px; }
 .orca-mt-6 { margin-top: 6px; }
 

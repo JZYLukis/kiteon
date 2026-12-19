@@ -177,6 +177,9 @@ function withTimeout<T>(valueOrPromise: T | Promise<T>, timeoutMs: number, label
 }
 
 function isFatalTransportError(err: unknown): boolean {
+  if ((err as { isRpcError?: unknown } | null)?.isRpcError === true) {
+    return false;
+  }
   const code = (err as { code?: unknown } | null)?.code;
   if (
     typeof code === "string" &&
@@ -1510,12 +1513,33 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
 
           if ((slot.status as "online" | "offline") === "online" && cap) {
             const onlineTier = clampVerificationTier(cap.verificationTier, slot.spec.verificationTier);
+            let slotHealthy = true;
+            let unhealthyReason: string | undefined;
+            if (backend.getConnectionHealth) {
+              try {
+                const h = await withTimeout(backend.getConnectionHealth(), 2_000, "getConnectionHealth");
+                if (h && !h.ok && h.error && !/reconnecting|not paired/i.test(h.error)) {
+                  slotHealthy = false;
+                  unhealthyReason = h.error;
+                }
+              } catch { /* keep capability check */ }
+            }
+            if (
+              slotHealthy &&
+              cap.continuityMode === "live_desktop" &&
+              cap.capabilities.liveDesktopContinuity?.level === "unsupported" &&
+              !/not paired/i.test(cap.capabilities.liveDesktopContinuity.reason ?? "")
+            ) {
+              slotHealthy = false;
+              unhealthyReason = cap.capabilities.liveDesktopContinuity.reason;
+            }
             return {
               onlineCap: onlineTier ? { ...cap, verificationTier: onlineTier } : cap,
               summary: {
                 connectorId: slot.connectorId,
                 displayName: cap.displayName,
-                status: "online",
+                status: slotHealthy ? "online" : "offline",
+                ...(slotHealthy ? {} : unhealthyReason ? { error: unhealthyReason } : {}),
                 continuityMode: cap.continuityMode,
                 protocolSummary: cap.protocolSummary,
                 deleteSemantics: cap.deleteSemantics,

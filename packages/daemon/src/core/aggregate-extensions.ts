@@ -110,6 +110,9 @@ function isSlotFatalError<TSlot extends ExtensionRouteSlot>(
   deps: AggregateExtensionDeps<TSlot>,
   err: unknown,
 ): boolean {
+  if ((err as { isRpcError?: unknown } | null)?.isRpcError === true) {
+    return false;
+  }
   const code = (err as { code?: unknown } | null)?.code;
   // Single-RPC timeouts and known business/application errors must never evict the connector slot.
   if (typeof code === "string") {

@@ -4,7 +4,8 @@ import { DaemonCliOptions, isLoopbackBindHost, parseDaemonCliArgs } from "./cli-
 import { KiteonConsoleServer } from "./console/console-server.js";
 import { DaemonHub } from "./runtime/daemon-hub.js";
 import { updateDesktopShortcuts } from "./runtime/desktop-shortcuts.js";
-import { createDefaultHostConfig, DaemonHostConfig, loadHostConfig } from "./runtime/host-config.js";
+import { createDefaultHostConfig, DaemonHostConfig, loadHostConfig, validateAndNormalizeHostConfig } from "./runtime/host-config.js";
+import { hasValidOrcaPairingFile } from "./runtime/discovery.js";
 import { acquireInstanceLock } from "./runtime/instance-lock.js";
 import { redactSensitiveText } from "./runtime/log-hub.js";
 import { openConsoleUrlWithFallback, SystemTrayController } from "./runtime/system-tray.js";
@@ -288,7 +289,7 @@ async function main(): Promise<void> {
       );
       savedConfig = createDefaultHostConfig(opts.daemonName);
     }
-    const effectiveConfig = mergeCliIntoHostConfig(savedConfig, opts);
+    const effectiveConfig = validateAndNormalizeHostConfig(mergeCliIntoHostConfig(savedConfig, opts));
 
     const cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string; qwenToken?: string } = {
       ...(opts.explicitFlags.has("--relay-token") && opts.relayToken
@@ -488,9 +489,16 @@ async function main(): Promise<void> {
             : currentCfg.backend === "qwen"
               ? `[kiteon-daemon] Backend: qwen (${currentCfg.qwen.url})`
               : currentCfg.backend === "orca"
-                ? `[kiteon-daemon] Backend: orca (${currentCfg.orca.url ?? "pairing file"})`
+                ? `[kiteon-daemon] Backend: orca (${currentCfg.orca.url ?? (hasValidOrcaPairingFile(opts.dataDir) ? "paired" : "not paired yet")})`
                 : `[kiteon-daemon] Backend: acp`,
     );
+    if (currentCfg.enabledBackends.includes("orca") && !hasValidOrcaPairingFile(opts.dataDir)) {
+      console.log(
+        consoleServer
+          ? "[kiteon-daemon] Orca is not paired yet — open the Local Console to paste an orca://pair code."
+          : "[kiteon-daemon] Warning: Orca is not paired yet and --no-console is set; restart without --no-console to pair via Local Console.",
+      );
+    }
     console.log(`[kiteon-daemon] Daemon ID: ${hub.identityHost.identityStore.daemonId}`);
     if (currentCfg.relay.enabled) {
       console.log(`[kiteon-daemon] Blind Relay uplink enabled (channelId=${hub.channelId})`);

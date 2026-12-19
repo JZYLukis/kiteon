@@ -38,6 +38,8 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       tabDiagnostics: "Diagnostics & Logs",
       liveDesktop: "Live Desktop Continuity",
       headlessLocal: "Headless Local Host",
+      unpairedBadge: "Unpaired",
+      offlineBadge: "Offline",
       kpiBackend: "Active Backend",
       kpiLan: "LAN WebSocket",
       kpiRelay: "Blind Relay",
@@ -273,6 +275,8 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       tabDiagnostics: "诊断与日志",
       liveDesktop: "桌面实时续接",
       headlessLocal: "本地无头宿主",
+      unpairedBadge: "未配对",
+      offlineBadge: "离线",
       kpiBackend: "当前后端",
       kpiLan: "局域网 WebSocket",
       kpiRelay: "盲中继状态",
@@ -828,13 +832,26 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     return tr("secretNone");
   }
 
+  function continuityBadgeInfo(cap) {
+    if (!cap || cap.continuityMode !== "live_desktop") {
+      return { cls: "pill pill-neutral", text: tr("headlessLocal"), hdrText: "Local: " + tr("headlessLocal") };
+    }
+    var liveItem = cap.capabilities && cap.capabilities.liveDesktopContinuity;
+    if (liveItem && liveItem.level === "unsupported") {
+      var reason = String(liveItem.reason || "").toLowerCase();
+      var label = reason.indexOf("not paired") >= 0 ? tr("unpairedBadge") : tr("offlineBadge");
+      return { cls: "pill pill-neutral", text: label, hdrText: label };
+    }
+    return { cls: "pill pill-ok", text: tr("liveDesktop"), hdrText: "Live: " + tr("liveDesktop") };
+  }
+
   function renderHeaderAndKpis() {
     var s = state.status;
     if (!s) return;
-    var isLive = s.capabilities && s.capabilities.continuityMode === "live_desktop";
+    var contInfo = continuityBadgeInfo(s.capabilities);
     var cont = document.getElementById("hdr-continuity");
-    cont.className = isLive ? "pill pill-ok" : "pill pill-neutral";
-    cont.textContent = (isLive ? "Live: " : "Local: ") + (isLive ? tr("liveDesktop") : tr("headlessLocal"));
+    cont.className = contInfo.cls;
+    cont.textContent = contInfo.hdrText;
 
     var rp = relayPillInfo(s.relay.enabled ? s.relay.status : "stopped");
     var relayEl = document.getElementById("hdr-relay-pill");
@@ -1383,9 +1400,9 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     var pill = document.getElementById("cap-continuity-pill");
     if (!s || !s.capabilities || !body) return;
     var cap = s.capabilities;
-    var isLive = cap.continuityMode === "live_desktop";
-    pill.className = isLive ? "pill pill-ok" : "pill pill-neutral";
-    pill.textContent = isLive ? tr("liveDesktop") : tr("headlessLocal");
+    var contInfo = continuityBadgeInfo(cap);
+    pill.className = contInfo.cls;
+    pill.textContent = contInfo.text;
 
     clearNode(body);
 
@@ -2356,7 +2373,8 @@ export const CONSOLE_APP_JS = String.raw`(function () {
         el("strong", { textContent: r.name }),
       ];
       if (r.authRequired) {
-        children.push(el("div", { className: "warn-box", textContent: tr("wizAuthHint") }));
+        var isOrcaPairHint = r.error && /orca|pair/i.test(String(r.error));
+        children.push(el("div", { className: "warn-box", textContent: isOrcaPairHint ? r.error : tr("wizAuthHint") }));
       } else if (r.error) {
         children.push(el("div", { className: "small mt-8", textContent: r.error }));
       }
@@ -2535,10 +2553,12 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     else if (state.wizardScreen === "4") renderWizardSuccess();
   }
 
-  window.kiteonSyncExternalStatus = function (nextStatus) {
+  window.kiteonSyncExternalStatus = function (nextStatus, opts) {
     if (!nextStatus) return;
     state.status = nextStatus;
-    syncBackendFormFromStatus();
+    if (!opts || !opts.preserveDraft) {
+      syncBackendFormFromStatus();
+    }
     renderHeaderAndKpis();
     renderCapabilityCard();
   };

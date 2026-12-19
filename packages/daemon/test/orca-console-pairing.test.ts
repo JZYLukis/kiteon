@@ -662,4 +662,210 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("R1: disabled-Orca endpoint verification, isRpcError slot safety, aggregate offline status, CLI non-loopback rejection, and console guards", async () => {
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const execFileAsync = promisify(execFile);
+    const { CONSOLE_APP_JS } = await import("../src/console/console-client-js.js");
+    const { CONSOLE_CSS } = await import("../src/console/console-style.js");
+    const { AggregateSessionBackend } = await import("../src/core/aggregate-backend.js");
+
+    // 1. Console R1 invariants
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("ws://127.0.0.1:6768"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("ws://127.0.0.1:4199/ws"), false);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("Settings > Mobile (local-only)"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("preserveDraft: true"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("orca-feedback-err"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("choice-orca"), true);
+    assert.equal(CONSOLE_APP_JS.includes("continuityBadgeInfo"), true);
+    assert.equal(CONSOLE_APP_JS.includes("unpairedBadge"), true);
+    assert.equal(CONSOLE_APP_JS.includes("preserveDraft"), true);
+    assert.equal(CONSOLE_CSS.includes("white-space: nowrap"), true);
+    assert.equal(CONSOLE_CSS.includes("min-width: 0"), true);
+
+    // 2. Disabled-Orca paired endpoint update MUST verify health & NOT leak probeBackend
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-r1-disabled-"));
+    try {
+      const cfg = createDefaultHostConfig("R1 Disabled Orca");
+      cfg.backend = "acp";
+      cfg.enabledBackends = ["acp"];
+      cfg.orca = { url: "ws://127.0.0.1:6768", allowInsecureRemote: false };
+      fs.writeFileSync(
+        path.join(tmpDir, "orca-pairing.json"),
+        JSON.stringify({
+          version: 1, v: 2, endpoint: "ws://127.0.0.1:6768", endpointKind: "loopback",
+          hostPublicKeyB64: Buffer.alloc(32, 3).toString("base64"), hostKeyFingerprint: "1111:2222",
+          authKind: "token", deviceToken: "tok", hasRelay: false, preferredCipher: "xsalsa20-poly1305",
+          v2Latched: true, pairedAt: Date.now(), updatedAt: Date.now(),
+        }),
+      );
+      let probeShutdowns = 0;
+      const makeStub = (host: { identityStore: unknown; issuePairingToken: (ttl?: number) => unknown; hasValidPairingTokenId: (id: string) => boolean; verifyAndConsumePairingProof: (a: string, b: Uint8Array, c: Uint8Array) => boolean }, health: { ok: boolean; error?: string }) => ({
+        identityStore: host.identityStore,
+        issuePairingToken: (ttl?: number) => host.issuePairingToken(ttl),
+        hasValidPairingTokenId: (id: string) => host.hasValidPairingTokenId(id),
+        verifyAndConsumePairingProof: (a: string, b: Uint8Array, c: Uint8Array) => host.verifyAndConsumePairingProof(a, b, c),
+        registerConnection: () => {}, unregisterConnection: () => {},
+        listEngines: () => ({ engines: [], defaultEngineId: "codex" }),
+        probeEngineModels: async () => ({ engines: [], defaultEngineId: "codex" }),
+        listThreads: () => [],
+        createThread: async () => { throw new Error("unused"); },
+        renameThread: async () => { throw new Error("unused"); },
+        deleteThread: async () => { throw new Error("unused"); },
+        switchEngine: async () => { throw new Error("unused"); },
+        subscribeThread: async () => { throw new Error("unused"); },
+        getThreadHistory: async () => { throw new Error("unused"); },
+        unsubscribeThread: () => {},
+        sendPrompt: async () => ({ accepted: true as const }),
+        cancelTurn: () => ({ cancelled: true }),
+        replyPermission: () => ({ resolved: true as const }),
+        setMode: async () => ({ configOptions: [], availableCommands: [] }),
+        setConfigOption: async () => ({ configOptions: [], availableCommands: [] }),
+        getConnectionHealth: () => health,
+        shutdown: async () => { probeShutdowns += 1; },
+      });
+      const hub = new DaemonHub({
+        dataDir: tmpDir, wsHost: "127.0.0.1", wsPort: 0, initialConfig: cfg,
+        backendFactory: async (params) => {
+          const isBad = Boolean(params.config.orca.url && params.config.orca.url.startsWith("ws://127.0.0.1:1"));
+          return makeStub(params.identityHost, isBad ? { ok: false, error: "dead port" } : { ok: true }) as never;
+        },
+      });
+      await hub.start();
+      const srv = new KiteonConsoleServer({ hub, port: 0 });
+      await srv.start();
+      try {
+        const cookie = await loginConsole(srv);
+        const res = await fetch(`${srv.baseUrl}/api/config`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Cookie: cookie, Origin: srv.baseUrl },
+          body: JSON.stringify({ orca: { url: "ws://127.0.0.1:1", allowInsecureRemote: false } }),
+        });
+        assert.equal(res.status, 400);
+        assert.match(await res.text(), /failed health verification/i);
+        assert.equal((await hub.getStatusSnapshot()).config.orca.url, "ws://127.0.0.1:6768");
+        assert.ok(probeShutdowns >= 1, "Probe backend must shut down cleanly on failure");
+      } finally {
+        await srv.close();
+        await hub.shutdown();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 3. Aggregate: isRpcError never evicts slot; unhealthy liveDesktopContinuity reports offline
+    const { DaemonIdentityHost } = await import("../src/core/identity-host.js");
+    const aggDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-r1-agg-"));
+    try {
+      const idHost = new DaemonIdentityHost(aggDir, "Agg R1");
+      let healthy = true;
+      const rpcErr = Object.assign(new Error("git_unavailable"), { code: "git_unavailable", isRpcError: true });
+      const agg = await AggregateSessionBackend.create({
+        identityHost: idHost,
+        allowAllOffline: true,
+        connectors: [
+          {
+            connectorId: "acp", displayName: "ACP", continuityMode: "headless_local",
+            protocolSummary: "ACP", deleteSemantics: "delete",
+            create: async () => ({
+              identityStore: idHost.identityStore,
+              issuePairingToken: (t?: number) => idHost.issuePairingToken(t),
+              hasValidPairingTokenId: (id: string) => idHost.hasValidPairingTokenId(id),
+              verifyAndConsumePairingProof: (a: string, b: Uint8Array, c: Uint8Array) => idHost.verifyAndConsumePairingProof(a, b, c),
+              registerConnection: () => {}, unregisterConnection: () => {},
+              listEngines: () => ({ engines: [], defaultEngineId: "" }),
+              probeEngineModels: async () => ({ engines: [], defaultEngineId: "" }),
+              listThreads: () => [],
+              createThread: async () => { throw new Error("unused"); },
+              renameThread: async () => { throw new Error("unused"); },
+              deleteThread: async () => { throw new Error("unused"); },
+              switchEngine: async () => { throw new Error("unused"); },
+              subscribeThread: async () => { throw new Error("unused"); },
+              getThreadHistory: async () => { throw new Error("unused"); },
+              unsubscribeThread: () => {},
+              sendPrompt: async () => ({ accepted: true as const }),
+              cancelTurn: () => ({ cancelled: true }),
+              replyPermission: () => ({ resolved: true as const }),
+              setMode: async () => ({ configOptions: [], availableCommands: [] }),
+              setConfigOption: async () => ({ configOptions: [], availableCommands: [] }),
+              shutdown: async () => {},
+            }) as never,
+          },
+          {
+            connectorId: "orca", displayName: "Orca", continuityMode: "live_desktop",
+            protocolSummary: "Orca", deleteSemantics: "archive",
+            create: async () => ({
+              identityStore: idHost.identityStore,
+              issuePairingToken: (t?: number) => idHost.issuePairingToken(t),
+              hasValidPairingTokenId: (id: string) => idHost.hasValidPairingTokenId(id),
+              verifyAndConsumePairingProof: (a: string, b: Uint8Array, c: Uint8Array) => idHost.verifyAndConsumePairingProof(a, b, c),
+              registerConnection: () => {}, unregisterConnection: () => {},
+              listEngines: () => ({ engines: [], defaultEngineId: "codex" }),
+              probeEngineModels: async () => ({ engines: [], defaultEngineId: "codex" }),
+              listThreads: () => [],
+              getWorkspaceChanges: async () => { throw rpcErr; },
+              createThread: async () => { throw new Error("unused"); },
+              renameThread: async () => { throw new Error("unused"); },
+              deleteThread: async () => { throw new Error("unused"); },
+              switchEngine: async () => { throw new Error("unused"); },
+              subscribeThread: async () => { throw new Error("unused"); },
+              getThreadHistory: async () => { throw new Error("unused"); },
+              unsubscribeThread: () => {},
+              sendPrompt: async () => ({ accepted: true as const }),
+              cancelTurn: () => ({ cancelled: true }),
+              replyPermission: () => ({ resolved: true as const }),
+              setMode: async () => ({ configOptions: [], availableCommands: [] }),
+              setConfigOption: async () => ({ configOptions: [], availableCommands: [] }),
+              getConnectionHealth: () => (healthy ? { ok: true, authRequired: false } : { ok: false, authRequired: false, error: "Orca host unreachable past grace window" }),
+              getCapabilities: () => ({
+                schemaVersion: 1, backendId: "orca", displayName: "Orca", continuityMode: "live_desktop",
+                protocolSummary: "Orca", deleteSemantics: "archive", verificationTier: "contract_verified",
+                capabilities: {
+                  compliantAccess: { level: "native" }, sessionCrud: { level: "emulated" }, turnStreaming: { level: "native" },
+                  losslessSync: { level: "native" },
+                  liveDesktopContinuity: healthy ? { level: "native" } : { level: "unsupported", reason: "Orca host unreachable past grace window" },
+                  processTransparency: { level: "native" }, structuredDiff: { level: "native" }, permissionApproval: { level: "native" },
+                  runtimeControls: { level: "native" }, imageAttachments: { level: "native" }, historyPagination: { level: "emulated" },
+                  commandsAndContext: { level: "native" }, workspaceHierarchy: { level: "native" }, crossEngineHandoff: { level: "unsupported" },
+                  providerUsage: { level: "partial" },
+                },
+              }),
+              shutdown: async () => {},
+            }) as never,
+          },
+        ],
+      });
+      try {
+        await assert.rejects(() => agg.getWorkspaceChanges({ workspaceId: "kconn::orca::wt_1" }), /git_unavailable/);
+        const capsOk = await agg.getCapabilities();
+        assert.equal(capsOk.connectors?.find((c) => c.connectorId === "orca")?.status, "online");
+        healthy = false;
+        const capsDown = await agg.getCapabilities();
+        assert.equal(capsDown.connectors?.find((c) => c.connectorId === "orca")?.status, "offline");
+      } finally {
+        await agg.shutdown();
+      }
+    } finally {
+      fs.rmSync(aggDir, { recursive: true, force: true });
+    }
+
+    // 4. CLI cold start rejects non-loopback ws:// --orca-url when unpaired
+    const cliDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-r1-cli-"));
+    try {
+      const { fileURLToPath } = await import("node:url");
+      const cliEntry = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/cli.js");
+      await assert.rejects(
+        () =>
+          execFileAsync(process.execPath, [
+            cliEntry, "--backend", "orca", "--orca-url", "ws://192.168.1.50:6768",
+            "--data-dir", cliDir, "--host", "127.0.0.1", "--port", "0", "--console-port", "0",
+            "--no-open", "--no-tray", "--no-qr",
+          ], { timeout: 10_000 }),
+        (err: { stderr?: string; message?: string }) => /allowInsecureRemote/i.test(`${err.stderr ?? ""} ${err.message ?? ""}`),
+      );
+    } finally {
+      fs.rmSync(cliDir, { recursive: true, force: true });
+    }
+  });
 });

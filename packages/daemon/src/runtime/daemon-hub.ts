@@ -1157,6 +1157,15 @@ export class DaemonHub {
       relayConfigSignature(prevConfig, prevSecrets) !==
       relayConfigSignature(nextConfig, nextSecrets);
 
+    const orcaEndpointChanged =
+      prevConfig.orca.url !== nextConfig.orca.url ||
+      prevConfig.orca.allowInsecureRemote !== nextConfig.orca.allowInsecureRemote;
+    const checkOrcaHealth = async (target: KiteonSessionBackend): Promise<void> => {
+      const fn = (target as { getConnectorConnectionHealth?: (id: string) => unknown }).getConnectorConnectionHealth;
+      const health = (typeof fn === "function" ? await fn.call(target, "orca") : target.getConnectionHealth ? await target.getConnectionHealth() : undefined) as { ok: boolean; error?: string } | undefined;
+      if (health && !health.ok) throw new Error(`Updated Orca endpoint failed health verification: ${health.error ?? "connector offline"}`);
+    };
+
     let nextBackend: KiteonSessionBackend | null = null;
     if (needBackendSwap && this.switchable) {
       this.logHub.info(
@@ -1166,42 +1175,14 @@ export class DaemonHub {
       try {
         await this.managedServers.reconcile(nextConfig, nextSecrets);
         nextBackend = await this.backendFactory({
-          dataDir: this.dataDir,
-          config: nextConfig,
-          secrets: nextSecrets,
-          identityHost: this.identityHost,
-          journal: this.sharedJournal,
-          env: this.env,
-          onLog: (level, msg) => this.logHub.log(level, "backend", msg),
+          dataDir: this.dataDir, config: nextConfig, secrets: nextSecrets, identityHost: this.identityHost,
+          journal: this.sharedJournal, env: this.env, onLog: (level, msg) => this.logHub.log(level, "backend", msg),
         });
-        const orcaEndpointChanged =
-          prevConfig.orca.url !== nextConfig.orca.url ||
-          prevConfig.orca.allowInsecureRemote !== nextConfig.orca.allowInsecureRemote;
-        if (
-          orcaEndpointChanged &&
-          nextConfig.enabledBackends.includes("orca") &&
-          hasValidOrcaPairingFile(this.dataDir)
-        ) {
-          const aggHealthFn = (
-            nextBackend as unknown as {
-              getConnectorConnectionHealth?: (id: string) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | undefined;
-            }
-          ).getConnectorConnectionHealth;
-          const health = typeof aggHealthFn === "function"
-            ? await aggHealthFn.call(nextBackend, "orca")
-            : nextBackend.getConnectionHealth
-              ? await nextBackend.getConnectionHealth()
-              : undefined;
-          if (health && !health.ok) {
-            await nextBackend.shutdown().catch(() => undefined);
-            nextBackend = null;
-            throw new Error(
-              `Updated Orca endpoint failed health verification: ${health.error ?? "connector offline"}`,
-            );
-          }
+        if (orcaEndpointChanged && nextConfig.enabledBackends.includes("orca") && hasValidOrcaPairingFile(this.dataDir)) {
+          await checkOrcaHealth(nextBackend);
         }
       } catch (err) {
-        // Restore managed server state for previous config if reconcile or hot-swap fails
+        if (nextBackend) { await nextBackend.shutdown().catch(() => undefined); nextBackend = null; }
         await this.managedServers.reconcile(prevConfig, prevSecrets).catch(() => undefined);
         throw err;
       }
@@ -1209,6 +1190,12 @@ export class DaemonHub {
         await nextBackend.shutdown().catch(() => undefined);
         throw new Error("Daemon is shutting down");
       }
+    } else if (orcaEndpointChanged && !nextConfig.enabledBackends.includes("orca") && hasValidOrcaPairingFile(this.dataDir)) {
+      const probeBackend = await this.backendFactory({
+        dataDir: this.dataDir, config: { ...nextConfig, backend: "orca", enabledBackends: ["orca"] }, secrets: nextSecrets,
+        identityHost: this.identityHost, journal: this.sharedJournal, env: this.env, onLog: (level, msg) => this.logHub.log(level, "backend", msg),
+      });
+      try { await checkOrcaHealth(probeBackend); } finally { await probeBackend.shutdown().catch(() => undefined); }
     }
 
     // Persist config.json BEFORE swapping live backends so a disk error rolls back
