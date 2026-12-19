@@ -15,6 +15,7 @@ import 'read_state_store.dart';
 import 'send_queue_store.dart';
 import 'session_completion_tracker.dart';
 import 'session_types.dart';
+import 'workspace_diff_controller.dart';
 
 export 'session_types.dart'
     show KiteonClientFactory, ActiveTransportKind, ThreadCompletionAlert;
@@ -150,6 +151,34 @@ class SessionController extends ChangeNotifier
   bool _loadingUsage = false;
   int _usageEpoch = 0;
   BackendCapabilitiesSnapshot? _backendCapabilities;
+  late final WorkspaceDiffController workspaceDiffController =
+      WorkspaceDiffController(
+    fetchChanges: ({String? workspaceId, String? threadId}) async {
+      final c = _client;
+      if (c == null) return const WorkspaceChangesSnapshot(supported: false);
+      return c.getWorkspaceChanges(
+          workspaceId: workspaceId, threadId: threadId);
+    },
+    fetchFileDiff: ({
+      required String path,
+      String? workspaceId,
+      String? threadId,
+      String? area,
+      bool? staged,
+      String? oldPath,
+    }) async {
+      final c = _client;
+      if (c == null) throw StateError('Not connected');
+      return c.getWorkspaceFileDiff(
+        path: path,
+        workspaceId: workspaceId,
+        threadId: threadId,
+        area: area,
+        staged: staged,
+        oldPath: oldPath,
+      );
+    },
+  );
   int _capabilitiesEpoch = 0;
   bool _capabilitiesRefreshInFlight = false;
   bool _capabilitiesRefreshPending = false;
@@ -269,6 +298,22 @@ class SessionController extends ChangeNotifier
 
   bool supportsHistoryPaginationFor(ThreadSummary? thread) =>
       _capabilitiesMapForThread(thread)?.historyPagination.isSupported ?? true;
+
+  bool supportsWorkspaceDiffFor(ThreadSummary? thread) {
+    final conn = connectorForThread(thread);
+    if (conn != null) return conn.extensions?.workspaceDiff ?? false;
+    return _backendCapabilities?.extensions?.workspaceDiff ?? false;
+  }
+
+  bool supportsWorkspaceDiffForWorkspace(WorkspaceDescriptor? ws) {
+    if (ws == null || ws.isAssistant) return false;
+    final cid = ws.connectorId;
+    if (cid != null && cid.isNotEmpty) {
+      final conn = _backendCapabilities?.connectorById(cid);
+      if (conn != null) return conn.extensions?.workspaceDiff ?? false;
+    }
+    return _backendCapabilities?.extensions?.workspaceDiff ?? false;
+  }
 
   bool usesArchiveDeleteSemanticsFor(ThreadSummary? thread) {
     final conn = connectorForThread(thread);
@@ -4098,6 +4143,7 @@ class SessionController extends ChangeNotifier
     _streamNotifyPending = false;
     _activeTransport = ActiveTransportKind.none;
     _detachCurrentClient();
+    workspaceDiffController.dispose();
     _completions.dispose();
     super.dispose();
   }

@@ -15,7 +15,9 @@ import '../core/theme.dart';
 import '../state/send_queue_store.dart';
 import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
+import '../state/workspace_diff_controller.dart';
 import 'brand_logo.dart';
+import 'composer_dual_control_pills.dart';
 import 'conversation_composer.dart';
 import 'conversation_handoff_sheet.dart';
 import 'conversation_helpers.dart';
@@ -27,11 +29,13 @@ import 'conversation_widgets.dart';
 import 'diff_viewer_page.dart';
 import 'image_annotator_page.dart';
 import 'interaction_cards.dart';
+import 'interaction_receipt_row.dart';
 import 'motion.dart';
 import 'queue_strip.dart';
 import 'session_controls_sheet.dart';
 import 'slash_command_menu.dart';
 import 'task_home_model.dart';
+import 'workspace_diff_sheet.dart';
 import 'workspace_tab_dropdown.dart';
 
 export 'conversation_helpers.dart'
@@ -1820,7 +1824,22 @@ class _ConversationPaneState extends State<ConversationPane> {
                   icon: Icon(Icons.more_vert,
                       size: 19, color: c.foregroundSubtle),
                   onSelected: (action) {
-                    if (action == 'rename') {
+                    if (action == 'workspace_diff') {
+                      unawaited(showWorkspaceDiffSheet(
+                        context: context,
+                        controller: ctrl.workspaceDiffController,
+                        targetKey: WorkspaceDiffController.targetKey(
+                          hostKey: ctrl.activeHostKey,
+                          workspaceId: currentThread.workspaceId,
+                          threadId: currentThread.threadId,
+                        ),
+                        strings: s,
+                        workspaceId: currentThread.workspaceId,
+                        threadId: currentThread.threadId,
+                        title: currentThread.workspaceTitle ?? currentThread.title,
+                        codeHighlightEnabled: widget.codeHighlightEnabled,
+                      ));
+                    } else if (action == 'rename') {
                       widget.onRenameThread?.call(currentThread);
                     } else if (action == 'copy_id') {
                       unawaited(Clipboard.setData(
@@ -1835,6 +1854,17 @@ class _ConversationPaneState extends State<ConversationPane> {
                     final mc = menuCtx.colors;
                     final canMutate = ctrl.isConnected && !ctrl.isBusy;
                     return [
+                      if (ctrl.supportsWorkspaceDiffFor(currentThread))
+                        PopupMenuItem<String>(
+                          value: 'workspace_diff',
+                          child: Row(
+                            children: [
+                              const Icon(Icons.difference_outlined, size: 17),
+                              const SizedBox(width: 10),
+                              Text(s.workspaceDiffAction),
+                            ],
+                          ),
+                        ),
                       if (widget.onRenameThread != null)
                         PopupMenuItem<String>(
                           value: 'rename',
@@ -2596,6 +2626,39 @@ class _ConversationPaneState extends State<ConversationPane> {
                             ctrl.supportsRuntimeControlsFor(currentThread)
                                 ? () => _openModePicker(currentThread)
                                 : null,
+                        planOption:
+                            ctrl.supportsRuntimeControlsFor(currentThread) &&
+                                    hasDualPlanPermissionControls(
+                                        currentTimeline.config)
+                                ? findPlanConfigOption(currentTimeline.config)
+                                : null,
+                        permissionOption:
+                            ctrl.supportsRuntimeControlsFor(currentThread) &&
+                                    hasDualPlanPermissionControls(
+                                        currentTimeline.config)
+                                ? findPermissionConfigOption(
+                                    currentTimeline.config)
+                                : null,
+                        onTogglePlan:
+                            ctrl.supportsRuntimeControlsFor(currentThread) &&
+                                    hasDualPlanPermissionControls(
+                                        currentTimeline.config)
+                                ? () {
+                                    final planOpt = findPlanConfigOption(
+                                        currentTimeline.config);
+                                    if (planOpt == null) return;
+                                    final next =
+                                        planOpt.currentValue.toLowerCase() ==
+                                                'plan'
+                                            ? 'default'
+                                            : 'plan';
+                                    unawaited(ctrl.setConfigOption(
+                                      planOpt.id,
+                                      next,
+                                      threadId: currentThread.threadId,
+                                    ));
+                                  }
+                                : null,
                       ),
                     UnifiedComposerBar(
                       controller: widget.promptController,
@@ -2677,6 +2740,21 @@ class _ConversationPaneState extends State<ConversationPane> {
         return KeyedSubtree(
           key: _caches.resolveEntryKey(item.entry, item.index),
           child: InlineSegmentDivider(entry: item.entry, strings: s),
+        );
+
+      case InteractionReceiptDisplayItem(:final item):
+        return KeyedSubtree(
+          key: _caches.resolveEntryKey(item.entry, item.index),
+          child: InteractionReceiptRow(
+            entry: item.entry,
+            strings: s,
+            onViewPlan: widget.onInspectPlan != null
+                ? () => widget.onInspectPlan!(
+                      item.entry.title ?? s.inspectorTabPlan,
+                      item.entry.text,
+                    )
+                : null,
+          ),
         );
 
       case UserMessageDisplayItem(:final item):

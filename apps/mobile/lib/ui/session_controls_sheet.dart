@@ -5,6 +5,7 @@ import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
 import 'brand_logo.dart';
+import 'composer_dual_control_pills.dart';
 import 'task_home_model.dart';
 import 'wide_layout_widgets.dart';
 
@@ -169,8 +170,13 @@ Future<void> showModePickerSheet({
           final config = timeline?.config ?? const SessionConfigSnapshot();
           final canMutate = controller.isConnected && stillSameThread;
 
-          final modeOpt =
-              config.configOptions.where((o) => o.category == 'mode' || o.id == 'mode').firstOrNull;
+          final dualControls = hasDualPlanPermissionControls(config);
+          final modeOpt = dualControls
+              ? findPermissionConfigOption(config)
+              : config.configOptions.where((o) => o.category == 'mode' || o.id == 'mode').firstOrNull;
+          final currentSelection = dualControls
+              ? (modeOpt?.currentValue ?? '')
+              : (config.currentModeId ?? '');
           final modeChoices = modeOpt != null && modeOpt.options.isNotEmpty
               ? modeOpt.options.map((o) => (id: o.value, label: strings.localizeModeName(o.value, o.name))).toList(growable: false)
               : [
@@ -191,7 +197,9 @@ Future<void> showModePickerSheet({
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      strings.modeLabel,
+                      dualControls
+                          ? strings.dualControlPermissionHeading
+                          : strings.modeLabel,
                       style: const TextStyle(fontSize: AppType.uiLg, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 8),
@@ -202,7 +210,7 @@ Future<void> showModePickerSheet({
                         for (final choice in modeChoices)
                           Builder(
                             builder: (_) {
-                              final selected = config.currentModeId == choice.id;
+                              final selected = currentSelection == choice.id;
                               final lower = choice.id.toLowerCase();
                               final isYolo =
                                   lower == 'yolo' || lower == 'full_access' || lower == 'bypasspermissions';
@@ -217,10 +225,18 @@ Future<void> showModePickerSheet({
                                       ? null
                                       : () {
                                           Navigator.of(sheetCtx).pop();
-                                          controller.setMode(
-                                            choice.id,
-                                            threadId: origThreadId,
-                                          );
+                                          if (dualControls && modeOpt != null) {
+                                            controller.setConfigOption(
+                                              modeOpt.id,
+                                              choice.id,
+                                              threadId: origThreadId,
+                                            );
+                                          } else {
+                                            controller.setMode(
+                                              choice.id,
+                                              threadId: origThreadId,
+                                            );
+                                          }
                                         },
                                   child: Padding(
                                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

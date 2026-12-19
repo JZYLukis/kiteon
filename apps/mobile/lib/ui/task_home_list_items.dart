@@ -7,6 +7,7 @@ import '../core/l10n.dart';
 import '../core/theme.dart';
 import 'status_badge.dart';
 import 'task_home_model.dart';
+import 'workspace_meta_badges.dart';
 
 /// Builds highlighted [TextSpan]s when [query] terms match substrings in [text].
 List<InlineSpan>? buildTaskQueryHighlightSpans(
@@ -296,7 +297,7 @@ class TaskHomeCompactWorkspaceRow extends StatelessWidget {
       button: true,
       label: ws.title,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        padding: EdgeInsets.fromLTRB(6.0 + item.lineageDepth * 10.0, 1, 6, 1),
         child: Material(
           color: selected ? c.selected : Colors.transparent,
           borderRadius: BorderRadius.circular(AppRadius.sm),
@@ -390,6 +391,11 @@ class TaskHomeCompactWorkspaceRow extends StatelessWidget {
                             style: TextStyle(
                                 fontSize: 10, color: c.foregroundSubtlest),
                           ),
+                          WorkspaceMetaBadges(
+                            workspace: ws,
+                            strings: strings,
+                            compact: true,
+                          ),
                         ],
                       ),
                     ),
@@ -467,7 +473,7 @@ class TaskHomeWorkspaceRowCard extends StatelessWidget {
       button: true,
       label: ws.title,
       child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
+        margin: EdgeInsets.fromLTRB(item.lineageDepth * 12.0, 0, 0, 8),
         decoration: BoxDecoration(
           color: selected ? c.selected : c.card,
           borderRadius: BorderRadius.circular(AppRadius.sm),
@@ -650,8 +656,16 @@ class TaskHomeWorkspaceRowCard extends StatelessWidget {
                       ],
                     ],
                   ),
-                  if (hasDraft || queuedCount > 0) ...[
+                  if (hasDraft ||
+                      queuedCount > 0 ||
+                      ws.reviewBadge != null ||
+                      (ws.dirtyCount != null && ws.dirtyCount! > 0) ||
+                      ws.unread) ...[
                     const SizedBox(height: 6),
+                    WorkspaceMetaBadges(workspace: ws, strings: strings),
+                  ],
+                  if (hasDraft || queuedCount > 0) ...[
+                    const SizedBox(height: 4),
                     Wrap(
                       spacing: 6,
                       runSpacing: 4,
@@ -1271,13 +1285,16 @@ class TaskHomeThreadRowCard extends StatelessWidget {
     final c = context.colors;
     final rawWsTitle = thread.workspaceTitle?.trim();
     final rawProjName = thread.projectName?.trim();
-    final wsLabel = (rawWsTitle != null && rawWsTitle.isNotEmpty)
+    final baseWsLabel = (rawWsTitle != null && rawWsTitle.isNotEmpty)
         ? ((rawProjName != null &&
                 rawProjName.isNotEmpty &&
                 rawProjName != rawWsTitle)
             ? '$rawProjName / $rawWsTitle'
             : rawWsTitle)
         : workspaceLabelForCwd(thread.cwd, fallback: strings.otherWorkspace);
+    final wsLabel = thread.isAssistantThread
+        ? '${strings.assistantThreadPrefix} · $baseWsLabel'
+        : baseWsLabel;
     final isWorktree = thread.workspaceKind == 'worktree';
     final title = threadDisplayTitle(thread, fallback: strings.otherWorkspace);
     final relTime = formatRelativeTime(thread.updatedAt, strings, now: now);

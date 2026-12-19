@@ -695,6 +695,7 @@ class _TurnWorkSectionState extends State<TurnWorkSection> {
         );
 
       case TimelineEntryKind.segmentDivider:
+      case TimelineEntryKind.interactionReceipt:
       case TimelineEntryKind.userMessage:
         return const SizedBox.shrink();
     }

@@ -12,6 +12,7 @@ import '../core/system_gestures.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
+import 'assistant_workspace_section.dart';
 import 'backend_capability_card.dart';
 import 'companion_inspector_pane.dart';
 import 'conversation_pane.dart';
@@ -2425,7 +2426,41 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                                             )
                                         : null,
                                   ),
-                                TaskHomeItemKind.workspace => compact
+                                TaskHomeItemKind.assistantsHeader =>
+                                  AssistantSectionHeader(
+                                    strings: s,
+                                    count: item.count,
+                                    running: item.running,
+                                    waiting: item.waiting,
+                                    collapsed: item.collapsed,
+                                    compact: compact,
+                                    onToggle: () => _toggleGroupCollapsed(
+                                        kAssistantsSectionGroupKey),
+                                  ),
+                                TaskHomeItemKind.workspace =>
+                                  item.workspace!.isAssistant
+                                      ? AssistantWorkspaceRow(
+                                          workspace: item.workspace!,
+                                          threads: item.workspaceThreads,
+                                          strings: s,
+                                          running: item.running,
+                                          waiting: item.waiting,
+                                          unread: item.unread,
+                                          compact: compact,
+                                          selected: item.workspace!.workspaceId ==
+                                              (ctrl.selectedWorkspaceId ??
+                                                  ctrl.activeWorkspace
+                                                      ?.workspaceId),
+                                          onTap: () {
+                                            _closeSearch();
+                                            unawaited(ctrl.selectWorkspace(
+                                                item.workspace!.workspaceId));
+                                          },
+                                          onLongPress: () => unawaited(
+                                              _showWorkspaceActionsSheet(
+                                                  ctrl, item.workspace!, s)),
+                                        )
+                                      : compact
                                     ? TaskHomeCompactWorkspaceRow(
                                         item: item,
                                         selected: item.workspace!.workspaceId ==

@@ -26,6 +26,13 @@ class SegmentDividerDisplayItem extends ConversationDisplayItem {
 }
 
 @immutable
+class InteractionReceiptDisplayItem extends ConversationDisplayItem {
+  const InteractionReceiptDisplayItem(this.item);
+
+  final IndexedTimelineEntry item;
+}
+
+@immutable
 class UserMessageDisplayItem extends ConversationDisplayItem {
   const UserMessageDisplayItem(this.item);
 
@@ -225,6 +232,9 @@ List<ConversationDisplayItem> buildConversationDisplayItems(
       case TimelineEntryKind.segmentDivider:
         flushTurn();
         out.add(SegmentDividerDisplayItem(indexed));
+      case TimelineEntryKind.interactionReceipt:
+        flushTurn();
+        out.add(InteractionReceiptDisplayItem(indexed));
       case TimelineEntryKind.userMessage:
         flushTurn();
         pendingUserTs = entry.ts;
@@ -643,6 +653,8 @@ int displayItemIndexForEntry(
     final item = items[i];
     switch (item) {
       case SegmentDividerDisplayItem(item: final indexed):
+        if (indexed.index == entryIndex) return i;
+      case InteractionReceiptDisplayItem(item: final indexed):
         if (indexed.index == entryIndex) return i;
       case UserMessageDisplayItem(item: final indexed):
         if (indexed.index == entryIndex) return i;

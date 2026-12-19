@@ -328,7 +328,7 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
                   ),
                   onPressed: canMutate ? onRenameWorkspace : null,
                 ),
-              if (onArchiveWorkspace != null)
+              if (onArchiveWorkspace != null && !workspace.isAssistant)
                 IconButton(
                   key: const Key('dropdown_archive_workspace_btn'),
                   visualDensity: VisualDensity.compact,
@@ -435,6 +435,15 @@ class WorkspaceTabDropdownPanel extends StatelessWidget {
                           Text.rich(
                             TextSpan(
                               children: [
+                                if (tab.isHomeThread)
+                                  TextSpan(
+                                    text: '${strings.homeThreadBadge} · ',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                      color: c.brandAccentBright,
+                                    ),
+                                  ),
                                 TextSpan(
                                   text: formatDisplayEngineId(
                                     tab.activeEngineId,
@@ -1135,7 +1144,7 @@ class EmptyWorkspaceView extends StatelessWidget {
                         icon: const Icon(Icons.drive_file_rename_outline, size: 16),
                         label: Text(strings.renameWorkspaceAction),
                       ),
-                    if (onArchiveWorkspace != null)
+                    if (onArchiveWorkspace != null && !workspace.isAssistant)
                       TextButton.icon(
                         key: const Key('empty_workspace_archive_btn'),
                         style: TextButton.styleFrom(

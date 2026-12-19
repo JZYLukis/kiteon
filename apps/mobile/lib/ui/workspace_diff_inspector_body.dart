@@ -1,0 +1,609 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:kiteon_client/kiteon_client.dart';
+
+import '../core/l10n.dart';
+import '../core/theme.dart';
+import '../state/workspace_diff_controller.dart';
+import 'diff_viewer_page.dart';
+
+/// Embedded read-only Workspace Changes + Session Diff body for the wide
+/// `CompanionInspectorPane`. Defaults to Workspace Changes when supported and
+/// non-empty, silently falling back to Session Changes otherwise.
+class WorkspaceDiffInspectorBody extends StatefulWidget {
+  const WorkspaceDiffInspectorBody({
+    super.key,
+    required this.controller,
+    required this.targetKey,
+    required this.workspaceDiffSupported,
+    required this.sessionDiffs,
+    required this.strings,
+    this.workspaceId,
+    this.threadId,
+    this.initialSessionPath,
+    this.codeHighlightEnabled = true,
+    this.onSelectedSessionPathChanged,
+  });
+
+  final WorkspaceDiffController controller;
+  final String targetKey;
+  final bool workspaceDiffSupported;
+  final List<DiffContent> sessionDiffs;
+  final KiteonStrings strings;
+  final String? workspaceId;
+  final String? threadId;
+  final String? initialSessionPath;
+  final bool codeHighlightEnabled;
+  final ValueChanged<String?>? onSelectedSessionPathChanged;
+
+  @override
+  State<WorkspaceDiffInspectorBody> createState() =>
+      _WorkspaceDiffInspectorBodyState();
+}
+
+class _WorkspaceDiffInspectorBodyState
+    extends State<WorkspaceDiffInspectorBody> {
+  @override
+  void initState() {
+    super.initState();
+    _ensureLoaded();
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkspaceDiffInspectorBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.targetKey != widget.targetKey ||
+        oldWidget.workspaceDiffSupported != widget.workspaceDiffSupported) {
+      _ensureLoaded();
+    }
+  }
+
+  void _ensureLoaded() {
+    if (!widget.workspaceDiffSupported) return;
+    widget.controller.ensureLoaded(
+      key: widget.targetKey,
+      workspaceId: widget.workspaceId,
+      threadId: widget.threadId,
+    );
+  }
+
+  void _selectEntry(WorkspaceChangeEntry entry) {
+    widget.controller.setSelectedPath(widget.targetKey, entry.path);
+    unawaited(widget.controller.loadFileDiff(
+      key: widget.targetKey,
+      entry: entry,
+      workspaceId: widget.workspaceId,
+      threadId: widget.threadId,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.workspaceDiffSupported) {
+      return CompactDiffInspectorView(
+        diffs: widget.sessionDiffs,
+        strings: widget.strings,
+        initialPath: widget.initialSessionPath,
+        codeHighlightEnabled: widget.codeHighlightEnabled,
+        onSelectedPathChanged: widget.onSelectedSessionPathChanged,
+      );
+    }
+
+    final c = context.colors;
+    final s = widget.strings;
+    final ctrl = widget.controller;
+
+    return ListenableBuilder(
+      listenable: ctrl,
+      builder: (context, _) {
+        final snap = ctrl.snapshotFor(widget.targetKey);
+        final loading = ctrl.isLoadingSnapshot(widget.targetKey);
+        final error = ctrl.snapshotErrorFor(widget.targetKey);
+        final effectiveSource = ctrl.resolveEffectiveSource(
+          key: widget.targetKey,
+          workspaceDiffSupported: widget.workspaceDiffSupported,
+        );
+        final wsCount = snap?.entries.length ?? 0;
+        final sessionCount = widget.sessionDiffs
+            .map((d) => d.path)
+            .where((p) => p.isNotEmpty)
+            .toSet()
+            .length;
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _SourceTogglePills(
+                      active: effectiveSource,
+                      workspaceLabel: snap != null
+                          ? s.workspaceDiffSourceWorkspaceCount(wsCount)
+                          : s.workspaceDiffSourceWorkspace,
+                      sessionLabel: s.workspaceDiffSourceSessionCount(sessionCount),
+                      onSelect: (src) =>
+                          ctrl.setSourcePreference(widget.targetKey, src),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    key: const Key('workspace_diff_refresh_btn'),
+                    visualDensity: VisualDensity.compact,
+                    constraints:
+                        const BoxConstraints(minWidth: 28, minHeight: 28),
+                    padding: EdgeInsets.zero,
+                    tooltip: s.workspaceDiffRetry,
+                    icon: Icon(Icons.refresh,
+                        size: 16, color: c.foregroundSubtle),
+                    onPressed: loading
+                        ? null
+                        : () => unawaited(ctrl.loadChanges(
+                              key: widget.targetKey,
+                              workspaceId: widget.workspaceId,
+                              threadId: widget.threadId,
+                              force: true,
+                            )),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: effectiveSource == WorkspaceDiffSource.session
+                  ? CompactDiffInspectorView(
+                      diffs: widget.sessionDiffs,
+                      strings: s,
+                      initialPath: widget.initialSessionPath,
+                      codeHighlightEnabled: widget.codeHighlightEnabled,
+                      onSelectedPathChanged: widget.onSelectedSessionPathChanged,
+                    )
+                  : _buildWorkspaceDiffContent(
+                      context, snap, loading, error),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildWorkspaceDiffContent(
+    BuildContext context,
+    WorkspaceChangesSnapshot? snap,
+    bool loading,
+    String? error,
+  ) {
+    final c = context.colors;
+    final s = widget.strings;
+    final ctrl = widget.controller;
+
+    if (loading && snap == null) {
+      return Center(
+        child: Text(s.workspaceDiffLoading,
+            style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiSm)),
+      );
+    }
+    if (error != null && snap == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(error,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.destructive, fontSize: AppType.uiXs)),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => unawaited(ctrl.loadChanges(
+                  key: widget.targetKey,
+                  workspaceId: widget.workspaceId,
+                  threadId: widget.threadId,
+                  force: true,
+                )),
+                child: Text(s.workspaceDiffRetry),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (snap == null || !snap.supported) {
+      return Center(
+        child: Text(s.workspaceDiffUnsupported,
+            style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiSm)),
+      );
+    }
+    if (snap.entries.isEmpty) {
+      return Center(
+        child: Text(s.workspaceDiffEmpty,
+            style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiSm)),
+      );
+    }
+
+    final selectedPath = ctrl.selectedPathFor(widget.targetKey);
+    final activeEntry = selectedPath != null
+        ? snap.entries.where((e) => e.path == selectedPath).firstOrNull
+        : null;
+    if (activeEntry != null) {
+      final fKey = WorkspaceDiffController.fileCacheKey(
+        targetKey: widget.targetKey,
+        path: activeEntry.path,
+        area: activeEntry.area,
+      );
+      final fileRes = ctrl.fileDiffFor(fKey);
+      final fileErr = ctrl.fileErrorFor(fKey);
+      final fileLoading = ctrl.isLoadingFile(fKey);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _SelectedFileBar(
+            entry: activeEntry,
+            strings: s,
+            onBack: () => ctrl.setSelectedPath(widget.targetKey, null),
+          ),
+          Expanded(
+            child: WorkspaceFileDiffBody(
+              result: fileRes,
+              loading: fileLoading,
+              error: fileErr,
+              strings: s,
+              codeHighlightEnabled: widget.codeHighlightEnabled,
+              onRetry: () => unawaited(ctrl.loadFileDiff(
+                key: widget.targetKey,
+                entry: activeEntry,
+                workspaceId: widget.workspaceId,
+                threadId: widget.threadId,
+                force: true,
+              )),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return WorkspaceChangesGroupedList(
+      entries: snap.entries,
+      strings: s,
+      onSelect: _selectEntry,
+    );
+  }
+}
+
+class _SourceTogglePills extends StatelessWidget {
+  const _SourceTogglePills({
+    required this.active,
+    required this.workspaceLabel,
+    required this.sessionLabel,
+    required this.onSelect,
+  });
+
+  final WorkspaceDiffSource active;
+  final String workspaceLabel;
+  final String sessionLabel;
+  final ValueChanged<WorkspaceDiffSource> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    Widget pill(WorkspaceDiffSource src, String label, Key key) {
+      final selected = active == src;
+      return Expanded(
+        child: InkWell(
+          key: key,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          onTap: () => onSelect(src),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+            decoration: BoxDecoration(
+              color: selected ? c.card : Colors.transparent,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              border: Border.all(
+                color: selected ? c.borderHover : Colors.transparent,
+              ),
+            ),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: AppType.uiXs,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected ? c.foreground : c.foregroundSubtle,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        border: Border.all(color: c.borderFaint),
+      ),
+      child: Row(
+        children: [
+          pill(WorkspaceDiffSource.workspace, workspaceLabel,
+              const Key('diff_source_workspace_pill')),
+          pill(WorkspaceDiffSource.session, sessionLabel,
+              const Key('diff_source_session_pill')),
+        ],
+      ),
+    );
+  }
+}
+
+class _SelectedFileBar extends StatelessWidget {
+  const _SelectedFileBar({
+    required this.entry,
+    required this.strings,
+    required this.onBack,
+  });
+
+  final WorkspaceChangeEntry entry;
+  final KiteonStrings strings;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: c.borderFaint),
+          bottom: BorderSide(color: c.borderFaint),
+        ),
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            padding: EdgeInsets.zero,
+            icon: const Icon(Icons.arrow_back_ios_new, size: 13),
+            onPressed: onBack,
+          ),
+          Expanded(
+            child: Text(
+              entry.path,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: AppType.uiXs,
+                fontFamily: 'monospace',
+                color: c.foreground,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class WorkspaceChangesGroupedList extends StatelessWidget {
+  const WorkspaceChangesGroupedList({
+    super.key,
+    required this.entries,
+    required this.strings,
+    required this.onSelect,
+  });
+
+  final List<WorkspaceChangeEntry> entries;
+  final KiteonStrings strings;
+  final ValueChanged<WorkspaceChangeEntry> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    const areaOrder = ['staged', 'unstaged', 'untracked', 'branch'];
+    final groups = <String, List<WorkspaceChangeEntry>>{};
+    for (final e in entries) {
+      groups.putIfAbsent(e.area, () => []).add(e);
+    }
+
+    String labelForArea(String area) => switch (area) {
+          'staged' => strings.workspaceDiffGroupStaged,
+          'untracked' => strings.workspaceDiffGroupUntracked,
+          'branch' => strings.workspaceDiffGroupBranch,
+          _ => strings.workspaceDiffGroupUnstaged,
+        };
+
+    final rows = <Widget>[];
+    for (final area in areaOrder) {
+      final list = groups[area];
+      if (list == null || list.isEmpty) continue;
+      rows.add(Padding(
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+        child: Text(
+          '${labelForArea(area)} (${list.length})',
+          style: TextStyle(
+            fontSize: AppType.uiXs,
+            fontWeight: FontWeight.w700,
+            color: c.foregroundSubtlest,
+          ),
+        ),
+      ));
+      for (final entry in list) {
+        rows.add(InkWell(
+          key: Key('workspace_diff_entry_${entry.area}_${entry.path}'),
+          onTap: () => onSelect(entry),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    entry.path,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppType.uiSm,
+                      fontFamily: 'monospace',
+                      color: c.foreground,
+                    ),
+                  ),
+                ),
+                if (entry.additions != null && entry.additions! > 0) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    '+${entry.additions}',
+                    style: TextStyle(
+                      fontSize: AppType.uiXs,
+                      fontFamily: 'monospace',
+                      color: c.diffAdded,
+                    ),
+                  ),
+                ],
+                if (entry.deletions != null && entry.deletions! > 0) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    '-${entry.deletions}',
+                    style: TextStyle(
+                      fontSize: AppType.uiXs,
+                      fontFamily: 'monospace',
+                      color: c.diffRemoved,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ));
+      }
+    }
+    return ListView(children: rows);
+  }
+}
+
+class WorkspaceFileDiffBody extends StatelessWidget {
+  const WorkspaceFileDiffBody({
+    super.key,
+    required this.result,
+    required this.loading,
+    required this.error,
+    required this.strings,
+    required this.codeHighlightEnabled,
+    required this.onRetry,
+  });
+
+  final WorkspaceFileDiffResult? result;
+  final bool loading;
+  final String? error;
+  final KiteonStrings strings;
+  final bool codeHighlightEnabled;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    if (loading && result == null) {
+      return Center(
+        child: Text(strings.workspaceDiffLoading,
+            style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiSm)),
+      );
+    }
+    if (error != null && result == null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(error!,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: c.destructive, fontSize: AppType.uiXs)),
+            TextButton(onPressed: onRetry, child: Text(strings.workspaceDiffRetry)),
+          ],
+        ),
+      );
+    }
+    final res = result;
+    if (res == null) return const SizedBox.shrink();
+    if (res.isBinary) {
+      return Center(
+        key: const Key('workspace_diff_binary_placeholder'),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                res.isImage == true ? Icons.image_outlined : Icons.insert_drive_file_outlined,
+                size: 28,
+                color: c.foregroundSubtlest,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                strings.workspaceDiffBinaryTitle,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiSm),
+              ),
+              if (res.mimeType != null || res.deleted == true) ...[
+                const SizedBox(height: 4),
+                Text(
+                  [
+                    if (res.isImage == true) strings.workspaceDiffImageLabel,
+                    if (res.mimeType != null) res.mimeType!,
+                    if (res.deleted == true) strings.workspaceDiffDeletedLabel,
+                  ].join(' · '),
+                  style: TextStyle(color: c.foregroundSubtlest, fontSize: AppType.uiXs),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    if (res.isTooLarge) {
+      return Center(
+        key: const Key('workspace_diff_too_large_placeholder'),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.data_usage_outlined, size: 28, color: c.warning),
+              const SizedBox(height: 8),
+              Text(
+                strings.workspaceDiffTooLargeTitle,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiSm),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (res.diff == null) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (res.truncated)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            color: c.surface,
+            child: Text(
+              strings.workspaceDiffTruncatedNotice,
+              style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
+            ),
+          ),
+        Expanded(
+          child: CompactDiffInspectorView(
+            diffs: [res.diff!],
+            strings: strings,
+            initialPath: res.diff!.path,
+            codeHighlightEnabled: codeHighlightEnabled,
+          ),
+        ),
+      ],
+    );
+  }
+}

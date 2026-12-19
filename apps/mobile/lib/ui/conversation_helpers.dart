@@ -126,6 +126,7 @@ bool _textContainsWideBlock(String text) {
 bool displayItemNeedsFullWidth(ConversationDisplayItem item) {
   return switch (item) {
     SegmentDividerDisplayItem() => false,
+    InteractionReceiptDisplayItem() => false,
     UserMessageDisplayItem() => false,
     TurnWorkDisplayItem(:final entries) => entries.any(
         (e) =>
@@ -270,6 +271,8 @@ bool shouldCompactTopAlignConversation({
     switch (item) {
       case SegmentDividerDisplayItem():
         estHeight += 40.0 * textScale;
+      case InteractionReceiptDisplayItem():
+        estHeight += 36.0 * textScale;
       case UserMessageDisplayItem(:final item):
         final lines = math.max(1, estimateTextLines(item.entry.text));
         estHeight +=

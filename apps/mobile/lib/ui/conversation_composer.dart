@@ -8,6 +8,7 @@ import 'package:kiteon_client/kiteon_client.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import 'brand_logo.dart';
+import 'composer_dual_control_pills.dart';
 import 'motion.dart';
 import 'session_controls_sheet.dart';
 
@@ -181,6 +182,9 @@ class ComposerInfoRow extends StatelessWidget {
     this.modeId,
     this.modeLabel,
     this.onModeTap,
+    this.planOption,
+    this.permissionOption,
+    this.onTogglePlan,
   });
 
   final KiteonStrings strings;
@@ -190,6 +194,9 @@ class ComposerInfoRow extends StatelessWidget {
   final String? modeId;
   final String? modeLabel;
   final VoidCallback? onModeTap;
+  final ConfigOption? planOption;
+  final ConfigOption? permissionOption;
+  final VoidCallback? onTogglePlan;
 
   static IconData _iconForMode(String? raw) => switch (raw?.trim().toLowerCase()) {
         'yolo' || 'full_access' || 'bypasspermissions' => Icons.gpp_maybe_outlined,
@@ -229,7 +236,8 @@ class ComposerInfoRow extends StatelessWidget {
     final isAccented = _isAccentMode(modeId);
     final modeColor = isYolo ? c.warning : (isAccented ? c.brandAccentBright : c.foreground);
 
-    if (!hasUsage && effectiveModeLabel.isEmpty) {
+    final hasDualControls = planOption != null && permissionOption != null;
+    if (!hasUsage && effectiveModeLabel.isEmpty && !hasDualControls) {
       return const SizedBox.shrink();
     }
 
@@ -278,7 +286,23 @@ class ComposerInfoRow extends StatelessWidget {
                 ),
               ] else
                 const Spacer(),
-              if (effectiveModeLabel.isNotEmpty) ...[
+              if (hasDualControls) ...[
+                if (hasUsage) const SizedBox(width: 8),
+                Flexible(
+                  flex: 0,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: math.max(120.0, maxRowWidth * 0.62)),
+                    child: DualPlanPermissionPills(
+                      planOption: planOption!,
+                      permissionOption: permissionOption!,
+                      strings: strings,
+                      connected: connected,
+                      onTogglePlan: onTogglePlan,
+                      onPermissionTap: onModeTap,
+                    ),
+                  ),
+                ),
+              ] else if (effectiveModeLabel.isNotEmpty) ...[
                 if (hasUsage) const SizedBox(width: 8),
                 ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: modeMaxWidth),

@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'package:meta/meta.dart';
 
 import 'protocol_types.dart';
+import 'workspace_diff_types.dart';
 
 enum TimelineEntryKind {
   segmentDivider,
   userMessage,
   assistantTurn,
   toolCall,
+  interactionReceipt,
   error,
 }
 
@@ -335,6 +337,9 @@ class TimelineEntry {
     this.ts,
     this.thoughtEndedAt,
     this.completedAt,
+    this.receiptDevice,
+    this.receiptState,
+    this.receiptInteractionType,
   });
 
   final String id;
@@ -362,6 +367,9 @@ class TimelineEntry {
   final int? ts;
   final int? thoughtEndedAt;
   final int? completedAt;
+  final PermissionResolvedDevice? receiptDevice;
+  final String? receiptState; // resolved | cancelled
+  final String? receiptInteractionType; // permission | question | plan | mode
 
   TimelineEntry copyWith({
     String? id,
@@ -409,6 +417,9 @@ class TimelineEntry {
       ts: ts ?? this.ts,
       thoughtEndedAt: thoughtEndedAt ?? this.thoughtEndedAt,
       completedAt: completedAt ?? this.completedAt,
+      receiptDevice: receiptDevice,
+      receiptState: receiptState,
+      receiptInteractionType: receiptInteractionType,
     );
   }
 
@@ -441,6 +452,10 @@ class TimelineEntry {
         if (ts != null) 'ts': ts,
         if (thoughtEndedAt != null) 'thoughtEndedAt': thoughtEndedAt,
         if (completedAt != null) 'completedAt': completedAt,
+        if (receiptDevice != null) 'receiptDevice': receiptDevice!.toJson(),
+        if (receiptState != null) 'receiptState': receiptState,
+        if (receiptInteractionType != null)
+          'receiptInteractionType': receiptInteractionType,
       };
 
   static TimelineEntry? tryFromJson(Map<String, Object?> json) {
@@ -515,6 +530,13 @@ class TimelineEntry {
           json['thoughtEndedAt'] is int ? json['thoughtEndedAt']! as int : null,
       completedAt:
           json['completedAt'] is int ? json['completedAt']! as int : null,
+      receiptDevice: PermissionResolvedDevice.tryFromJson(json['receiptDevice']),
+      receiptState: json['receiptState'] is String
+          ? json['receiptState']! as String
+          : null,
+      receiptInteractionType: json['receiptInteractionType'] is String
+          ? json['receiptInteractionType']! as String
+          : null,
     );
   }
 }
@@ -1356,8 +1378,37 @@ class ThreadTimelineState {
       case 'permission_resolved':
         _lastSeq = event.seq;
         final reqId = p['requestId'];
+        PendingPermission? removed;
         if (reqId is String) {
-          _pendingPermissions.remove(reqId);
+          removed = _pendingPermissions.remove(reqId);
+        }
+        final receiptDevice =
+            PermissionResolvedDevice.tryFromJson(p['resolvedByDevice']);
+        final summaryLabel = p['summaryLabel'] is String
+            ? (p['summaryLabel']! as String).trim()
+            : null;
+        if (receiptDevice != null ||
+            (summaryLabel != null && summaryLabel.isNotEmpty)) {
+          final outcomeStr = p['outcome'] is String
+              ? p['outcome']! as String
+              : 'selected';
+          final stateStr = p['resolutionState'] is String
+              ? p['resolutionState']! as String
+              : (outcomeStr == 'cancelled' ? 'cancelled' : 'resolved');
+          final interactionType = p['interactionType'] is String
+              ? p['interactionType']! as String
+              : removed?.interactionType;
+          _entries.add(TimelineEntry(
+            id: 'receipt_${event.seq}_${reqId is String ? reqId : ''}',
+            seq: event.seq,
+            kind: TimelineEntryKind.interactionReceipt,
+            text: summaryLabel ?? '',
+            title: removed?.title,
+            ts: event.ts,
+            receiptDevice: receiptDevice,
+            receiptState: stateStr,
+            receiptInteractionType: interactionType,
+          ));
         }
         if (_pendingPermissions.isEmpty && _status == 'waiting_permission') {
           _status = 'running';

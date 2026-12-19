@@ -8,12 +8,14 @@ import 'package:kiteon_client/kiteon_client.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
+import '../state/workspace_diff_controller.dart';
 import 'conversation_turn_model.dart';
 import 'conversation_turn_widgets.dart';
 import 'diff_viewer_page.dart';
 import 'markdown_view.dart';
 import 'motion.dart';
 import 'wide_layout_widgets.dart';
+import 'workspace_diff_inspector_body.dart';
 
 /// Active content mode inside the docked Right Companion Inspector (ADR 0009).
 enum CompanionInspectorTab { diff, subagent, plan }
@@ -211,6 +213,50 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
     final st = widget.state;
     switch (st.tab) {
       case CompanionInspectorTab.diff:
+        final wsDiffSupported = widget.controller.supportsWorkspaceDiffFor(thread);
+        final targetKey = WorkspaceDiffController.targetKey(
+          hostKey: widget.controller.activeHostKey,
+          workspaceId: thread?.workspaceId,
+          threadId: st.threadId,
+        );
+        if (wsDiffSupported &&
+            widget.controller.workspaceDiffController.resolveEffectiveSource(
+                  key: targetKey,
+                  workspaceDiffSupported: true,
+                ) ==
+                WorkspaceDiffSource.workspace) {
+          final selectedPath =
+              widget.controller.workspaceDiffController.selectedPathFor(targetKey);
+          final snap =
+              widget.controller.workspaceDiffController.snapshotFor(targetKey);
+          final entry = selectedPath != null
+              ? snap?.entries.where((e) => e.path == selectedPath).firstOrNull
+              : null;
+          if (entry != null) {
+            final fKey = WorkspaceDiffController.fileCacheKey(
+              targetKey: targetKey,
+              path: entry.path,
+              area: entry.area,
+            );
+            final fRes =
+                widget.controller.workspaceDiffController.fileDiffFor(fKey);
+            if (fRes != null && fRes.isText && fRes.diff != null) {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => DiffViewerPage(
+                    diffs: [fRes.diff!],
+                    strings: s,
+                    initialPath: fRes.diff!.path,
+                    subtitle: s.workspaceDiffReadOnlyHint,
+                    codeHighlightEnabled: widget.codeHighlightEnabled,
+                  ),
+                ),
+              );
+              return;
+            }
+          }
+          return;
+        }
         if (!summary.hasDiffs) return;
         Navigator.of(context).push(
           MaterialPageRoute<void>(
@@ -380,6 +426,30 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
         Widget buildBody() {
           switch (st.tab) {
             case CompanionInspectorTab.diff:
+              final wsDiffSupported = ctrl.supportsWorkspaceDiffFor(thread);
+              if (wsDiffSupported) {
+                return WorkspaceDiffInspectorBody(
+                  controller: ctrl.workspaceDiffController,
+                  targetKey: WorkspaceDiffController.targetKey(
+                    hostKey: ctrl.activeHostKey,
+                    workspaceId: thread?.workspaceId,
+                    threadId: st.threadId,
+                  ),
+                  workspaceDiffSupported: true,
+                  sessionDiffs: summary.diffs,
+                  strings: s,
+                  workspaceId: thread?.workspaceId,
+                  threadId: st.threadId,
+                  initialSessionPath: st.selectedDiffPath,
+                  codeHighlightEnabled: widget.codeHighlightEnabled,
+                  onSelectedSessionPathChanged: (nextPath) {
+                    if (nextPath != st.selectedDiffPath) {
+                      widget.onStateChanged(
+                          st.copyWith(selectedDiffPath: nextPath));
+                    }
+                  },
+                );
+              }
               return CompactDiffInspectorView(
                 diffs: summary.diffs,
                 strings: s,

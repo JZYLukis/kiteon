@@ -1040,4 +1040,53 @@ class KiteonStrings {
       isZh ? '中继: $host' : 'Relay: $host';
   String clipboardPairingFingerprint(String fp) =>
       isZh ? '指纹: $fp' : 'Key: $fp';
+
+  // Phase 2A: Workspace read-only diff, assistants section, receipts & dual controls
+  String get workspaceDiffSourceWorkspace => isZh ? '工作区' : 'Workspace';
+  String get workspaceDiffSourceSession => isZh ? '回合' : 'Session';
+  String workspaceDiffSourceWorkspaceCount(int n) =>
+      isZh ? '工作区 ($n)' : 'Workspace ($n)';
+  String workspaceDiffSourceSessionCount(int n) =>
+      isZh ? '回合 ($n)' : 'Session ($n)';
+  String get workspaceDiffAction => isZh ? '查看工作区变更' : 'Workspace changes';
+  String get workspaceDiffTitle => isZh ? '工作区变更' : 'Workspace Changes';
+  String get workspaceDiffEmpty =>
+      isZh ? '当前工作区暂无未提交变更' : 'No uncommitted changes in this workspace';
+  String get workspaceDiffUnsupported =>
+      isZh ? '此工作区不支持只读变更查看' : 'Read-only workspace diff is unavailable';
+  String get workspaceDiffLoading => isZh ? '正在加载变更…' : 'Loading changes…';
+  String get workspaceDiffRetry => isZh ? '重试' : 'Retry';
+  String get workspaceDiffGroupStaged => isZh ? '已暂存' : 'Staged';
+  String get workspaceDiffGroupUnstaged => isZh ? '工作区修改' : 'Working';
+  String get workspaceDiffGroupUntracked => isZh ? '未跟踪' : 'Untracked';
+  String get workspaceDiffGroupBranch => isZh ? '分支对比' : 'Branch';
+  String get workspaceDiffBinaryTitle =>
+      isZh ? '二进制文件，暂不支持预览文本差异' : 'Binary file — text diff unavailable';
+  String get workspaceDiffImageLabel => isZh ? '图片文件' : 'Image file';
+  String get workspaceDiffDeletedLabel => isZh ? '已删除' : 'Deleted';
+  String get workspaceDiffTooLargeTitle =>
+      isZh ? '文件过大，已跳过文本差异预览' : 'File too large for inline diff preview';
+  String get workspaceDiffTruncatedNotice =>
+      isZh ? '内容已按上下文截断以节省流量' : 'Diff compacted around changed hunks';
+  String get workspaceDiffReadOnlyHint =>
+      isZh ? '只读预览' : 'Read-only';
+  String get assistantsSectionTitle => isZh ? '助手' : 'Assistants';
+  String get assistantThreadPrefix => isZh ? '助手' : 'Assistant';
+  String get homeThreadBadge => isZh ? '主对话' : 'Home';
+  String get copyReviewLinkAction => isZh ? '复制 PR/MR 链接' : 'Copy PR/MR link';
+  String get reviewLinkCopied => isZh ? '已复制链接' : 'Link copied';
+  String get receiptFromDesktop => isZh ? '桌面端已处理' : 'Resolved on desktop';
+  String receiptFromNamedDesktop(String name) =>
+      isZh ? '桌面端（$name）已处理' : 'Resolved on $name';
+  String get receiptFromMobile => isZh ? '移动端已处理' : 'Resolved on mobile';
+  String get receiptFromOther => isZh ? '其他设备已处理' : 'Resolved on another device';
+  String receiptFromNamedOther(String name) =>
+      isZh ? '$name 已处理' : 'Resolved on $name';
+  String get receiptCancelledPrefix => isZh ? '已取消' : 'Cancelled';
+  String get receiptViewPlanAction => isZh ? '查看计划' : 'View plan';
+  String get dualControlPlanLabel => isZh ? '计划' : 'Plan';
+  String get dualControlPlanOn => isZh ? '计划 · 开' : 'Plan: On';
+  String get dualControlPermissionHeading => isZh ? '权限模式' : 'Permission Mode';
+  String get dualControlPlanHeading => isZh ? '交互模式' : 'Interaction Mode';
+  String get questionStepAnsweredHint => isZh ? '已答' : 'Answered';
 }

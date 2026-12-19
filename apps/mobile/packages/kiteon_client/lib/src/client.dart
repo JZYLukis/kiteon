@@ -8,6 +8,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'e2ee.dart';
 import 'protocol_types.dart';
+import 'workspace_diff_types.dart';
 
 typedef WebSocketChannelFactory = WebSocketChannel Function(Uri uri);
 
@@ -1770,6 +1771,66 @@ class KiteonClient {
       }
       rethrow;
     }
+  }
+
+  Future<WorkspaceChangesSnapshot> getWorkspaceChanges({
+    String? workspaceId,
+    String? threadId,
+    bool? includeBranchCompare,
+    String? baseRef,
+  }) async {
+    try {
+      final resp = await _request({
+        'type': 'get_workspace_changes',
+        if (workspaceId != null && workspaceId.isNotEmpty)
+          'workspaceId': workspaceId,
+        if (threadId != null && threadId.isNotEmpty) 'threadId': threadId,
+        if (includeBranchCompare != null)
+          'includeBranchCompare': includeBranchCompare,
+        if (baseRef != null && baseRef.isNotEmpty) 'baseRef': baseRef,
+      });
+      final raw = resp.result;
+      if (raw != null) {
+        return WorkspaceChangesSnapshot.fromJson(
+            raw.map((k, v) => MapEntry(k.toString(), v)));
+      }
+      return const WorkspaceChangesSnapshot(supported: false);
+    } on KiteonClientException catch (e) {
+      if (e.code == 'INVALID_MESSAGE' ||
+          e.code == 'UNSUPPORTED_BY_BACKEND' ||
+          e.code == 'UNSUPPORTED_IN_BRIDGE') {
+        return const WorkspaceChangesSnapshot(supported: false);
+      }
+      rethrow;
+    }
+  }
+
+  Future<WorkspaceFileDiffResult> getWorkspaceFileDiff({
+    required String path,
+    String? workspaceId,
+    String? threadId,
+    String? area,
+    bool? staged,
+    String? oldPath,
+    String? baseRef,
+  }) async {
+    final resp = await _request({
+      'type': 'get_workspace_file_diff',
+      if (workspaceId != null && workspaceId.isNotEmpty)
+        'workspaceId': workspaceId,
+      if (threadId != null && threadId.isNotEmpty) 'threadId': threadId,
+      'path': path,
+      if (area != null && area.isNotEmpty) 'area': area,
+      if (staged != null) 'staged': staged,
+      if (oldPath != null && oldPath.isNotEmpty) 'oldPath': oldPath,
+      if (baseRef != null && baseRef.isNotEmpty) 'baseRef': baseRef,
+    });
+    final raw = resp.result;
+    if (raw != null) {
+      return WorkspaceFileDiffResult.fromJson(
+          raw.map((k, v) => MapEntry(k.toString(), v)));
+    }
+    throw const FormatException('Empty get_workspace_file_diff response');
   }
 
   void _terminateSocket({required bool errorState, String reason = 'Closed'}) {

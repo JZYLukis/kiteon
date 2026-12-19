@@ -9,6 +9,7 @@ import '../core/theme.dart';
 import 'conversation_helpers.dart';
 import 'inline_diff_preview.dart';
 import 'markdown_view.dart';
+import 'question_step_dots.dart';
 import 'wide_layout_widgets.dart';
 
 /// Represents an unanswered `ask_question`-style tool call emitted on the
@@ -1523,6 +1524,15 @@ class _StructuredQuestionFormState extends State<_StructuredQuestionForm> {
           ],
         ),
         const SizedBox(height: 6),
+        if (widget.questions.length > 1) ...[
+          QuestionStepDots(
+            totalSteps: widget.questions.length,
+            currentStep: safeStep,
+            isStepAnswered: _isQuestionAnswered,
+            onSelectStep: (idx) => setState(() => _stepIndex = idx),
+          ),
+          const SizedBox(height: 6),
+        ],
         Text(
           q.question,
           style: const TextStyle(fontSize: AppType.uiBase, fontWeight: FontWeight.w600, height: 1.35),
@@ -1537,79 +1547,83 @@ class _StructuredQuestionFormState extends State<_StructuredQuestionForm> {
           ),
         ],
         const SizedBox(height: 8),
-        for (final (optIdx, opt) in q.options.indexed)
-          Builder(
-            builder: (_) {
-              final isSelected = selected.contains(optIdx);
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Material(
-                  color: isSelected ? c.interactionAskSurface : c.surface,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    side: BorderSide(
-                      color: isSelected ? accent.withValues(alpha: 0.55) : c.borderFaint,
+        WideTwoColumnGrid(
+          columnSpacing: 8,
+          rowSpacing: 6,
+          children: [
+            for (final (optIdx, opt) in q.options.indexed)
+              Builder(
+                builder: (_) {
+                  final isSelected = selected.contains(optIdx);
+                  return Material(
+                    color: isSelected ? c.interactionAskSurface : c.surface,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(
+                        color: isSelected ? accent.withValues(alpha: 0.55) : c.borderFaint,
+                      ),
                     ),
-                  ),
-                  child: InkWell(
-                    key: Key('question_opt_${safeStep}_$optIdx'),
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: widget.busy ? null : () => _toggleOption(safeStep, q, optIdx),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 38),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Icon(
-                              q.multiSelect
-                                  ? (isSelected ? Icons.check_box : Icons.check_box_outline_blank)
-                                  : (isSelected ? Icons.radio_button_checked : Icons.radio_button_off),
-                              size: 18,
-                              color: isSelected ? accent : c.foregroundSubtle,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    opt.label,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: AppType.uiSm,
-                                      fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                                      color: isSelected ? accent : c.foreground,
-                                    ),
-                                  ),
-                                  if (opt.description != null && opt.description!.isNotEmpty) ...[
-                                    const SizedBox(height: 2),
+                    child: InkWell(
+                      key: Key('question_opt_${safeStep}_$optIdx'),
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: widget.busy ? null : () => _toggleOption(safeStep, q, optIdx),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 38),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Icon(
+                                q.multiSelect
+                                    ? (isSelected ? Icons.check_box : Icons.check_box_outline_blank)
+                                    : (isSelected ? Icons.radio_button_checked : Icons.radio_button_off),
+                                size: 18,
+                                color: isSelected ? accent : c.foregroundSubtle,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
                                     Text(
-                                      opt.description!,
+                                      opt.label,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        fontSize: AppType.uiXs,
-                                        color: c.foregroundSubtle,
-                                        height: 1.3,
+                                        fontSize: AppType.uiSm,
+                                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                                        color: isSelected ? accent : c.foreground,
                                       ),
                                     ),
+                                    if (opt.description != null && opt.description!.isNotEmpty) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        opt.description!,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: AppType.uiXs,
+                                          color: c.foregroundSubtle,
+                                          height: 1.3,
+                                        ),
+                                      ),
+                                    ],
                                   ],
-                                ],
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-              );
-            },
-          ),
+                  );
+                },
+              ),
+          ],
+        ),
+        if (q.options.isNotEmpty) const SizedBox(height: 6),
         if (q.allowOther && q.options.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 6),

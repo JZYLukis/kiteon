@@ -146,12 +146,14 @@ class DiffViewerPage extends StatefulWidget {
     required this.diffs,
     required this.strings,
     this.initialPath,
+    this.subtitle,
     this.codeHighlightEnabled = true,
   });
 
   final List<DiffContent> diffs;
   final KiteonStrings strings;
   final String? initialPath;
+  final String? subtitle;
   final bool codeHighlightEnabled;
 
   @override
