@@ -8,6 +8,7 @@ import { AggregateSessionBackend, DaemonIdentityHost } from "@kiteon/daemon";
 import nacl from "tweetnacl";
 import { WebSocketServer } from "ws";
 import { createOrcaBridgeBackend, runOrcaPairingHandshake } from "../src/orca-bridge.js";
+import { createOrcaThreadQueueState } from "../src/orca-queue.js";
 import { decryptOrcaFrame, deriveMobileE2EEV2Keys, encryptOrcaFrame, OrcaDerivedKeys, validateMobileE2EEV2Hello, verifyOrcaDeviceProof } from "../src/orca-e2ee-v2.js";
 import { computeOrcaPayloadFingerprint } from "../src/orca-mutation.js";
 import { parseOrcaPairingInput, readOrcaPairingCredentials, saveOrcaPairingCredentials } from "../src/orca-pairing.js";
@@ -982,6 +983,8 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
       resolvedPermissionRequestIdByItemId: new Map<string, string>(),
       pendingDesyncReset: false,
       config: { configOptions: [], availableCommands: [] },
+      queueState: createOrcaThreadQueueState(),
+      asyncQuestion: null,
     };
     const deps = {
       permissionMediator: new BridgePermissionMediator(),

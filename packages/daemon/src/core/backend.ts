@@ -1,9 +1,13 @@
 import {
+  AsyncQuestionNotice,
   BackendCapabilitiesSnapshot,
   DaemonMessage,
   EngineDescriptor,
   EngineSegment,
   PromptImageAttachment,
+  QueueActionType,
+  SendPromptDelivery,
+  ServerQueueSnapshot,
   SessionConfigSnapshot,
   ThreadSummary,
   ThreadHistoryPage,
@@ -78,6 +82,28 @@ export interface SwitchEngineResult {
  * (e.g. `@kiteon/bridge-paseo`, `--backend paseo`) while sharing the exact same
  * `kiteon-e2ee-v1` transport, Ed25519 host identity, pairing store, and blind relay.
  */
+export interface SendPromptOptions {
+  delivery?: SendPromptDelivery;
+}
+
+export interface QueueActionOptions {
+  action: QueueActionType;
+  messageId?: string;
+  text?: string;
+  beforeMessageId?: string | null;
+  afterMessageId?: string;
+}
+
+export interface QueueActionResult {
+  ok: true;
+  serverQueue?: ServerQueueSnapshot;
+}
+
+export interface SkipAsyncQuestionResult {
+  skipped: true;
+  asyncQuestion?: AsyncQuestionNotice | null;
+}
+
 export interface PermissionReplyExtra {
   answers?: Record<string, string | string[]>;
   updatedInput?: Record<string, unknown>;
@@ -135,7 +161,10 @@ export interface KiteonSessionBackend extends KiteonDaemonIdentityHost {
     text: string,
     clientMessageId?: string,
     attachments?: PromptImageAttachment[],
+    options?: SendPromptOptions,
   ): Promise<{ accepted: true }>;
+  performQueueAction?(threadId: string, options: QueueActionOptions): Promise<QueueActionResult>;
+  skipAsyncQuestion?(threadId: string, itemId: string): Promise<SkipAsyncQuestionResult>;
   cancelTurn(threadId: string): Promise<{ cancelled: boolean }> | { cancelled: boolean };
   replyPermission(
     threadId: string,

@@ -288,14 +288,42 @@ export class OrcaCatalogCache {
     }
   }
 
-  applyStatusEvent(event: unknown): void {
+  hasAnySteeringCapability(): boolean {
+    for (const agent of this.agents.values()) {
+      if (agent.capabilities?.steering === "inject" || agent.capabilities?.steering === "queue") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getSteeringModeForSession(sessionId: string): "inject" | "queue" | undefined {
+    const st = this.statusBySessionId.get(sessionId);
+    if (st?.steering === "inject" || st?.steering === "queue") return st.steering;
+    const agentId = st?.agent ?? this.listVisibleThreads(true).find((t) => t.threadId === sessionId)?.activeEngineId;
+    const agent = agentId ? this.agents.get(agentId) : undefined;
+    const capSteering = agent?.capabilities?.steering;
+    if (capSteering === "inject" || capSteering === "queue") return capSteering;
+    return undefined;
+  }
+
+  isSessionRunning(sessionId: string): boolean {
+    const st = this.statusBySessionId.get(sessionId);
+    return st?.status === "working" || st?.status === "running" || st?.status === "busy" || st?.stopping === true;
+  }
+
+  applyStatusEvent(event: unknown): string[] {
+    const touchedIds: string[] = [];
     const rec = asRecord(event);
-    if (!rec) return;
+    if (!rec) return touchedIds;
     if (rec.type === "removed" && Array.isArray(rec.sessionIds)) {
       for (const id of rec.sessionIds) {
-        if (typeof id === "string") this.statusBySessionId.delete(id);
+        if (typeof id === "string") {
+          this.statusBySessionId.delete(id);
+          touchedIds.push(id);
+        }
       }
-      return;
+      return touchedIds;
     }
     const sessions = Array.isArray(rec.sessions)
       ? rec.sessions
@@ -309,7 +337,9 @@ export class OrcaCatalogCache {
       const sessionId = asString(s?.sessionId);
       if (!sessionId) continue;
       this.statusBySessionId.set(sessionId, s as unknown as OrcaSessionStatusSummary);
+      touchedIds.push(sessionId);
     }
+    return touchedIds;
   }
 
   removeSessionLocally(sessionId: string): void {
@@ -516,8 +546,7 @@ export class OrcaCatalogCache {
         const mappedStatus: ThreadSummary["status"] =
           st?.awaitsApproval ||
           st?.awaitsBlockingQuestion ||
-          st?.status === "attention" ||
-          st?.awaitsQuestion === true
+          st?.status === "attention"
             ? "waiting_permission"
             : st?.status === "working" || st?.status === "running" || st?.status === "busy" || st?.stopping
               ? "running"

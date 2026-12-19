@@ -3,7 +3,8 @@ import { asRecord, asString, BridgePermissionMediator, BridgeThreadTimeline, Con
 import {
   BackendConnectionHealth, BUILTIN_CONNECTOR_MANIFESTS, ClientSubscriber, CreateWorkspaceOptions,
   DaemonIdentityHost, EngineListResult, IdentityAndTrustStore, IssuedPairingToken,
-  KiteonDaemonIdentityHost, KiteonSessionBackend, PermissionReplyExtra, SwitchEngineResult,
+  KiteonDaemonIdentityHost, KiteonSessionBackend, PermissionReplyExtra, QueueActionOptions,
+  QueueActionResult, SendPromptOptions, SkipAsyncQuestionResult, SwitchEngineResult,
   ThreadSyncBatchMessage, WorkspaceChangesOptions, WorkspaceFileDiffOptions,
 } from "@kiteon/daemon";
 import {
@@ -14,16 +15,20 @@ import {
 import { uploadPromptImagesToOrca } from "./orca-attachments.js";
 import { OrcaCatalogCache } from "./orca-catalog.js";
 import {
-  buildCancelEnvelope, buildCreateWorktreeEnvelope, buildRespondToApprovalEnvelope,
-  buildRespondToQuestionEnvelope, buildSendEnvelope, buildSetOptionEnvelope,
+  buildCancelEnvelope, buildCreateWorktreeEnvelope, buildSendEnvelope, buildSetOptionEnvelope,
   normalizeOrcaSendText, OrcaOperationTracker,
 } from "./orca-mutation.js";
 import { classifyOrcaEndpointKind, readOrcaPairingCredentials, runOrcaPairingHandshake, saveOrcaPairingCredentials } from "./orca-pairing.js";
 import {
-  BridgedOrcaThread, emitPermissionResolved, handleJournalStreamEvent,
-  OrcaStreamDeps, rememberLocallyResolvedPermission,
+  buildOrcaCapabilitiesSnapshot, createOrcaThreadQueueState,
+  executeOrcaQueueAction, executeSkipAsyncQuestion, mapSendPromptDeliveryToOrca,
+  projectAsyncQuestionFromStatus, resetOrcaThreadQueueState,
+} from "./orca-queue.js";
+import {
+  BridgedOrcaThread, emitAsyncQuestionUpdated, executeOrcaReplyPermission,
+  handleJournalStreamEvent, OrcaStreamDeps, syncThreadStatusDerivedState,
 } from "./orca-stream.js";
-import { buildLocalReceiptMeta, buildSessionConfigSnapshot, decodeCasRequestId, normalizeQuestionAnswerValues, OrcaTextAppendReader } from "./orca-translator.js";
+import { buildSessionConfigSnapshot, decodeCasRequestId, OrcaTextAppendReader } from "./orca-translator.js";
 import { OrcaSubscriptionHandle, OrcaTransport, OrcaTransportError, OrcaWebSocketFactory } from "./orca-transport.js";
 import { OrcaCipherSuite, OrcaPairingCredentials, OrcaSessionOptionsResult } from "./orca-types.js";
 import { fetchOrcaWorkspaceChanges, fetchOrcaWorkspaceFileDiff } from "./orca-workspace-diff.js";
@@ -88,6 +93,8 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
       permissionMediator: this.permissionMediator,
       buildThreadSummary: (state) => this.buildThreadSummaryForState(state),
       buildSegments: (state) => this.buildSegmentsForState(state),
+      isThreadRunning: (tid) => this.catalog.isSessionRunning(tid),
+      getSteeringMode: (tid) => this.catalog.getSteeringModeForSession(tid),
       requestResubscribe: (state) => { void this.attachThreadSubscription(state, false).catch(() => undefined); },
       onLog: options.onLog,
     };
@@ -107,7 +114,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
           onAuthenticated: (status, cipher) => {
             this.disconnectedAt = null;
             this.authFailed = false;
-            this.hostCapabilities = status?.capabilities ?? this.hostCapabilities;
+            this.hostCapabilities = status?.capabilities ?? [];
             this.persistPreferredCipherIfChanged(status?.capabilities, cipher);
             if (this.started) void this.handleReconnect();
           },
@@ -160,7 +167,9 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
       this.transport.subscribe("runtime.clientEvents.subscribe", {}, (ev) => {
         if (asRecord(ev)?.type === "endpointsChanged") void this.syncDirectEndpointIfChanged();
       }),
-      this.transport.subscribe("agentSession.subscribeStatus", {}, (ev) => this.catalog.applyStatusEvent(ev)),
+      this.transport.subscribe("agentSession.subscribeStatus", {}, (ev) => {
+        for (const tid of this.catalog.applyStatusEvent(ev)) this.syncStatusDerivedState(tid);
+      }),
       this.transport.subscribe("session.tabs.subscribeAll", { scope: "agent-sessions" }, (ev) => {
         const rec = asRecord(ev);
         const snapshots = Array.isArray(rec?.snapshots) ? rec.snapshots : [];
@@ -204,6 +213,8 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
           t.toolOutputAppendEnabled = toolOutputAppend;
         }
         t.pendingDesyncReset = true;
+        resetOrcaThreadQueueState(t.queueState);
+        t.asyncQuestion = null;
         try {
           await this.attachThreadSubscription(t, false);
         } catch (err) {
@@ -290,43 +301,16 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
   }
 
   getCapabilities(): BackendCapabilitiesSnapshot {
-    if (this.unpaired) {
-      const reason = "Not paired yet";
-      return {
-        schemaVersion: 1, backendId: "orca", displayName: KITEON_CONNECTOR_MANIFEST.displayName,
-        continuityMode: "live_desktop", protocolSummary: KITEON_CONNECTOR_MANIFEST.protocolSummary,
-        deleteSemantics: "archive", verificationTier: "contract_verified",
-        capabilities: {
-          compliantAccess: { level: "native", reason: "Not paired yet — paste an orca://pair code in the console" },
-          sessionCrud: { level: "emulated", reason }, turnStreaming: { level: "unsupported", reason },
-          losslessSync: { level: "unsupported", reason }, liveDesktopContinuity: { level: "unsupported", reason },
-          processTransparency: { level: "unsupported", reason }, structuredDiff: { level: "unsupported", reason },
-          permissionApproval: { level: "unsupported", reason }, runtimeControls: { level: "unsupported", reason },
-          imageAttachments: { level: "unsupported", reason }, historyPagination: { level: "unsupported", reason },
-          commandsAndContext: { level: "unsupported", reason }, workspaceHierarchy: { level: "unsupported", reason },
-          crossEngineHandoff: { level: "unsupported" }, providerUsage: { level: "unsupported", reason },
-        },
-      };
-    }
-    const hardOffline = this.authFailed || (this.disconnectedAt !== null && Date.now() - this.disconnectedAt >= HARD_OFFLINE_MS);
-    const offlineReason = this.authFailed ? "Orca authentication rejected; re-pair in console" : "Orca host unreachable past grace window";
-    const hasSessionAttach = this.hostCapabilities.includes("agent-session.attachments.v1") && this.hostCapabilities.includes("agent-session.attachments.phone.v1");
-    return {
-      schemaVersion: 1, backendId: "orca", displayName: KITEON_CONNECTOR_MANIFEST.displayName,
-      continuityMode: "live_desktop", protocolSummary: KITEON_CONNECTOR_MANIFEST.protocolSummary,
-      deleteSemantics: "archive", verificationTier: "contract_verified",
-      ...(hardOffline ? {} : { extensions: { workspaceDiff: true, resolvedByDevice: true } }),
-      capabilities: {
-        compliantAccess: { level: "native" }, sessionCrud: { level: "emulated", reason: "delete_thread closes tab via agentSession.close" },
-        turnStreaming: { level: "native" }, losslessSync: { level: "native" },
-        liveDesktopContinuity: hardOffline ? { level: "unsupported", reason: offlineReason } : { level: "native" },
-        processTransparency: { level: "native" }, structuredDiff: { level: "native" }, permissionApproval: { level: "native" },
-        runtimeControls: { level: "native" }, imageAttachments: { level: hasSessionAttach ? "native" : "emulated" },
-        historyPagination: { level: "emulated", reason: "Paginates bounded in-memory timeline" },
-        commandsAndContext: { level: "native" }, workspaceHierarchy: { level: "native" },
-        crossEngineHandoff: { level: "unsupported" }, providerUsage: { level: "partial" },
-      },
-    };
+    return buildOrcaCapabilitiesSnapshot({
+      displayName: KITEON_CONNECTOR_MANIFEST.displayName,
+      protocolSummary: KITEON_CONNECTOR_MANIFEST.protocolSummary,
+      unpaired: this.unpaired,
+      authFailed: this.authFailed,
+      disconnectedAt: this.disconnectedAt,
+      hardOfflineMs: HARD_OFFLINE_MS,
+      hostCapabilities: this.hostCapabilities,
+      hasAnySteering: this.catalog.hasAnySteeringCapability(),
+    });
   }
 
   getWorkspaceChanges(options: WorkspaceChangesOptions): Promise<WorkspaceChangesSnapshot> {
@@ -469,6 +453,8 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
         resolvedPermissionRequestIdByItemId: new Map(),
         pendingDesyncReset: false,
         config: { currentModeId: "default", configOptions: [], availableCommands: [] },
+        queueState: createOrcaThreadQueueState(),
+        asyncQuestion: null,
       };
       this.threads.set(threadId, state);
     }
@@ -537,20 +523,38 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     return this.catalog.modelsByAgent.get(agent);
   }
 
+  private syncStatusDerivedState(threadId: string): void {
+    const state = this.threads.get(threadId);
+    if (!state) return;
+    syncThreadStatusDerivedState(state, this.catalog.statusBySessionId.get(threadId), {
+      isRunning: this.catalog.isSessionRunning(threadId),
+      steeringMode: this.catalog.getSteeringModeForSession(threadId),
+    });
+  }
+
   async subscribeThread(threadId: string, afterSeq: number, sub: ClientSubscriber, syncEpoch?: string): Promise<ThreadSyncBatchMessage> {
     const state = this.getOrCreateThreadState(threadId);
     if (this.transport && !this.disconnectedAt && !this.authFailed) {
       const opts = await this.transport.call<OrcaSessionOptionsResult>("agentSession.options", { sessionId: threadId }, { timeoutMs: 4_000 }).catch(() => null);
-      if (opts) state.config = buildSessionConfigSnapshot(opts, undefined, this.getCatalogModelsForThread(threadId));
+      if (opts) {
+        state.config = buildSessionConfigSnapshot(opts, undefined, this.getCatalogModelsForThread(threadId));
+        if (opts.steering === "inject" || opts.steering === "queue") state.steeringMode = opts.steering;
+      }
       if (!state.subHandle) await this.attachThreadSubscription(state, false).catch(() => undefined);
     }
+    state.asyncQuestion = projectAsyncQuestionFromStatus(this.catalog.statusBySessionId.get(threadId));
     const batch = state.timeline.buildSyncBatch({
       thread: this.buildThreadSummaryForState(state), segments: this.buildSegmentsForState(state),
       afterSeq, clientSyncEpoch: syncEpoch, pendingPermissions: Array.from(state.pendingPermissions.values()), config: state.config,
     });
+    const hydrated: ThreadSyncBatchMessage = {
+      ...batch,
+      ...(state.queueState.lastSnapshot ? { serverQueue: state.queueState.lastSnapshot } : {}),
+      ...(state.asyncQuestion !== null ? { asyncQuestion: state.asyncQuestion } : {}),
+    };
     // P1-5: register subscriber AFTER initial buildSyncBatch to prevent duplicate delivery from earlySubEvents.
     state.subscribers.add(sub);
-    return batch;
+    return hydrated;
   }
 
   async getThreadHistory(threadId: string, historyCursor: string, syncEpoch?: string): Promise<ThreadHistoryPage> {
@@ -571,7 +575,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     this.pruneIdleThreads();
   }
 
-  async sendPrompt(threadId: string, text: string, clientMessageId?: string, attachments?: PromptImageAttachment[]): Promise<{ accepted: true }> {
+  async sendPrompt(threadId: string, text: string, clientMessageId?: string, attachments?: PromptImageAttachment[], options?: SendPromptOptions): Promise<{ accepted: true }> {
     const transport = this.requireWriteTransport();
     const op = this.operations.getOrCreateOperationId(clientMessageId, threadId);
     let body: Record<string, unknown>;
@@ -584,10 +588,11 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
       body = { blocks: [{ type: "text", text: normalizeOrcaSendText(text) }, ...imageBlocks.map((b) => ({ ...b }))] };
       this.operations.cacheBody(clientMessageId, threadId, body);
     }
-    const envelope = buildSendEnvelope(threadId, body, {}, op.operationId);
+    const orcaDelivery = mapSendPromptDeliveryToOrca(options?.delivery);
+    const envelope = buildSendEnvelope(threadId, body, orcaDelivery ? { delivery: orcaDelivery } : {}, op.operationId);
     try {
       // P0-2: envelope belongs ONLY in params.envelope, no duplicate params.sessionId.
-      await transport.call("agentSession.send", { body, envelope }, { timeoutMs: 12_000 });
+      await transport.call("agentSession.send", { body, ...(orcaDelivery ? { delivery: orcaDelivery } : {}), envelope }, { timeoutMs: 12_000 });
       this.operations.markStatus(clientMessageId, "committed", threadId);
       return { accepted: true };
     } catch (err) {
@@ -601,6 +606,25 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     }
   }
 
+  performQueueAction(threadId: string, options: QueueActionOptions): Promise<QueueActionResult> {
+    const state = this.getOrCreateThreadState(threadId);
+    return executeOrcaQueueAction(threadId, state.queueState, options, {
+      callRpc: (m, p, t) => this.callRpc(m, p, t),
+      isRunning: () => this.catalog.isSessionRunning(threadId),
+      getSteeringMode: () => state.steeringMode ?? this.catalog.getSteeringModeForSession(threadId),
+    });
+  }
+
+  skipAsyncQuestion(threadId: string, itemId: string): Promise<SkipAsyncQuestionResult> {
+    const state = this.getOrCreateThreadState(threadId);
+    return executeSkipAsyncQuestion(threadId, itemId, (m, p, t) => this.callRpc(m, p, t), () => {
+      const st = this.catalog.statusBySessionId.get(threadId);
+      if (st) { st.awaitsAnswer = false; st.asyncQuestionsSkippedThrough = itemId; }
+      state.asyncQuestion = null;
+      emitAsyncQuestionUpdated(state, null);
+    });
+  }
+
   async cancelTurn(threadId: string): Promise<{ cancelled: boolean }> {
     const envelope = buildCancelEnvelope(threadId);
     await this.callRpc("agentSession.cancel", { envelope }, 6_000);
@@ -609,47 +633,13 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
 
   async replyPermission(threadId: string, requestId: string, outcome: "selected" | "cancelled", optionId: string | undefined, _resolvedByClientId: string, extra?: PermissionReplyExtra): Promise<{ resolved: true }> {
     const transport = this.requireWriteTransport();
-    const cas = decodeCasRequestId(requestId);
-    if (!cas) throw createBridgeError("INVALID_REQUEST", `Malformed Orca permission requestId: ${requestId}`);
-    const state = this.threads.get(threadId);
-    const pending = state?.pendingPermissions.get(requestId);
-    const isQuestion = pending?.interactionType === "question";
-    const claim = this.permissionMediator.claim(threadId, requestId);
-    try {
-      if (isQuestion) {
-        const hasAnswers = Boolean(extra?.answers && Object.keys(extra.answers).length > 0);
-        const normalizedAnswers = hasAnswers ? normalizeQuestionAnswerValues(pending, extra!.answers!) : undefined;
-        const hasFreeText = typeof extra?.message === "string" && extra.message.trim().length > 0;
-        const answers = normalizedAnswers
-          ? Object.entries(normalizedAnswers).map(([questionId, val], idx, arr) => ({
-              questionId, optionIds: Array.isArray(val) ? val : [val],
-              ...(hasFreeText && idx === arr.length - 1 ? { other: extra!.message! } : {}),
-            }))
-          : hasFreeText ? [{ questionId: pending?.questions?.[0]?.id ?? "0", optionIds: [], other: extra!.message! }] : undefined;
-        const effectiveOptionId = answers ? undefined : (optionId ?? "cancel");
-        const fields = { itemId: cas.itemId, expectedRevision: cas.expectedRevision, ...(effectiveOptionId !== undefined ? { optionId: effectiveOptionId } : {}), ...(answers !== undefined ? { answers } : {}) };
-        await transport.call("agentSession.respondToQuestion", { ...fields, envelope: buildRespondToQuestionEnvelope(threadId, fields) }, { timeoutMs: 8_000 });
-        claim.commit();
-        if (state) {
-          rememberLocallyResolvedPermission(state, cas.itemId, requestId);
-          emitPermissionResolved(state, requestId, outcome, effectiveOptionId, buildLocalReceiptMeta({ pending, isQuestion: true, outcome, optionId: effectiveOptionId }));
-        }
-      } else {
-        const chosenOption = outcome === "cancelled" ? (optionId ?? "reject_once") : (optionId ?? "allow_once");
-        const hasFeedback = typeof extra?.message === "string" && extra.message.trim().length > 0;
-        const fields = { itemId: cas.itemId, expectedRevision: cas.expectedRevision, optionId: chosenOption, ...(hasFeedback ? { feedback: extra!.message! } : {}) };
-        await transport.call("agentSession.respondToApproval", { ...fields, envelope: buildRespondToApprovalEnvelope(threadId, fields) }, { timeoutMs: 8_000 });
-        claim.commit();
-        if (state) {
-          rememberLocallyResolvedPermission(state, cas.itemId, requestId);
-          emitPermissionResolved(state, requestId, outcome, chosenOption, buildLocalReceiptMeta({ pending, isQuestion: false, outcome, optionId: chosenOption }));
-        }
-      }
-      return { resolved: true };
-    } catch (err) {
-      claim.rollback();
-      throw this.mapError(err);
+    if (!decodeCasRequestId(requestId)) {
+      throw createBridgeError("INVALID_REQUEST", `Malformed Orca permission requestId: ${requestId}`);
     }
+    return executeOrcaReplyPermission({
+      transport, permissionMediator: this.permissionMediator, state: this.threads.get(threadId),
+      threadId, requestId, outcome, optionId, extra, mapError: (err) => this.mapError(err),
+    });
   }
 
   async setMode(threadId: string, modeId: string): Promise<SessionConfigSnapshot> {

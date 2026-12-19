@@ -29,6 +29,8 @@ import {
 import {
   aggregateGetWorkspaceChanges,
   aggregateGetWorkspaceFileDiff,
+  aggregatePerformQueueAction,
+  aggregateSkipAsyncQuestion,
   mergeCapabilityExtensions,
 } from "./aggregate-extensions.js";
 import {
@@ -39,6 +41,10 @@ import {
   EngineListResult,
   KiteonSessionBackend,
   PermissionReplyExtra,
+  QueueActionOptions,
+  QueueActionResult,
+  SendPromptOptions,
+  SkipAsyncQuestionResult,
   SwitchEngineResult,
   ThreadSyncBatchMessage,
   WorkspaceChangesOptions,
@@ -1369,9 +1375,18 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
     text: string,
     clientMessageId?: string,
     attachments?: PromptImageAttachment[],
+    options?: SendPromptOptions,
   ): Promise<{ accepted: true }> {
     const { backend, rawThreadId } = this.resolveThreadRoute(threadId);
-    return backend.sendPrompt(rawThreadId, text, clientMessageId, attachments);
+    return backend.sendPrompt(rawThreadId, text, clientMessageId, attachments, options);
+  }
+
+  performQueueAction(threadId: string, options: QueueActionOptions): Promise<QueueActionResult> {
+    return aggregatePerformQueueAction(this.getExtensionDeps(), threadId, options);
+  }
+
+  skipAsyncQuestion(threadId: string, itemId: string): Promise<SkipAsyncQuestionResult> {
+    return aggregateSkipAsyncQuestion(this.getExtensionDeps(), threadId, itemId);
   }
 
   async cancelTurn(threadId: string): Promise<{ cancelled: boolean }> {

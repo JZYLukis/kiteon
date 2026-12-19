@@ -1,9 +1,26 @@
 import type {
+  AsyncQuestionNotice,
+  QueueActionType,
+  SendPromptDelivery,
+  ServerQueueSnapshot,
+} from "./queue-types.js";
+import type {
   BackendCapabilityExtensions,
   WorkspaceCategory,
   WorkspaceChangeArea,
   WorkspaceReviewBadge,
 } from "./workspace-diff-types.js";
+
+export type {
+  AsyncQuestionNotice,
+  QueueActionType,
+  SendPromptDelivery,
+  ServerQueueItemState,
+  ServerQueuePauseReason,
+  ServerQueueSendMode,
+  ServerQueueSnapshot,
+  ServerQueuedMessageItem,
+} from "./queue-types.js";
 
 export const PROTOCOL_VERSION = 1 as const;
 
@@ -401,6 +418,8 @@ export type ThreadEventKind =
   | "config_update"
   | "session_info"
   | "turn_completed"
+  | "server_queue_updated"
+  | "async_question_updated"
   | "error";
 
 export interface EventRecord {
@@ -471,6 +490,23 @@ export type ClientMessage =
       text: string;
       attachments?: PromptImageAttachment[];
       clientMessageId?: string;
+      delivery?: SendPromptDelivery;
+    }
+  | {
+      type: "queue_action";
+      reqId: string;
+      threadId: string;
+      action: QueueActionType;
+      messageId?: string;
+      text?: string;
+      beforeMessageId?: string | null;
+      afterMessageId?: string;
+    }
+  | {
+      type: "skip_async_question";
+      reqId: string;
+      threadId: string;
+      itemId: string;
     }
   | { type: "cancel_turn"; reqId: string; threadId: string }
   | {
@@ -538,6 +574,8 @@ export type DaemonMessage =
       fullReset?: boolean;
       hasOlder?: boolean;
       historyCursor?: string;
+      serverQueue?: ServerQueueSnapshot;
+      asyncQuestion?: AsyncQuestionNotice | null;
     }
   | { type: "event"; event: EventRecord }
   | { type: "thread_updated"; thread: ThreadSummary }

@@ -8,6 +8,9 @@ import {
 import {
   createDaemonError,
   KiteonSessionBackend,
+  QueueActionOptions,
+  QueueActionResult,
+  SkipAsyncQuestionResult,
   WorkspaceChangesOptions,
   WorkspaceFileDiffOptions,
 } from "./backend.js";
@@ -164,6 +167,62 @@ export async function aggregateGetWorkspaceFileDiff<TSlot extends ExtensionRoute
       }),
       Math.max(deps.fanoutRpcTimeoutMs, 15_000),
       `connector "${slot.connectorId}" getWorkspaceFileDiff()`,
+    );
+    slot.consecutiveFailures = 0;
+    return res;
+  } catch (err) {
+    if (isSlotFatalError(deps, err)) {
+      deps.recordSlotFailure(slot, err);
+    }
+    throw err;
+  }
+}
+
+export async function aggregatePerformQueueAction<TSlot extends ExtensionRouteSlot>(
+  deps: AggregateExtensionDeps<TSlot>,
+  threadId: string,
+  options: QueueActionOptions,
+): Promise<QueueActionResult> {
+  const { slot, backend, rawThreadId } = resolveWorkspaceOrThreadRoute(deps, { threadId });
+  if (!backend.performQueueAction || !rawThreadId) {
+    throw createDaemonError(
+      "UNSUPPORTED_BY_BACKEND",
+      `Server queue actions are not supported by connector "${slot.displayName}"`,
+    );
+  }
+  try {
+    const res = await deps.withTimeout(
+      backend.performQueueAction(rawThreadId, options),
+      Math.max(deps.fanoutRpcTimeoutMs, 10_000),
+      `connector "${slot.connectorId}" performQueueAction()`,
+    );
+    slot.consecutiveFailures = 0;
+    return res;
+  } catch (err) {
+    if (isSlotFatalError(deps, err)) {
+      deps.recordSlotFailure(slot, err);
+    }
+    throw err;
+  }
+}
+
+export async function aggregateSkipAsyncQuestion<TSlot extends ExtensionRouteSlot>(
+  deps: AggregateExtensionDeps<TSlot>,
+  threadId: string,
+  itemId: string,
+): Promise<SkipAsyncQuestionResult> {
+  const { slot, backend, rawThreadId } = resolveWorkspaceOrThreadRoute(deps, { threadId });
+  if (!backend.skipAsyncQuestion || !rawThreadId) {
+    throw createDaemonError(
+      "UNSUPPORTED_BY_BACKEND",
+      `Async questions are not supported by connector "${slot.displayName}"`,
+    );
+  }
+  try {
+    const res = await deps.withTimeout(
+      backend.skipAsyncQuestion(rawThreadId, itemId),
+      Math.max(deps.fanoutRpcTimeoutMs, 10_000),
+      `connector "${slot.connectorId}" skipAsyncQuestion()`,
     );
     slot.consecutiveFailures = 0;
     return res;

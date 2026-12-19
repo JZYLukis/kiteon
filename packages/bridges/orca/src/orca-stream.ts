@@ -1,16 +1,35 @@
 import { asRecord, asString, BridgePermissionMediator, BridgeThreadTimeline } from "@kiteon/bridge-sdk";
 import { ClientSubscriber, ThreadSyncBatchMessage } from "@kiteon/daemon";
 import {
+  AsyncQuestionNotice,
   EngineSegment,
   InteractionType,
   PendingPermission,
   PermissionResolvedDevice,
+  ServerQueueSnapshot,
   SessionConfigSnapshot,
   ThreadSummary,
 } from "@kiteon/protocol";
-import { OrcaSubscriptionHandle } from "./orca-transport.js";
-import { decodeCasRequestId, OrcaTextAppendReader, translateJournalItem } from "./orca-translator.js";
-import { OrcaJournalRenderItem } from "./orca-types.js";
+import {
+  buildRespondToApprovalEnvelope,
+  buildRespondToQuestionEnvelope,
+} from "./orca-mutation.js";
+import {
+  applyQueueContainerUpdate,
+  buildServerQueueSnapshot,
+  OrcaThreadQueueState,
+  projectAsyncQuestionFromStatus,
+  resetOrcaThreadQueueState,
+} from "./orca-queue.js";
+import { OrcaSubscriptionHandle, OrcaTransport } from "./orca-transport.js";
+import {
+  buildLocalReceiptMeta,
+  decodeCasRequestId,
+  normalizeQuestionAnswerValues,
+  OrcaTextAppendReader,
+  translateJournalItem,
+} from "./orca-translator.js";
+import { OrcaJournalRenderItem, OrcaSessionStatusSummary } from "./orca-types.js";
 
 const MAX_RESOLVED_PERMISSION_ECHOES = 128;
 const MAX_DESYNC_RESUBSCRIBE_ATTEMPTS = 2;
@@ -39,12 +58,17 @@ export interface BridgedOrcaThread {
   pendingDesyncReset: boolean;
   lastCursor?: OrcaCursor;
   config: SessionConfigSnapshot;
+  queueState: OrcaThreadQueueState;
+  steeringMode?: "inject" | "queue";
+  asyncQuestion: AsyncQuestionNotice | null;
 }
 
 export interface OrcaStreamDeps {
   permissionMediator: BridgePermissionMediator;
   buildThreadSummary: (state: BridgedOrcaThread) => ThreadSummary;
   buildSegments: (state: BridgedOrcaThread) => EngineSegment[];
+  isThreadRunning?: (threadId: string) => boolean;
+  getSteeringMode?: (threadId: string) => "inject" | "queue" | undefined;
   requestResubscribe: (state: BridgedOrcaThread) => void;
   onLog?: (level: "info" | "warn" | "error", message: string) => void;
 }
@@ -100,6 +124,32 @@ export function emitPermissionResolved(
   for (const sub of state.subscribers) sub.send({ type: "event", event: record });
 }
 
+export function emitServerQueueUpdated(
+  state: BridgedOrcaThread,
+  snapshot: ServerQueueSnapshot,
+): void {
+  const record = state.timeline.append({
+    threadId: state.threadId,
+    segmentId: "seg_1",
+    kind: "server_queue_updated",
+    payload: { ...snapshot },
+  });
+  for (const sub of state.subscribers) sub.send({ type: "event", event: record });
+}
+
+export function emitAsyncQuestionUpdated(
+  state: BridgedOrcaThread,
+  question: AsyncQuestionNotice | null,
+): void {
+  const record = state.timeline.append({
+    threadId: state.threadId,
+    segmentId: "seg_1",
+    kind: "async_question_updated",
+    payload: { question },
+  });
+  for (const sub of state.subscribers) sub.send({ type: "event", event: record });
+}
+
 export function broadcastFullReset(state: BridgedOrcaThread, deps: OrcaStreamDeps): void {
   const batch = state.timeline.buildSyncBatch({
     thread: deps.buildThreadSummary(state),
@@ -108,7 +158,12 @@ export function broadcastFullReset(state: BridgedOrcaThread, deps: OrcaStreamDep
     pendingPermissions: Array.from(state.pendingPermissions.values()),
     config: state.config,
   });
-  const resetMsg: ThreadSyncBatchMessage = { ...batch, fullReset: true };
+  const resetMsg: ThreadSyncBatchMessage = {
+    ...batch,
+    fullReset: true,
+    ...(state.queueState.lastSnapshot ? { serverQueue: state.queueState.lastSnapshot } : {}),
+    ...(state.asyncQuestion !== null ? { asyncQuestion: state.asyncQuestion } : {}),
+  };
   for (const sub of state.subscribers) sub.send(resetMsg);
 }
 
@@ -279,6 +334,11 @@ export function handleJournalStreamEvent(
   const type = asString(ev.type);
   const page = asRecord(ev.page);
   const batch = asRecord(ev.batch);
+  const queueContainer = page ?? batch ?? ev;
+  const resolveQueueOpts = () => ({
+    isRunning: deps.isThreadRunning?.(state.threadId) ?? false,
+    steeringMode: state.steeringMode ?? deps.getSteeringMode?.(state.threadId),
+  });
 
   if (type === "snapshot" || type === "reset") {
     const epoch = asString(page?.epoch);
@@ -290,6 +350,8 @@ export function handleJournalStreamEvent(
       (Boolean(epoch) && state.textAppendReader.currentEpoch !== null && epoch !== state.textAppendReader.currentEpoch);
     state.pendingDesyncReset = false;
     if (shouldFullReset) {
+      if (type === "reset") resetOrcaThreadQueueState(state.queueState);
+      applyQueueContainerUpdate(state.queueState, queueContainer, resolveQueueOpts());
       const ok = resetAndReconcileThread(state, epoch, items, [], cursor, deps);
       if (ok) state.desyncResubscribeAttempts = 0;
       return;
@@ -297,6 +359,8 @@ export function handleJournalStreamEvent(
     state.textAppendReader.reset(epoch);
     if (cursor) state.lastCursor = cursor;
     const ok = items ? ingestJournalItems(state, items, false, deps, undefined, true) : true;
+    const qRes = applyQueueContainerUpdate(state.queueState, queueContainer, resolveQueueOpts());
+    if (qRes.changed && qRes.snapshot) emitServerQueueUpdated(state, qRes.snapshot);
     if (ok) state.desyncResubscribeAttempts = 0;
     return;
   }
@@ -311,6 +375,7 @@ export function handleJournalStreamEvent(
     const items = Array.isArray(batch.items) ? (batch.items as OrcaJournalRenderItem[]) : undefined;
     if (epoch && state.textAppendReader.handleEpoch(epoch)) {
       state.pendingDesyncReset = false;
+      applyQueueContainerUpdate(state.queueState, queueContainer, resolveQueueOpts());
       const ok = resetAndReconcileThread(state, epoch, items, removedIds, cursor, deps);
       if (ok) state.desyncResubscribeAttempts = 0;
       return;
@@ -318,5 +383,98 @@ export function handleJournalStreamEvent(
     handleRemovedItemIds(state, removedIds, false, deps);
     if (cursor) state.lastCursor = cursor;
     if (items) ingestJournalItems(state, items, false, deps);
+    const qRes = applyQueueContainerUpdate(state.queueState, queueContainer, resolveQueueOpts());
+    if (qRes.changed && qRes.snapshot) emitServerQueueUpdated(state, qRes.snapshot);
+  }
+}
+
+export function syncThreadStatusDerivedState(
+  state: BridgedOrcaThread,
+  status: OrcaSessionStatusSummary | undefined,
+  opts: { isRunning: boolean; steeringMode?: "inject" | "queue" },
+): void {
+  const nextQ = projectAsyncQuestionFromStatus(status);
+  if (JSON.stringify(nextQ) !== JSON.stringify(state.asyncQuestion)) {
+    state.asyncQuestion = nextQ;
+    emitAsyncQuestionUpdated(state, nextQ);
+  }
+  if (state.queueState.hasReceivedQueue) {
+    const snap = buildServerQueueSnapshot(state.queueState, {
+      isRunning: opts.isRunning,
+      steeringMode: state.steeringMode ?? opts.steeringMode,
+    });
+    const json = JSON.stringify(snap);
+    if (json !== state.queueState.lastEmittedSnapshotJson) {
+      state.queueState.lastEmittedSnapshotJson = json;
+      state.queueState.lastSnapshot = snap;
+      emitServerQueueUpdated(state, snap);
+    }
+  }
+}
+
+export async function executeOrcaReplyPermission(params: {
+  transport: OrcaTransport;
+  permissionMediator: BridgePermissionMediator;
+  state: BridgedOrcaThread | undefined;
+  threadId: string;
+  requestId: string;
+  outcome: "selected" | "cancelled";
+  optionId: string | undefined;
+  extra?: { answers?: Record<string, string | string[]>; message?: string };
+  mapError: (err: unknown) => Error;
+}): Promise<{ resolved: true }> {
+  const { transport, permissionMediator, state, threadId, requestId, outcome, optionId, extra, mapError } = params;
+  const cas = decodeCasRequestId(requestId);
+  if (!cas) throw new Error(`Malformed Orca permission requestId: ${requestId}`);
+  const pending = state?.pendingPermissions.get(requestId);
+  const isQuestion = pending?.interactionType === "question";
+  const claim = permissionMediator.claim(threadId, requestId);
+  try {
+    if (isQuestion) {
+      const hasAnswers = Boolean(extra?.answers && Object.keys(extra.answers).length > 0);
+      const normalizedAnswers = hasAnswers ? normalizeQuestionAnswerValues(pending, extra!.answers!) : undefined;
+      const hasFreeText = typeof extra?.message === "string" && extra.message.trim().length > 0;
+      const answers = normalizedAnswers
+        ? Object.entries(normalizedAnswers).map(([questionId, val], idx, arr) => ({
+            questionId,
+            optionIds: Array.isArray(val) ? val : [val],
+            ...(hasFreeText && idx === arr.length - 1 ? { other: extra!.message! } : {}),
+          }))
+        : hasFreeText
+          ? [{ questionId: pending?.questions?.[0]?.id ?? "0", optionIds: [], other: extra!.message! }]
+          : undefined;
+      const effectiveOptionId = answers ? undefined : (optionId ?? "cancel");
+      const fields = {
+        itemId: cas.itemId,
+        expectedRevision: cas.expectedRevision,
+        ...(effectiveOptionId !== undefined ? { optionId: effectiveOptionId } : {}),
+        ...(answers !== undefined ? { answers } : {}),
+      };
+      await transport.call("agentSession.respondToQuestion", { ...fields, envelope: buildRespondToQuestionEnvelope(threadId, fields) }, { timeoutMs: 8_000 });
+      claim.commit();
+      if (state) {
+        rememberLocallyResolvedPermission(state, cas.itemId, requestId);
+        emitPermissionResolved(state, requestId, outcome, effectiveOptionId, buildLocalReceiptMeta({ pending, isQuestion: true, outcome, optionId: effectiveOptionId }));
+      }
+    } else {
+      const chosenOption = outcome === "cancelled" ? (optionId ?? "reject_once") : (optionId ?? "allow_once");
+      const hasFeedback = typeof extra?.message === "string" && extra.message.trim().length > 0;
+      const fields = {
+        itemId: cas.itemId,
+        expectedRevision: cas.expectedRevision,
+        optionId: chosenOption,
+        ...(hasFeedback ? { feedback: extra!.message! } : {}),
+      };
+      await transport.call("agentSession.respondToApproval", { ...fields, envelope: buildRespondToApprovalEnvelope(threadId, fields) }, { timeoutMs: 8_000 });
+      claim.commit();
+      if (state) {
+        rememberLocallyResolvedPermission(state, cas.itemId, requestId);
+        emitPermissionResolved(state, requestId, outcome, chosenOption, buildLocalReceiptMeta({ pending, isQuestion: false, outcome, optionId: chosenOption }));
+      }
+    }
+    return { resolved: true };
+  } catch (err) {
+    claim.rollback();
+    throw mapError(err);
   }
 }

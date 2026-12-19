@@ -650,6 +650,7 @@ export class KiteonSessionRouter {
           msgType === "subscribe_thread" ||
           msgType === "unsubscribe_thread" ||
           msgType === "send_prompt" ||
+          msgType === "queue_action" ||
           msgType === "rename_thread" ||
           msgType === "delete_thread" ||
           msgType === "switch_engine" ||
@@ -960,8 +961,37 @@ export class KiteonSessionRouter {
             msg.text,
             msg.clientMessageId,
             msg.attachments,
+            msg.delivery !== undefined ? { delivery: msg.delivery } : undefined,
           );
           sub.send({ type: "response", reqId: msg.reqId, ok: true, result });
+          return;
+        }
+        case "queue_action": {
+          if (!this.core.performQueueAction) {
+            throw createDaemonError(
+              "UNSUPPORTED_BY_BACKEND",
+              "Server queue actions are not supported by this backend",
+            );
+          }
+          const result = await this.core.performQueueAction(msg.threadId, {
+            action: msg.action,
+            ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
+            ...(msg.text !== undefined ? { text: msg.text } : {}),
+            ...(msg.beforeMessageId !== undefined ? { beforeMessageId: msg.beforeMessageId } : {}),
+            ...(msg.afterMessageId !== undefined ? { afterMessageId: msg.afterMessageId } : {}),
+          });
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...result } });
+          return;
+        }
+        case "skip_async_question": {
+          if (!this.core.skipAsyncQuestion) {
+            throw createDaemonError(
+              "UNSUPPORTED_BY_BACKEND",
+              "Async questions are not supported by this backend",
+            );
+          }
+          const result = await this.core.skipAsyncQuestion(msg.threadId, msg.itemId);
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...result } });
           return;
         }
         case "cancel_turn": {

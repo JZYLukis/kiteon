@@ -224,8 +224,11 @@ export interface OrcaSessionStatusSummary {
   agent?: string;
   status?: string;
   stopping?: boolean;
+  steering?: "inject" | "queue";
   awaitsApproval?: boolean | Record<string, unknown>;
+  awaitsAnswer?: boolean;
   awaitsQuestion?: boolean | Record<string, unknown>;
+  asyncQuestionsSkippedThrough?: string;
   awaitsBlockingQuestion?: Record<string, unknown>;
   latestPrompt?: Record<string, unknown>;
   conversationName?: string;

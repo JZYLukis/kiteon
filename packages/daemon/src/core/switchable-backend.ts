@@ -19,6 +19,10 @@ import {
   EngineListResult,
   KiteonSessionBackend,
   PermissionReplyExtra,
+  QueueActionOptions,
+  QueueActionResult,
+  SendPromptOptions,
+  SkipAsyncQuestionResult,
   SwitchEngineResult,
   ThreadSyncBatchMessage,
   WorkspaceChangesOptions,
@@ -184,8 +188,27 @@ export class SwitchableSessionBackend implements KiteonSessionBackend {
     text: string,
     clientMessageId?: string,
     attachments?: PromptImageAttachment[],
+    options?: SendPromptOptions,
   ): Promise<{ accepted: true }> {
-    return this.activeBackend.sendPrompt(threadId, text, clientMessageId, attachments);
+    return this.activeBackend.sendPrompt(threadId, text, clientMessageId, attachments, options);
+  }
+
+  performQueueAction(threadId: string, options: QueueActionOptions): Promise<QueueActionResult> {
+    if (!this.activeBackend.performQueueAction) {
+      return Promise.reject(
+        createDaemonError("UNSUPPORTED_BY_BACKEND", "Server queue actions are not supported by this backend"),
+      );
+    }
+    return this.activeBackend.performQueueAction(threadId, options);
+  }
+
+  skipAsyncQuestion(threadId: string, itemId: string): Promise<SkipAsyncQuestionResult> {
+    if (!this.activeBackend.skipAsyncQuestion) {
+      return Promise.reject(
+        createDaemonError("UNSUPPORTED_BY_BACKEND", "Async questions are not supported by this backend"),
+      );
+    }
+    return this.activeBackend.skipAsyncQuestion(threadId, itemId);
   }
 
   cancelTurn(threadId: string): Promise<{ cancelled: boolean }> | { cancelled: boolean } {

@@ -78,6 +78,25 @@ export {
   OrcaWorkspaceDiffDeps,
 } from "./orca-workspace-diff.js";
 export {
+  applyQueueContainerUpdate,
+  buildOrcaCapabilitiesSnapshot,
+  buildQueuedMessageDeleteEnvelope,
+  buildQueuedMessageMoveEnvelope,
+  buildQueuedMessageSendEnvelope,
+  buildQueuedMessagesResumeEnvelope,
+  buildQueuedMessageUpdateEnvelope,
+  buildServerQueueSnapshot,
+  computeExpectedBodyFingerprint,
+  createOrcaThreadQueueState,
+  executeOrcaQueueAction,
+  executeSkipAsyncQuestion,
+  mapSendPromptDeliveryToOrca,
+  OrcaQueuedMessageCard,
+  OrcaThreadQueueState,
+  projectAsyncQuestionFromStatus,
+  resetOrcaThreadQueueState,
+} from "./orca-queue.js";
+export {
   ORCA_BACKOFF_SCHEDULE_MS,
   ORCA_HANDSHAKE_TIMEOUT_MS,
   ORCA_MAX_INBOUND_FRAME_BYTES,
