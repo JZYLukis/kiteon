@@ -32,7 +32,9 @@ import 'image_annotator_page.dart';
 import 'interaction_cards.dart';
 import 'interaction_receipt_row.dart';
 import 'motion.dart';
+import 'async_question_card.dart';
 import 'queue_strip.dart';
+import 'server_queue_section.dart';
 import 'session_controls_sheet.dart';
 import 'slash_command_menu.dart';
 import 'task_home_model.dart';
@@ -828,10 +830,18 @@ class _ConversationPaneState extends State<ConversationPane> {
 
     setState(() => _sending = true);
     try {
+      final activeThread =
+          threadId != null ? widget.controller.threadById(threadId) : null;
+      final isRunningNow = activeThread?.status == 'running';
+      final delivery = isRunningNow &&
+              widget.controller.supportsServerQueueFor(activeThread)
+          ? 'steer'
+          : null;
       final ok = await widget.controller.sendPrompt(
         text,
         attachments: protocolAtts,
         threadId: threadId,
+        delivery: delivery,
       );
       if (ok) {
         // Always clear persisted draft and matching promptController even if the
@@ -885,6 +895,39 @@ class _ConversationPaneState extends State<ConversationPane> {
 
     setState(() => _queueing = true);
     try {
+      final activeThread =
+          threadId != null ? widget.controller.threadById(threadId) : null;
+      if (widget.controller.isConnected &&
+          activeThread?.status == 'running' &&
+          widget.controller.supportsServerQueueFor(activeThread)) {
+        final ok = await widget.controller.sendPrompt(
+          text,
+          attachments: protocolAtts,
+          threadId: threadId,
+          delivery: 'queue',
+        );
+        if (!ok) {
+          if (mounted) {
+            final rawErr = widget.controller.lastError;
+            _showNotice(
+              rawErr != null && rawErr.trim().isNotEmpty
+                  ? formatUserFriendlyError(rawErr, widget.strings)
+                  : widget.strings.sendPromptFailedError,
+            );
+          }
+          return;
+        }
+        if (hostKey != null && threadId != null) {
+          widget.controller.draftStore?.clearDraft(hostKey, threadId);
+        }
+        final same = widget.controller.activeHostKey == hostKey &&
+            _effectiveThreadId == threadId;
+        if (!widget.multiPaneCell && same && widget.promptController.text == text) {
+          widget.promptController.clear();
+        }
+        if (mounted && same) setState(() => _pendingAttachments.clear());
+        return;
+      }
       final queued = await widget.controller.enqueuePrompt(
         text,
         attachments: protocolAtts,
@@ -1457,6 +1500,42 @@ class _ConversationPaneState extends State<ConversationPane> {
                                     unansweredTimelineQuestion,
                                 maxPermHeight: maxPermHeight,
                                 allDiffs: allDiffs,
+                              ),
+                            if (effectiveTid != null &&
+                                thread != null &&
+                                timeline != null &&
+                                ctrl.supportsServerQueueFor(thread) &&
+                                timeline.serverQueue != null &&
+                                !timeline.serverQueue!.isEmpty)
+                              ServerQueueSection(
+                                threadId: effectiveTid,
+                                snapshot: timeline.serverQueue!,
+                                controller: ctrl.serverQueueController,
+                                strings: widget.strings,
+                              ),
+                            if (effectiveTid != null &&
+                                thread != null &&
+                                timeline != null &&
+                                ctrl.supportsAsyncQuestionsFor(thread) &&
+                                timeline.asyncQuestion != null)
+                              ListenableBuilder(
+                                listenable: ctrl.serverQueueController,
+                                builder: (context, _) {
+                                  final aq = timeline.asyncQuestion!;
+                                  return AsyncQuestionCard(
+                                    question: aq,
+                                    strings: widget.strings,
+                                    skipBusy: ctrl.serverQueueController.isBusy(
+                                      effectiveTid,
+                                      'async::${aq.itemId}',
+                                    ),
+                                    onReply: () => _promptFocusNode.requestFocus(),
+                                    onSkip: () => unawaited(
+                                      ctrl.serverQueueController
+                                          .skipAsyncQuestion(effectiveTid, aq.itemId),
+                                    ),
+                                  );
+                                },
                               ),
                             if (ctrl.sendQueueStore != null &&
                                 ctrl.activeHostKey != null &&

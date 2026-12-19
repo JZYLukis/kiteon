@@ -8,6 +8,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'e2ee.dart';
 import 'protocol_types.dart';
+import 'queue_and_async_types.dart';
 import 'workspace_diff_types.dart';
 
 typedef WebSocketChannelFactory = WebSocketChannel Function(Uri uri);
@@ -1672,6 +1673,7 @@ class KiteonClient {
     String text, {
     List<PromptImageAttachment> attachments = const [],
     String? clientMessageId,
+    String? delivery, // 'auto' | 'queue' | 'steer'
   }) async {
     await _request({
       'type': 'send_prompt',
@@ -1681,6 +1683,39 @@ class KiteonClient {
         'attachments':
             attachments.map((a) => a.toJson()).toList(growable: false),
       if (clientMessageId != null) 'clientMessageId': clientMessageId,
+      if (delivery != null && delivery.isNotEmpty) 'delivery': delivery,
+    });
+  }
+
+  Future<ServerQueueSnapshot?> queueAction({
+    required String threadId,
+    required String action, // 'send_now' | 'delete' | 'edit' | 'move' | 'resume'
+    String? messageId,
+    String? text,
+    bool includeBeforeMessageId = false,
+    String? beforeMessageId,
+    String? afterMessageId,
+  }) async {
+    final resp = await _request({
+      'type': 'queue_action',
+      'threadId': threadId,
+      'action': action,
+      if (messageId != null) 'messageId': messageId,
+      if (text != null) 'text': text,
+      if (includeBeforeMessageId) 'beforeMessageId': beforeMessageId,
+      if (afterMessageId != null) 'afterMessageId': afterMessageId,
+    });
+    return ServerQueueSnapshot.tryFromJson(resp.result?['serverQueue']);
+  }
+
+  Future<void> skipAsyncQuestion({
+    required String threadId,
+    required String itemId,
+  }) async {
+    await _request({
+      'type': 'skip_async_question',
+      'threadId': threadId,
+      'itemId': itemId,
     });
   }
 

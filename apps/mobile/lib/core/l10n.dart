@@ -1089,4 +1089,32 @@ class KiteonStrings {
   String get dualControlPermissionHeading => isZh ? '权限模式' : 'Permission Mode';
   String get dualControlPlanHeading => isZh ? '交互模式' : 'Interaction Mode';
   String get questionStepAnsweredHint => isZh ? '已答' : 'Answered';
+
+  // Phase 2B: Server queue, steering, non-blocking async question & multi-pane focus
+  String serverQueueTitle(int n) =>
+      isZh ? '服务端队列 ($n)' : 'Server queue ($n)';
+  String get serverQueueSteerLabel => isZh ? '转向 ↳' : 'Steer ↳';
+  String get serverQueueInterruptLabel => isZh ? '打断并发送' : 'Interrupt & send';
+  String get serverQueueSendNowLabel => isZh ? '立即发送' : 'Send now';
+  String get serverQueueResumeLabel => isZh ? '恢复队列' : 'Resume queue';
+  String get serverQueuePausedStopped =>
+      isZh ? '队列已暂停（任务已停止）' : 'Queue paused (stopped)';
+  String get serverQueuePausedFailed =>
+      isZh ? '队列已暂停（发送失败）' : 'Queue paused (failed)';
+  String get serverQueuePausedRestarted =>
+      isZh ? '队列已暂停（服务已重启）' : 'Queue paused (restarted)';
+  String get serverQueuePausedOther =>
+      isZh ? '队列已暂停' : 'Queue paused';
+  String get serverQueueSteerBadge => isZh ? '转向' : 'Steer';
+  String get serverQueueReturnedBadge => isZh ? '已退回' : 'Returned';
+  String get serverQueueItemPausedBadge => isZh ? '已暂停' : 'Paused';
+  String get serverQueueEditTitle => isZh ? '编辑排队消息' : 'Edit queued message';
+  String get serverQueueEditHint => isZh ? '输入消息内容' : 'Message text';
+  String get serverQueueMoveUpTooltip => isZh ? '上移' : 'Move up';
+  String get serverQueueMoveDownTooltip => isZh ? '下移' : 'Move down';
+  String get asyncQuestionBadge =>
+      isZh ? '异步提问（不阻断输入）' : 'Async question (non-blocking)';
+  String get asyncQuestionReplyAction => isZh ? '回复' : 'Reply';
+  String get asyncQuestionSkipAction => isZh ? '跳过' : 'Skip';
+  String get multiPaneNeedsInputBadge => isZh ? '待处理' : 'Needs input';
 }

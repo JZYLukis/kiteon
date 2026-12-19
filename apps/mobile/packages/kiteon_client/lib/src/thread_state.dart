@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:meta/meta.dart';
 
 import 'protocol_types.dart';
+import 'queue_and_async_types.dart';
 import 'workspace_diff_types.dart';
 
 enum TimelineEntryKind {
@@ -558,6 +559,8 @@ class ThreadTimelineState {
   String _status = 'idle';
   String _title = '';
   SessionConfigSnapshot _config = const SessionConfigSnapshot();
+  ServerQueueSnapshot? _serverQueue;
+  AsyncQuestionNotice? _asyncQuestion;
   final List<TimelineEntry> _entries = [];
   final Map<String, PendingPermission> _pendingPermissions = {};
   final Map<String, int> _toolIndexById = {};
@@ -581,6 +584,8 @@ class ThreadTimelineState {
   String get status => _status;
   String get title => _title;
   SessionConfigSnapshot get config => _config;
+  ServerQueueSnapshot? get serverQueue => _serverQueue;
+  AsyncQuestionNotice? get asyncQuestion => _asyncQuestion;
   bool get isCachedPreview => _isCachedPreview;
   bool get canResumeIncremental => _canResumeIncremental;
   int get entryCount => _entries.length;
@@ -654,6 +659,8 @@ class ThreadTimelineState {
       ..clear()
       ..addAll(entries);
     _pendingPermissions.clear();
+    _serverQueue = null;
+    _asyncQuestion = null;
     _toolIndexById.clear();
     _subagentIndexById.clear();
     _activeAssistantIndex = null;
@@ -738,6 +745,8 @@ class ThreadTimelineState {
       _toolIndexById.clear();
       _subagentIndexById.clear();
       _activeAssistantIndex = null;
+      _serverQueue = null;
+      _asyncQuestion = null;
     }
     if (hasBatchEpoch) {
       _syncEpoch = batchEpoch;
@@ -771,6 +780,16 @@ class ThreadTimelineState {
       ..clear()
       ..addEntries(
           batch.pendingPermissions.map((p) => MapEntry(p.requestId, p)));
+    if (batch.serverQueue != null) {
+      _serverQueue = batch.serverQueue;
+    } else if (shouldReset) {
+      _serverQueue = null;
+    }
+    if (batch.asyncQuestion != null) {
+      _asyncQuestion = batch.asyncQuestion;
+    } else if (shouldReset) {
+      _asyncQuestion = null;
+    }
     _revision += 1;
   }
 
@@ -1520,6 +1539,16 @@ class ThreadTimelineState {
         _activeAssistantIndex = null;
         _pendingPermissions.clear();
         _status = 'idle';
+        return true;
+
+      case 'server_queue_updated':
+        _lastSeq = event.seq;
+        _serverQueue = ServerQueueSnapshot.tryFromJson(p);
+        return true;
+
+      case 'async_question_updated':
+        _lastSeq = event.seq;
+        _asyncQuestion = AsyncQuestionNotice.tryFromJson(p['question']);
         return true;
 
       case 'error':

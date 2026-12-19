@@ -102,6 +102,7 @@ class _FakeKiteonClient extends KiteonClient {
     String text, {
     List<PromptImageAttachment> attachments = const [],
     String? clientMessageId,
+    String? delivery,
   }) async {
     _emit(EventRecord(
       seq: harness.nextSeq(),
@@ -274,6 +275,7 @@ class _FailableFakeClient extends _FakeKiteonClient {
     String text, {
     List<PromptImageAttachment> attachments = const [],
     String? clientMessageId,
+    String? delivery,
   }) async {
     if (shouldFailSend()) {
       throw KiteonClientException('Daemon busy', code: 'BUSY');

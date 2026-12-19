@@ -1065,6 +1065,7 @@ class _TurnInProgressDemoClient extends DemoKiteonClient {
     String text, {
     List<PromptImageAttachment> attachments = const [],
     String? clientMessageId,
+    String? delivery,
   }) async {
     throw KiteonClientException('Turn already in progress',
         code: 'TURN_IN_PROGRESS');

@@ -177,6 +177,7 @@ class _ScriptedClient extends DemoKiteonClient {
     String text, {
     String? clientMessageId,
     List<PromptImageAttachment> attachments = const [],
+    String? delivery,
   }) async {
     if (onSendPrompt != null) {
       await onSendPrompt!(threadId, text, clientMessageId, attachments);

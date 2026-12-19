@@ -153,6 +153,7 @@ class _RealDaemonOrderFakeClient extends KiteonClient {
     String text, {
     List<PromptImageAttachment> attachments = const [],
     String? clientMessageId,
+    String? delivery,
   }) async {
     sentPrompts.add((threadId: threadId, text: text));
   }

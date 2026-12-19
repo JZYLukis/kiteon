@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import 'queue_and_async_types.dart';
 import 'workspace_diff_types.dart';
 
 const int kiteonProtocolVersion = 1;
@@ -2066,6 +2067,8 @@ class SyncBatch {
     this.hasOlder = false,
     this.historyCursor,
     this.historyError,
+    this.serverQueue,
+    this.asyncQuestion,
   });
 
   final String threadId;
@@ -2080,6 +2083,8 @@ class SyncBatch {
   final bool hasOlder;
   final String? historyCursor;
   final String? historyError;
+  final ServerQueueSnapshot? serverQueue;
+  final AsyncQuestionNotice? asyncQuestion;
 
   factory SyncBatch.fromJson(Map<String, Object?> json) {
     final rawThreadVal = json['thread'];
@@ -2120,6 +2125,8 @@ class SyncBatch {
       fullReset: json['fullReset'] == true,
       hasOlder: json['hasOlder'] == true,
       historyCursor: _optString(json, 'historyCursor'),
+      serverQueue: ServerQueueSnapshot.tryFromJson(json['serverQueue']),
+      asyncQuestion: AsyncQuestionNotice.tryFromJson(json['asyncQuestion']),
     );
   }
 
@@ -2135,6 +2142,8 @@ class SyncBatch {
       config: config,
       syncEpoch: syncEpoch,
       fullReset: true,
+      serverQueue: serverQueue,
+      asyncQuestion: asyncQuestion,
     );
   }
 
@@ -2156,6 +2165,8 @@ class SyncBatch {
       hasOlder: hasOlder,
       historyCursor: historyCursor,
       historyError: historyError,
+      serverQueue: serverQueue,
+      asyncQuestion: asyncQuestion,
     );
   }
 
@@ -2173,6 +2184,8 @@ class SyncBatch {
       hasOlder: true,
       historyCursor: historyCursor,
       historyError: message,
+      serverQueue: serverQueue,
+      asyncQuestion: asyncQuestion,
     );
   }
 }

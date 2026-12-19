@@ -15,6 +15,7 @@ import 'read_state_store.dart';
 import 'send_queue_store.dart';
 import 'session_completion_tracker.dart';
 import 'session_types.dart';
+import 'server_queue_controller.dart';
 import 'workspace_diff_controller.dart';
 
 export 'session_types.dart'
@@ -179,6 +180,38 @@ class SessionController extends ChangeNotifier
       );
     },
   );
+  late final ServerQueueController serverQueueController =
+      ServerQueueController(
+    performQueueAction: ({
+      required String threadId,
+      required String action,
+      String? messageId,
+      String? text,
+      bool includeBeforeMessageId = false,
+      String? beforeMessageId,
+      String? afterMessageId,
+    }) async {
+      final c = _client;
+      if (c == null) throw StateError('Not connected');
+      return c.queueAction(
+        threadId: threadId,
+        action: action,
+        messageId: messageId,
+        text: text,
+        includeBeforeMessageId: includeBeforeMessageId,
+        beforeMessageId: beforeMessageId,
+        afterMessageId: afterMessageId,
+      );
+    },
+    skipAsyncQuestionAction: ({
+      required String threadId,
+      required String itemId,
+    }) async {
+      final c = _client;
+      if (c == null) throw StateError('Not connected');
+      return c.skipAsyncQuestion(threadId: threadId, itemId: itemId);
+    },
+  );
   int _capabilitiesEpoch = 0;
   bool _capabilitiesRefreshInFlight = false;
   bool _capabilitiesRefreshPending = false;
@@ -305,6 +338,22 @@ class SessionController extends ChangeNotifier
     if (conn != null) return conn.extensions?.workspaceDiff ?? false;
     if (isMultiConnector) return false;
     return _backendCapabilities?.extensions?.workspaceDiff ?? false;
+  }
+
+  bool supportsServerQueueFor(ThreadSummary? thread) {
+    if (thread == null) return false;
+    final conn = connectorForThread(thread);
+    if (conn != null) return conn.extensions?.serverQueue ?? false;
+    if (isMultiConnector) return false;
+    return _backendCapabilities?.extensions?.serverQueue ?? false;
+  }
+
+  bool supportsAsyncQuestionsFor(ThreadSummary? thread) {
+    if (thread == null) return false;
+    final conn = connectorForThread(thread);
+    if (conn != null) return conn.extensions?.asyncQuestions ?? false;
+    if (isMultiConnector) return false;
+    return _backendCapabilities?.extensions?.asyncQuestions ?? false;
   }
 
   bool supportsWorkspaceDiffForWorkspace(WorkspaceDescriptor? ws) {
@@ -1282,6 +1331,7 @@ class SessionController extends ChangeNotifier
   }) async {
     if (isReconnect) {
       workspaceDiffController.clear();
+      serverQueueController.clear();
     }
     final capEpoch = ++_capabilitiesEpoch;
     _capabilitiesRefreshInFlight = true;
@@ -1473,6 +1523,7 @@ class SessionController extends ChangeNotifier
     _timelines.clear();
     _timelineLru.clear();
     workspaceDiffController.clear();
+    serverQueueController.clear();
     _usageSnapshot = null;
     _loadingUsage = false;
     _usageEpoch += 1;
@@ -2556,6 +2607,7 @@ class SessionController extends ChangeNotifier
       _capabilitiesRefreshPending = false;
       _capabilitiesPendingInitialSync = false;
       workspaceDiffController.clear();
+      serverQueueController.clear();
     }
     _connectionState = KiteonConnectionState.disconnected;
     _safeNotify();
@@ -3580,6 +3632,7 @@ class SessionController extends ChangeNotifier
     String text, {
     List<PromptImageAttachment> attachments = const [],
     String? threadId,
+    String? delivery,
   }) async {
     final client = _client;
     final targetThreadId = threadId ?? _selectedThreadId;
@@ -3608,8 +3661,12 @@ class SessionController extends ChangeNotifier
         clearCancel: true);
     _safeNotify();
     try {
-      await client.sendPrompt(targetThreadId, trimmed,
-          attachments: attachments);
+      await client.sendPrompt(
+        targetThreadId,
+        trimmed,
+        attachments: attachments,
+        delivery: delivery,
+      );
       return true;
     } catch (err) {
       if (_disposed || !identical(_client, client)) return false;
@@ -4154,6 +4211,7 @@ class SessionController extends ChangeNotifier
     _activeTransport = ActiveTransportKind.none;
     _detachCurrentClient();
     workspaceDiffController.dispose();
+    serverQueueController.dispose();
     _completions.dispose();
     super.dispose();
   }
