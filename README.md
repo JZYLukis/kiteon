@@ -15,7 +15,7 @@ English | [简体中文](README.zh-CN.md)
 
 **Kiteon** is an open-source (**Apache-2.0**), local-first **end-to-end encrypted mobile cockpit** for local desktop AI coding agents — scaling from focused single-pane phones to foldable & tablet multi-pane supervision, like a kite tether in your pocket while your agents keep running on your desktop machine.
 
-- **Kiteon Daemon (Desktop Hub)**: Runs locally on your computer and mounts one or multiple connectors simultaneously over one Ed25519 host identity and one QR code — official desktop host bridges (`--backend paseo`, `--backend opencode`, `--backend qwen`) and standard ACP CLIs/adapters (`agy acp`, `zcode-acp`, and 10 turnkey presets including `claude-agent-acp`, `codex-acp`, `qwen --acp`, `kimi acp`, `dsh --profile acp`).
+- **Kiteon Daemon (Desktop Hub)**: Runs locally on your computer and mounts one or multiple connectors simultaneously over one Ed25519 host identity and one QR code — official desktop host bridges (`--backend paseo`, `--backend opencode`, `--backend qwen`, `--backend orca`) and standard ACP CLIs/adapters (`agy acp`, `zcode-acp`, and 10 turnkey presets including `claude-agent-acp`, `codex-acp`, `qwen --acp`, `kimi acp`, `dsh --profile acp`).
 - **Kiteon Mobile (Native Flutter)**: Routes all agent sessions, code diffs, and approvals through your Kiteon Daemon over mandatory **`kiteon-e2ee-v1`** (direct Wi-Fi LAN or your own self-hosted zero-knowledge blind relay; zero telemetry and no silent background calls, with user-controlled optional utilities per [SECURITY.md](SECURITY.md)), adapting its UI automatically to each backend's live `BackendCapabilitiesSnapshot`.
 
 ### Verification Scope
@@ -25,12 +25,12 @@ Kiteon `v1.0` is an active early-adopter release. Please review what has been li
 | Surface | Status | Details |
 | :--- | :--- | :--- |
 | **Native ACP (`agy acp`, `zcode-acp`) & Paseo Bridge** | **Live-Verified** | Verified end-to-end against real local hosts, E2EE LAN, and cellular Blind Relay |
-| **OpenCode (`opencode serve`) & Qwen Code (`qwen serve`) Bridges** | **Official-Spec & Contract-Tested** | Built strictly from official open-source specs; verified via mock-server & E2EE contract suites (live upstream CI planned for `v1.1`) |
+| **OpenCode (`opencode serve`), Qwen Code (`qwen serve`) & Orca Bridges** | **Official-Spec & Contract-Tested** | Built strictly from official open-source specs; verified via mock-server & E2EE contract suites (Orca pairs via two-step `orca://pair` fingerprint verification in the local console) |
 | **10 Built-in ACP CLI Presets** | **Protocol-Standard** | Auto-discovered and launched over standard stdio ACP (`Windows .cmd` zero-shell spawn + workspace-jailed `fs`) |
 | **Desktop Distribution** | **Windows Standalone + Cross-Platform Portable** | Zero-prerequisite Windows x64 bundle (embedded OpenJS Node 22) live-tested; macOS/Linux portable bundles require Node 22+ |
 | **Android Mobile Client** | **Signed GitHub Release APKs** | Sideloaded split APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`); not yet listed on Google Play / F-Droid |
 | **iOS Mobile Client** | **Experimental Source Tree** | Source under `apps/mobile/ios/`; no prebuilt `.ipa` or App Store signing yet |
-| **Security & Dependency Hygiene** | **Automated Gates (No External Audit Yet)** | Cross-language E2EE golden vectors, `174` audited dependencies (zero copyleft-propagating GPL/AGPL; 2 audited non-propagating exceptions in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)), and verbatim Apache-2.0 `LICENSE` check; independent third-party security audit not yet performed |
+| **Security & Dependency Hygiene** | **Automated Gates (No External Audit Yet)** | Cross-language E2EE golden vectors, `185` audited dependencies (zero copyleft-propagating GPL/AGPL; 2 audited non-propagating exceptions in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)), and verbatim Apache-2.0 `LICENSE` check; independent third-party security audit not yet performed |
 
 > See [docs/backend-capability-matrix.md](docs/backend-capability-matrix.md) for the full connector-by-connector capability breakdown (`Live Desktop Continuity` vs. `Headless Local Host`).
 
@@ -54,6 +54,7 @@ flowchart LR
     Paseo["Paseo Bridge (--backend paseo)<br/>Loopback ws://127.0.0.1:6767/ws"]
     OpenCode["OpenCode Bridge (--backend opencode)<br/>Official HTTP REST + SSE (http://127.0.0.1:4096)"]
     Qwen["Qwen Code Bridge (--backend qwen)<br/>Official qwen serve HTTP/SSE (http://127.0.0.1:4170)"]
+    Orca["Orca Bridge (--backend orca)<br/>Paired E2EE v2 WS structured RPC"]
   end
 
   Mobile -- "Wi-Fi fast path" --> LAN --> Daemon
@@ -62,6 +63,7 @@ flowchart LR
   Daemon --> Paseo
   Daemon --> OpenCode
   Daemon --> Qwen
+  Daemon --> Orca
 ```
 
 ---
@@ -92,8 +94,8 @@ flowchart LR
 
 ## Highlights
 
-- **Standards-First & Auditable**: Connects exclusively through official CLI/ACP entrypoints (`agy acp`, `zcode-acp`, 10 standard ACP presets covering Claude, Codex, OpenCode, Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae, and DeepSeek Harness `dsh`, plus zero-core-coupling desktop bridges `@kiteon/bridge-paseo`, `@kiteon/bridge-opencode`, and `@kiteon/bridge-qwen`; verification tier labeled transparently per connector). Never reverse-engineers private protocols, never bundles proprietary binaries, and emits zero telemetry.
-- **Single-Daemon Multi-Backend Hub ([ADR 0008](docs/adr/0008-single-daemon-multi-backend-aggregation.md))**: Mount one or multiple connectors simultaneously (`--backends paseo,opencode,qwen,acp` or toggle multiple cards in the `127.0.0.1` console) over one Ed25519 identity and one QR code, with strict connector fault isolation and automatic background recovery.
+- **Standards-First & Auditable**: Connects exclusively through official CLI/ACP entrypoints (`agy acp`, `zcode-acp`, 10 standard ACP presets covering Claude, Codex, OpenCode, Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae, and DeepSeek Harness `dsh`, plus zero-core-coupling desktop bridges `@kiteon/bridge-paseo`, `@kiteon/bridge-opencode`, `@kiteon/bridge-qwen`, and `@kiteon/bridge-orca`; verification tier labeled transparently per connector). Never reverse-engineers private protocols, never bundles proprietary binaries, and emits zero telemetry.
+- **Single-Daemon Multi-Backend Hub ([ADR 0008](docs/adr/0008-single-daemon-multi-backend-aggregation.md))**: Mount one or multiple connectors simultaneously (`--backends paseo,opencode,qwen,orca,acp` or toggle multiple cards in the `127.0.0.1` console) over one Ed25519 identity and one QR code, with strict connector fault isolation and automatic background recovery.
 - **Honest Capability-Adaptive Mobile UX**: Consumes live `BackendCapabilitiesSnapshot` over E2EE — silently hiding unsupported daily controls (such as image picker, cross-engine handoff, or workspace tabs) while offering a transparent **Backend Capability Card** and one-time onboarding summary inside Connection Details.
 - **Mandatory Application-Layer E2EE (`kiteon-e2ee-v1`)**: Pinned Ed25519 daemon identity + ephemeral X25519 ECDH + HKDF-SHA256 + AES-256-GCM with monotonic nonces. Pairing tokens are proven via transcript-bound HMAC and never transmitted in plaintext.
 - **Zero-Server Remote Access (`@kiteon/relay`)**: Deploy your own stateless zero-knowledge blind WebSocket relay to **Cloudflare Workers Durable Objects** (Free/Paid) or **Docker**. Kiteon Mobile races LAN (`150 ms` head start) against your relay so Wi-Fi stays instant and cellular fails over automatically with zero plaintext on the wire.
@@ -131,7 +133,8 @@ Desktop AI coding tools are evolving fast — you shouldn't have to give up your
 | **Paseo Desktop Bridge (`--backend paseo`)** | **Live-Verified** — Local Paseo daemon over loopback `ws://127.0.0.1:6767/ws` via official Apache-2.0 `@getpaseo/client` |
 | **OpenCode Server Bridge (`--backend opencode`)** | **Official-Spec & Contract-Tested** — Local `opencode serve` over loopback `http://127.0.0.1:4096` (or TLS `https://`) via official MIT HTTP REST + SSE API (zero third-party runtime deps) |
 | **Qwen Code Server Bridge (`--backend qwen`)** | **Official-Spec & Contract-Tested** — Local `qwen serve` over loopback `http://127.0.0.1:4170` (or TLS `https://`) via official Apache-2.0 HTTP REST + per-session SSE EventBus (`Last-Event-ID`, zero third-party runtime deps) |
-| **Multi-Backend Hub (`--backends ...`)** | Combine multiple connectors simultaneously on one `Kiteon Daemon` (e.g., `--backends paseo,opencode,qwen,acp`) over a single QR pairing |
+| **Orca Desktop Bridge (`--backend orca`)** | **Official-Spec & Contract-Tested** — Local Orca structured `agentSession.*` RPC over two-step paired E2EE v2 WebSocket (`ws://127.0.0.1:6768`, zero PTY, zero private files, read-only workspace Git diffs) |
+| **Multi-Backend Hub (`--backends ...`)** | Combine multiple connectors simultaneously on one `Kiteon Daemon` (e.g., `--backends paseo,opencode,qwen,orca,acp`) over a single QR pairing |
 | **Self-Hosted Blind Relay (`@kiteon/relay`)** | Cloudflare Workers Durable Objects (Free or Paid tier) or Docker / Node 22+ behind TLS (`wss://`) |
 | **Mobile Client — Android (`apps/mobile`)** | Flutter 3.x / Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`); narrow `< 600dp` single-pane & `>= 600dp` dual-pane |
 | **Mobile Client — iOS (`apps/mobile/ios`)** | Experimental source tree; prebuilt packages and App Store signing are not yet distributed |
@@ -149,6 +152,7 @@ Desktop AI coding tools are evolving fast — you shouldn't have to give up your
 | [`packages/bridges/paseo`](packages/bridges/paseo/README.md) | Optional, zero-core-coupling Paseo desktop bridge (`--backend paseo`, Live-Verified). |
 | [`packages/bridges/opencode`](packages/bridges/opencode) | Optional, zero-core-coupling, zero-external-dependency OpenCode Server bridge (`--backend opencode`, Official-Spec & Contract-Tested). |
 | [`packages/bridges/qwen`](packages/bridges/qwen) | Optional, zero-core-coupling, zero-external-dependency Qwen Code Server bridge (`--backend qwen`, Official-Spec & Contract-Tested). |
+| [`packages/bridges/orca`](packages/bridges/orca/README.md) | Optional, zero-core-coupling Orca desktop bridge via paired E2EE v2 structured RPC (`--backend orca`, Official-Spec & Contract-Tested). |
 | [`packages/relay`](packages/relay/README.md) | Stateless zero-knowledge E2EE blind relay for Cloudflare Workers Durable Objects and Docker. |
 | [`apps/mobile/packages/kiteon_client`](apps/mobile/packages/kiteon_client) | UI-agnostic Dart client package implementing `kiteon-e2ee-v1`, pairing URIs, LAN/relay racing, and monotonic `seq` sync. |
 | [`apps/mobile`](apps/mobile) | Native Flutter client (narrow single-pane & wide dual-pane, EN/ZH, on-device Apache-2.0 CameraX + ZXing QR pairing). |

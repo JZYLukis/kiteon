@@ -447,6 +447,8 @@ What happens on launch:
 3. Use the browser console to scan the pairing QR code, auto-discover local hosts
    (Paseo Desktop Bridge, OpenCode Server Bridge, Qwen Code Server Bridge, agy,
    zcode-acp, or standard ACP CLIs such as Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae),
+   pair Orca Desktop Bridge (`--backend orca`, paste an `orca://pair` code from
+   Orca Settings > Mobile local-only in the console #backend tab — zero port scans),
    mount one or multiple connectors simultaneously (`--backends ...`),
    configure your personal Blind Relay (`relay/` is bundled here for Cloudflare Workers
    or Docker), and inspect the live Backend Capability Card.

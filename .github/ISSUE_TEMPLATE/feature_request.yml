@@ -20,6 +20,7 @@ body:
         - Paseo Bridge (packages/bridges/paseo)
         - OpenCode Bridge (packages/bridges/opencode)
         - Qwen Code Bridge (packages/bridges/qwen)
+        - Orca Bridge (packages/bridges/orca)
         - Multi-Backend Hub (AggregateSessionBackend)
         - Desktop Workbench (deferred)
         - Documentation / tooling
