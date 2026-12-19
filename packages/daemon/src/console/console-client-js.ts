@@ -704,6 +704,7 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     setText("t-choice-qwen-title", "choiceQwenTitle");
     setText("t-choice-qwen-tag", "liveDesktop");
     setText("t-choice-qwen-desc", "choiceQwenDesc");
+    if (window.kiteonSyncOrcaCardLang) { window.kiteonSyncOrcaCardLang(state.lang); }
     setText("t-paseo-url", "paseoUrl");
     setText("t-paseo-pass", "paseoPass");
     setText("btn-clear-paseo-pass", "clearSaved");
@@ -1091,15 +1092,18 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     var paseoBtn = document.getElementById("choice-paseo");
     var opencodeBtn = document.getElementById("choice-opencode");
     var qwenBtn = document.getElementById("choice-qwen");
+    var orcaBtn = document.getElementById("choice-orca");
     var acpPanel = document.getElementById("acp-settings");
     var paseoPanel = document.getElementById("paseo-settings");
     var opencodePanel = document.getElementById("opencode-settings");
     var qwenPanel = document.getElementById("qwen-settings");
+    var orcaPanel = document.getElementById("orca-settings");
     var multiPill = document.getElementById("multi-backend-pill");
     var hasAcp = state.enabledBackends.indexOf("acp") !== -1;
     var hasPaseo = state.enabledBackends.indexOf("paseo") !== -1;
     var hasOpenCode = state.enabledBackends.indexOf("opencode") !== -1;
     var hasQwen = state.enabledBackends.indexOf("qwen") !== -1;
+    var hasOrca = state.enabledBackends.indexOf("orca") !== -1;
     acpBtn.classList.toggle("selected", hasAcp);
     acpBtn.setAttribute("aria-pressed", hasAcp ? "true" : "false");
     paseoBtn.classList.toggle("selected", hasPaseo);
@@ -1108,10 +1112,12 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     opencodeBtn.setAttribute("aria-pressed", hasOpenCode ? "true" : "false");
     qwenBtn.classList.toggle("selected", hasQwen);
     qwenBtn.setAttribute("aria-pressed", hasQwen ? "true" : "false");
+    if (orcaBtn) { orcaBtn.classList.toggle("selected", hasOrca); orcaBtn.setAttribute("aria-pressed", hasOrca ? "true" : "false"); }
     acpPanel.classList.toggle("hidden", !hasAcp);
     paseoPanel.classList.toggle("hidden", !hasPaseo);
     opencodePanel.classList.toggle("hidden", !hasOpenCode);
     qwenPanel.classList.toggle("hidden", !hasQwen);
+    if (orcaPanel) { orcaPanel.classList.toggle("hidden", !hasOrca); }
     if (multiPill) {
       multiPill.classList.toggle("hidden", state.enabledBackends.length < 2);
     }
@@ -2617,12 +2623,14 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       customEngines: state.customEnginesDraft,
       defaultEngineId: document.getElementById("acp-default-engine").value || null,
     };
+    var orcaPatch = window.kiteonReadOrcaPatch ? window.kiteonReadOrcaPatch() : undefined;
     return apiPost("/api/config", {
       backend: state.selectedBackend,
       enabledBackends: state.enabledBackends,
       paseo: paseoPatch,
       opencode: opencodePatch,
       qwen: qwenPatch,
+      ...(orcaPatch ? { orca: orcaPatch } : {}),
       acp: acpPatch,
       ui: { language: state.lang },
     })
@@ -2811,6 +2819,8 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     document.getElementById("choice-qwen").addEventListener("click", function () {
       toggleConnectorSelection("qwen");
     });
+    var orcaChoiceEl = document.getElementById("choice-orca");
+    if (orcaChoiceEl) orcaChoiceEl.addEventListener("click", function () { toggleConnectorSelection("orca"); });
     document.getElementById("acp-enable-agy").addEventListener("change", renderDefaultEngineSelect);
     document.getElementById("acp-enable-zcode").addEventListener("change", renderDefaultEngineSelect);
     document.getElementById("paseo-pass-input").addEventListener("input", function () {

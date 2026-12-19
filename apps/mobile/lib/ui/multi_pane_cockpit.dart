@@ -1371,6 +1371,11 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
             now: widget.now,
           );
 
+    final thread = tid != null ? widget.controller.threadById(tid) : null;
+    final timeline = tid != null ? widget.controller.timelineFor(tid) : null;
+    final needsInput = tid != null &&
+        (thread?.status == 'waiting_permission' ||
+            (timeline?.pendingPermissions.isNotEmpty ?? false));
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (ev) {
@@ -1411,11 +1416,33 @@ class _MultiPaneCockpitWorkspaceState extends State<MultiPaneCockpitWorkspace> {
         position: DecorationPosition.foreground,
         decoration: BoxDecoration(
           border: Border.all(
-            color: focused ? c.brandAccent : c.borderFaint,
-            width: focused ? 1.5 : 0.75,
+            color: needsInput ? c.interactionAskForeground : (focused ? c.brandAccent : c.borderFaint),
+            width: needsInput || focused ? 1.5 : 0.75,
           ),
         ),
-        child: inner,
+        child: needsInput
+            ? Stack(fit: StackFit.expand, children: [
+                inner,
+                Positioned(
+                  top: 1, left: 0, right: 0,
+                  child: IgnorePointer(
+                    child: Center(
+                      child: Container(
+                        key: Key('multi_pane_needs_input_$slotIndex'),
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(color: c.interactionAskForeground, borderRadius: BorderRadius.circular(AppRadius.pill)),
+                        child: Text(
+                          s.multiPaneNeedsInputBadge,
+                          textScaler: const TextScaler.linear(1.0),
+                          maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: c.surface),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ])
+            : inner,
       ),
     );
   }

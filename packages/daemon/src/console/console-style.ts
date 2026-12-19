@@ -1304,6 +1304,13 @@ export const CONSOLE_APP_HTML = `<!doctype html>
             </div>
             <div class="small" id="t-choice-qwen-desc">Bridges your local qwen serve HTTP/SSE server (Apache-2.0) for shared Web Shell &harr; mobile sessions.</div>
           </button>
+          <button class="choice-card" id="choice-orca" type="button" aria-pressed="false">
+            <div class="row-between">
+              <strong id="t-choice-orca-title">Orca Desktop Bridge</strong>
+              <span class="pill pill-ok" id="t-choice-orca-tag">Live Desktop Continuity</span>
+            </div>
+            <div class="small" id="t-choice-orca-desc">Bridges structured Orca sessions over paired E2EE v2 WebSocket with zero private files.</div>
+          </button>
         </div>
 
         <div id="paseo-settings" class="hidden">
@@ -1375,7 +1382,9 @@ export const CONSOLE_APP_HTML = `<!doctype html>
           </label>
         </div>
 
-        <div id="orca-pairing-panel"></div>
+        <div id="orca-settings" class="hidden">
+          <div id="orca-pairing-panel"></div>
+        </div>
 
         <div id="acp-settings">
           <div class="grid-2">

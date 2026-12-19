@@ -510,4 +510,76 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("Phase 2B-3: console exposes #choice-orca card, #orca-settings linkage, CSP hygiene, zero secret echo, and in-place endpoint update", async () => {
+    const { CONSOLE_APP_HTML } = await import("../src/console/console-style.js");
+    const { CONSOLE_APP_JS } = await import("../src/console/console-client-js.js");
+
+    assert.equal(CONSOLE_APP_HTML.includes('id="choice-orca"'), true);
+    assert.equal(CONSOLE_APP_HTML.includes('id="orca-settings"'), true);
+    assert.equal(CONSOLE_APP_HTML.includes('id="orca-pairing-panel"'), true);
+    assert.equal(CONSOLE_APP_HTML.includes('style='), false);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("style="), false);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("deviceEd25519PrivateKeyB64"), false);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("deviceToken"), false);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("btn-orca-update-endpoint"), true);
+    assert.equal(CONSOLE_APP_JS.includes('toggleConnectorSelection("orca")'), true);
+    assert.equal(CONSOLE_APP_JS.includes("kiteonReadOrcaPatch"), true);
+    assert.equal(CONSOLE_APP_JS.includes("kiteonSyncOrcaCardLang"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("Orca 桌面桥接"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("Orca Desktop Bridge"), true);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-endpoint-"));
+    const cfg = createDefaultHostConfig("Orca Endpoint");
+    cfg.backend = "orca";
+    cfg.enabledBackends = ["orca"];
+    cfg.orca = { url: "ws://127.0.0.1:4199/ws", allowInsecureRemote: false };
+    const hub = new DaemonHub({
+      dataDir: tmpDir,
+      wsHost: "127.0.0.1",
+      wsPort: 0,
+      initialConfig: cfg,
+      backendFactory: async (params) => {
+        const host = params.identityHost;
+        return {
+          identityStore: host.identityStore,
+          issuePairingToken: (ttl) => host.issuePairingToken(ttl),
+          hasValidPairingTokenId: (id) => host.hasValidPairingTokenId(id),
+          verifyAndConsumePairingProof: (a, b, c) => host.verifyAndConsumePairingProof(a, b, c),
+          registerConnection: () => {},
+          unregisterConnection: () => {},
+          listEngines: () => ({ engines: [], defaultEngineId: "codex" }),
+          probeEngineModels: async () => ({ engines: [], defaultEngineId: "codex" }),
+          listThreads: () => [],
+          createThread: async () => { throw new Error("unused"); },
+          renameThread: async () => { throw new Error("unused"); },
+          deleteThread: async () => { throw new Error("unused"); },
+          switchEngine: async () => { throw new Error("unused"); },
+          subscribeThread: async () => { throw new Error("unused"); },
+          getThreadHistory: async () => { throw new Error("unused"); },
+          unsubscribeThread: () => {},
+          sendPrompt: async () => ({ accepted: true }),
+          cancelTurn: () => ({ cancelled: true }),
+          replyPermission: () => ({ resolved: true }),
+          setMode: async () => ({ configOptions: [], availableCommands: [] }),
+          setConfigOption: async () => ({ configOptions: [], availableCommands: [] }),
+          shutdown: async () => {},
+        };
+      },
+    });
+    await hub.start();
+    try {
+      const updated = await hub.applyConfigAndReload({
+        orca: { url: "ws://127.0.0.1:4201/ws", allowInsecureRemote: false },
+      });
+      assert.equal(updated.config.orca.url, "ws://127.0.0.1:4201/ws");
+      assert.deepEqual(updated.config.enabledBackends, ["orca"]);
+      await assert.rejects(
+        () => hub.applyConfigAndReload({ enabledBackends: [] }),
+      );
+    } finally {
+      await hub.shutdown();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

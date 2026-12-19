@@ -13,6 +13,13 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
   function orcaStrings(lang) {
     var zh = (lang || document.documentElement.lang) === "zh";
     return zh ? {
+      cardTitle: "Orca 桌面桥接",
+      cardTag: "桌面实时续接",
+      cardDesc: "通过已配对的 E2EE v2 WebSocket 接入 Orca 结构化会话（零私有文件、零端口扫描）。",
+      urlLabel: "Orca WebSocket 端点（原地更新，无需重配对）",
+      urlPlaceholder: "ws://127.0.0.1:4199/ws",
+      updateUrlBtn: "更新端点",
+      endpointUpdatedOk: "已原地更新 Orca 端点。",
       title: "Orca 桌面桥接（E2EE v2 两步配对）",
       desc: "仅通过官方 Orca E2EE v2 配对 WebSocket 接入结构化会话（零私有文件读取、零端口扫描）。粘贴配对码不会自动连接。",
       inputPlaceholder: "粘贴 orca://pair?code=... 或裸配对码",
@@ -36,6 +43,13 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       unpairedOk: "已解除 Orca 配对。",
       pasteNotice: "已粘贴配对码。请点击「预检配对码」查看指纹，不会自动连接。"
     } : {
+      cardTitle: "Orca Desktop Bridge",
+      cardTag: "Live Desktop Continuity",
+      cardDesc: "Bridges structured Orca sessions over paired E2EE v2 WebSocket (zero private files, zero port scans).",
+      urlLabel: "Orca WebSocket Endpoint (in-place update, no re-pair)",
+      urlPlaceholder: "ws://127.0.0.1:4199/ws",
+      updateUrlBtn: "Update Endpoint",
+      endpointUpdatedOk: "Orca endpoint updated in place.",
       title: "Orca Desktop Bridge (E2EE v2 Two-Step Pairing)",
       desc: "Connects to structured Orca sessions over paired E2EE v2 WebSocket (zero private files, zero port scans). Pasting never auto-connects.",
       inputPlaceholder: "Paste orca://pair?code=... or raw pairing code",
@@ -78,6 +92,19 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
     var p = (status && status.orcaPairing) || { paired: false };
     var badgeText = p.paired ? s.pairedBadge : s.unpairedBadge;
     var badgeCls = p.paired ? "pill pill-ok" : "pill";
+    var orcaCfg = (status && status.config && status.config.orca) || {};
+    var currentUrl = orcaCfg.url || p.endpoint || "";
+    var allowInsecureCfg = Boolean(orcaCfg.allowInsecureRemote);
+    var endpointHtml = p.paired
+      ? '<div class="field orca-mt-6">' +
+        '<label for="orca-url-input">' + s.urlLabel + '</label>' +
+        '<div class="orca-row">' +
+        '<input class="input mono" id="orca-url-input" type="text" autocomplete="off" value="' + escapeHtml(currentUrl) + '" placeholder="' + s.urlPlaceholder + '" />' +
+        '<button class="btn btn-sm" id="btn-orca-update-endpoint" type="button">' + s.updateUrlBtn + '</button>' +
+        '</div>' +
+        '<label class="checkbox-row orca-mt-4"><input type="checkbox" id="orca-allow-insecure-check"' + (allowInsecureCfg ? ' checked' : '') + ' /> <span>' + s.insecureLabel + '</span></label>' +
+        '</div>'
+      : "";
     var summaryHtml = p.paired
       ? '<div class="small mono orca-mt-4">' + s.endpointLabel + escapeHtml(p.endpoint || "") +
         ' &middot; ' + s.fingerprintLabel + '<strong>' + escapeHtml(p.hostKeyFingerprint || "") + '</strong>' +
@@ -116,6 +143,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       '<strong>' + s.title + '</strong><span class="' + badgeCls + '">' + badgeText + '</span></div>' +
       '<div class="small orca-mt-4">' + s.desc + '</div>' +
       summaryHtml +
+      endpointHtml +
       '<div class="orca-row">' +
       '<input class="input mono" id="orca-pair-input" type="password" autocomplete="off" placeholder="' + s.inputPlaceholder + '" />' +
       '<button class="btn btn-sm" id="btn-orca-preview" type="button">' + s.previewBtn + '</button>' +
@@ -214,6 +242,38 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
         renderOrcaPanel(status, effectiveLang);
       });
     }
+    var updateUrlBtn = document.getElementById("btn-orca-update-endpoint");
+    if (updateUrlBtn) {
+      updateUrlBtn.addEventListener("click", function() {
+        var patch = readOrcaPatch();
+        if (!patch) return;
+        updateUrlBtn.disabled = true;
+        fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ orca: patch })
+        })
+          .then(parseJsonSafe)
+          .then(function(data) {
+            updateUrlBtn.disabled = false;
+            if (!data.ok) {
+              var fb = document.getElementById("orca-pair-feedback");
+              if (fb) fb.textContent = data.error || "Update failed";
+              return;
+            }
+            if (data.status && window.kiteonSyncExternalStatus) {
+              window.kiteonSyncExternalStatus(data.status);
+            }
+            var fbOk = document.getElementById("orca-pair-feedback");
+            if (fbOk) fbOk.textContent = s.endpointUpdatedOk;
+          })
+          .catch(function(err) {
+            updateUrlBtn.disabled = false;
+            var fb = document.getElementById("orca-pair-feedback");
+            if (fb) fb.textContent = String(err);
+          });
+      });
+    }
     var unpairBtn = document.getElementById("btn-orca-unpair");
     if (unpairBtn) {
       unpairBtn.addEventListener("click", function() {
@@ -254,6 +314,29 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       .replace(/"/g, "&quot;");
   }
 
+  function syncOrcaCardLang(lang) {
+    var s = orcaStrings(lang || document.documentElement.lang || "en");
+    var t = document.getElementById("t-choice-orca-title");
+    var tag = document.getElementById("t-choice-orca-tag");
+    var d = document.getElementById("t-choice-orca-desc");
+    if (t) t.textContent = s.cardTitle;
+    if (tag) tag.textContent = s.cardTag;
+    if (d) d.textContent = s.cardDesc;
+  }
+
+  function readOrcaPatch() {
+    var urlEl = document.getElementById("orca-url-input");
+    if (!urlEl) return undefined;
+    var insecureEl = document.getElementById("orca-allow-insecure-check");
+    var raw = urlEl.value.trim();
+    return {
+      url: raw ? raw : null,
+      allowInsecureRemote: Boolean(insecureEl && insecureEl.checked)
+    };
+  }
+
   window.kiteonRenderOrcaPanel = renderOrcaPanel;
+  window.kiteonSyncOrcaCardLang = syncOrcaCardLang;
+  window.kiteonReadOrcaPatch = readOrcaPatch;
 })();
 `;
