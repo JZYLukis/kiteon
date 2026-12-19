@@ -1,3 +1,10 @@
+import type {
+  BackendCapabilityExtensions,
+  WorkspaceCategory,
+  WorkspaceChangeArea,
+  WorkspaceReviewBadge,
+} from "./workspace-diff-types.js";
+
 export const PROTOCOL_VERSION = 1 as const;
 
 export const ALLOWED_IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
@@ -160,6 +167,11 @@ export interface WorkspaceDescriptor {
   updatedAt?: number;
   connectorId?: string;
   connectorName?: string;
+  category?: WorkspaceCategory;
+  parentWorkspaceId?: string;
+  reviewBadge?: WorkspaceReviewBadge;
+  dirtyCount?: number;
+  unread?: boolean;
 }
 
 export interface WorkspaceDirectorySnapshot {
@@ -189,6 +201,8 @@ export interface ThreadSummary {
   // Optional multi-connector origin metadata (ADR 0008). Omitted in single-backend mode.
   connectorId?: string;
   connectorName?: string;
+  isHomeThread?: boolean;
+  workspaceCategory?: WorkspaceCategory;
 }
 
 export interface DiffContent {
@@ -347,6 +361,7 @@ export interface ConnectorCapabilitySummary {
   deleteSemantics: ThreadDeleteSemantics;
   verificationTier?: VerificationTier;
   capabilities: BackendCapabilitiesMap;
+  extensions?: BackendCapabilityExtensions;
 }
 
 export interface BackendCapabilitiesSnapshot {
@@ -358,6 +373,7 @@ export interface BackendCapabilitiesSnapshot {
   deleteSemantics: ThreadDeleteSemantics;
   verificationTier?: VerificationTier;
   capabilities: BackendCapabilitiesMap;
+  extensions?: BackendCapabilityExtensions;
   // Populated in Single-Daemon Multi-Backend Aggregation mode (ADR 0008); omitted in single-backend mode.
   connectors?: ConnectorCapabilitySummary[];
 }
@@ -471,7 +487,26 @@ export type ClientMessage =
   | { type: "set_mode"; reqId: string; threadId: string; modeId: string }
   | { type: "set_config_option"; reqId: string; threadId: string; configId: string; value: string }
   | { type: "get_usage"; reqId: string; forceRefresh?: boolean }
-  | { type: "get_capabilities"; reqId: string };
+  | { type: "get_capabilities"; reqId: string }
+  | {
+      type: "get_workspace_changes";
+      reqId: string;
+      workspaceId?: string;
+      threadId?: string;
+      includeBranchCompare?: boolean;
+      baseRef?: string;
+    }
+  | {
+      type: "get_workspace_file_diff";
+      reqId: string;
+      workspaceId?: string;
+      threadId?: string;
+      path: string;
+      area?: WorkspaceChangeArea;
+      staged?: boolean;
+      oldPath?: string;
+      baseRef?: string;
+    };
 
 export interface ThreadHistoryPage {
   threadId: string;
