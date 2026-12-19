@@ -14,6 +14,7 @@ import {
   readOrcaPairingFileHash,
   saveOrcaPairingCredentials,
   toPublicOrcaPairingStatus,
+  validateOrcaPairingCredentials,
 } from "../src/orca-pairing.js";
 import { encodeCanonicalBase64, encodeCanonicalBase64Url } from "../src/orca-types.js";
 
@@ -130,6 +131,33 @@ describe("Orca pairing URI parser, fingerprint & atomic 0o600 storage", () => {
       assert.equal(deleteOrcaPairingCredentials(tmpDir), true);
       assert.equal(readOrcaPairingCredentials(tmpDir), null);
       assert.equal(readOrcaPairingFileHash(tmpDir), "");
+
+      // Accept https:// relay URL in preview and reject invalid non-32B Ed25519 private key seed (P2-3)
+      const httpsRelay = parseOrcaPairingInput(
+        makeCode({
+          v: 2,
+          endpoint: "ws://127.0.0.1:6768",
+          publicKeyB64: SAMPLE_PUB,
+          deviceToken: "tok_relay_https",
+          relay: { url: "https://relay.example.invalid" },
+        }),
+      );
+      assert.equal(httpsRelay.hasRelay, true);
+      assert.throws(
+        () =>
+          validateOrcaPairingCredentials({
+            version: 1,
+            v: 2,
+            endpoint: "ws://127.0.0.1:6768",
+            hostPublicKeyB64: SAMPLE_PUB,
+            authKind: "device-key",
+            deviceId: "dev_1",
+            deviceEd25519PublicKeyB64: SAMPLE_PUB,
+            deviceEd25519PrivateKeyB64: "not-32-bytes",
+            v2Latched: true,
+          }),
+        /Incomplete device-key/,
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

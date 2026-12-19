@@ -182,6 +182,11 @@ export class OrcaCatalogCache {
     }
     for (const snap of snapshots) {
       if (!snap || typeof snap.worktree !== "string") continue;
+      if (!replaceAll) {
+        for (const [sid, ref] of Array.from(this.tabRefBySessionId.entries())) {
+          if (ref.worktree === snap.worktree) this.tabRefBySessionId.delete(sid);
+        }
+      }
       const tabs = Array.isArray(snap.tabs) ? snap.tabs : [];
       this.tabsByWorktree.set(snap.worktree, tabs);
       for (const tab of tabs) {
@@ -358,7 +363,9 @@ export class OrcaCatalogCache {
     for (const [worktreeKey, tabs] of this.tabsByWorktree.entries()) {
       const normalizedWtId = worktreeKey.startsWith("id:") ? worktreeKey.slice(3) : worktreeKey;
       const wt = this.worktrees.get(normalizedWtId);
-      if (!includeBotHome && wt?.botHome === true) continue;
+      const folderId = normalizedWtId.startsWith("folder:") ? normalizedWtId.slice(7) : normalizedWtId;
+      const folder = !wt ? this.folders.get(folderId) : undefined;
+      if (!includeBotHome && (wt?.botHome === true || folder?.botHome === true)) continue;
 
       for (const tab of tabs) {
         if (!includeBotHome && tab.botHome === true) continue;
@@ -379,14 +386,18 @@ export class OrcaCatalogCache {
         out.push({
           threadId: sessionId,
           title: st?.title || tab.title || sessionId,
-          cwd: wt?.path ?? "",
+          cwd: wt?.path ?? folder?.folderPath ?? "",
           activeSegmentId: "seg_1",
           activeEngineId: st?.agent || tab.agent || defaultAgent,
           status: mappedStatus,
           latestSeq: 0,
           createdAt: st?.createdAt ?? tab.createdAt ?? wt?.createdAt ?? now,
           updatedAt: st?.updatedAt ?? tab.updatedAt ?? wt?.updatedAt ?? now,
-          ...(wt ? { workspaceId: wt.id, workspaceTitle: wt.displayName || wt.branch || wt.id, workspaceKind: "worktree" } : {}),
+          ...(wt
+            ? { workspaceId: wt.id, workspaceTitle: wt.displayName || wt.branch || wt.id, workspaceKind: "worktree" }
+            : folder
+              ? { workspaceId: `folder:${folder.id}`, workspaceTitle: folder.name || folder.folderPath || folder.id, workspaceKind: "directory" }
+              : {}),
           ...(wt?.branch ? { branch: wt.branch } : {}),
         });
       }

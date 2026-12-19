@@ -283,6 +283,7 @@ export class DaemonHub {
   private latestDiscovery: LocalDiscoveryReport | undefined;
   private lastConfigDiskHash: string | null = null;
   private lastFailedConfigDiskHash: string | null = null;
+  private activeOrcaPairingHash = "";
   private configQueue: Promise<unknown> = Promise.resolve();
   private started = false;
   private shuttingDown = false;
@@ -311,6 +312,7 @@ export class DaemonHub {
       logHub: this.logHub,
       ...(options.managedServerOptions ?? {}),
     });
+    this.activeOrcaPairingHash = readOrcaPairingSecretsAndHash(this.dataDir).hash;
     this.syncRedactedSecrets();
     this.lastConfigDiskHash = this.readConfigDiskHash();
   }
@@ -565,6 +567,16 @@ export class DaemonHub {
     return this.orcaBridgeLoader();
   }
 
+  private restoreOrcaPairingAtomic(pairingPath: string, prevRaw: Buffer | null): void {
+    if (prevRaw !== null) {
+      const tmpPath = `${pairingPath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+      fs.writeFileSync(tmpPath, prevRaw, { mode: 0o600 });
+      fs.renameSync(tmpPath, pairingPath);
+    } else if (fs.existsSync(pairingPath)) {
+      fs.unlinkSync(pairingPath);
+    }
+  }
+
   async confirmOrcaPairingSerialized(
     parsed: unknown,
     options: { allowInsecureRemote: boolean; deviceLabel?: string },
@@ -599,12 +611,7 @@ export class DaemonHub {
           config: applied.config,
         };
       } catch (err) {
-        // Atomic rollback of orca-pairing.json if live reload fails
-        if (prevRaw !== null) {
-          fs.writeFileSync(pairingPath, prevRaw, { mode: 0o600 });
-        } else if (fs.existsSync(pairingPath)) {
-          fs.unlinkSync(pairingPath);
-        }
+        this.restoreOrcaPairingAtomic(pairingPath, prevRaw);
         this.syncRedactedSecrets();
         throw err;
       }
@@ -618,6 +625,7 @@ export class DaemonHub {
   }): Promise<{ unpaired: boolean; pairing: Record<string, unknown>; config: PublicDaemonHostConfig }> {
     const run = this.configQueue.then(async () => {
       const pairingPath = path.join(this.dataDir, "orca-pairing.json");
+      const prevRaw = fs.existsSync(pairingPath) ? fs.readFileSync(pairingPath) : null;
       const removePairingFile = () => {
         if (fs.existsSync(pairingPath)) {
           fs.unlinkSync(pairingPath);
@@ -635,7 +643,6 @@ export class DaemonHub {
           orca: { url: null, allowInsecureRemote: false },
         });
       } else if (isOnlyOrca) {
-        // Keep "orca" enabled in unpaired state without throwing "At least one backend must be enabled".
         removePairingFile();
         nextConfig = applyHostConfigPatch(this.config, {
           orca: { url: null, allowInsecureRemote: false },
@@ -648,14 +655,23 @@ export class DaemonHub {
           orca: { url: null, allowInsecureRemote: false },
         });
       }
-      const applied = await this.applyNormalizedConfigInner(nextConfig, { skipSaveToDisk: false });
-      const unpaired = isOnlyOrca && !options.fallbackToAcp ? true : removePairingFile();
-      this.syncRedactedSecrets();
-      return {
-        unpaired,
-        pairing: { paired: false },
-        config: applied.config,
-      };
+      try {
+        const applied = await this.applyNormalizedConfigInner(nextConfig, { skipSaveToDisk: false });
+        const unpaired = isOnlyOrca && !options.fallbackToAcp ? true : removePairingFile();
+        this.activeOrcaPairingHash = readOrcaPairingSecretsAndHash(this.dataDir).hash;
+        this.syncRedactedSecrets();
+        return {
+          unpaired,
+          pairing: { paired: false },
+          config: applied.config,
+        };
+      } catch (err) {
+        if (isOnlyOrca && !options.fallbackToAcp) {
+          this.restoreOrcaPairingAtomic(pairingPath, prevRaw);
+        }
+        this.syncRedactedSecrets();
+        throw err;
+      }
     });
     this.configQueue = run.catch(() => undefined);
     return run;
@@ -842,7 +858,11 @@ export class DaemonHub {
     if (this.config.enabledBackends.includes("orca")) {
       const conn = connectorMap.get("orca");
       const paired = fs.existsSync(path.join(this.dataDir, "orca-pairing.json"));
-      const ok = paired && (conn ? conn.status === "online" : false);
+      const singleOnline =
+        !conn &&
+        caps.backendId === "orca" &&
+        caps.capabilities?.liveDesktopContinuity?.level === "native";
+      const ok = paired && (conn ? conn.status === "online" : singleOnline);
       results.push({
         id: "orca",
         name: "Orca Desktop Bridge",
@@ -1170,10 +1190,10 @@ export class DaemonHub {
       buildAcpEngineConfigs(nextConfig);
     }
 
-    const orcaPairingHash = readOrcaPairingSecretsAndHash(this.dataDir).hash;
+    const nextOrcaPairingHash = readOrcaPairingSecretsAndHash(this.dataDir).hash;
     const needBackendSwap =
-      backendConfigSignature(prevConfig, prevSecrets, this.env, orcaPairingHash) !==
-      backendConfigSignature(nextConfig, nextSecrets, this.env, orcaPairingHash);
+      backendConfigSignature(prevConfig, prevSecrets, this.env, this.activeOrcaPairingHash) !==
+      backendConfigSignature(nextConfig, nextSecrets, this.env, nextOrcaPairingHash);
     const needRelayReload =
       relayConfigSignature(prevConfig, prevSecrets) !==
       relayConfigSignature(nextConfig, nextSecrets);
@@ -1249,6 +1269,7 @@ export class DaemonHub {
     }
 
     this.config = savedConfig;
+    this.activeOrcaPairingHash = nextOrcaPairingHash;
     this.syncRedactedSecrets();
 
     let relayReloaded = false;

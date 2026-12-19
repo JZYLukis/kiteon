@@ -465,7 +465,7 @@ export function buildSessionConfigSnapshot(
     });
   }
 
-  const permissionModes = ["default", "acceptEdits", "bypassPermissions", "plan"];
+  const permissionModes = ["default", "acceptEdits", "bypassPermissions", "plan", "own"];
   if (current?.permissionMode !== undefined || current?.reportedPermissionMode !== undefined) {
     const reported = current?.reportedPermissionMode;
     configOptions.push({

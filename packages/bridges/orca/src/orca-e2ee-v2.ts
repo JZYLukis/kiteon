@@ -354,17 +354,15 @@ export function encodeMobileE2EEV2Transcript(handshake: OrcaE2EEHandshake): Uint
   return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
 }
 
-export function deriveMobileE2EEV2Keys(
+export function deriveMobileE2EEV2KeysFromSharedSecret(
   handshake: OrcaE2EEHandshake,
-  peerPublicKey: Uint8Array,
-  ourSecretKey: Uint8Array,
+  sharedSecret: Uint8Array,
 ): OrcaDerivedKeys {
   const clientNonce = decodeCanonicalBase64(handshake.hello.clientNonceB64, 32);
   const desktopNonce = decodeCanonicalBase64(handshake.ready.desktopNonceB64, 32);
   if (!clientNonce || !desktopNonce) {
     throw new Error("Invalid nonce in E2EE v2 key derivation");
   }
-  const sharedSecret = nacl.box.before(peerPublicKey, ourSecretKey);
   const transcript = encodeMobileE2EEV2Transcript(handshake);
   const transcriptHashBuf = crypto.createHash("sha256").update(transcript).digest();
   const saltBuf = crypto
@@ -372,15 +370,8 @@ export function deriveMobileE2EEV2Keys(
     .update(Buffer.concat([ORCA_E2EE_SALT_LABEL, Buffer.from(clientNonce), Buffer.from(desktopNonce)]))
     .digest();
   const infoBuf = Buffer.concat([ORCA_E2EE_INFO_LABEL, transcriptHashBuf]);
-  const expanded = new Uint8Array(
-    crypto.hkdfSync("sha256", sharedSecret, saltBuf, infoBuf, 96),
-  );
-  const transcriptHash = new Uint8Array(
-    transcriptHashBuf.buffer,
-    transcriptHashBuf.byteOffset,
-    transcriptHashBuf.byteLength,
-  );
-  const cipher: OrcaCipherSuite = handshake.ready.selection.cipher ?? "xsalsa20-poly1305";
+  const expanded = new Uint8Array(crypto.hkdfSync("sha256", sharedSecret, saltBuf, infoBuf, 96));
+  const transcriptHash = new Uint8Array(transcriptHashBuf.buffer, transcriptHashBuf.byteOffset, transcriptHashBuf.byteLength);
   return {
     transcriptLength: transcript.byteLength,
     transcriptHash,
@@ -389,8 +380,16 @@ export function deriveMobileE2EEV2Keys(
     mobileToDesktopKey: expanded.slice(0, 32),
     desktopToMobileKey: expanded.slice(32, 64),
     sessionId: expanded.slice(64, 96),
-    cipher,
+    cipher: handshake.ready.selection.cipher ?? "xsalsa20-poly1305",
   };
+}
+
+export function deriveMobileE2EEV2Keys(
+  handshake: OrcaE2EEHandshake,
+  peerPublicKey: Uint8Array,
+  ourSecretKey: Uint8Array,
+): OrcaDerivedKeys {
+  return deriveMobileE2EEV2KeysFromSharedSecret(handshake, nacl.box.before(peerPublicKey, ourSecretKey));
 }
 
 function buildHeader(
@@ -553,21 +552,13 @@ export class OrcaE2EEV2Session {
     this.clientNonce = new Uint8Array(crypto.randomBytes(32));
 
     const transport: OrcaTransportKind = options.transportKind ?? "direct";
+    if (transport === "relay" && !options.relayHostId) {
+      throw new Error("relay transport requires relayHostId");
+    }
     const context: OrcaE2EEContext =
-      transport === "relay" && options.relayHostId
-        ? {
-            protocol: ORCA_E2EE_PROTOCOL,
-            initiator: ORCA_E2EE_INITIATOR,
-            responder: ORCA_E2EE_RESPONDER,
-            transport: "relay",
-            relayHostId: options.relayHostId,
-          }
-        : {
-            protocol: ORCA_E2EE_PROTOCOL,
-            initiator: ORCA_E2EE_INITIATOR,
-            responder: ORCA_E2EE_RESPONDER,
-            transport: "direct",
-          };
+      transport === "relay"
+        ? { protocol: ORCA_E2EE_PROTOCOL, initiator: ORCA_E2EE_INITIATOR, responder: ORCA_E2EE_RESPONDER, transport: "relay", relayHostId: options.relayHostId }
+        : { protocol: ORCA_E2EE_PROTOCOL, initiator: ORCA_E2EE_INITIATOR, responder: ORCA_E2EE_RESPONDER, transport: "direct" };
 
     const capabilities: OrcaE2EEHello["capabilities"] = {
       framing: [2],
@@ -632,11 +623,16 @@ export class OrcaE2EEV2Session {
     return { ok: true, keys: this.keys };
   }
 
-  sealText(jsonText: string): string {
-    if (!this.keys) {
-      throw new Error("E2EE v2 session is not established");
-    }
+  sealText(jsonText: string, maxWireBytes?: number): string {
+    if (!this.keys) throw new Error("E2EE v2 session is not established");
     const payload = Buffer.from(jsonText, "utf8");
+    const overhead = this.keys.cipher === "aes-256-gcm" ? 12 + 16 : 24 + 16 + ORCA_HEADER_BYTES;
+    const expectedB64Bytes = Math.ceil((overhead + payload.byteLength) / 3) * 4;
+    if (maxWireBytes !== undefined && expectedB64Bytes > maxWireBytes) {
+      const err = new Error(`Outbound Orca frame (${expectedB64Bytes} bytes) exceeds ${maxWireBytes} byte limit`) as Error & { code?: string };
+      err.code = "OUTBOUND_FRAME_TOO_LARGE";
+      throw err;
+    }
     const wire = encryptOrcaFrame(this.keys, "mobile-to-desktop", "text", this.sendCounter, payload);
     this.sendCounter += 1n;
     return encodeCanonicalBase64(wire);

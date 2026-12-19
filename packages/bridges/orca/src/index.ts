@@ -15,6 +15,7 @@ export { OrcaCatalogCache } from "./orca-catalog.js";
 export {
   decryptOrcaFrame,
   deriveMobileE2EEV2Keys,
+  deriveMobileE2EEV2KeysFromSharedSecret,
   encodeMobileE2EEV2Transcript,
   encryptOrcaFrame,
   generateOrcaDeviceEd25519KeyPair,

@@ -120,21 +120,26 @@ describe("Orca mutation envelope & payloadFingerprint contract (H1)", () => {
     );
   });
 
-  it("persists clientMessageId -> orcaOperationId mapping and flags unknown replays", () => {
+  it("persists session-scoped clientMessageId -> orcaOperationId mapping and caches body on unknown replay", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-ops-"));
     try {
       const tracker1 = new OrcaOperationTracker(tmpDir);
       const first = tracker1.getOrCreateOperationId("client_msg_1", "sess_1");
+      const otherSession = tracker1.getOrCreateOperationId("client_msg_1", "sess_2");
       assert.match(first.operationId, ORCA_OPERATION_ID_RE);
+      assert.notEqual(first.operationId, otherSession.operationId);
       assert.equal(first.replayedUnknown, false);
 
-      tracker1.markStatus("client_msg_1", "unknown");
+      tracker1.cacheBody("client_msg_1", "sess_1", { blocks: [{ type: "image-ref", path: "/tmp/a.png" }] });
+      tracker1.markStatus("client_msg_1", "unknown", "sess_1");
 
       const tracker2 = new OrcaOperationTracker(tmpDir);
       const replay = tracker2.getOrCreateOperationId("client_msg_1", "sess_1");
       assert.equal(replay.operationId, first.operationId);
       assert.equal(replay.replayedUnknown, true);
-      assert.equal(tracker2.getStatus("client_msg_1"), "unknown");
+      assert.deepEqual(replay.cachedBody, { blocks: [{ type: "image-ref", path: "/tmp/a.png" }] });
+      assert.equal(tracker2.getStatus("client_msg_1", "sess_1"), "unknown");
+      assert.equal(tracker2.getStatus("client_msg_1", "sess_2"), "pending");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

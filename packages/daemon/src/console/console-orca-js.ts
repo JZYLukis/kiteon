@@ -2,16 +2,16 @@
  * Standalone bilingual Orca two-step pairing UI script fragment for the local
  * Kiteon Daemon management console.
  *
- * Security rule: pasting an `orca://pair` code ONLY fills the input — it NEVER
- * auto-submits. Users must preview the endpoint & host key fingerprint first
- * and explicitly click Confirm before any handshake occurs.
+ * Security rules:
+ * - Pasting an `orca://pair` code ONLY fills the input — it NEVER auto-submits.
+ * - Zero inline `style="..."` attributes so strict CSP (`default-src 'self'`) passes cleanly.
  */
 export const CONSOLE_ORCA_PAIRING_JS = String.raw`
 (function() {
   var pendingOrcaPreview = null;
 
-  function orcaStrings() {
-    var zh = document.documentElement.lang === "zh";
+  function orcaStrings(lang) {
+    var zh = (lang || document.documentElement.lang) === "zh";
     return zh ? {
       title: "Orca 桌面桥接（E2EE v2 两步配对）",
       desc: "仅通过官方 Orca E2EE v2 配对 WebSocket 接入结构化会话（零私有文件读取、零端口扫描）。粘贴配对码不会自动连接。",
@@ -51,48 +51,49 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
     };
   }
 
-  function renderOrcaPanel(status) {
+  function renderOrcaPanel(status, lang) {
     var host = document.getElementById("orca-pairing-panel");
     if (!host) return;
-    var s = orcaStrings();
+    var effectiveLang = lang || document.documentElement.lang || "en";
+    var s = orcaStrings(effectiveLang);
     var p = (status && status.orcaPairing) || { paired: false };
     var badgeText = p.paired ? s.pairedBadge : s.unpairedBadge;
     var badgeCls = p.paired ? "pill pill-ok" : "pill";
     var summaryHtml = p.paired
-      ? '<div class="small mono">' + s.endpointLabel + escapeHtml(p.endpoint || "") +
+      ? '<div class="small mono orca-mt-4">' + s.endpointLabel + escapeHtml(p.endpoint || "") +
         ' &middot; ' + s.fingerprintLabel + '<strong>' + escapeHtml(p.hostKeyFingerprint || "") + '</strong>' +
         ' &middot; ' + escapeHtml(p.authKind || "") + '</div>'
       : "";
     var previewHtml = "";
     if (pendingOrcaPreview) {
       var warn = pendingOrcaPreview.existingHostKeyChanged
-        ? '<div class="small" style="color:#b42318;font-weight:600;margin-top:6px;">' + s.changedWarn + '</div>'
+        ? '<div class="small orca-warn">' + s.changedWarn + '</div>'
         : "";
       var insecureBox = pendingOrcaPreview.requiresInsecureRemoteConfirm
-        ? '<label class="check-row" style="margin-top:6px;"><input type="checkbox" id="orca-insecure-confirm" /> <span>' + s.insecureLabel + '</span></label>'
+        ? '<label class="checkbox-row orca-mt-6"><input type="checkbox" id="orca-insecure-confirm" /> <span>' + s.insecureLabel + '</span></label>'
         : "";
       previewHtml =
-        '<div style="border:1px solid #d0d5dd;border-radius:8px;padding:10px;margin-top:8px;">' +
+        '<div class="orca-preview-box">' +
         '<div class="small mono">' + s.endpointLabel + escapeHtml(pendingOrcaPreview.endpoint) + ' (' + escapeHtml(pendingOrcaPreview.endpointKind) + ')</div>' +
-        '<div class="small mono" style="margin-top:4px;">' + s.fingerprintLabel + '<strong style="letter-spacing:0.06em;">' + escapeHtml(pendingOrcaPreview.hostKeyFingerprint) + '</strong></div>' +
+        '<div class="small mono orca-mt-4">' + s.fingerprintLabel + '<strong class="orca-fingerprint">' + escapeHtml(pendingOrcaPreview.hostKeyFingerprint) + '</strong></div>' +
         warn + insecureBox +
-        '<div class="row" style="gap:8px;margin-top:8px;">' +
+        '<div class="orca-row">' +
         '<button class="btn btn-primary btn-sm" id="btn-orca-confirm" type="button">' + s.confirmBtn + '</button>' +
         '<button class="btn btn-sm" id="btn-orca-cancel" type="button">' + s.cancelBtn + '</button>' +
         '</div></div>';
     }
     host.innerHTML =
-      '<div class="field" style="margin-top:12px;">' +
-      '<div class="row" style="justify-content:space-between;align-items:center;">' +
+      '<div class="field orca-panel-wrap">' +
+      '<div class="orca-panel-header">' +
       '<strong>' + s.title + '</strong><span class="' + badgeCls + '">' + badgeText + '</span></div>' +
-      '<div class="small" style="margin-top:4px;">' + s.desc + '</div>' +
+      '<div class="small orca-mt-4">' + s.desc + '</div>' +
       summaryHtml +
-      '<div class="row" style="gap:8px;margin-top:8px;">' +
+      '<div class="orca-row">' +
       '<input class="input mono" id="orca-pair-input" type="password" autocomplete="off" placeholder="' + s.inputPlaceholder + '" />' +
       '<button class="btn btn-sm" id="btn-orca-preview" type="button">' + s.previewBtn + '</button>' +
       (p.paired ? '<button class="btn btn-sm" id="btn-orca-unpair" type="button">' + s.unpairBtn + '</button>' : '') +
       '</div>' +
-      '<div class="small" id="orca-pair-feedback" style="margin-top:4px;"></div>' +
+      '<div class="small orca-mt-4" id="orca-pair-feedback"></div>' +
       previewHtml +
       '</div>';
 
@@ -120,7 +121,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
               return;
             }
             pendingOrcaPreview = data.preview;
-            renderOrcaPanel(status);
+            renderOrcaPanel(status, effectiveLang);
             var fb = document.getElementById("orca-pair-feedback");
             if (fb) fb.textContent = s.previewReady;
           })
@@ -151,7 +152,11 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
               return;
             }
             pendingOrcaPreview = null;
-            renderOrcaPanel(data.status || status);
+            if (data.status && window.kiteonSyncExternalStatus) {
+              window.kiteonSyncExternalStatus(data.status);
+            } else {
+              renderOrcaPanel(data.status || status, effectiveLang);
+            }
             var fbOk = document.getElementById("orca-pair-feedback");
             if (fbOk) fbOk.textContent = s.pairedOk;
           })
@@ -165,7 +170,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
     if (cancelBtn) {
       cancelBtn.addEventListener("click", function() {
         pendingOrcaPreview = null;
-        renderOrcaPanel(status);
+        renderOrcaPanel(status, effectiveLang);
       });
     }
     var unpairBtn = document.getElementById("btn-orca-unpair");
@@ -184,7 +189,11 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
               return;
             }
             pendingOrcaPreview = null;
-            renderOrcaPanel(data.status || { orcaPairing: { paired: false } });
+            if (data.status && window.kiteonSyncExternalStatus) {
+              window.kiteonSyncExternalStatus(data.status);
+            } else {
+              renderOrcaPanel(data.status || { orcaPairing: { paired: false } }, effectiveLang);
+            }
             var fbOk = document.getElementById("orca-pair-feedback");
             if (fbOk) fbOk.textContent = s.unpairedOk;
           })

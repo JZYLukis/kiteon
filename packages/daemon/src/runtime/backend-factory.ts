@@ -71,6 +71,7 @@ export interface OrcaBridgeModuleLike {
     identityHost?: KiteonDaemonIdentityHost;
     orcaUrl?: string;
     allowInsecureRemote?: boolean;
+    allowUnpaired?: boolean;
     defaultEngineId?: string;
     onLog?: (level: "info" | "warn" | "error", message: string) => void;
   }): Promise<KiteonSessionBackend>;
@@ -227,12 +228,17 @@ export async function createSingleBackendForKind(
 
   if (kind === "orca") {
     const bridgeMod = await loadOrcaBridgeModule();
+    const isSoleBackend =
+      config.enabledBackends.length === 1 &&
+      config.enabledBackends[0] === "orca" &&
+      (config.externalBridges ?? []).filter((e) => e.enabled).length === 0;
     return bridgeMod.createOrcaBridgeBackend({
       dataDir,
       daemonName: config.daemonName,
       identityHost,
       ...(config.orca.url ? { orcaUrl: config.orca.url } : {}),
       allowInsecureRemote: config.orca.allowInsecureRemote,
+      allowUnpaired: isSoleBackend,
       ...(config.acp.defaultEngineId ? { defaultEngineId: config.acp.defaultEngineId } : {}),
       ...(params.onLog ? { onLog: params.onLog } : {}),
     });

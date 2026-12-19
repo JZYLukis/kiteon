@@ -95,6 +95,8 @@ export function parseUnifiedPatchToDiffContents(
   const sections: ParsedFileSection[] = [];
   let current: ParsedFileSection | null = null;
   let inHunk = false;
+  let hunkOldRemaining = 0;
+  let hunkNewRemaining = 0;
   let hunkCountInSection = 0;
 
   const ensureSection = (initialPath = ""): ParsedFileSection => {
@@ -117,6 +119,48 @@ export function parseUnifiedPatchToDiffContents(
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
 
+    // Track hunk line counts so lines like "--- comment" or "+++ value" inside a hunk
+    // are parsed as diff content rather than file headers (P1-4).
+    if (inHunk && (hunkOldRemaining > 0 || hunkNewRemaining > 0)) {
+      const target = ensureSection(fallbackPath);
+      if (line.startsWith("+") && hunkNewRemaining > 0) {
+        target.newLines.push(line.slice(1));
+        hunkNewRemaining -= 1;
+        continue;
+      }
+      if (line.startsWith("-") && hunkOldRemaining > 0) {
+        target.oldLines.push(line.slice(1));
+        hunkOldRemaining -= 1;
+        continue;
+      }
+      if (line.startsWith(" ")) {
+        const text = line.slice(1);
+        target.oldLines.push(text);
+        target.newLines.push(text);
+        if (hunkOldRemaining > 0) hunkOldRemaining -= 1;
+        if (hunkNewRemaining > 0) hunkNewRemaining -= 1;
+        continue;
+      }
+      if (line.startsWith("\\ No newline at end of file")) {
+        continue;
+      }
+      if (line.startsWith("... [truncated") || line.startsWith("… [truncated")) {
+        target.oldLines.push(line);
+        target.newLines.push(line);
+        hunkOldRemaining = 0;
+        hunkNewRemaining = 0;
+        inHunk = false;
+        continue;
+      }
+      if (line === "") {
+        target.oldLines.push("");
+        target.newLines.push("");
+        if (hunkOldRemaining > 0) hunkOldRemaining -= 1;
+        if (hunkNewRemaining > 0) hunkNewRemaining -= 1;
+        continue;
+      }
+    }
+
     if (line.startsWith("diff --git ")) {
       const header = parseDiffGitHeader(line);
       current = {
@@ -130,6 +174,8 @@ export function parseUnifiedPatchToDiffContents(
       };
       sections.push(current);
       inHunk = false;
+      hunkOldRemaining = 0;
+      hunkNewRemaining = 0;
       hunkCountInSection = 0;
       continue;
     }
@@ -138,6 +184,8 @@ export function parseUnifiedPatchToDiffContents(
       const sec = ensureSection(fallbackPath);
       sec.isBinary = true;
       inHunk = false;
+      hunkOldRemaining = 0;
+      hunkNewRemaining = 0;
       continue;
     }
 
@@ -151,8 +199,11 @@ export function parseUnifiedPatchToDiffContents(
     }
 
     if (line.startsWith("--- ")) {
-      const sec = current && !current.hasHunks && !current.isBinary ? current : null;
-      const target = sec ?? ensureSection();
+      // Multi-file patch without "diff --git": start a fresh section when previous already has content.
+      if (current && (current.hasHunks || current.isBinary)) {
+        current = null;
+      }
+      const target = ensureSection();
       const rawOld = line.slice(4).split("\t")[0] ?? "";
       if (rawOld.trim() === "/dev/null") {
         target.isNewFile = true;
@@ -160,6 +211,8 @@ export function parseUnifiedPatchToDiffContents(
         target.path = stripDiffPrefix(rawOld);
       }
       inHunk = false;
+      hunkOldRemaining = 0;
+      hunkNewRemaining = 0;
       continue;
     }
 
@@ -172,6 +225,8 @@ export function parseUnifiedPatchToDiffContents(
         target.path = stripDiffPrefix(rawNew) || target.path;
       }
       inHunk = false;
+      hunkOldRemaining = 0;
+      hunkNewRemaining = 0;
       continue;
     }
 
@@ -181,6 +236,9 @@ export function parseUnifiedPatchToDiffContents(
         target.oldLines.push("...");
         target.newLines.push("...");
       }
+      const m = /^@@\s+-\d+(?:,(\d+))?\s+\+\d+(?:,(\d+))?\s+@@/.exec(line);
+      hunkOldRemaining = m ? (m[1] !== undefined ? Number(m[1]) : 1) : Number.POSITIVE_INFINITY;
+      hunkNewRemaining = m ? (m[2] !== undefined ? Number(m[2]) : 1) : Number.POSITIVE_INFINITY;
       hunkCountInSection += 1;
       target.hasHunks = true;
       inHunk = true;
@@ -188,17 +246,6 @@ export function parseUnifiedPatchToDiffContents(
     }
 
     if (!inHunk) {
-      if (
-        line.startsWith("index ") ||
-        line.startsWith("similarity index ") ||
-        line.startsWith("rename from ") ||
-        line.startsWith("rename to ") ||
-        line.startsWith("old mode ") ||
-        line.startsWith("new mode ") ||
-        line === ""
-      ) {
-        continue;
-      }
       continue;
     }
 
@@ -255,6 +302,9 @@ export function convertEditPatchHunksToDiffContents(
     }
     if (Array.isArray(hunk.lines)) {
       for (const rawLine of hunk.lines) {
+        if (rawLine.startsWith("\\ No newline at end of file")) {
+          continue;
+        }
         if (rawLine.startsWith("+")) {
           newLines.push(rawLine.slice(1));
         } else if (rawLine.startsWith("-")) {

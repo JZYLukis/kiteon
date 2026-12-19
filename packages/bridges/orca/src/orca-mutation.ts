@@ -247,6 +247,7 @@ interface TrackedOperationRecord {
   operationId: string;
   sessionId: string;
   status: OrcaOperationStatus;
+  cachedBody?: Record<string, unknown>;
   updatedAt: number;
 }
 
@@ -263,23 +264,30 @@ export class OrcaOperationTracker {
     }
   }
 
+  private keyFor(clientMessageId: string, sessionId: string): string {
+    return `${sessionId}:${clientMessageId}`;
+  }
+
   getOrCreateOperationId(clientMessageId: string | undefined, sessionId: string): {
     operationId: string;
     replayedUnknown: boolean;
+    cachedBody?: Record<string, unknown>;
   } {
     if (!clientMessageId) {
       return { operationId: generateOrcaOperationId(), replayedUnknown: false };
     }
-    const existing = this.records.get(clientMessageId);
+    const key = this.keyFor(clientMessageId, sessionId);
+    const existing = this.records.get(key);
     if (existing) {
       existing.updatedAt = Date.now();
       return {
         operationId: existing.operationId,
         replayedUnknown: existing.status === "unknown",
+        ...(existing.cachedBody ? { cachedBody: existing.cachedBody } : {}),
       };
     }
     const operationId = generateOrcaOperationId();
-    this.setRecord(clientMessageId, {
+    this.setRecord(key, {
       operationId,
       sessionId,
       status: "pending",
@@ -289,17 +297,33 @@ export class OrcaOperationTracker {
     return { operationId, replayedUnknown: false };
   }
 
-  markStatus(clientMessageId: string | undefined, status: OrcaOperationStatus): void {
+  cacheBody(clientMessageId: string | undefined, sessionId: string, body: Record<string, unknown>): void {
     if (!clientMessageId) return;
-    const entry = this.records.get(clientMessageId);
+    const entry = this.records.get(this.keyFor(clientMessageId, sessionId));
     if (!entry) return;
-    entry.status = status;
+    entry.cachedBody = body;
     entry.updatedAt = Date.now();
     this.persist();
   }
 
-  getStatus(clientMessageId: string): OrcaOperationStatus | undefined {
-    return this.records.get(clientMessageId)?.status;
+  markStatus(clientMessageId: string | undefined, status: OrcaOperationStatus, sessionId?: string): void {
+    if (!clientMessageId) return;
+    const key = sessionId ? this.keyFor(clientMessageId, sessionId) : undefined;
+    const entry = key
+      ? this.records.get(key)
+      : Array.from(this.records.entries()).find(([k]) => k.endsWith(`:${clientMessageId}`))?.[1];
+    if (!entry) return;
+    entry.status = status;
+    if (status === "committed") {
+      delete entry.cachedBody;
+    }
+    entry.updatedAt = Date.now();
+    this.persist();
+  }
+
+  getStatus(clientMessageId: string, sessionId?: string): OrcaOperationStatus | undefined {
+    if (sessionId) return this.records.get(this.keyFor(clientMessageId, sessionId))?.status;
+    return Array.from(this.records.entries()).find(([k]) => k.endsWith(`:${clientMessageId}`))?.[1]?.status;
   }
 
   private setRecord(key: string, value: TrackedOperationRecord): void {
@@ -330,6 +354,9 @@ export class OrcaOperationTracker {
             operationId: rec.operationId,
             sessionId: rec.sessionId,
             status: rec.status,
+            ...(rec.cachedBody && typeof rec.cachedBody === "object" && !Array.isArray(rec.cachedBody)
+              ? { cachedBody: rec.cachedBody as Record<string, unknown> }
+              : {}),
             updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : Date.now(),
           });
         }

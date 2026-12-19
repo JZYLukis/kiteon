@@ -1371,7 +1371,8 @@ export const CONSOLE_APP_JS = String.raw`(function () {
 
   function renderCapabilityCard() {
     var s = state.status;
-    if (window.kiteonRenderOrcaPanel) { window.kiteonRenderOrcaPanel(s); }
+    document.documentElement.lang = state.lang;
+    if (window.kiteonRenderOrcaPanel) { window.kiteonRenderOrcaPanel(s, state.lang); }
     var body = document.getElementById("capability-card-body");
     var pill = document.getElementById("cap-continuity-pill");
     if (!s || !s.capabilities || !body) return;
@@ -2527,6 +2528,14 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     else if (state.wizardScreen === "3") renderPairingCountdown();
     else if (state.wizardScreen === "4") renderWizardSuccess();
   }
+
+  window.kiteonSyncExternalStatus = function (nextStatus) {
+    if (!nextStatus) return;
+    state.status = nextStatus;
+    syncBackendFormFromStatus();
+    renderHeaderAndKpis();
+    renderCapabilityCard();
+  };
 
   function refreshStatus(syncForm) {
     return apiGet("/api/status").then(function (data) {

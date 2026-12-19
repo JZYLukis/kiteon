@@ -343,11 +343,12 @@ export function isExactRecord(value: unknown, expectedKeys: readonly string[]): 
   return true;
 }
 
-const CANONICAL_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const CANONICAL_BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 const CANONICAL_BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 
 export function decodeCanonicalBase64(input: unknown, expectedBytes?: number): Uint8Array | null {
   if (typeof input !== "string" || input.length === 0) return null;
+  if (input.length % 4 !== 0) return null;
   if (!CANONICAL_BASE64_RE.test(input)) return null;
   const buf = Buffer.from(input, "base64");
   if (buf.toString("base64") !== input) return null;

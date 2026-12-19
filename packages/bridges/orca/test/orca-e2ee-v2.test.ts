@@ -7,6 +7,7 @@ import {
   decodePossiblyCompressedOrcaPayload,
   decryptOrcaFrame,
   deriveMobileE2EEV2Keys,
+  deriveMobileE2EEV2KeysFromSharedSecret,
   encodeMobileE2EEV2Transcript,
   encryptOrcaFrame,
   generateOrcaDeviceEd25519KeyPair,
@@ -18,7 +19,7 @@ import {
   validateMobileE2EEV2Ready,
   verifyOrcaDeviceProof,
 } from "../src/orca-e2ee-v2.js";
-import { encodeCanonicalBase64 } from "../src/orca-types.js";
+import { decodeCanonicalBase64, encodeCanonicalBase64 } from "../src/orca-types.js";
 
 function makeHelloReadyPair(options: {
   transport: "direct" | "relay";
@@ -241,5 +242,95 @@ describe("Orca E2EE v2 transcript, key schedule & framing", () => {
     const framed = Buffer.concat([Buffer.from([ORCA_COMPRESSED_FRAME_MAGIC]), gz]);
     assert.equal(decodePossiblyCompressedOrcaPayload(framed, true, 4096), payload.toString("utf8"));
     assert.throws(() => decodePossiblyCompressedOrcaPayload(framed, true, 128));
+  });
+
+  it("matches official MIT mobile-e2ee-v2-fixtures.ts golden vector byte-for-byte (P1-3)", () => {
+    const rep = (b: number) => Buffer.alloc(32, b).toString("base64");
+    const context = {
+      protocol: "orca-mobile-e2ee" as const,
+      initiator: "mobile" as const,
+      responder: "desktop" as const,
+      transport: "relay" as const,
+      relayHostId: "AbCdEf0123_-xyZ9",
+    };
+    const derived = deriveMobileE2EEV2KeysFromSharedSecret(
+      {
+        hello: {
+          type: "e2ee_hello",
+          v: 2,
+          clientPublicKeyB64: rep(1),
+          clientNonceB64: rep(2),
+          capabilities: { framing: [2], payloadKinds: ["text", "binary"] },
+          context,
+        },
+        ready: {
+          type: "e2ee_ready",
+          v: 2,
+          desktopPublicKeyB64: rep(3),
+          clientNonceB64: rep(2),
+          desktopNonceB64: rep(4),
+          selection: { framing: 2, payloadKinds: ["text", "binary"] },
+          context,
+        },
+      },
+      new Uint8Array(32).fill(5),
+    );
+    assert.equal(derived.transcriptLength, 1347);
+    assert.equal(derived.transcriptHashHex, "ca6385f8bbf64a223fdd59587bfb67e2373891ce9e6d85ab41df8b7a20a168e3");
+    assert.equal(Buffer.from(derived.mobileToDesktopKey).toString("hex"), "df17ff534df77fd3a30999f4e6200c8fcedefbb15d369301ca62c3cdfea9559a");
+    assert.equal(Buffer.from(derived.desktopToMobileKey).toString("hex"), "71365fcf8212a6d63caf909ee28de3c8f689682ef298a374136055e0ab1cde4a");
+    assert.equal(Buffer.from(derived.sessionId).toString("hex"), "339ae1f2bdff63481857d2813c2f19dd1f5aa4824705d5e5daeb25dae7b9196e");
+  });
+
+  it("rejects non-canonical base64 unused bits, shares recvCounter across text+binary, guards sealText overflow without skipping counter, and requires relayHostId", () => {
+    assert.equal(decodeCanonicalBase64("AB=="), null);
+    assert.equal(decodeCanonicalBase64("AAB="), null);
+
+    const desktopKp = nacl.box.keyPair();
+    const pinnedB64 = encodeCanonicalBase64(desktopKp.publicKey);
+    assert.throws(() => new OrcaE2EEV2Session({ pinnedHostPublicKeyB64: pinnedB64, transportKind: "relay" }), /relayHostId/);
+
+    const session = new OrcaE2EEV2Session({ pinnedHostPublicKeyB64: pinnedB64 });
+    const desktopNonce = encodeCanonicalBase64(new Uint8Array(crypto.randomBytes(32)));
+    const accepted = session.acceptReady({
+      type: "e2ee_ready",
+      v: 2,
+      desktopPublicKeyB64: pinnedB64,
+      clientNonceB64: session.pendingHello.clientNonceB64,
+      desktopNonceB64: desktopNonce,
+      selection: { framing: 2, payloadKinds: ["text", "binary"] },
+      context: session.pendingHello.context,
+    });
+    assert.equal(accepted.ok, true);
+    if (!accepted.ok) return;
+
+    // P0-1: oversized sealText MUST throw without advancing sendCounter
+    assert.throws(() => session.sealText("a".repeat(2000), 1024), /exceeds/);
+    const okWire = decodeCanonicalBase64(session.sealText('{"ok":1}', 1024))!;
+    const desktopKeys = deriveMobileE2EEV2Keys(
+      {
+        hello: session.pendingHello,
+        ready: {
+          type: "e2ee_ready",
+          v: 2,
+          desktopPublicKeyB64: pinnedB64,
+          clientNonceB64: session.pendingHello.clientNonceB64,
+          desktopNonceB64: desktopNonce,
+          selection: { framing: 2, payloadKinds: ["text", "binary"] },
+          context: session.pendingHello.context,
+        },
+      },
+      decodeCanonicalBase64(session.pendingHello.clientPublicKeyB64, 32)!,
+      desktopKp.secretKey,
+    );
+    assert.equal(Buffer.from(decryptOrcaFrame(desktopKeys, "mobile-to-desktop", "text", 0n, okWire)!).toString("utf8"), '{"ok":1}');
+
+    // Interleaved text (0n) + binary (1n) + text (2n) sharing recvCounter
+    const t0 = encodeCanonicalBase64(encryptOrcaFrame(desktopKeys, "desktop-to-mobile", "text", 0n, Buffer.from('{"n":0}')));
+    const b1 = encryptOrcaFrame(desktopKeys, "desktop-to-mobile", "binary", 1n, Buffer.from('{"n":1}'));
+    const t2 = encodeCanonicalBase64(encryptOrcaFrame(desktopKeys, "desktop-to-mobile", "text", 2n, Buffer.from('{"n":2}')));
+    assert.deepEqual(session.openIncoming(t0, false), { ok: true, text: '{"n":0}' });
+    assert.deepEqual(session.openIncoming(b1, true), { ok: true, text: '{"n":1}' });
+    assert.deepEqual(session.openIncoming(t2, false), { ok: true, text: '{"n":2}' });
   });
 });

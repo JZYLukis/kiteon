@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { validateBridgeWsUrl } from "@kiteon/bridge-sdk";
 import WebSocket, { type RawData } from "ws";
 import { OrcaE2EEV2Session, signOrcaDeviceProof } from "./orca-e2ee-v2.js";
-import { isPlainObject, OrcaAuthKind, OrcaCipherSuite, OrcaMutationEnvelope, OrcaStatusResult } from "./orca-types.js";
+import { isPlainObject, OrcaAuthKind, OrcaCipherSuite, OrcaStatusResult } from "./orca-types.js";
 
 export const ORCA_MAX_OUTBOUND_FRAME_BYTES = 1_048_576; // 1 MiB
 export const ORCA_MAX_INBOUND_FRAME_BYTES = 8 * 1024 * 1024 + 64; // 8 MiB + 64 B
@@ -38,7 +38,6 @@ export type OrcaWebSocketFactory = (
 
 export interface OrcaRpcCallOptions {
   timeoutMs?: number;
-  envelope?: OrcaMutationEnvelope;
 }
 
 export interface OrcaSubscriptionHandle {
@@ -136,10 +135,12 @@ export class OrcaTransport {
   private watchdogTimer: NodeJS.Timeout | null = null;
   private handshakeTimer: NodeJS.Timeout | null = null;
   private watchdogMisses = 0;
-  private lastActivityMs = Date.now();
+  private probeInFlight = false;
+  private lastInboundActivityMs = Date.now();
   private closedByCaller = false;
   private offeredCiphersOnThisAttempt = false;
   private connectEpoch = 0;
+  private pendingConnectAbort: ((err: Error) => void) | null = null;
 
   constructor(options: OrcaTransportOptions) {
     this.endpoint = validateBridgeWsUrl(options.endpoint, {
@@ -154,6 +155,10 @@ export class OrcaTransport {
     this.watchdogProbeTimeoutMs = options.watchdogProbeTimeoutMs ?? ORCA_WATCHDOG_PROBE_TIMEOUT_MS;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? ORCA_HANDSHAKE_TIMEOUT_MS;
     this.preferredCipher = options.preferredCipher ?? "xsalsa20-poly1305";
+    if (this.preferredCipher === "aes-256-gcm") {
+      this.serverAdvertisedGcm = true;
+      this.cipherOfferAllowed = true;
+    }
     this.clientCapabilities = options.clientCapabilities ?? [];
     this.onAuthenticated = options.onAuthenticated;
     this.onDisconnected = options.onDisconnected;
@@ -193,8 +198,12 @@ export class OrcaTransport {
     return this.openAttempt(timeoutMs);
   }
 
-  private openAttempt(timeoutMs: number): Promise<OrcaStatusResult | null> {
+  private openAttempt(timeoutMs: number, isFallbackRetry = false): Promise<OrcaStatusResult | null> {
     const attemptEpoch = ++this.connectEpoch;
+    if (!isFallbackRetry) {
+      this.pendingConnectAbort?.(new OrcaTransportError("connect_superseded", "Connection attempt superseded", true));
+      this.pendingConnectAbort = null;
+    }
     this.cleanupSocketOnly();
     this.state = this.reconnectAttempt > 0 ? "reconnecting" : "connecting";
 
@@ -216,15 +225,18 @@ export class OrcaTransport {
       const finishOk = (status: OrcaStatusResult | null) => {
         if (settled) return;
         settled = true;
+        if (this.pendingConnectAbort === finishErr) this.pendingConnectAbort = null;
         this.clearHandshakeTimer();
         resolve(status);
       };
       const finishErr = (err: Error) => {
         if (settled) return;
         settled = true;
+        if (this.pendingConnectAbort === finishErr) this.pendingConnectAbort = null;
         this.clearHandshakeTimer();
         reject(err);
       };
+      this.pendingConnectAbort = finishErr;
 
       this.handshakeTimer = setTimeout(() => {
         if (attemptEpoch !== this.connectEpoch) return;
@@ -250,7 +262,7 @@ export class OrcaTransport {
         if (attemptEpoch !== this.connectEpoch) return;
         try { socket._socket?.setNoDelay?.(true); } catch { /* ignore */ }
         this.state = "handshaking";
-        this.lastActivityMs = Date.now();
+        this.lastInboundActivityMs = Date.now();
         try { socket.send(JSON.stringify(session.pendingHello)); } catch (err) {
           finishErr(err instanceof Error ? err : new Error(String(err)));
         }
@@ -258,8 +270,8 @@ export class OrcaTransport {
 
       socket.on("message", (raw: RawData, isBinary: boolean) => {
         if (attemptEpoch !== this.connectEpoch) return;
-        this.lastActivityMs = Date.now();
-        this.handleIncomingFrame(session, socket, rawDataToInput(raw, isBinary), isBinary, finishOk, finishErr);
+        this.lastInboundActivityMs = Date.now();
+        this.handleIncomingFrame(session, socket, rawDataToInput(raw, isBinary), isBinary, attemptEpoch, finishOk, finishErr);
       });
 
       socket.on("error", (err: Error) => {
@@ -272,18 +284,22 @@ export class OrcaTransport {
         if (attemptEpoch !== this.connectEpoch) return;
         const reason = reasonBuf?.toString("utf8") || `code=${code}`;
         const wasAuth = this.state === "authenticated";
+        const hadDerivedKeys = Boolean(session.derivedKeys);
         this.cleanupTimers();
+        this.clearSubscriptions();
+        this.probeInFlight = false;
         this.ws = null;
         this.e2ee = null;
         this.rejectAllPending(new OrcaTransportError("ORCA_RECONNECTING", `Orca stream paused (${reason})`, true));
 
-        // Single automatic fallback from ciphers negotiation to default xsalsa20-poly1305 on 4001.
-        if (!wasAuth && code === 4001 && this.offeredCiphersOnThisAttempt && !this.retriedWithoutCiphers) {
+        // Single automatic fallback ONLY if host rejected ciphers in hello (before e2ee_ready / auth_failed).
+        if (!wasAuth && this.state !== "auth_failed" && !hadDerivedKeys && code === 4001 && this.offeredCiphersOnThisAttempt && !this.retriedWithoutCiphers) {
           this.retriedWithoutCiphers = true;
           this.cipherOfferAllowed = false;
+          this.serverAdvertisedGcm = false;
           this.preferredCipher = "xsalsa20-poly1305";
           this.onLog?.("info", "Orca rejected ciphers negotiation with 4001; falling back once to xsalsa20-poly1305");
-          void this.openAttempt(timeoutMs).then(finishOk, finishErr);
+          void this.openAttempt(timeoutMs, true).then(finishOk, finishErr);
           return;
         }
         if (code === 4001 && this.state !== "auth_failed") {
@@ -308,6 +324,7 @@ export class OrcaTransport {
     socket: OrcaWebSocketLike,
     input: string | Uint8Array,
     isBinary: boolean,
+    attemptEpoch: number,
     finishOk: (status: OrcaStatusResult | null) => void,
     finishErr: (err: Error) => void,
   ): void {
@@ -362,6 +379,10 @@ export class OrcaTransport {
         this.startWatchdog();
         void this.call<OrcaStatusResult>("status.get", { probe: false }, { timeoutMs: 4_000 })
           .then((status) => {
+            if (attemptEpoch !== this.connectEpoch || this.state !== "authenticated") {
+              finishErr(new OrcaTransportError("closed", "Orca connection closed during status probe", true));
+              return;
+            }
             this.lastStatus = status;
             if (status?.capabilities?.includes("pairing.e2ee-v2-aes256gcm.v1")) {
               this.serverAdvertisedGcm = true;
@@ -370,7 +391,11 @@ export class OrcaTransport {
             this.onAuthenticated?.(status, session.activeCipher);
             finishOk(status);
           })
-          .catch(() => {
+          .catch((err) => {
+            if (attemptEpoch !== this.connectEpoch || this.state !== "authenticated") {
+              finishErr(err instanceof Error ? err : new OrcaTransportError("closed", "Orca connection closed during status probe", true));
+              return;
+            }
             this.onAuthenticated?.(null, session.activeCipher);
             finishOk(null);
           });
@@ -424,13 +449,22 @@ export class OrcaTransport {
     if (!this.ws || !session || !session.derivedKeys) {
       throw new OrcaTransportError("ORCA_RECONNECTING", "Orca transport is currently reconnecting", true);
     }
-    const sealed = session.sealText(JSON.stringify(payload));
-    const wireBytes = Buffer.byteLength(sealed, "utf8");
-    if (wireBytes > ORCA_MAX_OUTBOUND_FRAME_BYTES) {
-      throw new OrcaTransportError("OUTBOUND_FRAME_TOO_LARGE", `Outbound Orca frame (${wireBytes} bytes) exceeds 1 MiB limit`);
+    let sealed: string;
+    try {
+      sealed = session.sealText(JSON.stringify(payload), ORCA_MAX_OUTBOUND_FRAME_BYTES);
+    } catch (err) {
+      if ((err as { code?: string }).code === "OUTBOUND_FRAME_TOO_LARGE") {
+        throw new OrcaTransportError("OUTBOUND_FRAME_TOO_LARGE", (err as Error).message);
+      }
+      throw err;
     }
-    this.ws.send(sealed);
-    this.lastActivityMs = Date.now();
+    try {
+      this.ws.send(sealed);
+    } catch (err) {
+      // Counter already incremented before send(); close socket to force clean re-key on reconnect.
+      try { this.ws.close(4004, "Send failed"); } catch { /* ignore */ }
+      throw new OrcaTransportError("ORCA_RECONNECTING", `Orca send failed (${err instanceof Error ? err.message : String(err)})`, true);
+    }
   }
 
   private dispatchAuthenticatedMessage(msg: Record<string, unknown>): void {
@@ -481,11 +515,10 @@ export class OrcaTransport {
     }
     const id = `r_${this.rpcSeq++}_${crypto.randomBytes(4).toString("hex")}`;
     const timeoutMs = options.timeoutMs ?? 15_000;
-    // H1 §3.3: keyed (device-key) sockets MUST omit deviceToken on ordinary RPCs.
+    // H1 §3.3: top-level RPC frame is { id, method, params } (plus deviceToken only on non-keyed sockets).
     const request: Record<string, unknown> = this.auth.authKind === "device-key"
       ? { id, method, params }
       : { id, deviceToken: this.auth.deviceToken, method, params };
-    if (options.envelope) request.envelope = options.envelope;
 
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -555,7 +588,8 @@ export class OrcaTransport {
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     const intervalMs = Math.max(100, Math.min(5_000, Math.floor(this.watchdogIdleMs / 4)));
     this.watchdogTimer = setInterval(() => {
-      if (this.state !== "authenticated" || Date.now() - this.lastActivityMs < this.watchdogIdleMs) return;
+      if (this.state !== "authenticated" || this.probeInFlight || Date.now() - this.lastInboundActivityMs < this.watchdogIdleMs) return;
+      this.probeInFlight = true;
       void this.call("status.get", { probe: true }, { timeoutMs: this.watchdogProbeTimeoutMs })
         .then(() => { this.watchdogMisses = 0; })
         .catch(() => {
@@ -565,7 +599,8 @@ export class OrcaTransport {
             this.onLog?.("warn", "Orca liveness watchdog missed 3 probes; reconnecting");
             this.ws?.close(4003, "Watchdog timeout");
           }
-        });
+        })
+        .finally(() => { this.probeInFlight = false; });
     }, intervalMs);
     this.watchdogTimer.unref();
   }
@@ -617,10 +652,11 @@ export class OrcaTransport {
     this.closedByCaller = true;
     this.state = "closed";
     this.connectEpoch += 1;
+    this.pendingConnectAbort?.(new OrcaTransportError("CLOSED", "Orca transport closed"));
+    this.pendingConnectAbort = null;
     this.clearReconnectTimer();
     this.cleanupTimers();
-    this.subscriptions.clear();
-    this.earlySubEvents.clear();
+    this.clearSubscriptions();
     this.rejectAllPending(new OrcaTransportError("CLOSED", "Orca transport closed"));
     if (this.ws) { try { this.ws.close(1000, "Client closing"); } catch { /* ignore */ } this.ws = null; }
     this.e2ee = null;

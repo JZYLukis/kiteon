@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { CONTROL_CHARS_RE, isLoopbackHostname, validateBridgeWsUrl } from "@kiteon/bridge-sdk";
+import { CONTROL_CHARS_RE, isLoopbackHostname, validateBridgeHttpUrl, validateBridgeWsUrl } from "@kiteon/bridge-sdk";
 import { writeJsonAtomic } from "@kiteon/daemon";
 import { generateOrcaDeviceEd25519KeyPair, signOrcaDeviceProof } from "./orca-e2ee-v2.js";
 import { OrcaTransport, OrcaWebSocketFactory } from "./orca-transport.js";
@@ -213,10 +213,18 @@ export function parseOrcaPairingInput(
     }
     const relayUrl = typeof payload.relay.url === "string" ? payload.relay.url.trim() : undefined;
     if (relayUrl) {
-      validateBridgeWsUrl(relayUrl, {
-        label: "Orca relay URL",
-        allowInsecureRemote: Boolean(options.allowInsecureRemote),
-      });
+      const parsedRelay = new URL(relayUrl);
+      if (parsedRelay.protocol === "http:" || parsedRelay.protocol === "https:") {
+        validateBridgeHttpUrl(relayUrl, {
+          label: "Orca relay URL",
+          allowInsecureRemote: !options.enforceInsecureRemote || Boolean(options.allowInsecureRemote),
+        });
+      } else {
+        validateBridgeWsUrl(relayUrl, {
+          label: "Orca relay URL",
+          allowInsecureRemote: !options.enforceInsecureRemote || Boolean(options.allowInsecureRemote),
+        });
+      }
     }
     const inviteToken =
       typeof payload.relay.inviteToken === "string" ? payload.relay.inviteToken : undefined;
@@ -274,8 +282,7 @@ export function validateOrcaPairingCredentials(raw: unknown): OrcaPairingCredent
       typeof raw.deviceId !== "string" ||
       !raw.deviceId ||
       !decodeCanonicalBase64(raw.deviceEd25519PublicKeyB64, 32) ||
-      typeof raw.deviceEd25519PrivateKeyB64 !== "string" ||
-      !raw.deviceEd25519PrivateKeyB64
+      !decodeCanonicalBase64(raw.deviceEd25519PrivateKeyB64, 32)
     ) {
       throw new Error("Incomplete device-key credentials in orca-pairing.json");
     }
@@ -403,6 +410,12 @@ export async function runOrcaPairingHandshake(
   } = {},
 ): Promise<OrcaPairingCredentials> {
   const timeoutMs = options.timeoutMs ?? 10_000;
+  const deadline = Date.now() + timeoutMs;
+  const remainingMs = () => {
+    const left = deadline - Date.now();
+    if (left <= 0) throw new Error("Orca pairing handshake exceeded total timeout budget");
+    return left;
+  };
   const transport = new OrcaTransport({
     endpoint: parsed.endpoint,
     pinnedHostPublicKeyB64: parsed.hostPublicKeyB64,
@@ -414,7 +427,7 @@ export async function runOrcaPairingHandshake(
   });
 
   try {
-    const status: OrcaStatusResult | null = await transport.connect(timeoutMs);
+    const status: OrcaStatusResult | null = await transport.connect(remainingMs());
     const caps = new Set(status?.capabilities ?? []);
     const now = Date.now();
     const base: Omit<OrcaPairingCredentials, "authKind"> = {
@@ -451,7 +464,7 @@ export async function runOrcaPairingHandshake(
           deviceProofB64: proof,
           deviceLabel: options.deviceLabel ?? "Kiteon Mobile Cockpit",
         },
-        { timeoutMs: 6_000 },
+        { timeoutMs: Math.min(6_000, remainingMs()) },
       );
       if (!reg?.deviceId) {
         throw new Error("Orca pairing.registerDeviceKey did not return deviceId");
@@ -470,7 +483,7 @@ export async function runOrcaPairingHandshake(
       const exchanged = await transport.call<{ deviceToken?: string; token?: string }>(
         "pairing.exchangeTicket",
         {},
-        { timeoutMs: 6_000 },
+        { timeoutMs: Math.min(6_000, remainingMs()) },
       );
       const nextToken = exchanged?.deviceToken || exchanged?.token;
       if (nextToken) {

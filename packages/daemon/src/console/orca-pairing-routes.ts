@@ -109,15 +109,14 @@ export class OrcaPairingRouteHandler {
     if (!pairingInput.trim()) {
       return { status: 400, body: { ok: false, error: "pairingInput is required" } };
     }
-    // Scrub raw input immediately before any parsing or error logging.
-    this.hub.logHub.addRedactedSecret(pairingInput.trim());
-
     if (Buffer.byteLength(pairingInput, "utf8") > MAX_PAIRING_INPUT_BYTES) {
       return {
         status: 400,
         body: { ok: false, error: `Orca pairing input exceeds ${MAX_PAIRING_INPUT_BYTES} bytes limit` },
       };
     }
+    // Scrub raw input immediately after length guard, before any parsing or error logging (P2-3).
+    this.hub.logHub.addRedactedSecret(pairingInput.trim());
 
     const allowInsecureRemote = body.allowInsecureRemote === true;
     const mod = await this.hub.loadOrcaModule();
