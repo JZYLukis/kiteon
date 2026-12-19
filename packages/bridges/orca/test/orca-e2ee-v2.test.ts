@@ -1,0 +1,245 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { describe, it } from "node:test";
+import zlib from "node:zlib";
+import nacl from "tweetnacl";
+import {
+  decodePossiblyCompressedOrcaPayload,
+  decryptOrcaFrame,
+  deriveMobileE2EEV2Keys,
+  encodeMobileE2EEV2Transcript,
+  encryptOrcaFrame,
+  generateOrcaDeviceEd25519KeyPair,
+  MAX_CONSECUTIVE_DECRYPT_FAILURES,
+  ORCA_COMPRESSED_FRAME_MAGIC,
+  OrcaE2EEV2Session,
+  signOrcaDeviceProof,
+  validateMobileE2EEV2Hello,
+  validateMobileE2EEV2Ready,
+  verifyOrcaDeviceProof,
+} from "../src/orca-e2ee-v2.js";
+import { encodeCanonicalBase64 } from "../src/orca-types.js";
+
+function makeHelloReadyPair(options: {
+  transport: "direct" | "relay";
+  relayHostId?: string;
+  ciphers?: ("xsalsa20-poly1305" | "aes-256-gcm")[];
+  selectedCipher?: "xsalsa20-poly1305" | "aes-256-gcm";
+}) {
+  const clientKp = nacl.box.keyPair();
+  const desktopKp = nacl.box.keyPair();
+  const clientNonce = new Uint8Array(crypto.randomBytes(32));
+  const desktopNonce = new Uint8Array(crypto.randomBytes(32));
+  const context =
+    options.transport === "relay"
+      ? {
+          protocol: "orca-mobile-e2ee" as const,
+          initiator: "mobile" as const,
+          responder: "desktop" as const,
+          transport: "relay" as const,
+          relayHostId: options.relayHostId ?? "AbCdEfGhIjKlMnOp",
+        }
+      : {
+          protocol: "orca-mobile-e2ee" as const,
+          initiator: "mobile" as const,
+          responder: "desktop" as const,
+          transport: "direct" as const,
+        };
+  const hello = {
+    type: "e2ee_hello" as const,
+    v: 2 as const,
+    clientPublicKeyB64: encodeCanonicalBase64(clientKp.publicKey),
+    clientNonceB64: encodeCanonicalBase64(clientNonce),
+    capabilities: {
+      framing: [2] as [2],
+      payloadKinds: ["text", "binary"] as ["text", "binary"],
+      ...(options.ciphers ? { ciphers: options.ciphers } : {}),
+    },
+    context,
+  };
+  const ready = {
+    type: "e2ee_ready" as const,
+    v: 2 as const,
+    desktopPublicKeyB64: encodeCanonicalBase64(desktopKp.publicKey),
+    clientNonceB64: encodeCanonicalBase64(clientNonce),
+    desktopNonceB64: encodeCanonicalBase64(desktopNonce),
+    selection: {
+      framing: 2 as const,
+      payloadKinds: ["text", "binary"] as ["text", "binary"],
+      ...(options.ciphers ? { cipher: options.selectedCipher ?? options.ciphers[0] } : {}),
+    },
+    context,
+  };
+  return { clientKp, desktopKp, hello, ready };
+}
+
+describe("Orca E2EE v2 transcript, key schedule & framing", () => {
+  it("validates exact key sets and rejects extra/undefined cipher keys", () => {
+    const direct = makeHelloReadyPair({ transport: "direct" });
+    assert.ok(validateMobileE2EEV2Hello(direct.hello));
+    assert.ok(validateMobileE2EEV2Ready(direct.ready, direct.hello));
+
+    // Reject explicit ciphers: undefined
+    const badHello = {
+      ...direct.hello,
+      capabilities: { ...direct.hello.capabilities, ciphers: undefined },
+    };
+    assert.equal(validateMobileE2EEV2Hello(badHello), null);
+
+    // Reject direct context carrying relayHostId
+    const badCtxHello = {
+      ...direct.hello,
+      context: { ...direct.hello.context, relayHostId: "AbCdEfGhIjKlMnOp" },
+    };
+    assert.equal(validateMobileE2EEV2Hello(badCtxHello), null);
+
+    // Reject ready carrying cipher when hello omitted ciphers
+    const badReady = {
+      ...direct.ready,
+      selection: { ...direct.ready.selection, cipher: "xsalsa20-poly1305" },
+    };
+    assert.equal(validateMobileE2EEV2Ready(badReady, direct.hello), null);
+
+    // Reject unknown extra key
+    assert.equal(validateMobileE2EEV2Hello({ ...direct.hello, extra: 1 }), null);
+  });
+
+  it("encodes 24 TLV items without ciphers and 26 TLV items with ciphers, always writing relay-host-id", () => {
+    const countTlv = (buf: Uint8Array): string[] => {
+      const names: string[] = [];
+      const view = Buffer.from(buf);
+      let off = 0;
+      while (off < view.byteLength) {
+        const nameLen = view.readUInt32BE(off);
+        off += 4;
+        const name = view.subarray(off, off + nameLen).toString("utf8");
+        off += nameLen;
+        const valLen = view.readUInt32BE(off);
+        off += 4 + valLen;
+        names.push(name);
+      }
+      assert.equal(off, view.byteLength);
+      return names;
+    };
+
+    const directNoCiphers = makeHelloReadyPair({ transport: "direct" });
+    const fields24 = countTlv(encodeMobileE2EEV2Transcript(directNoCiphers));
+    assert.equal(fields24.length, 24);
+    assert.ok(fields24.includes("mobile-to-desktop.context.relay-host-id"));
+    assert.ok(fields24.includes("desktop-to-mobile.context.relay-host-id"));
+    assert.ok(!fields24.includes("mobile-to-desktop.capabilities.ciphers"));
+    assert.ok(!fields24.includes("desktop-to-mobile.selection.cipher"));
+
+    const relayWithCiphers = makeHelloReadyPair({
+      transport: "relay",
+      ciphers: ["aes-256-gcm", "xsalsa20-poly1305"],
+      selectedCipher: "aes-256-gcm",
+    });
+    const fields26 = countTlv(encodeMobileE2EEV2Transcript(relayWithCiphers));
+    assert.equal(fields26.length, 26);
+    assert.equal(fields26[7], "mobile-to-desktop.capabilities.ciphers");
+    assert.equal(fields26[20], "desktop-to-mobile.selection.cipher");
+  });
+
+  it("derives identical keys for client and desktop under both xsalsa20-poly1305 and aes-256-gcm", () => {
+    for (const cfg of [
+      { transport: "direct" as const },
+      {
+        transport: "direct" as const,
+        ciphers: ["aes-256-gcm", "xsalsa20-poly1305"] as ("aes-256-gcm" | "xsalsa20-poly1305")[],
+        selectedCipher: "aes-256-gcm" as const,
+      },
+    ]) {
+      const pair = makeHelloReadyPair(cfg);
+      const clientKeys = deriveMobileE2EEV2Keys(pair, pair.desktopKp.publicKey, pair.clientKp.secretKey);
+      const desktopKeys = deriveMobileE2EEV2Keys(pair, pair.clientKp.publicKey, pair.desktopKp.secretKey);
+      assert.equal(clientKeys.transcriptHashHex, desktopKeys.transcriptHashHex);
+      assert.deepEqual(clientKeys.mobileToDesktopKey, desktopKeys.mobileToDesktopKey);
+      assert.deepEqual(clientKeys.desktopToMobileKey, desktopKeys.desktopToMobileKey);
+      assert.deepEqual(clientKeys.sessionId, desktopKeys.sessionId);
+
+      const plaintext = Buffer.from('{"ok":true,"msg":"hello"}', "utf8");
+      const wire = encryptOrcaFrame(clientKeys, "mobile-to-desktop", "text", 0n, plaintext);
+      if (clientKeys.cipher === "aes-256-gcm") {
+        assert.equal(wire.byteLength, 12 + 16 + plaintext.byteLength);
+      } else {
+        assert.equal(wire.byteLength, 24 + 16 + 42 + plaintext.byteLength);
+      }
+      const decrypted = decryptOrcaFrame(desktopKeys, "mobile-to-desktop", "text", 0n, wire);
+      assert.deepEqual(Buffer.from(decrypted!), plaintext);
+
+      // Counter replay/skip rejected
+      assert.equal(decryptOrcaFrame(desktopKeys, "mobile-to-desktop", "text", 1n, wire), null);
+      // Tampered tag rejected
+      const tampered = wire.slice();
+      tampered[tampered.byteLength - 1]! ^= 0xff;
+      assert.equal(decryptOrcaFrame(desktopKeys, "mobile-to-desktop", "text", 0n, tampered), null);
+    }
+  });
+
+  it("rejects legacy v1 downgrade and pinned host public key mismatch", () => {
+    const desktopKp = nacl.box.keyPair();
+    const wrongKp = nacl.box.keyPair();
+    const pinnedB64 = encodeCanonicalBase64(desktopKp.publicKey);
+    const session = new OrcaE2EEV2Session({ pinnedHostPublicKeyB64: pinnedB64 });
+
+    const v1Res = session.acceptReady({ type: "e2ee_ready", v: 1 });
+    assert.equal(v1Res.ok, false);
+    if (!v1Res.ok) assert.equal(v1Res.code, "downgrade_refused");
+
+    const mismatchRes = session.acceptReady({
+      type: "e2ee_ready",
+      v: 2,
+      desktopPublicKeyB64: encodeCanonicalBase64(wrongKp.publicKey),
+      clientNonceB64: session.pendingHello.clientNonceB64,
+      desktopNonceB64: encodeCanonicalBase64(new Uint8Array(crypto.randomBytes(32))),
+      selection: { framing: 2, payloadKinds: ["text", "binary"] },
+      context: session.pendingHello.context,
+    });
+    assert.equal(mismatchRes.ok, false);
+    if (!mismatchRes.ok) assert.equal(mismatchRes.code, "host_key_mismatch");
+  });
+
+  it("triggers disconnect after 5 consecutive decrypt failures and rejects non-canonical base64", () => {
+    const desktopKp = nacl.box.keyPair();
+    const pinnedB64 = encodeCanonicalBase64(desktopKp.publicKey);
+    const session = new OrcaE2EEV2Session({ pinnedHostPublicKeyB64: pinnedB64 });
+    const accepted = session.acceptReady({
+      type: "e2ee_ready",
+      v: 2,
+      desktopPublicKeyB64: pinnedB64,
+      clientNonceB64: session.pendingHello.clientNonceB64,
+      desktopNonceB64: encodeCanonicalBase64(new Uint8Array(crypto.randomBytes(32))),
+      selection: { framing: 2, payloadKinds: ["text", "binary"] },
+      context: session.pendingHello.context,
+    });
+    assert.equal(accepted.ok, true);
+
+    for (let i = 1; i < MAX_CONSECUTIVE_DECRYPT_FAILURES; i += 1) {
+      const r = session.openIncoming("not!canonical", false);
+      assert.equal(r.ok, false);
+      if (!r.ok) assert.equal(r.shouldDisconnect, false);
+    }
+    const last = session.openIncoming("AAAA", false);
+    assert.equal(last.ok, false);
+    if (!last.ok) assert.equal(last.shouldDisconnect, true);
+  });
+
+  it("signs and verifies Ed25519 device proofs with domain separation", () => {
+    const kp = generateOrcaDeviceEd25519KeyPair();
+    const transcriptHash = new Uint8Array(crypto.randomBytes(32));
+    const regProof = signOrcaDeviceProof("register", transcriptHash, kp.privateKeyB64);
+    assert.equal(verifyOrcaDeviceProof("register", transcriptHash, kp.publicKeyB64, regProof), true);
+    assert.equal(verifyOrcaDeviceProof("auth", transcriptHash, kp.publicKeyB64, regProof), false);
+    const authProof = signOrcaDeviceProof("auth", transcriptHash, kp.privateKeyB64);
+    assert.equal(verifyOrcaDeviceProof("auth", transcriptHash, kp.publicKeyB64, authProof), true);
+  });
+
+  it("decompresses 0x7a binary frames safely and enforces maxOutputLength bomb guard", () => {
+    const payload = Buffer.from("hello compressed orca ".repeat(50), "utf8");
+    const gz = zlib.gzipSync(payload);
+    const framed = Buffer.concat([Buffer.from([ORCA_COMPRESSED_FRAME_MAGIC]), gz]);
+    assert.equal(decodePossiblyCompressedOrcaPayload(framed, true, 4096), payload.toString("utf8"));
+    assert.throws(() => decodePossiblyCompressedOrcaPayload(framed, true, 128));
+  });
+});

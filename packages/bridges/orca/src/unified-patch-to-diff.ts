@@ -1,0 +1,289 @@
+import { compactDiffTexts, DiffContent } from "@kiteon/protocol";
+
+export interface EditPatchHunk {
+  oldStart?: number;
+  newStart?: number;
+  lines?: string[];
+  oldLines?: string[];
+  newLines?: string[];
+}
+
+export interface EditPatchPayload {
+  path?: string;
+  filePath?: string;
+  hunks?: EditPatchHunk[];
+}
+
+interface ParsedFileSection {
+  path: string;
+  isNewFile: boolean;
+  isDeletedFile: boolean;
+  isBinary: boolean;
+  oldLines: string[];
+  newLines: string[];
+  hasHunks: boolean;
+}
+
+function stripDiffPrefix(rawPath: string): string {
+  const cleaned = rawPath.trim().replace(/^"(.*)"$/, "$1");
+  if (cleaned === "/dev/null") return "";
+  if (cleaned.startsWith("a/") || cleaned.startsWith("b/")) {
+    return cleaned.slice(2);
+  }
+  return cleaned;
+}
+
+function parseDiffGitHeader(line: string): { oldPath: string; newPath: string } | null {
+  const rest = line.slice("diff --git ".length).trim();
+  const quoted = /^"a\/(.+)"\s+"b\/(.+)"$/.exec(rest);
+  if (quoted) {
+    return { oldPath: quoted[1]!, newPath: quoted[2]! };
+  }
+  const simple = /^a\/(.+?)\s+b\/(.+)$/.exec(rest);
+  if (simple) {
+    return { oldPath: simple[1]!, newPath: simple[2]! };
+  }
+  return null;
+}
+
+function finalizeSection(section: ParsedFileSection, fallbackPath?: string): DiffContent | null {
+  const resolvedPath = section.path || fallbackPath || "changes";
+  if (section.isBinary) {
+    return {
+      path: resolvedPath,
+      newText: "[binary file changed]",
+    };
+  }
+  if (!section.hasHunks) {
+    return null;
+  }
+  const rawNew = section.newLines.join("\n");
+  if (section.isNewFile) {
+    const compacted = compactDiffTexts(undefined, rawNew);
+    return {
+      path: resolvedPath,
+      newText: compacted.newText,
+    };
+  }
+  const rawOld = section.oldLines.join("\n");
+  const compacted = compactDiffTexts(rawOld, rawNew);
+  return {
+    path: resolvedPath,
+    ...(compacted.oldText !== undefined ? { oldText: compacted.oldText } : {}),
+    newText: compacted.newText,
+  };
+}
+
+/**
+ * Converts a single-file or multi-file unified patch into Kiteon `DiffContent[]`
+ * records compatible with the mobile inline/split diff viewer.
+ */
+export function parseUnifiedPatchToDiffContents(
+  patchText: string,
+  options?: { itemPath?: string; paths?: readonly string[] },
+): DiffContent[] {
+  if (!patchText || typeof patchText !== "string") {
+    return [];
+  }
+  const fallbackPath =
+    options?.itemPath ||
+    (options?.paths && options.paths.length === 1 ? options.paths[0] : undefined) ||
+    "changes";
+  const normalized = patchText.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+
+  const sections: ParsedFileSection[] = [];
+  let current: ParsedFileSection | null = null;
+  let inHunk = false;
+  let hunkCountInSection = 0;
+
+  const ensureSection = (initialPath = ""): ParsedFileSection => {
+    if (!current) {
+      current = {
+        path: initialPath,
+        isNewFile: false,
+        isDeletedFile: false,
+        isBinary: false,
+        oldLines: [],
+        newLines: [],
+        hasHunks: false,
+      };
+      sections.push(current);
+      hunkCountInSection = 0;
+    }
+    return current;
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+
+    if (line.startsWith("diff --git ")) {
+      const header = parseDiffGitHeader(line);
+      current = {
+        path: header ? header.newPath || header.oldPath : "",
+        isNewFile: false,
+        isDeletedFile: false,
+        isBinary: false,
+        oldLines: [],
+        newLines: [],
+        hasHunks: false,
+      };
+      sections.push(current);
+      inHunk = false;
+      hunkCountInSection = 0;
+      continue;
+    }
+
+    if (line.startsWith("Binary files ") || line.startsWith("GIT binary patch")) {
+      const sec = ensureSection(fallbackPath);
+      sec.isBinary = true;
+      inHunk = false;
+      continue;
+    }
+
+    if (line.startsWith("new file mode ")) {
+      ensureSection().isNewFile = true;
+      continue;
+    }
+    if (line.startsWith("deleted file mode ")) {
+      ensureSection().isDeletedFile = true;
+      continue;
+    }
+
+    if (line.startsWith("--- ")) {
+      const sec = current && !current.hasHunks && !current.isBinary ? current : null;
+      const target = sec ?? ensureSection();
+      const rawOld = line.slice(4).split("\t")[0] ?? "";
+      if (rawOld.trim() === "/dev/null") {
+        target.isNewFile = true;
+      } else if (!target.path) {
+        target.path = stripDiffPrefix(rawOld);
+      }
+      inHunk = false;
+      continue;
+    }
+
+    if (line.startsWith("+++ ")) {
+      const target = ensureSection();
+      const rawNew = line.slice(4).split("\t")[0] ?? "";
+      if (rawNew.trim() === "/dev/null") {
+        target.isDeletedFile = true;
+      } else {
+        target.path = stripDiffPrefix(rawNew) || target.path;
+      }
+      inHunk = false;
+      continue;
+    }
+
+    if (line.startsWith("@@ ")) {
+      const target = ensureSection(fallbackPath);
+      if (hunkCountInSection > 0) {
+        target.oldLines.push("...");
+        target.newLines.push("...");
+      }
+      hunkCountInSection += 1;
+      target.hasHunks = true;
+      inHunk = true;
+      continue;
+    }
+
+    if (!inHunk) {
+      if (
+        line.startsWith("index ") ||
+        line.startsWith("similarity index ") ||
+        line.startsWith("rename from ") ||
+        line.startsWith("rename to ") ||
+        line.startsWith("old mode ") ||
+        line.startsWith("new mode ") ||
+        line === ""
+      ) {
+        continue;
+      }
+      continue;
+    }
+
+    const target = ensureSection(fallbackPath);
+    if (line.startsWith("+")) {
+      target.newLines.push(line.slice(1));
+    } else if (line.startsWith("-")) {
+      target.oldLines.push(line.slice(1));
+    } else if (line.startsWith(" ")) {
+      const text = line.slice(1);
+      target.oldLines.push(text);
+      target.newLines.push(text);
+    } else if (line.startsWith("\\ No newline at end of file")) {
+      continue;
+    } else if (line.startsWith("... [truncated") || line.startsWith("… [truncated")) {
+      target.oldLines.push(line);
+      target.newLines.push(line);
+    }
+  }
+
+  const diffs: DiffContent[] = [];
+  for (const section of sections) {
+    const finalized = finalizeSection(section, fallbackPath);
+    if (finalized) {
+      diffs.push(finalized);
+    }
+  }
+
+  if (diffs.length === 0 && options?.itemPath && patchText.includes("[truncated")) {
+    return [{ path: options.itemPath, newText: patchText.slice(0, 4096) }];
+  }
+  return diffs;
+}
+
+/**
+ * Converts structured tool-result `editPatch.hunks` into `DiffContent[]`.
+ */
+export function convertEditPatchHunksToDiffContents(
+  editPatch: EditPatchPayload | null | undefined,
+  fallbackPath = "changes",
+): DiffContent[] {
+  if (!editPatch || !Array.isArray(editPatch.hunks) || editPatch.hunks.length === 0) {
+    return [];
+  }
+  const filePath = editPatch.path || editPatch.filePath || fallbackPath;
+  const oldLines: string[] = [];
+  const newLines: string[] = [];
+
+  for (let idx = 0; idx < editPatch.hunks.length; idx += 1) {
+    const hunk = editPatch.hunks[idx]!;
+    if (idx > 0) {
+      oldLines.push("...");
+      newLines.push("...");
+    }
+    if (Array.isArray(hunk.lines)) {
+      for (const rawLine of hunk.lines) {
+        if (rawLine.startsWith("+")) {
+          newLines.push(rawLine.slice(1));
+        } else if (rawLine.startsWith("-")) {
+          oldLines.push(rawLine.slice(1));
+        } else if (rawLine.startsWith(" ")) {
+          const text = rawLine.slice(1);
+          oldLines.push(text);
+          newLines.push(text);
+        } else {
+          oldLines.push(rawLine);
+          newLines.push(rawLine);
+        }
+      }
+    } else {
+      if (Array.isArray(hunk.oldLines)) {
+        oldLines.push(...hunk.oldLines);
+      }
+      if (Array.isArray(hunk.newLines)) {
+        newLines.push(...hunk.newLines);
+      }
+    }
+  }
+
+  const compacted = compactDiffTexts(oldLines.join("\n"), newLines.join("\n"));
+  return [
+    {
+      path: filePath,
+      ...(compacted.oldText !== undefined ? { oldText: compacted.oldText } : {}),
+      newText: compacted.newText,
+    },
+  ];
+}
