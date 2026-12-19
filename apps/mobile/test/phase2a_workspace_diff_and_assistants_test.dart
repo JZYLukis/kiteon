@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kiteon_client/kiteon_client.dart';
@@ -12,6 +14,7 @@ import 'package:kiteon_mobile/ui/question_step_dots.dart';
 import 'package:kiteon_mobile/ui/task_home_list_items.dart';
 import 'package:kiteon_mobile/ui/task_home_model.dart';
 import 'package:kiteon_mobile/ui/workspace_diff_inspector_body.dart';
+import 'package:kiteon_mobile/ui/workspace_diff_sheet.dart';
 import 'package:kiteon_mobile/ui/workspace_tree_ordering.dart';
 
 Widget _wrap(Widget child, {double width = 390, double height = 700}) {
@@ -122,11 +125,182 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('workspace_diff_binary_placeholder')), findsOneWidget);
 
+      // Go back, tap too_large file -> honest placeholder
+      await tester.tap(find.byIcon(Icons.arrow_back_ios_new));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('workspace_diff_entry_untracked_dump.log')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('workspace_diff_too_large_placeholder')), findsOneWidget);
+
+      // Go back, tap text file -> renders diff content
+      await tester.tap(find.byIcon(Icons.arrow_back_ios_new));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('workspace_diff_entry_unstaged_lib/app.dart')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('final a = 2;'), findsWidgets);
+
       // Switch to Session tab
       await tester.tap(find.byKey(const Key('diff_source_session_pill')));
       await tester.pumpAndSettle();
       expect(find.textContaining('turn.dart'), findsWidgets);
 
+      ctrl.dispose();
+    });
+
+    testWidgets('P1-1, P1-2, P1-3 & P2-2: LRU eviction, force refresh invalidates stale inflight, staged/unstaged same path isolation, readError & truncated UI',
+        (tester) async {
+      // P1-1: LRU eviction
+      final lruCtrl = WorkspaceDiffController(
+        maxSnapshots: 2,
+        maxFileDiffs: 2,
+        fetchChanges: ({workspaceId, threadId}) async =>
+            WorkspaceChangesSnapshot(supported: true, workspaceId: workspaceId, entries: const []),
+        fetchFileDiff: ({required path, workspaceId, threadId, area, staged, oldPath}) async =>
+            WorkspaceFileDiffResult.text(diff: DiffContent(path: path, oldText: 'a', newText: 'b')),
+      );
+      await lruCtrl.loadChanges(key: 'k1', workspaceId: 'w1');
+      await lruCtrl.loadChanges(key: 'k2', workspaceId: 'w2');
+      await lruCtrl.loadChanges(key: 'k3', workspaceId: 'w3');
+      expect(lruCtrl.snapshotFor('k1'), isNull);
+      expect(lruCtrl.snapshotFor('k2'), isNotNull);
+      expect(lruCtrl.snapshotFor('k3'), isNotNull);
+      lruCtrl.clear();
+      expect(lruCtrl.snapshotFor('k2'), isNull);
+      lruCtrl.dispose();
+
+      // P1-3 & P2-2: same path staged vs unstaged + truncated banner + readError retry
+      final ctrl = WorkspaceDiffController(
+        fetchChanges: ({workspaceId, threadId}) async => const WorkspaceChangesSnapshot(
+          supported: true,
+          truncated: true,
+          totalCount: 600,
+          entries: [
+            WorkspaceChangeEntry(path: 'dup.dart', status: 'modified', area: 'staged'),
+            WorkspaceChangeEntry(path: 'dup.dart', status: 'modified', area: 'unstaged'),
+          ],
+        ),
+        fetchFileDiff: ({required path, workspaceId, threadId, area, staged, oldPath}) async =>
+            WorkspaceFileDiffResult.text(
+              diff: DiffContent(path: path, oldText: 'old', newText: area == 'staged' ? 'STAGED_NEW' : 'UNSTAGED_NEW'),
+            ),
+      );
+      const tKey = 'h|ws:dup';
+      await tester.pumpWidget(_wrap(
+        WorkspaceDiffInspectorBody(
+          controller: ctrl,
+          targetKey: tKey,
+          workspaceDiffSupported: true,
+          sessionDiffs: const [],
+          strings: s,
+          workspaceId: 'dup',
+        ),
+        width: 420,
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('workspace_diff_truncated_banner')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('workspace_diff_entry_unstaged_dup.dart')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('UNSTAGED_NEW'), findsWidgets);
+      ctrl.dispose();
+
+      // P2-2: readError stays in workspace source and displays Retry
+      final errCtrl = WorkspaceDiffController(
+        fetchChanges: ({workspaceId, threadId}) async => const WorkspaceChangesSnapshot(
+          supported: true,
+          readError: 'git index locked',
+          entries: [],
+        ),
+        fetchFileDiff: ({required path, workspaceId, threadId, area, staged, oldPath}) async =>
+            throw UnimplementedError(),
+      );
+      await tester.pumpWidget(_wrap(
+        WorkspaceDiffInspectorBody(
+          controller: errCtrl,
+          targetKey: 'h|ws:err',
+          workspaceDiffSupported: true,
+          sessionDiffs: const [DiffContent(path: 'turn.dart', oldText: 'a', newText: 'b')],
+          strings: s,
+          workspaceId: 'err',
+        ),
+        width: 420,
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('workspace_diff_read_error')), findsOneWidget);
+      expect(find.byKey(const Key('workspace_diff_read_error_retry_btn')), findsOneWidget);
+      errCtrl.dispose();
+    });
+
+    test('P1-2: force refresh invalidates stale in-flight file diff and refetches selected entry',
+        () async {
+      final staleCompleter = Completer<WorkspaceFileDiffResult>();
+      var diffCalls = 0;
+      final raceCtrl = WorkspaceDiffController(
+        fetchChanges: ({workspaceId, threadId}) async => const WorkspaceChangesSnapshot(
+          supported: true,
+          entries: [WorkspaceChangeEntry(path: 'race.dart', status: 'modified', area: 'unstaged')],
+        ),
+        fetchFileDiff: ({required path, workspaceId, threadId, area, staged, oldPath}) async {
+          diffCalls += 1;
+          if (diffCalls == 1) return staleCompleter.future;
+          return const WorkspaceFileDiffResult.text(
+            diff: DiffContent(path: 'race.dart', oldText: 'v1', newText: 'FRESH_V2'),
+          );
+        },
+      );
+      await raceCtrl.loadChanges(key: 'rk', workspaceId: 'rw');
+      raceCtrl.setSelectedEntry('rk', const WorkspaceSelectedEntry(path: 'race.dart', area: 'unstaged'));
+      final firstLoad = raceCtrl.loadFileDiff(
+        key: 'rk',
+        entry: const WorkspaceChangeEntry(path: 'race.dart', status: 'modified', area: 'unstaged'),
+        workspaceId: 'rw',
+      );
+      await raceCtrl.loadChanges(key: 'rk', workspaceId: 'rw', force: true);
+      await Future<void>.delayed(Duration.zero);
+      staleCompleter.complete(const WorkspaceFileDiffResult.text(
+        diff: DiffContent(path: 'race.dart', oldText: 'v0', newText: 'STALE_V1'),
+      ));
+      await firstLoad;
+      final fk = WorkspaceDiffController.fileCacheKey(targetKey: 'rk', path: 'race.dart', area: 'unstaged');
+      expect(raceCtrl.fileDiffFor(fk)?.diff?.newText, 'FRESH_V2');
+      raceCtrl.dispose();
+    });
+
+    testWidgets('P1-5: narrow WorkspaceDiffSheet shows error & Retry on file diff failure',
+        (tester) async {
+      var failFile = true;
+      final ctrl = WorkspaceDiffController(
+        fetchChanges: ({workspaceId, threadId}) async => const WorkspaceChangesSnapshot(
+          supported: true,
+          entries: [WorkspaceChangeEntry(path: 'x.dart', status: 'modified', area: 'unstaged')],
+        ),
+        fetchFileDiff: ({required path, workspaceId, threadId, area, staged, oldPath}) async {
+          if (failFile) throw StateError('network boom');
+          return const WorkspaceFileDiffResult.binary(path: 'x.dart');
+        },
+      );
+      await tester.pumpWidget(_wrap(
+        Builder(
+          builder: (ctx) => ElevatedButton(
+            onPressed: () => showWorkspaceDiffSheet(
+              context: ctx,
+              controller: ctrl,
+              targetKey: 'h|ws:s',
+              strings: sEn,
+              workspaceId: 's',
+            ),
+            child: const Text('Open'),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('workspace_diff_entry_unstaged_x.dart')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('network boom'), findsOneWidget);
+      failFile = false;
+      await tester.tap(find.text(sEn.workspaceDiffRetry));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('workspace_diff_binary_placeholder')), findsOneWidget);
       ctrl.dispose();
     });
 
@@ -329,38 +503,41 @@ void main() {
         latestActivityAt: 0,
         lineageDepth: 2,
       );
-      await tester.pumpWidget(_wrap(
-        ListView(
-          children: [
-            AssistantSectionHeader(
-              strings: s,
-              count: 1,
-              running: 0,
-              waiting: 1,
-              collapsed: false,
-              compact: true,
-              onToggle: () {},
-            ),
-            AssistantWorkspaceRow(
-              workspace: botWs,
-              threads: const [],
-              strings: s,
-              running: 1,
-              waiting: 0,
-              unread: 0,
-              compact: true,
-              selected: false,
-              onTap: () {},
-            ),
-            TaskHomeCompactWorkspaceRow(
-              item: item,
-              selected: false,
-              strings: s,
-              onTap: () {},
-            ),
-          ],
+      await tester.pumpWidget(MediaQuery(
+        data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+        child: _wrap(
+          ListView(
+            children: [
+              AssistantSectionHeader(
+                strings: s,
+                count: 1,
+                running: 0,
+                waiting: 1,
+                collapsed: false,
+                compact: true,
+                onToggle: () {},
+              ),
+              AssistantWorkspaceRow(
+                workspace: botWs,
+                threads: const [],
+                strings: s,
+                running: 1,
+                waiting: 0,
+                unread: 0,
+                compact: true,
+                selected: false,
+                onTap: () {},
+              ),
+              TaskHomeCompactWorkspaceRow(
+                item: item,
+                selected: false,
+                strings: s,
+                onTap: () {},
+              ),
+            ],
+          ),
+          width: 220,
         ),
-        width: 220,
       ));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
@@ -392,6 +569,30 @@ void main() {
       expect(find.textContaining('Office Mac'), findsOneWidget);
       await tester.tap(find.byKey(const Key('interaction_receipt_view_plan_r1')));
       expect(viewed, isTrue);
+
+      // P2-9: cancelled desktop receipt has no contradictory wording; all-empty renders nothing
+      const cancelledEntry = TimelineEntry(
+        id: 'r_cancel',
+        seq: 6,
+        kind: TimelineEntryKind.interactionReceipt,
+        text: '',
+        receiptDevice: PermissionResolvedDevice(kind: 'desktop', name: 'Office Mac'),
+        receiptState: 'cancelled',
+      );
+      await tester.pumpWidget(_wrap(InteractionReceiptRow(entry: cancelledEntry, strings: sEn)));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Resolved on'), findsNothing);
+      expect(find.textContaining('Cancelled (Office Mac)'), findsOneWidget);
+
+      const emptyEntry = TimelineEntry(
+        id: 'r_empty',
+        seq: 7,
+        kind: TimelineEntryKind.interactionReceipt,
+        text: '',
+      );
+      await tester.pumpWidget(_wrap(InteractionReceiptRow(entry: emptyEntry, strings: sEn)));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('interaction_receipt_r_empty')), findsNothing);
     });
 
     testWidgets('QuestionStepDots jumps directly between steps', (tester) async {

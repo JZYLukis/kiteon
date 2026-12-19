@@ -256,5 +256,64 @@ void main() {
       expect(jsonRoundTrip?.kind, TimelineEntryKind.interactionReceipt);
       expect(jsonRoundTrip?.receiptDevice?.name, 'Workstation');
     });
+
+    test('P2-1 & P2-12: enum normalization, equality/hashCode, strict URL & malformed diff handling', () {
+      final normalized = WorkspaceChangeEntry.tryFromJson({
+        'path': 'src/a.dart',
+        'status': 'weird_status',
+        'area': 'weird_area',
+        'additions': 2,
+      });
+      expect(normalized?.status, 'modified');
+      expect(normalized?.area, 'unstaged');
+      expect(
+        normalized,
+        equals(const WorkspaceChangeEntry(
+          path: 'src/a.dart',
+          status: 'modified',
+          area: 'unstaged',
+          additions: 2,
+        )),
+      );
+      expect(
+        normalized.hashCode,
+        equals(const WorkspaceChangeEntry(
+          path: 'src/a.dart',
+          status: 'modified',
+          area: 'unstaged',
+          additions: 2,
+        ).hashCode),
+      );
+
+      final s1 = WorkspaceChangesSnapshot.fromJson({'supported': true, 'entries': [normalized!.toJson()]});
+      final s2 = WorkspaceChangesSnapshot.fromJson({'supported': true, 'entries': [normalized.toJson()]});
+      expect(s1, equals(s2));
+      expect(s1.hashCode, equals(s2.hashCode));
+
+      final d1 = WorkspaceFileDiffResult.fromJson({'kind': 'binary', 'path': 'a.bin', 'isImage': false});
+      final d2 = WorkspaceFileDiffResult.fromJson({'kind': 'binary', 'path': 'a.bin', 'isImage': false});
+      expect(d1, equals(d2));
+      expect(d1.hashCode, equals(d2.hashCode));
+
+      expect(sanitizeWorkspaceReviewUrl('https:github.com/org/repo/pull/1'), isNull);
+      expect(sanitizeWorkspaceReviewUrl('https://github.com/\x00bad'), isNull);
+      expect(sanitizeWorkspaceReviewUrl('https://example.com/${'a' * 2100}'), isNull);
+      expect(BackendCapabilityExtensions.tryFromJson({'workspaceDiff': 'yes', 'future': 123}), isNull);
+      expect(() => WorkspaceFileDiffResult.fromJson({'kind': 'unknown'}), throwsFormatException);
+      expect(() => WorkspaceFileDiffResult.fromJson({'kind': 'text'}), throwsFormatException);
+
+      final conn = ConnectorCapabilitySummary(
+        connectorId: 'orca',
+        displayName: 'Orca',
+        status: ConnectorHealthStatus.online,
+        continuityMode: BackendContinuityMode.liveDesktop,
+        protocolSummary: 'Orca',
+        deleteSemantics: ThreadDeleteSemantics.archive,
+        capabilities: _allNativeCaps(),
+        extensions: const BackendCapabilityExtensions(workspaceDiff: true),
+      );
+      final connRt = ConnectorCapabilitySummary.fromJson(conn.toJson());
+      expect(connRt.extensions?.workspaceDiff, isTrue);
+    });
   });
 }

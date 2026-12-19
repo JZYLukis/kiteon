@@ -371,6 +371,7 @@ Future<void> runWorkspaceActionsFlow(
   required ValueChanged<String> onNotice,
   required Future<void> Function(WorkspaceDescriptor workspace)
       onCreateTabInWorkspace,
+  bool codeHighlightEnabled = true,
 }) async {
   final action = await showWorkspaceActionsSheet(
     context,
@@ -394,6 +395,7 @@ Future<void> runWorkspaceActionsFlow(
       strings: strings,
       workspaceId: liveWorkspace.workspaceId,
       title: liveWorkspace.title,
+      codeHighlightEnabled: codeHighlightEnabled,
     );
     return;
   }

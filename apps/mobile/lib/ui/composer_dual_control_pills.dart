@@ -60,15 +60,17 @@ class DualPlanPermissionPills extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          ToolbarPill(
-            key: const Key('plan_mode_toggle_btn'),
-            icon: isPlan ? Icons.lightbulb : Icons.lightbulb_outline,
-            iconColor: isPlan ? c.interactionAskForeground : c.foregroundSubtle,
-            label: isPlan ? strings.dualControlPlanOn : strings.dualControlPlanLabel,
-            labelColor: isPlan ? c.interactionAskForeground : c.foregroundSubtle,
-            outlined: !isPlan,
-            minHeight: 30,
-            onTap: connected ? onTogglePlan : null,
+          Flexible(
+            child: ToolbarPill(
+              key: const Key('plan_mode_toggle_btn'),
+              icon: isPlan ? Icons.lightbulb : Icons.lightbulb_outline,
+              iconColor: isPlan ? c.interactionAskForeground : c.foregroundSubtle,
+              label: isPlan ? strings.dualControlPlanOn : strings.dualControlPlanLabel,
+              labelColor: isPlan ? c.interactionAskForeground : c.foregroundSubtle,
+              outlined: !isPlan,
+              minHeight: 30,
+              onTap: connected ? onTogglePlan : null,
+            ),
           ),
           const SizedBox(width: 6),
           Flexible(

@@ -1529,6 +1529,7 @@ class _StructuredQuestionFormState extends State<_StructuredQuestionForm> {
             totalSteps: widget.questions.length,
             currentStep: safeStep,
             isStepAnswered: _isQuestionAnswered,
+            isZh: s.isZh,
             onSelectStep: (idx) => setState(() => _stepIndex = idx),
           ),
           const SizedBox(height: 6),

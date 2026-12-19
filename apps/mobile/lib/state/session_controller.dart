@@ -300,8 +300,10 @@ class SessionController extends ChangeNotifier
       _capabilitiesMapForThread(thread)?.historyPagination.isSupported ?? true;
 
   bool supportsWorkspaceDiffFor(ThreadSummary? thread) {
+    if (thread == null || thread.isAssistantThread) return false;
     final conn = connectorForThread(thread);
     if (conn != null) return conn.extensions?.workspaceDiff ?? false;
+    if (isMultiConnector) return false;
     return _backendCapabilities?.extensions?.workspaceDiff ?? false;
   }
 
@@ -311,6 +313,9 @@ class SessionController extends ChangeNotifier
     if (cid != null && cid.isNotEmpty) {
       final conn = _backendCapabilities?.connectorById(cid);
       if (conn != null) return conn.extensions?.workspaceDiff ?? false;
+      if (isMultiConnector) return false;
+    } else if (isMultiConnector) {
+      return false;
     }
     return _backendCapabilities?.extensions?.workspaceDiff ?? false;
   }
@@ -1318,6 +1323,9 @@ class SessionController extends ChangeNotifier
       if (isExplicitUnsupported || isReconnect) {
         final hadValue = _backendCapabilities != null;
         _backendCapabilities = null;
+        if (isReconnect) {
+          workspaceDiffController.clear();
+        }
         if (notify && hadValue) {
           _safeNotify();
         }
@@ -1464,6 +1472,7 @@ class SessionController extends ChangeNotifier
     _completions.resetWorkspaceTracking();
     _timelines.clear();
     _timelineLru.clear();
+    workspaceDiffController.clear();
     _usageSnapshot = null;
     _loadingUsage = false;
     _usageEpoch += 1;

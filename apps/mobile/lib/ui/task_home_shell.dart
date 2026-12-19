@@ -1118,6 +1118,7 @@ class _TaskHomeShellState extends State<TaskHomeShell>
         onNotice: _showNotice,
         onCreateTabInWorkspace: (ws) =>
             _showCreateThreadDialog(lockedWorkspace: ws),
+        codeHighlightEnabled: widget.codeHighlightEnabled,
       );
 
   void _acknowledgeCapabilityBanner(

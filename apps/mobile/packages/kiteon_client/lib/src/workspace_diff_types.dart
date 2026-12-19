@@ -3,20 +3,22 @@ import 'package:meta/meta.dart';
 import 'protocol_types.dart';
 
 final RegExp _controlCharsRe = RegExp(r'[\x00-\x1f\x7f]');
+final RegExp _httpWithSlashesRe = RegExp(r'^https?://', caseSensitive: false);
 
 String? sanitizeWorkspaceReviewUrl(Object? raw) {
   if (raw is! String) return null;
   final trimmed = raw.trim();
   if (trimmed.isEmpty ||
       trimmed.length > 2048 ||
-      _controlCharsRe.hasMatch(trimmed)) {
+      _controlCharsRe.hasMatch(trimmed) ||
+      !_httpWithSlashesRe.hasMatch(trimmed)) {
     return null;
   }
   final uri = Uri.tryParse(trimmed);
   if (uri == null) return null;
   if (uri.scheme != 'https' && uri.scheme != 'http') return null;
   if (uri.host.isEmpty) return null;
-  return trimmed;
+  return uri.toString();
 }
 
 @immutable
@@ -229,12 +231,30 @@ class WorkspaceChangeEntry {
         if (binary) 'binary': true,
       };
 
+  static const Set<String> _validStatuses = {
+    'modified',
+    'added',
+    'deleted',
+    'renamed',
+    'untracked',
+    'copied',
+    'conflicted',
+  };
+  static const Set<String> _validAreas = {
+    'staged',
+    'unstaged',
+    'untracked',
+    'branch',
+  };
+
   static WorkspaceChangeEntry? tryFromJson(Object? raw) {
     if (raw is! Map<Object?, Object?>) return null;
     final path = raw['path'];
     if (path is! String || path.isEmpty) return null;
-    final status = raw['status'] is String ? raw['status']! as String : 'modified';
-    final area = raw['area'] is String ? raw['area']! as String : 'unstaged';
+    final rawStatus = raw['status'] is String ? raw['status']! as String : 'modified';
+    final rawArea = raw['area'] is String ? raw['area']! as String : 'unstaged';
+    final status = _validStatuses.contains(rawStatus) ? rawStatus : 'modified';
+    final area = _validAreas.contains(rawArea) ? rawArea : 'unstaged';
     return WorkspaceChangeEntry(
       path: path,
       oldPath: raw['oldPath'] is String ? raw['oldPath']! as String : null,
@@ -245,6 +265,22 @@ class WorkspaceChangeEntry {
       binary: raw['binary'] == true,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WorkspaceChangeEntry &&
+          path == other.path &&
+          oldPath == other.oldPath &&
+          status == other.status &&
+          area == other.area &&
+          additions == other.additions &&
+          deletions == other.deletions &&
+          binary == other.binary;
+
+  @override
+  int get hashCode =>
+      Object.hash(path, oldPath, status, area, additions, deletions, binary);
 }
 
 @immutable
@@ -304,6 +340,45 @@ class WorkspaceChangesSnapshot {
       entries: List.unmodifiable(entries),
     );
   }
+
+  static bool _entriesEqual(
+    List<WorkspaceChangeEntry> a,
+    List<WorkspaceChangeEntry> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WorkspaceChangesSnapshot &&
+          supported == other.supported &&
+          workspaceId == other.workspaceId &&
+          branch == other.branch &&
+          baseRef == other.baseRef &&
+          headRef == other.headRef &&
+          truncated == other.truncated &&
+          totalCount == other.totalCount &&
+          readError == other.readError &&
+          _entriesEqual(entries, other.entries);
+
+  @override
+  int get hashCode => Object.hash(
+        supported,
+        workspaceId,
+        branch,
+        baseRef,
+        headRef,
+        truncated,
+        totalCount,
+        readError,
+        Object.hashAll(entries),
+      );
 }
 
 @immutable
@@ -423,4 +498,35 @@ class WorkspaceFileDiffResult {
     }
     throw FormatException('Unknown WorkspaceFileDiffResult kind: $kind');
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WorkspaceFileDiffResult &&
+          kind == other.kind &&
+          diff?.path == other.diff?.path &&
+          diff?.oldText == other.diff?.oldText &&
+          diff?.newText == other.diff?.newText &&
+          truncated == other.truncated &&
+          byteLength == other.byteLength &&
+          path == other.path &&
+          mimeType == other.mimeType &&
+          isImage == other.isImage &&
+          deleted == other.deleted &&
+          maxBytes == other.maxBytes;
+
+  @override
+  int get hashCode => Object.hash(
+        kind,
+        diff?.path,
+        diff?.oldText,
+        diff?.newText,
+        truncated,
+        byteLength,
+        path,
+        mimeType,
+        isImage,
+        deleted,
+        maxBytes,
+      );
 }

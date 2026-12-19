@@ -69,7 +69,10 @@ class _WorkspaceDiffInspectorBodyState
   }
 
   void _selectEntry(WorkspaceChangeEntry entry) {
-    widget.controller.setSelectedPath(widget.targetKey, entry.path);
+    widget.controller.setSelectedEntry(
+      widget.targetKey,
+      WorkspaceSelectedEntry(path: entry.path, area: entry.area),
+    );
     unawaited(widget.controller.loadFileDiff(
       key: widget.targetKey,
       entry: entry,
@@ -217,6 +220,37 @@ class _WorkspaceDiffInspectorBodyState
             style: TextStyle(color: c.foregroundSubtle, fontSize: AppType.uiSm)),
       );
     }
+    if (snap.readError != null && snap.readError!.trim().isNotEmpty && snap.entries.isEmpty) {
+      return Center(
+        key: const Key('workspace_diff_read_error'),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                snap.readError!,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: c.destructive, fontSize: AppType.uiXs),
+              ),
+              const SizedBox(height: 8),
+              TextButton(
+                key: const Key('workspace_diff_read_error_retry_btn'),
+                onPressed: () => unawaited(ctrl.loadChanges(
+                  key: widget.targetKey,
+                  workspaceId: widget.workspaceId,
+                  threadId: widget.threadId,
+                  force: true,
+                )),
+                child: Text(s.workspaceDiffRetry),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     if (snap.entries.isEmpty) {
       return Center(
         child: Text(s.workspaceDiffEmpty,
@@ -224,9 +258,12 @@ class _WorkspaceDiffInspectorBodyState
       );
     }
 
-    final selectedPath = ctrl.selectedPathFor(widget.targetKey);
-    final activeEntry = selectedPath != null
-        ? snap.entries.where((e) => e.path == selectedPath).firstOrNull
+    final selectedEntry = ctrl.selectedEntryFor(widget.targetKey);
+    final activeEntry = selectedEntry != null
+        ? snap.entries
+            .where((e) =>
+                e.path == selectedEntry.path && e.area == selectedEntry.area)
+            .firstOrNull
         : null;
     if (activeEntry != null) {
       final fKey = WorkspaceDiffController.fileCacheKey(
@@ -243,7 +280,7 @@ class _WorkspaceDiffInspectorBodyState
           _SelectedFileBar(
             entry: activeEntry,
             strings: s,
-            onBack: () => ctrl.setSelectedPath(widget.targetKey, null),
+            onBack: () => ctrl.setSelectedEntry(widget.targetKey, null),
           ),
           Expanded(
             child: WorkspaceFileDiffBody(
@@ -265,10 +302,40 @@ class _WorkspaceDiffInspectorBodyState
       );
     }
 
-    return WorkspaceChangesGroupedList(
-      entries: snap.entries,
-      strings: s,
-      onSelect: _selectEntry,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (snap.readError != null && snap.readError!.trim().isNotEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            color: c.surface,
+            child: Text(
+              snap.readError!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: AppType.uiXs, color: c.destructive),
+            ),
+          ),
+        if (snap.truncated)
+          Container(
+            key: const Key('workspace_diff_truncated_banner'),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            color: c.surface,
+            child: Text(
+              snap.totalCount != null
+                  ? '${snap.entries.length} / ${snap.totalCount}'
+                  : '${snap.entries.length}+',
+              style: TextStyle(fontSize: AppType.uiXs, color: c.warning),
+            ),
+          ),
+        Expanded(
+          child: WorkspaceChangesGroupedList(
+            entries: snap.entries,
+            strings: s,
+            onSelect: _selectEntry,
+          ),
+        ),
+      ],
     );
   }
 }
@@ -407,7 +474,8 @@ class WorkspaceChangesGroupedList extends StatelessWidget {
     const areaOrder = ['staged', 'unstaged', 'untracked', 'branch'];
     final groups = <String, List<WorkspaceChangeEntry>>{};
     for (final e in entries) {
-      groups.putIfAbsent(e.area, () => []).add(e);
+      final bucket = areaOrder.contains(e.area) ? e.area : 'unstaged';
+      groups.putIfAbsent(bucket, () => []).add(e);
     }
 
     String labelForArea(String area) => switch (area) {

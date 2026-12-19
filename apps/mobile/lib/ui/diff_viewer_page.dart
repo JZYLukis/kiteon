@@ -617,7 +617,25 @@ class _DiffViewerPageState extends State<DiffViewerPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('${s.fullDiffTitle} ($_fileCount)'),
+        title: widget.subtitle != null && widget.subtitle!.trim().isNotEmpty
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('${s.fullDiffTitle} ($_fileCount)'),
+                  Text(
+                    widget.subtitle!.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppType.uiXs,
+                      color: c.foregroundSubtle,
+                      fontWeight: FontWeight.w400,
+                    ),
+                  ),
+                ],
+              )
+            : Text('${s.fullDiffTitle} ($_fileCount)'),
         bottom: const PreferredSize(
             preferredSize: Size.fromHeight(1), child: Divider(height: 1)),
       ),

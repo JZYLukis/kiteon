@@ -11,12 +11,14 @@ class QuestionStepDots extends StatelessWidget {
     required this.currentStep,
     required this.isStepAnswered,
     required this.onSelectStep,
+    this.isZh = false,
   });
 
   final int totalSteps;
   final int currentStep;
   final bool Function(int index) isStepAnswered;
   final ValueChanged<int> onSelectStep;
+  final bool isZh;
 
   @override
   Widget build(BuildContext context) {
@@ -36,6 +38,7 @@ class QuestionStepDots extends StatelessWidget {
             accent: accent,
             borderColor: c.border,
             surfaceColor: c.interactionAskSurface,
+            isZh: isZh,
             onTap: () => onSelectStep(i),
           ),
       ],
@@ -51,6 +54,7 @@ class _StepDotButton extends StatelessWidget {
     required this.accent,
     required this.borderColor,
     required this.surfaceColor,
+    required this.isZh,
     required this.onTap,
   });
 
@@ -60,6 +64,7 @@ class _StepDotButton extends StatelessWidget {
   final Color accent;
   final Color borderColor;
   final Color surfaceColor;
+  final bool isZh;
   final VoidCallback onTap;
 
   @override
@@ -69,12 +74,16 @@ class _StepDotButton extends StatelessWidget {
         : answered
             ? surfaceColor
             : Colors.transparent;
-    final fg = active ? Colors.white : accent;
+    final fg = active
+        ? (ThemeData.estimateBrightnessForColor(accent) == Brightness.dark
+            ? Colors.white
+            : Colors.black)
+        : accent;
 
     return Semantics(
       button: true,
       selected: active,
-      label: 'Step ${index + 1}',
+      label: isZh ? '第 ${index + 1} 步' : 'Step ${index + 1}',
       child: InkWell(
         key: Key('question_step_dot_$index'),
         borderRadius: BorderRadius.circular(AppRadius.pill),

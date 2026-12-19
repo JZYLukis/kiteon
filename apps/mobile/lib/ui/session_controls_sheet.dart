@@ -196,6 +196,46 @@ Future<void> showModePickerSheet({
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (dualControls) ...[
+                      Builder(
+                        builder: (_) {
+                          final planOpt = findPlanConfigOption(config);
+                          final isPlan =
+                              planOpt?.currentValue.toLowerCase() == 'plan';
+                          if (planOpt == null) return const SizedBox.shrink();
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                strings.dualControlPlanHeading,
+                                style: const TextStyle(
+                                  fontSize: AppType.uiLg,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              SwitchListTile(
+                                key: const Key('mode_sheet_plan_switch'),
+                                contentPadding: EdgeInsets.zero,
+                                value: isPlan,
+                                title: Text(strings.dualControlPlanLabel),
+                                onChanged: !canMutate
+                                    ? null
+                                    : (next) {
+                                        controller.setConfigOption(
+                                          planOpt.id,
+                                          next ? 'plan' : 'default',
+                                          threadId: origThreadId,
+                                        );
+                                      },
+                              ),
+                              const SizedBox(height: 10),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
                     Text(
                       dualControls
                           ? strings.dualControlPermissionHeading

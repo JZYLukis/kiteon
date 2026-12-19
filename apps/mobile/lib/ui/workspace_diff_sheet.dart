@@ -64,6 +64,8 @@ class _WorkspaceDiffSheetBody extends StatefulWidget {
 }
 
 class _WorkspaceDiffSheetBodyState extends State<_WorkspaceDiffSheetBody> {
+  WorkspaceChangeEntry? _selectedEntry;
+
   @override
   void initState() {
     super.initState();
@@ -74,55 +76,28 @@ class _WorkspaceDiffSheetBodyState extends State<_WorkspaceDiffSheetBody> {
     );
   }
 
-  Future<void> _openEntry(WorkspaceChangeEntry entry) async {
-    final result = await widget.controller.loadFileDiff(
+  void _openEntry(WorkspaceChangeEntry entry) {
+    setState(() => _selectedEntry = entry);
+    unawaited(widget.controller.loadFileDiff(
       key: widget.targetKey,
       entry: entry,
       workspaceId: widget.workspaceId,
       threadId: widget.threadId,
-    );
-    if (!mounted || result == null) return;
-    if (result.isText && result.diff != null) {
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => DiffViewerPage(
-            diffs: [result.diff!],
-            strings: widget.strings,
-            initialPath: result.diff!.path,
-            subtitle: widget.strings.workspaceDiffReadOnlyHint,
-            codeHighlightEnabled: widget.codeHighlightEnabled,
-          ),
+    ));
+  }
+
+  void _expandTextDiff(DiffContent diff) {
+    unawaited(Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DiffViewerPage(
+          diffs: [diff],
+          strings: widget.strings,
+          initialPath: diff.path,
+          subtitle: widget.strings.workspaceDiffReadOnlyHint,
+          codeHighlightEnabled: widget.codeHighlightEnabled,
         ),
-      );
-      return;
-    }
-    await showDialog<void>(
-      context: context,
-      builder: (dlgCtx) => AlertDialog(
-        title: Text(entry.path,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: AppType.uiBase, fontFamily: 'monospace')),
-        content: SizedBox(
-          width: 320,
-          height: 160,
-          child: WorkspaceFileDiffBody(
-            result: result,
-            loading: false,
-            error: null,
-            strings: widget.strings,
-            codeHighlightEnabled: widget.codeHighlightEnabled,
-            onRetry: () {},
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dlgCtx).pop(),
-            child: Text(widget.strings.close),
-          ),
-        ],
       ),
-    );
+    ));
   }
 
   @override
@@ -143,22 +118,34 @@ class _WorkspaceDiffSheetBodyState extends State<_WorkspaceDiffSheetBody> {
             final snap = ctrl.snapshotFor(widget.targetKey);
             final loading = ctrl.isLoadingSnapshot(widget.targetKey);
             final error = ctrl.snapshotErrorFor(widget.targetKey);
+            final activeEntry = _selectedEntry;
             return Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
+                  padding: const EdgeInsets.fromLTRB(12, 0, 8, 8),
                   child: Row(
                     children: [
-                      Icon(Icons.difference_outlined,
-                          size: 18, color: c.foregroundSubtle),
-                      const SizedBox(width: 8),
+                      if (activeEntry != null)
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.arrow_back_ios_new, size: 15),
+                          onPressed: () => setState(() => _selectedEntry = null),
+                        )
+                      else ...[
+                        const SizedBox(width: 4),
+                        Icon(Icons.difference_outlined,
+                            size: 18, color: c.foregroundSubtle),
+                        const SizedBox(width: 8),
+                      ],
                       Expanded(
                         child: Text(
-                          widget.title != null && widget.title!.isNotEmpty
-                              ? '${s.workspaceDiffTitle} · ${widget.title}'
-                              : s.workspaceDiffTitle,
+                          activeEntry != null
+                              ? activeEntry.path
+                              : (widget.title != null && widget.title!.isNotEmpty
+                                  ? '${s.workspaceDiffTitle} · ${widget.title}'
+                                  : s.workspaceDiffTitle),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -167,74 +154,208 @@ class _WorkspaceDiffSheetBodyState extends State<_WorkspaceDiffSheetBody> {
                           ),
                         ),
                       ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: c.surface,
-                          borderRadius: BorderRadius.circular(AppRadius.pill),
-                        ),
-                        child: Text(
-                          s.workspaceDiffReadOnlyHint,
-                          style: TextStyle(
-                            fontSize: AppType.uiXs,
-                            color: c.foregroundSubtlest,
+                      const SizedBox(width: 6),
+                      Flexible(
+                        flex: 0,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: c.surface,
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                          ),
+                          child: Text(
+                            s.workspaceDiffReadOnlyHint,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: AppType.uiXs,
+                              color: c.foregroundSubtlest,
+                            ),
                           ),
                         ),
                       ),
-                      IconButton(
-                        tooltip: s.workspaceDiffRetry,
-                        icon: const Icon(Icons.refresh, size: 18),
-                        onPressed: loading
-                            ? null
-                            : () => unawaited(ctrl.loadChanges(
-                                  key: widget.targetKey,
-                                  workspaceId: widget.workspaceId,
-                                  threadId: widget.threadId,
-                                  force: true,
-                                )),
-                      ),
+                      if (activeEntry == null)
+                        IconButton(
+                          tooltip: s.workspaceDiffRetry,
+                          icon: const Icon(Icons.refresh, size: 18),
+                          onPressed: loading
+                              ? null
+                              : () => unawaited(ctrl.loadChanges(
+                                    key: widget.targetKey,
+                                    workspaceId: widget.workspaceId,
+                                    threadId: widget.threadId,
+                                    force: true,
+                                  )),
+                        ),
                     ],
                   ),
                 ),
                 Divider(height: 1, color: c.border),
                 Flexible(
-                  child: loading && snap == null
-                      ? Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Center(child: Text(s.workspaceDiffLoading)),
-                        )
-                      : error != null && snap == null
+                  child: activeEntry != null
+                      ? _buildFileDetail(activeEntry, ctrl, s)
+                      : loading && snap == null
                           ? Padding(
                               padding: const EdgeInsets.all(24),
-                              child: Center(
-                                child: Text(error,
-                                    style: TextStyle(color: c.destructive)),
-                              ),
+                              child: Center(child: Text(s.workspaceDiffLoading)),
                             )
-                          : (snap == null || !snap.supported)
+                          : error != null && snap == null
                               ? Padding(
                                   padding: const EdgeInsets.all(24),
                                   child: Center(
-                                      child: Text(s.workspaceDiffUnsupported)),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          error,
+                                          maxLines: 4,
+                                          overflow: TextOverflow.ellipsis,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(color: c.destructive),
+                                        ),
+                                        const SizedBox(height: 10),
+                                        TextButton(
+                                          key: const Key('workspace_diff_sheet_retry_btn'),
+                                          onPressed: () => unawaited(ctrl.loadChanges(
+                                            key: widget.targetKey,
+                                            workspaceId: widget.workspaceId,
+                                            threadId: widget.threadId,
+                                            force: true,
+                                          )),
+                                          child: Text(s.workspaceDiffRetry),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 )
-                              : snap.entries.isEmpty
+                              : (snap == null || !snap.supported)
                                   ? Padding(
                                       padding: const EdgeInsets.all(24),
                                       child: Center(
-                                          child: Text(s.workspaceDiffEmpty)),
+                                          child: Text(s.workspaceDiffUnsupported)),
                                     )
-                                  : WorkspaceChangesGroupedList(
-                                      entries: snap.entries,
-                                      strings: s,
-                                      onSelect: (e) => unawaited(_openEntry(e)),
-                                    ),
+                                  : (snap.readError != null &&
+                                          snap.readError!.trim().isNotEmpty &&
+                                          snap.entries.isEmpty)
+                                      ? Padding(
+                                          padding: const EdgeInsets.all(24),
+                                          child: Center(
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  snap.readError!,
+                                                  maxLines: 4,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  textAlign: TextAlign.center,
+                                                  style: TextStyle(color: c.destructive),
+                                                ),
+                                                const SizedBox(height: 10),
+                                                TextButton(
+                                                  onPressed: () => unawaited(ctrl.loadChanges(
+                                                    key: widget.targetKey,
+                                                    workspaceId: widget.workspaceId,
+                                                    threadId: widget.threadId,
+                                                    force: true,
+                                                  )),
+                                                  child: Text(s.workspaceDiffRetry),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        )
+                                      : snap.entries.isEmpty
+                                          ? Padding(
+                                              padding: const EdgeInsets.all(24),
+                                              child: Center(
+                                                  child: Text(s.workspaceDiffEmpty)),
+                                            )
+                                          : Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.stretch,
+                                              children: [
+                                                if (snap.truncated)
+                                                  Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                            horizontal: 14,
+                                                            vertical: 4),
+                                                    color: c.surface,
+                                                    child: Text(
+                                                      snap.totalCount != null
+                                                          ? '${snap.entries.length} / ${snap.totalCount}'
+                                                          : '${snap.entries.length}+',
+                                                      style: TextStyle(
+                                                          fontSize: AppType.uiXs,
+                                                          color: c.warning),
+                                                    ),
+                                                  ),
+                                                Flexible(
+                                                  child: WorkspaceChangesGroupedList(
+                                                    entries: snap.entries,
+                                                    strings: s,
+                                                    onSelect: _openEntry,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
                 ),
               ],
             );
           },
         ),
       ),
+    );
+  }
+
+  Widget _buildFileDetail(
+    WorkspaceChangeEntry entry,
+    WorkspaceDiffController ctrl,
+    KiteonStrings s,
+  ) {
+    final fKey = WorkspaceDiffController.fileCacheKey(
+      targetKey: widget.targetKey,
+      path: entry.path,
+      area: entry.area,
+    );
+    final result = ctrl.fileDiffFor(fKey);
+    final loading = ctrl.isLoadingFile(fKey);
+    final error = ctrl.fileErrorFor(fKey);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (result != null && result.isText && result.diff != null)
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () => _expandTextDiff(result.diff!),
+              icon: const Icon(Icons.open_in_full, size: 15),
+              label: Text(s.inspectorExpandTooltip),
+            ),
+          ),
+        Flexible(
+          child: SizedBox(
+            height: 360,
+            child: WorkspaceFileDiffBody(
+              result: result,
+              loading: loading,
+              error: error,
+              strings: s,
+              codeHighlightEnabled: widget.codeHighlightEnabled,
+              onRetry: () => unawaited(ctrl.loadFileDiff(
+                key: widget.targetKey,
+                entry: entry,
+                workspaceId: widget.workspaceId,
+                threadId: widget.threadId,
+                force: true,
+              )),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

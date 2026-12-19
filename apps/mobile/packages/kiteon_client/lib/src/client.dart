@@ -1796,8 +1796,7 @@ class KiteonClient {
       }
       return const WorkspaceChangesSnapshot(supported: false);
     } on KiteonClientException catch (e) {
-      if (e.code == 'INVALID_MESSAGE' ||
-          e.code == 'UNSUPPORTED_BY_BACKEND' ||
+      if (e.code == 'UNSUPPORTED_BY_BACKEND' ||
           e.code == 'UNSUPPORTED_IN_BRIDGE') {
         return const WorkspaceChangesSnapshot(supported: false);
       }

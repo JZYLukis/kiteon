@@ -33,24 +33,44 @@ class InteractionReceiptRow extends StatelessWidget {
                 ? Icons.smartphone_outlined
                 : Icons.devices_outlined;
 
-    final deviceLabel = switch (device?.kind) {
-      'desktop' => (device?.name != null && device!.name!.isNotEmpty)
-          ? strings.receiptFromNamedDesktop(device.name!)
-          : strings.receiptFromDesktop,
-      'mobile' => strings.receiptFromMobile,
-      'other' => (device?.name != null && device!.name!.isNotEmpty)
-          ? strings.receiptFromNamedOther(device.name!)
-          : strings.receiptFromOther,
-      _ => isCancelled ? strings.receiptCancelledPrefix : '',
-    };
+    final deviceLabel = isCancelled
+        ? switch (device?.kind) {
+            'desktop' => (device?.name != null && device!.name!.isNotEmpty)
+                ? '${strings.receiptCancelledPrefix} (${device.name!})'
+                : strings.receiptCancelledPrefix,
+            'mobile' => strings.receiptCancelledPrefix,
+            'other' => (device?.name != null && device!.name!.isNotEmpty)
+                ? '${strings.receiptCancelledPrefix} (${device.name!})'
+                : strings.receiptCancelledPrefix,
+            _ => strings.receiptCancelledPrefix,
+          }
+        : switch (device?.kind) {
+            'desktop' => (device?.name != null && device!.name!.isNotEmpty)
+                ? strings.receiptFromNamedDesktop(device.name!)
+                : strings.receiptFromDesktop,
+            'mobile' => strings.receiptFromMobile,
+            'other' => (device?.name != null && device!.name!.isNotEmpty)
+                ? strings.receiptFromNamedOther(device.name!)
+                : strings.receiptFromOther,
+            _ => '',
+          };
 
     final summary = entry.text.trim();
     final parts = <String>[
       if (deviceLabel.isNotEmpty) deviceLabel,
-      if (summary.isNotEmpty) summary,
-      if (deviceLabel.isEmpty && summary.isEmpty && entry.title != null) entry.title!,
+      if (summary.isNotEmpty &&
+          summary.toLowerCase() != deviceLabel.toLowerCase())
+        summary,
+      if (deviceLabel.isEmpty &&
+          summary.isEmpty &&
+          entry.title != null &&
+          entry.title!.trim().isNotEmpty)
+        entry.title!.trim(),
     ];
     final label = parts.join(' · ');
+    if (label.isEmpty && !(isPlan && onViewPlan != null)) {
+      return const SizedBox.shrink();
+    }
 
     return Padding(
       key: Key('interaction_receipt_${entry.id}'),

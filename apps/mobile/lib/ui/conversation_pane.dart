@@ -17,6 +17,7 @@ import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
 import '../state/workspace_diff_controller.dart';
 import 'brand_logo.dart';
+import 'companion_inspector_pane.dart';
 import 'composer_dual_control_pills.dart';
 import 'conversation_composer.dart';
 import 'conversation_handoff_sheet.dart';
@@ -2743,15 +2744,28 @@ class _ConversationPaneState extends State<ConversationPane> {
         );
 
       case InteractionReceiptDisplayItem(:final item):
+        final trackedTid = _trackedThreadId;
+        final inspectables =
+            item.entry.receiptInteractionType == 'plan' && trackedTid != null
+                ? summarizeThreadInspectables(
+                    widget.controller.timelineFor(trackedTid),
+                  )
+                : null;
+        final activePlanMd = inspectables?.activePlanMarkdown?.trim();
+        final activePlanTitle = inspectables?.activePlanTitle;
+        final canOpenPlan =
+            widget.onInspectPlan != null &&
+            activePlanMd != null &&
+            activePlanMd.isNotEmpty;
         return KeyedSubtree(
           key: _caches.resolveEntryKey(item.entry, item.index),
           child: InteractionReceiptRow(
             entry: item.entry,
             strings: s,
-            onViewPlan: widget.onInspectPlan != null
+            onViewPlan: canOpenPlan
                 ? () => widget.onInspectPlan!(
-                      item.entry.title ?? s.inspectorTabPlan,
-                      item.entry.text,
+                      activePlanTitle ?? item.entry.title ?? s.inspectorTabPlan,
+                      activePlanMd,
                     )
                 : null,
           ),

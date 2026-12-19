@@ -225,12 +225,15 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
                   workspaceDiffSupported: true,
                 ) ==
                 WorkspaceDiffSource.workspace) {
-          final selectedPath =
-              widget.controller.workspaceDiffController.selectedPathFor(targetKey);
+          final selEntry =
+              widget.controller.workspaceDiffController.selectedEntryFor(targetKey);
           final snap =
               widget.controller.workspaceDiffController.snapshotFor(targetKey);
-          final entry = selectedPath != null
-              ? snap?.entries.where((e) => e.path == selectedPath).firstOrNull
+          final entry = selEntry != null
+              ? snap?.entries
+                  .where((e) =>
+                      e.path == selEntry.path && e.area == selEntry.area)
+                  .firstOrNull
               : null;
           if (entry != null) {
             final fKey = WorkspaceDiffController.fileCacheKey(
@@ -418,7 +421,30 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
         };
 
         final canExpand = switch (st.tab) {
-          CompanionInspectorTab.diff => summary.hasDiffs,
+          CompanionInspectorTab.diff => (() {
+              if (!ctrl.supportsWorkspaceDiffFor(thread)) {
+                return summary.hasDiffs;
+              }
+              final tk = WorkspaceDiffController.targetKey(
+                hostKey: ctrl.activeHostKey,
+                workspaceId: thread?.workspaceId,
+                threadId: st.threadId,
+              );
+              final src = ctrl.workspaceDiffController.resolveEffectiveSource(
+                key: tk,
+                workspaceDiffSupported: true,
+              );
+              if (src == WorkspaceDiffSource.session) return summary.hasDiffs;
+              final sel = ctrl.workspaceDiffController.selectedEntryFor(tk);
+              if (sel == null) return false;
+              final fk = WorkspaceDiffController.fileCacheKey(
+                targetKey: tk,
+                path: sel.path,
+                area: sel.area,
+              );
+              final fr = ctrl.workspaceDiffController.fileDiffFor(fk);
+              return fr != null && fr.isText && fr.diff != null;
+            })(),
           CompanionInspectorTab.subagent => summary.hasSubagents,
           CompanionInspectorTab.plan => hasLivePlan,
         };
