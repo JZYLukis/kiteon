@@ -175,10 +175,23 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
       assert.equal((await post("/api/orca/pair/confirm", { previewToken: pFail.preview.previewToken, expectedFingerprint: sample.fingerprint }, sidA)).status, 400);
       assert.equal(fs.existsSync(path.join(tmpDir, "orca-pairing.json")), false);
 
+      // Populate startup discovery cache while unpaired (paired: false)
+      await hub.discoverLocal({ skipNetworkProbe: true });
+      const getStatus = async () =>
+        ((await (await fetch(`${origin}/api/status`, { headers: { Cookie: sidA } })).json()) as {
+          status: { orcaPairing: { paired: boolean }; discovery?: { orca: { paired: boolean } } };
+        }).status;
+      const beforePairStatus = await getStatus();
+      assert.equal(beforePairStatus.orcaPairing.paired, false);
+      assert.equal(beforePairStatus.discovery?.orca.paired, false);
+
       // Fresh confirm succeeds & loopback pairing never persists allowInsecureRemote: true even if sent
       const pOk = (await (await post("/api/orca/pair/preview", { pairingInput: sample.uri }, sidA)).json()) as { preview: { previewToken: string } };
       assert.equal((await post("/api/orca/pair/confirm", { previewToken: pOk.preview.previewToken, expectedFingerprint: sample.fingerprint, allowInsecureRemote: true }, sidA)).status, 200);
       assert.equal(loadHostConfig(tmpDir).orca.allowInsecureRemote, false);
+      const afterPairStatus = await getStatus();
+      assert.equal(afterPairStatus.orcaPairing.paired, true);
+      assert.equal(afterPairStatus.discovery?.orca.paired, true);
       const callsAfterFirstPair = backendFactoryCalls;
       const firstCredRaw = fs.readFileSync(path.join(tmpDir, "orca-pairing.json"), "utf8");
       assert.equal(fs.readFileSync(path.join(tmpDir, "config.json"), "utf8").includes("priv_super_secret"), false);
@@ -204,10 +217,13 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
         assert.equal(entry.message.includes("inv_secret_9999"), false);
       }
 
-      // Unpair cleanly
+      // Unpair cleanly & verify /api/status discovery.orca.paired resets immediately
       assert.equal((await post("/api/orca/unpair", {}, sidA)).status, 200);
       assert.equal(fs.existsSync(path.join(tmpDir, "orca-pairing.json")), false);
       assert.equal(loadHostConfig(tmpDir).enabledBackends.includes("orca"), false);
+      const afterUnpairStatus = await getStatus();
+      assert.equal(afterUnpairStatus.orcaPairing.paired, false);
+      assert.equal(afterUnpairStatus.discovery?.orca.paired, false);
     } finally {
       await server.close();
       await hub.shutdown();
@@ -893,13 +909,14 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
     assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("emptyPairInput"), true);
     assert.equal(CONSOLE_ORCA_PAIRING_JS.includes('renderOrcaPanel(data.status || { orcaPairing: { paired: false } }, effectiveLang, { force: true });'), true);
     assert.equal(CONSOLE_ORCA_PAIRING_JS.includes('renderOrcaPanel(data.status || status, effectiveLang, { force: true });'), true);
-    assert.equal(CONSOLE_APP_JS.includes("state.discovery.orca = Object.assign({}, state.discovery.orca"), true);
+    assert.equal(CONSOLE_APP_JS.includes("var orcaPaired = Boolean(nextStatus.orcaPairing && nextStatus.orcaPairing.paired);"), true);
+    assert.equal(CONSOLE_APP_JS.includes("Object.assign({}, nextStatus.discovery.orca, { paired: orcaPaired })"), true);
     assert.equal(CONSOLE_APP_JS.includes("renderDiscovery();"), true);
-    // Ensure kiteonSyncExternalStatus itself invokes renderDiscovery when updating Orca pairing state
+    // Ensure kiteonSyncExternalStatus itself invokes renderDiscovery with orcaPairing.paired as source of truth
     const syncStart = CONSOLE_APP_JS.indexOf("window.kiteonSyncExternalStatus = function");
     assert.ok(syncStart !== -1);
-    const syncBody = CONSOLE_APP_JS.slice(syncStart, syncStart + 650);
-    assert.equal(syncBody.includes("state.discovery.orca"), true);
+    const syncBody = CONSOLE_APP_JS.slice(syncStart, syncStart + 700);
+    assert.equal(syncBody.includes("orcaPaired"), true);
     assert.equal(syncBody.includes("renderDiscovery();"), true);
   });
 });

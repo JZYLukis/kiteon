@@ -1372,6 +1372,17 @@ export class DaemonHub {
       };
     });
 
+    const orcaPairing = this.getOrcaPairingStatus();
+    const discovery = this.latestDiscovery
+      ? {
+          ...this.latestDiscovery,
+          orca: {
+            ...this.latestDiscovery.orca,
+            paired: Boolean(orcaPairing.paired),
+          },
+        }
+      : undefined;
+
     return {
       daemonVersion: this.daemonVersion,
       nodeVersion: process.version,
@@ -1400,9 +1411,9 @@ export class DaemonHub {
       connectedClients: this.wsServer ? this.wsServer.sessionRouter.listConnectedClients() : [],
       pairedClients: this.identityHost.identityStore.listPairedClients(),
       config: toPublicHostConfig(this.config, this.cliSecrets, this.env),
-      orcaPairing: this.getOrcaPairingStatus(),
+      orcaPairing,
       managedServers: this.managedServers.getAllStatuses(this.config),
-      ...(this.latestDiscovery ? { discovery: this.latestDiscovery } : {}),
+      ...(discovery ? { discovery } : {}),
     };
   }
 
