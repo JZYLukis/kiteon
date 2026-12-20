@@ -238,33 +238,57 @@ export class BridgeThreadTimeline {
 
   /**
    * Prepends older historical events strictly below the current earliest `seq`
-   * without changing `_latestSeq` or `_syncEpoch`. Stops at `seq === 1` to keep
-   * client-side `e.seq > 0 && e.seq < cutoff` invariants intact.
+   * (and strictly above `_evictedUpToSeq`) while enforcing both `maxRetainedEvents`
+   * and `maxRetainedBytes`. Never mutates `_latestSeq` or `_syncEpoch`.
    */
   prependEvents(items: Array<Omit<EventRecord, "seq">>): EventRecord[] {
     if (items.length === 0) return [];
     const anchorSeq = this._events.length > 0 ? this._events[0]!.seq : this._latestSeq + 1;
-    const availableSlots = Math.min(anchorSeq - 1, Math.max(0, this.maxRetainedEvents - this._events.length));
-    if (availableSlots <= 0) return [];
-    const slice = items.length > availableSlots ? items.slice(items.length - availableSlots) : items;
+    const minAllowedSeq = Math.max(1, this._evictedUpToSeq + 1);
+    const availableSlots = Math.min(
+      anchorSeq - minAllowedSeq,
+      Math.max(0, this.maxRetainedEvents - this._events.length),
+    );
+    const byteBudget = Math.max(0, this.maxRetainedBytes - this._retainedBytes);
+    if (availableSlots <= 0 || byteBudget <= 0) return [];
+    const candidate = items.length > availableSlots ? items.slice(items.length - availableSlots) : items;
+    const acceptedRev: Array<Omit<EventRecord, "seq">> = [];
+    const sizesRev: number[] = [];
+    let addedBytes = 0;
+    for (let i = candidate.length - 1; i >= 0; i -= 1) {
+      const item = candidate[i]!;
+      const tentativeSeq = anchorSeq - 1 - acceptedRev.length;
+      const evBytes = Buffer.byteLength(
+        JSON.stringify({
+          seq: tentativeSeq,
+          ts: item.ts,
+          threadId: item.threadId,
+          segmentId: item.segmentId,
+          kind: item.kind,
+          payload: item.payload,
+        }),
+        "utf8",
+      );
+      if (addedBytes + evBytes > byteBudget) break;
+      acceptedRev.push(item);
+      sizesRev.push(evBytes);
+      addedBytes += evBytes;
+    }
+    if (acceptedRev.length === 0) return [];
+    const slice = acceptedRev.reverse();
+    const sizes = sizesRev.reverse();
     const startSeq = anchorSeq - slice.length;
     const records: EventRecord[] = [];
-    const sizes: number[] = [];
-    let addedBytes = 0;
     for (let i = 0; i < slice.length; i += 1) {
       const item = slice[i]!;
-      const ev: EventRecord = {
+      records.push({
         seq: startSeq + i,
         ts: item.ts,
         threadId: item.threadId,
         segmentId: item.segmentId,
         kind: item.kind,
         payload: item.payload,
-      };
-      const evBytes = Buffer.byteLength(JSON.stringify(ev), "utf8");
-      records.push(ev);
-      sizes.push(evBytes);
-      addedBytes += evBytes;
+      });
     }
     this._events.unshift(...records);
     this._eventByteSizes.unshift(...sizes);
