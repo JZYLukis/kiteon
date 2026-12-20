@@ -10,6 +10,10 @@ import type {
   WorkspaceChangeArea,
   WorkspaceReviewBadge,
 } from "./workspace-diff-types.js";
+import type {
+  WorkItemAttachmentKind,
+  WorkItemsAttentionSnapshot,
+} from "./work-item-types.js";
 
 export type {
   AsyncQuestionNotice,
@@ -542,6 +546,55 @@ export type ClientMessage =
       staged?: boolean;
       oldPath?: string;
       baseRef?: string;
+    }
+  | {
+      type: "list_work_items";
+      reqId: string;
+      workspaceId?: string;
+      threadId?: string;
+      ownerId?: string;
+      needsAttentionOnly?: boolean;
+      closedCursor?: string;
+      closedOnly?: boolean;
+    }
+  | {
+      type: "get_work_item";
+      reqId: string;
+      itemRef: string;
+      workspaceId?: string;
+      threadId?: string;
+      ownerId?: string;
+      beforeCursor?: string;
+    }
+  | {
+      type: "reply_work_item";
+      reqId: string;
+      itemId: string;
+      workspaceId?: string;
+      threadId?: string;
+      text: string;
+      promptId?: string;
+      skippedIndices?: number[];
+      plainComment?: boolean;
+      clientRequestId?: string;
+    }
+  | {
+      type: "read_work_item_attachment";
+      reqId: string;
+      itemId: string;
+      workspaceId?: string;
+      threadId?: string;
+      attachmentRef: string;
+      kind: WorkItemAttachmentKind;
+      offset?: number;
+      length?: number;
+    }
+  | {
+      type: "mark_work_items_opened";
+      reqId: string;
+      workspaceId?: string;
+      ownerId?: string;
+      seenEventId?: string;
     };
 
 export interface ThreadHistoryPage {
@@ -581,7 +634,13 @@ export type DaemonMessage =
   | { type: "thread_updated"; thread: ThreadSummary }
   | { type: "thread_deleted"; threadId: string }
   | { type: "engines_updated"; engines: EngineDescriptor[]; defaultEngineId: string }
-  | { type: "workspaces_updated"; projects: ProjectDescriptor[]; workspaces: WorkspaceDescriptor[] };
+  | { type: "workspaces_updated"; projects: ProjectDescriptor[]; workspaces: WorkspaceDescriptor[] }
+  | {
+      type: "work_items_updated";
+      attention: WorkItemsAttentionSnapshot;
+      changedWorkspaceIds?: string[];
+      changedItemIds?: string[];
+    };
 
 // ---------------------------------------------------------------------------
 // Pairing URI Payload

@@ -48,6 +48,7 @@ import {
   WORKSPACE_CHANGE_AREAS,
   WorkspaceChangeArea,
 } from "./workspace-diff-types.js";
+import { parseWorkItemClientMessage } from "./work-item-validate.js";
 
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 const WINDOWS_DRIVE_PREFIX_RE = /^[a-zA-Z]:/;
@@ -1182,8 +1183,11 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         ...(baseRef !== undefined ? { baseRef } : {}),
       };
     }
-    default:
+    default: {
+      const workItemMsg = parseWorkItemClientMessage(raw);
+      if (workItemMsg !== null) return workItemMsg;
       throw new Error(`Unknown client message type: ${raw.type}`);
+    }
   }
 }
 

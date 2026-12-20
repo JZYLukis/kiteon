@@ -6,6 +6,8 @@ export const BACKEND_EXTENSION_KEYS = [
   "serverQueue",
   "turnSteering",
   "asyncQuestions",
+  "workItems",
+  "workItemAttachments",
 ] as const;
 
 export type BackendExtensionKey = (typeof BACKEND_EXTENSION_KEYS)[number];

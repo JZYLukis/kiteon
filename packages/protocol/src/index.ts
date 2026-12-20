@@ -6,3 +6,4 @@ export * from "./diff.js";
 export * from "./subagent.js";
 export * from "./workspace-diff-types.js";
 export * from "./queue-types.js";
+export * from "./work-item-types.js";
