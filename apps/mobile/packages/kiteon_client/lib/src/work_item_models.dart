@@ -18,6 +18,7 @@ class WorkItemSummary {
     this.originThreadId,
     this.waitReason,
     this.attentionPreview,
+    this.quickPrompt,
     this.snoozedUntil,
     this.lastEventId,
     this.closedAt,
@@ -34,6 +35,7 @@ class WorkItemSummary {
   final String? waitReason;
   final bool needsAttention;
   final String? attentionPreview;
+  final WorkItemDecisionPrompt? quickPrompt;
   final int? snoozedUntil;
   final int version;
   final String? lastEventId;
@@ -41,6 +43,28 @@ class WorkItemSummary {
   final int createdAt;
   final int updatedAt;
   final int? closedAt;
+
+  Map<String, Object?> toJson() => {
+        'itemId': itemId,
+        'number': number,
+        'ownerId': ownerId,
+        if (ownerName != null) 'ownerName': ownerName,
+        if (workspaceId != null) 'workspaceId': workspaceId,
+        if (originThreadId != null) 'originThreadId': originThreadId,
+        'title': title,
+        'status': status.wireValue,
+        if (waitReason != null) 'waitReason': waitReason,
+        'needsAttention': needsAttention,
+        if (attentionPreview != null) 'attentionPreview': attentionPreview,
+        if (quickPrompt != null) 'quickPrompt': quickPrompt!.toJson(),
+        if (snoozedUntil != null) 'snoozedUntil': snoozedUntil,
+        'version': version,
+        if (lastEventId != null) 'lastEventId': lastEventId,
+        'lastActivityAt': lastActivityAt,
+        'createdAt': createdAt,
+        'updatedAt': updatedAt,
+        if (closedAt != null) 'closedAt': closedAt,
+      };
 
   static WorkItemSummary? tryFromJson(Object? raw) {
     final json = _asStringMap(raw);
@@ -64,6 +88,7 @@ class WorkItemSummary {
       needsAttention: json['needsAttention'] == true ||
           status == WorkItemStatus.needsAttention,
       attentionPreview: _optString(json['attentionPreview']),
+      quickPrompt: WorkItemDecisionPrompt.tryFromJson(json['quickPrompt']),
       snoozedUntil: _optInt(json['snoozedUntil']),
       version: _reqInt(json['version'], fallback: 1),
       lastEventId: _optString(json['lastEventId']),

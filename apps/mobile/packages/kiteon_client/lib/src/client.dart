@@ -123,7 +123,7 @@ enum _HandshakePhase {
 }
 
 /// UI-agnostic Dart client implementing `kiteon-e2ee-v1` over WebSocket.
-class KiteonClient {
+class KiteonClient with KiteonClientWorkItems {
   KiteonClient(this.options);
 
   // Process-wide HttpClient preserves BoringSSL TLS session resumption tickets
@@ -1171,6 +1171,10 @@ class KiteonClient {
       },
     );
   }
+
+  @override
+  Future<DaemonResponse> _sendWorkItemRequest(Map<String, Object?> body) =>
+      _request(body);
 
   Future<DaemonResponse> _request(
     Map<String, Object?> body, {

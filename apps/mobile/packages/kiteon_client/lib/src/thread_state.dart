@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:meta/meta.dart';
 
+import 'activity_card_types.dart';
 import 'protocol_types.dart';
 import 'queue_and_async_types.dart';
 import 'workspace_diff_types.dart';
@@ -12,6 +13,7 @@ enum TimelineEntryKind {
   assistantTurn,
   toolCall,
   interactionReceipt,
+  activityCard,
   error,
 }
 
@@ -341,6 +343,7 @@ class TimelineEntry {
     this.receiptDevice,
     this.receiptState,
     this.receiptInteractionType,
+    this.activityCard,
   });
 
   final String id;
@@ -371,6 +374,7 @@ class TimelineEntry {
   final PermissionResolvedDevice? receiptDevice;
   final String? receiptState; // resolved | cancelled
   final String? receiptInteractionType; // permission | question | plan | mode
+  final ActivityCardPayload? activityCard;
 
   TimelineEntry copyWith({
     String? id,
@@ -391,6 +395,7 @@ class TimelineEntry {
     int? ts,
     int? thoughtEndedAt,
     int? completedAt,
+    ActivityCardPayload? activityCard,
   }) {
     return TimelineEntry(
       id: id ?? this.id,
@@ -421,6 +426,7 @@ class TimelineEntry {
       receiptDevice: receiptDevice,
       receiptState: receiptState,
       receiptInteractionType: receiptInteractionType,
+      activityCard: activityCard ?? this.activityCard,
     );
   }
 
@@ -457,6 +463,7 @@ class TimelineEntry {
         if (receiptState != null) 'receiptState': receiptState,
         if (receiptInteractionType != null)
           'receiptInteractionType': receiptInteractionType,
+        if (activityCard != null) 'activityCard': activityCard!.toJson(),
       };
 
   static TimelineEntry? tryFromJson(Map<String, Object?> json) {
@@ -538,6 +545,7 @@ class TimelineEntry {
       receiptInteractionType: json['receiptInteractionType'] is String
           ? json['receiptInteractionType']! as String
           : null,
+      activityCard: ActivityCardPayload.tryFromJson(json['activityCard']),
     );
   }
 }
@@ -1592,6 +1600,34 @@ class ThreadTimelineState {
           ts: event.ts,
           completedAt: event.ts,
         ));
+        return true;
+
+      case 'activity_card':
+        final card = ActivityCardPayload.tryFromJson(p);
+        if (card == null) {
+          _lastSeq = event.seq;
+          return true;
+        }
+        final existingIdx = _entries.indexWhere(
+          (e) =>
+              e.kind == TimelineEntryKind.activityCard &&
+              e.activityCard?.cardId == card.cardId,
+        );
+        final nextEntry = TimelineEntry(
+          id: 'card_${card.cardId}',
+          seq: event.seq,
+          kind: TimelineEntryKind.activityCard,
+          title: card.title,
+          text: card.subtitle ?? card.body ?? '',
+          ts: card.timestamp > 0 ? card.timestamp : event.ts,
+          activityCard: card,
+        );
+        if (existingIdx >= 0) {
+          _entries[existingIdx] = nextEntry;
+        } else {
+          _entries.add(nextEntry);
+        }
+        _lastSeq = event.seq;
         return true;
 
       default:

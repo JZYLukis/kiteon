@@ -131,6 +131,12 @@ class WorkItemDecisionOption {
       recommended: json['recommended'] == true,
     );
   }
+
+  Map<String, Object?> toJson() => {
+        'label': label,
+        if (detail != null) 'detail': detail,
+        if (recommended) 'recommended': true,
+      };
 }
 
 @immutable
@@ -163,6 +169,12 @@ class WorkItemDecisionQuestion {
       multi: json['multi'] == true,
     );
   }
+
+  Map<String, Object?> toJson() => {
+        'prompt': prompt,
+        'options': options.map((o) => o.toJson()).toList(growable: false),
+        if (multi) 'multi': true,
+      };
 }
 
 @immutable
@@ -201,6 +213,14 @@ class WorkItemDecisionPrompt {
       createdAt: _reqInt(json['createdAt']),
     );
   }
+
+  Map<String, Object?> toJson() => {
+        'promptId': promptId,
+        if (context != null) 'context': context,
+        'questions': questions.map((q) => q.toJson()).toList(growable: false),
+        if (fallbackText != null) 'fallbackText': fallbackText,
+        'createdAt': createdAt,
+      };
 }
 
 @immutable

@@ -31,6 +31,7 @@ class BackendCapabilityExtensions {
     this.asyncQuestions = false,
     this.workItems = false,
     this.workItemAttachments = false,
+    this.activityCards = false,
   });
 
   final bool workspaceDiff;
@@ -40,6 +41,7 @@ class BackendCapabilityExtensions {
   final bool asyncQuestions;
   final bool workItems;
   final bool workItemAttachments;
+  final bool activityCards;
 
   bool get hasAny =>
       workspaceDiff ||
@@ -48,7 +50,8 @@ class BackendCapabilityExtensions {
       turnSteering ||
       asyncQuestions ||
       workItems ||
-      workItemAttachments;
+      workItemAttachments ||
+      activityCards;
 
   Map<String, Object?> toJson() => {
         if (workspaceDiff) 'workspaceDiff': true,
@@ -58,6 +61,7 @@ class BackendCapabilityExtensions {
         if (asyncQuestions) 'asyncQuestions': true,
         if (workItems) 'workItems': true,
         if (workItemAttachments) 'workItemAttachments': true,
+        if (activityCards) 'activityCards': true,
       };
 
   static BackendCapabilityExtensions? tryFromJson(Object? raw) {
@@ -73,7 +77,8 @@ class BackendCapabilityExtensions {
         raw['turnSteering'] is bool ||
         raw['asyncQuestions'] is bool ||
         raw['workItems'] is bool ||
-        raw['workItemAttachments'] is bool;
+        raw['workItemAttachments'] is bool ||
+        raw['activityCards'] is bool;
     if (!hasKnown) return null;
     return BackendCapabilityExtensions(
       workspaceDiff: readBool('workspaceDiff'),
@@ -83,6 +88,7 @@ class BackendCapabilityExtensions {
       asyncQuestions: readBool('asyncQuestions'),
       workItems: readBool('workItems'),
       workItemAttachments: readBool('workItemAttachments'),
+      activityCards: readBool('activityCards'),
     );
   }
 
@@ -96,7 +102,8 @@ class BackendCapabilityExtensions {
           turnSteering == other.turnSteering &&
           asyncQuestions == other.asyncQuestions &&
           workItems == other.workItems &&
-          workItemAttachments == other.workItemAttachments;
+          workItemAttachments == other.workItemAttachments &&
+          activityCards == other.activityCards;
 
   @override
   int get hashCode => Object.hash(
@@ -107,6 +114,7 @@ class BackendCapabilityExtensions {
         asyncQuestions,
         workItems,
         workItemAttachments,
+        activityCards,
       );
 }
 

@@ -240,6 +240,9 @@ List<ConversationDisplayItem> buildConversationDisplayItems(
         pendingUserTs = entry.ts;
         pendingUserId = entry.id;
         out.add(UserMessageDisplayItem(indexed));
+      case TimelineEntryKind.activityCard:
+        flushTurn();
+        break;
       case TimelineEntryKind.assistantTurn:
       case TimelineEntryKind.toolCall:
       case TimelineEntryKind.error:

@@ -1,6 +1,8 @@
 part of 'client.dart';
 
-extension KiteonClientWorkItems on KiteonClient {
+mixin KiteonClientWorkItems {
+  Future<DaemonResponse> _sendWorkItemRequest(Map<String, Object?> body);
+
   Future<WorkItemsListResult> listWorkItems({
     String? workspaceId,
     String? threadId,
@@ -10,7 +12,7 @@ extension KiteonClientWorkItems on KiteonClient {
     bool closedOnly = false,
   }) async {
     try {
-      final resp = await _request({
+      final resp = await _sendWorkItemRequest({
         'type': 'list_work_items',
         if (workspaceId != null && workspaceId.isNotEmpty)
           'workspaceId': workspaceId,
@@ -44,7 +46,7 @@ extension KiteonClientWorkItems on KiteonClient {
     String? ownerId,
     String? beforeCursor,
   }) async {
-    final resp = await _request({
+    final resp = await _sendWorkItemRequest({
       'type': 'get_work_item',
       'itemRef': itemRef,
       if (workspaceId != null && workspaceId.isNotEmpty)
@@ -73,7 +75,7 @@ extension KiteonClientWorkItems on KiteonClient {
     bool plainComment = false,
     String? clientRequestId,
   }) async {
-    final resp = await _request({
+    final resp = await _sendWorkItemRequest({
       'type': 'reply_work_item',
       'itemId': itemId,
       if (workspaceId != null && workspaceId.isNotEmpty)
@@ -105,7 +107,7 @@ extension KiteonClientWorkItems on KiteonClient {
     int? offset,
     int? length,
   }) async {
-    final resp = await _request({
+    final resp = await _sendWorkItemRequest({
       'type': 'read_work_item_attachment',
       'itemId': itemId,
       if (workspaceId != null && workspaceId.isNotEmpty)
@@ -130,7 +132,7 @@ extension KiteonClientWorkItems on KiteonClient {
     String? ownerId,
     String? seenEventId,
   }) async {
-    final resp = await _request({
+    final resp = await _sendWorkItemRequest({
       'type': 'mark_work_items_opened',
       if (workspaceId != null && workspaceId.isNotEmpty)
         'workspaceId': workspaceId,
