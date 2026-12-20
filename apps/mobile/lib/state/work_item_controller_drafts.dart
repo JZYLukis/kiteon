@@ -153,6 +153,12 @@ extension WorkItemControllerActions on WorkItemController {
     draft.pendingRequestId = reqId;
 
     final gen = _globalGeneration;
+    final detailEpoch = _detailEpoch;
+    bool isStillActive() =>
+        gen == _globalGeneration &&
+        detailEpoch == _detailEpoch &&
+        (_activeItemRef == itemId || _activeDetail?.summary.itemId == itemId);
+
     _submitting = true;
     _submitError = null;
     _conflictNotice = null;
@@ -172,24 +178,26 @@ extension WorkItemControllerActions on WorkItemController {
       );
       if (gen != _globalGeneration) return false;
       _drafts.remove(WorkItemController.draftKey(itemId, prompt.promptId));
-      if (res.detail != null) {
-        _activeDetail = res.detail;
-      } else {
-        await openItem(
-          itemRef: itemId,
-          workspaceId: workspaceId ?? _activeWorkspaceId,
-          threadId: threadId ?? _activeThreadId,
-          force: true,
-          silent: true,
-        );
-      }
       final wsId = workspaceId ?? _activeWorkspaceId;
       if (wsId != null && wsId.isNotEmpty) {
         unawaited(loadList(workspaceId: wsId, force: true, silent: true));
       }
+      if (isStillActive()) {
+        if (res.detail != null) {
+          _activeDetail = res.detail;
+        } else {
+          await openItem(
+            itemRef: itemId,
+            workspaceId: workspaceId ?? _activeWorkspaceId,
+            threadId: threadId ?? _activeThreadId,
+            force: true,
+            silent: true,
+          );
+        }
+      }
       return true;
     } on KiteonClientException catch (e) {
-      if (gen != _globalGeneration) return false;
+      if (!isStillActive()) return false;
       if (e.code == kWorkItemChangedErrorCode) {
         _conflictNotice = conflictFallbackText;
         await openItem(
@@ -204,7 +212,7 @@ extension WorkItemControllerActions on WorkItemController {
       }
       return false;
     } catch (err) {
-      if (gen != _globalGeneration) return false;
+      if (!isStillActive()) return false;
       _submitError = err.toString();
       return false;
     } finally {
@@ -225,6 +233,12 @@ extension WorkItemControllerActions on WorkItemController {
     final trimmed = text.trim();
     if (_submitting || trimmed.isEmpty) return false;
     final gen = _globalGeneration;
+    final detailEpoch = _detailEpoch;
+    bool isStillActive() =>
+        gen == _globalGeneration &&
+        detailEpoch == _detailEpoch &&
+        (_activeItemRef == itemId || _activeDetail?.summary.itemId == itemId);
+
     _submitting = true;
     _submitError = null;
     _notify();
@@ -243,20 +257,22 @@ extension WorkItemControllerActions on WorkItemController {
       } else {
         _itemPlainDrafts.remove(itemId);
       }
-      if (res.detail != null) {
-        _activeDetail = res.detail;
-      } else {
-        await openItem(
-          itemRef: itemId,
-          workspaceId: workspaceId ?? _activeWorkspaceId,
-          threadId: threadId ?? _activeThreadId,
-          force: true,
-          silent: true,
-        );
+      if (isStillActive()) {
+        if (res.detail != null) {
+          _activeDetail = res.detail;
+        } else {
+          await openItem(
+            itemRef: itemId,
+            workspaceId: workspaceId ?? _activeWorkspaceId,
+            threadId: threadId ?? _activeThreadId,
+            force: true,
+            silent: true,
+          );
+        }
       }
       return true;
     } catch (err) {
-      if (gen != _globalGeneration) return false;
+      if (!isStillActive()) return false;
       _submitError = err.toString();
       return false;
     } finally {

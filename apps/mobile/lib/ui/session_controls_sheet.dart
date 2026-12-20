@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+import '../core/config_option_l10n.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
@@ -225,7 +226,9 @@ Future<void> showModePickerSheet({
                                     : (next) {
                                         controller.setConfigOption(
                                           planOpt.id,
-                                          next ? 'plan' : 'default',
+                                          next
+                                              ? 'plan'
+                                              : nextPlanToggleValue(planOpt),
                                           threadId: origThreadId,
                                         );
                                       },
@@ -510,7 +513,7 @@ Future<void> showSessionControlsSheet({
                       ],
                       for (final opt in otherOptions) ...[
                         const SizedBox(height: 14),
-                        _GroupHeader(opt.name),
+                        _GroupHeader(localizeConfigOptionName(opt, strings)),
                         const SizedBox(height: 6),
                         Wrap(
                           spacing: 8,
@@ -522,7 +525,11 @@ Future<void> showSessionControlsSheet({
                                 label: ConstrainedBox(
                                   constraints: const BoxConstraints(maxWidth: 240),
                                   child: Text(
-                                    val.name,
+                                    localizeConfigOptionValue(
+                                      opt,
+                                      val,
+                                      strings,
+                                    ),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(

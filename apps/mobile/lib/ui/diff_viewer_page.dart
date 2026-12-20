@@ -750,6 +750,7 @@ class _DiffViewerPageState extends State<DiffViewerPage> {
                     ),
                   ),
                 ),
+                const SizedBox(width: 6),
                 Text(
                   '+${item.additions}',
                   style: TextStyle(

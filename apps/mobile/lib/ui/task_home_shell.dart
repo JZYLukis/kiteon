@@ -17,6 +17,7 @@ import 'assistant_workspace_section.dart';
 import 'backend_capability_card.dart';
 import 'companion_inspector_pane.dart';
 import 'conversation_pane.dart';
+import 'home_needs_attention_strip.dart';
 import 'host_switcher_sheet.dart';
 import 'multi_pane_cockpit.dart';
 import 'qr_scan_page.dart';
@@ -25,6 +26,7 @@ import 'task_home_dialogs.dart';
 import 'task_home_list_items.dart';
 import 'task_home_model.dart';
 import 'usage_quick_sheet.dart';
+import 'work_item_detail_sheet.dart';
 import 'workspace_dialogs.dart';
 
 /// Primary Task Home shell supporting collapsible time-bucket grouping
@@ -2302,6 +2304,54 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                 ],
               ],
             ),
+          ),
+          HomeNeedsAttentionStrip(
+            controller: ctrl,
+            strings: s,
+            now: widget.homeNow,
+            onOpenThread: (t) {
+              _closeSearch();
+              unawaited(ctrl.selectThread(t.threadId));
+            },
+            onOpenWorkItem: (item) {
+              _closeSearch();
+              final wsId = item.workspaceId ?? '';
+              final isWide = MediaQuery.sizeOf(context).width >= 600;
+              if (isWide && !_isMultiPane && wsId.isNotEmpty) {
+                unawaited(ctrl.selectWorkspace(wsId));
+                final tid = ctrl.selectedThreadId ??
+                    ctrl.threads
+                        .where((t) => t.workspaceId == wsId)
+                        .firstOrNull
+                        ?.threadId;
+                if (tid != null) {
+                  unawaited(ctrl.workItemController.openItem(
+                    itemRef: item.itemId,
+                    workspaceId: wsId,
+                    threadId: tid,
+                    force: true,
+                  ));
+                  _openInspector(
+                    CompanionInspectorState(
+                      threadId: tid,
+                      tab: CompanionInspectorTab.items,
+                      selectedWorkItemRef: item.itemId,
+                    ),
+                  );
+                  return;
+                }
+              }
+              if (wsId.isEmpty) return;
+              unawaited(showWorkItemDetailSheet(
+                context: context,
+                controller: ctrl.workItemController,
+                workspaceId: wsId,
+                strings: s,
+                initialItemRef: item.itemId,
+                onOpenThread: (tid) => unawaited(ctrl.selectThread(tid)),
+                codeHighlightEnabled: widget.codeHighlightEnabled,
+              ));
+            },
           ),
           Expanded(
             child: RefreshIndicator.adaptive(

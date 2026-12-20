@@ -394,7 +394,7 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
     final st = widget.state;
 
     return ListenableBuilder(
-      listenable: ctrl,
+      listenable: Listenable.merge([ctrl, ctrl.workItemController]),
       builder: (context, _) {
         final timeline = ctrl.timelineFor(st.threadId);
         final thread = ctrl.threadById(st.threadId);
@@ -423,6 +423,8 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
             : (st.planMarkdown ?? '');
 
         final supportsWorkItems = ctrl.supportsWorkItemsFor(thread);
+        final showItemsTab = ctrl.showsWorkItemsPanelFor(thread) ||
+            st.tab == CompanionInspectorTab.items;
         final workItemsNeedsCount = supportsWorkItems
             ? ctrl.workItemController.needsAttentionForWorkspace(thread?.workspaceId)
             : 0;
@@ -893,7 +895,7 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
                                         tab: CompanionInspectorTab.plan),
                                   ),
                                 ),
-                                if (supportsWorkItems) ...[
+                                if (showItemsTab) ...[
                                   const SizedBox(width: 3),
                                   _InspectorBottomTabPill(
                                     key: const Key('inspector_tab_items'),

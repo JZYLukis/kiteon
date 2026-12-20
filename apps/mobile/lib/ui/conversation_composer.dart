@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+import '../core/config_option_l10n.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import 'brand_logo.dart';
@@ -200,21 +201,21 @@ class ComposerInfoRow extends StatelessWidget {
   final ConfigOption? permissionOption;
   final VoidCallback? onTogglePlan;
 
-  static IconData _iconForMode(String? raw) => switch (raw?.trim().toLowerCase()) {
-        'yolo' || 'full_access' || 'bypasspermissions' => Icons.gpp_maybe_outlined,
-        'edit' || 'guarded' || 'auto' => Icons.verified_user_outlined,
+  static IconData _iconForMode(String? raw) =>
+      switch (raw == null ? null : normalizeModeKey(raw)) {
+        'yolo' || 'full_access' || 'bypasspermissions' =>
+          Icons.gpp_maybe_outlined,
+        'edit' || 'accept_edits' || 'own' || 'guarded' || 'auto' =>
+          Icons.verified_user_outlined,
         'plan' || 'architect' => Icons.lightbulb_outline,
-        'ask' || 'read-only' || 'readonly' => Icons.chat_bubble_outline,
+        'ask' || 'read_only' || 'readonly' => Icons.chat_bubble_outline,
         _ => Icons.front_hand_outlined,
       };
 
-  static bool _isWarningMode(String? raw) {
-    final lower = raw?.trim().toLowerCase();
-    return lower == 'yolo' || lower == 'full_access' || lower == 'bypasspermissions';
-  }
+  static bool _isWarningMode(String? raw) => isDangerousPermissionMode(raw);
 
   static bool _isAccentMode(String? raw) {
-    final lower = raw?.trim().toLowerCase();
+    final lower = raw == null ? null : normalizeModeKey(raw);
     return lower == 'guarded' || lower == 'auto';
   }
 
@@ -654,8 +655,8 @@ class UnifiedComposerBar extends StatelessWidget {
                   final runActionIconSize = compactTripleActions ? 16.0 : 17.0;
 
                   Widget trailingButtons() {
-                    // Offline with queue enabled takes precedence over stale running state
-                    if (!connected && canQueue) {
+                    // Offline with queue enabled and draft content present
+                    if (!connected && canQueue && hasContent) {
                       return SizedBox(
                         width: 36,
                         height: 36,

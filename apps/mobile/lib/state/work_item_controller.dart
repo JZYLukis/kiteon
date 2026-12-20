@@ -45,6 +45,7 @@ class WorkItemController extends ChangeNotifier {
   bool _loadingDetail = false;
   String? _detailError;
   bool _loadingEarlierEvents = false;
+  String? _paginationError;
   int _detailEpoch = 0;
 
   final Map<String, WorkItemPromptDraft> _drafts = {};
@@ -63,6 +64,7 @@ class WorkItemController extends ChangeNotifier {
   bool get loadingDetail => _loadingDetail;
   String? get detailError => _detailError;
   bool get loadingEarlierEvents => _loadingEarlierEvents;
+  String? get paginationError => _paginationError;
   bool get submitting => _submitting;
   String? get submitError => _submitError;
   String? get conflictNotice => _conflictNotice;
@@ -134,6 +136,7 @@ class WorkItemController extends ChangeNotifier {
     _loadingDetail = false;
     _detailError = null;
     _loadingEarlierEvents = false;
+    _paginationError = null;
     _submitError = null;
     _conflictNotice = null;
     notifyListeners();
@@ -157,6 +160,7 @@ class WorkItemController extends ChangeNotifier {
     _loadingDetail = false;
     _detailError = null;
     _loadingEarlierEvents = false;
+    _paginationError = null;
     _drafts.clear();
     _itemPlainDrafts.clear();
     _submitting = false;
@@ -166,6 +170,7 @@ class WorkItemController extends ChangeNotifier {
   }
 
   void applyAttentionUpdate(WorkItemsUpdatedEvent ev) {
+    final prevCounts = _attention?.byWorkspace ?? const <String, int>{};
     _attention = ev.attention;
     notifyListeners();
     final changedWs = ev.changedWorkspaceIds.toSet();
@@ -173,7 +178,10 @@ class WorkItemController extends ChangeNotifier {
     final refreshAll = changedWs.isEmpty && changedIds.isEmpty;
 
     for (final wsId in _listsByWorkspace.keys.toList(growable: false)) {
-      if (refreshAll || changedWs.contains(wsId)) {
+      final countChanged = prevCounts[wsId] != ev.attention.byWorkspace[wsId];
+      final shouldRefresh = changedWs.contains(wsId) ||
+          (refreshAll && (wsId == _activeWorkspaceId || countChanged));
+      if (shouldRefresh) {
         unawaited(loadList(workspaceId: wsId, force: true, silent: true));
       }
     }
@@ -293,6 +301,11 @@ class WorkItemController extends ChangeNotifier {
           capabilities: current.capabilities ?? page.capabilities,
         ),
       );
+    } catch (err) {
+      if (gen != _globalGeneration || (_listEpochs[workspaceId] ?? 0) != epoch) {
+        return;
+      }
+      _listErrorsByWorkspace[workspaceId] = err.toString();
     } finally {
       if (gen == _globalGeneration) {
         _loadingMoreClosedWorkspaces.remove(workspaceId);
@@ -374,6 +387,7 @@ class WorkItemController extends ChangeNotifier {
     final gen = _globalGeneration;
     final epoch = _detailEpoch;
     _loadingEarlierEvents = true;
+    _paginationError = null;
     notifyListeners();
     try {
       final older = await getWorkItemFn(
@@ -400,6 +414,9 @@ class WorkItemController extends ChangeNotifier {
         earlierCursor: older.earlierCursor,
         capabilities: current.capabilities,
       );
+    } catch (err) {
+      if (gen != _globalGeneration || epoch != _detailEpoch) return;
+      _paginationError = err.toString();
     } finally {
       if (gen == _globalGeneration && epoch == _detailEpoch) {
         _loadingEarlierEvents = false;

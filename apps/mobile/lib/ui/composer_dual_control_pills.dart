@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+import '../core/config_option_l10n.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import 'conversation_composer.dart';
@@ -62,9 +63,7 @@ class DualPlanPermissionPills extends StatelessWidget {
     final isPlan = planOption.currentValue.toLowerCase() == 'plan';
     final permVal = permissionOption.currentValue;
     final permLabel = strings.localizeModeName(permVal);
-    final isWarning = permVal.toLowerCase() == 'bypasspermissions' ||
-        permVal.toLowerCase() == 'yolo' ||
-        permVal.toLowerCase() == 'full_access';
+    final isWarning = isDangerousPermissionMode(permVal);
 
     return Opacity(
       opacity: connected ? 1.0 : 0.55,

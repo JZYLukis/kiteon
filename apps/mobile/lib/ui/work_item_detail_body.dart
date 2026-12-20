@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:kiteon_client/kiteon_client.dart';
@@ -39,6 +40,7 @@ class WorkItemDetailBody extends StatefulWidget {
 
 class _WorkItemDetailBodyState extends State<WorkItemDetailBody> {
   bool _descExpanded = false;
+  String? _lastItemId;
   final TextEditingController _commentCtrl = TextEditingController();
   String? _syncedDraftKey;
 
@@ -132,21 +134,40 @@ class _WorkItemDetailBodyState extends State<WorkItemDetailBody> {
 
         _syncCommentDraft(detail);
         final summary = detail.summary;
+        if (_lastItemId != summary.itemId) {
+          _lastItemId = summary.itemId;
+          _descExpanded = false;
+        }
         final prompt = detail.activePrompt;
         final draft = prompt != null
             ? ctrl.draftFor(summary.itemId, prompt.promptId)
             : null;
         final showDecisionExpanded =
             prompt != null && !(draft!.collapsedForLater);
-        final showCommentComposer =
-            prompt == null || (draft?.collapsedForLater ?? false);
+        final showCommentComposer = (prompt == null &&
+                (detail.capabilities.canReplyToPrompt ||
+                    detail.capabilities.supportsPlainComment)) ||
+            (prompt != null &&
+                (draft?.collapsedForLater ?? false) &&
+                detail.capabilities.supportsPlainComment);
         final listItems = ctrl.orderedItemsForActiveWorkspace();
         final itemIdx = ctrl.activeItemIndex();
         final sortedLinks = sortWorkItemLinks(detail.links);
         final desc = detail.description?.trim() ?? '';
         final showExpandDesc = desc.length > 140 || desc.split('\n').length > 3;
 
-        return Column(
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final availH = constraints.maxHeight.isFinite
+                ? constraints.maxHeight
+                : MediaQuery.sizeOf(context).height;
+            final baseMax = MediaQuery.sizeOf(context).height * 0.55;
+            final roomMax = (availH - 52).clamp(140.0, double.infinity);
+            var cardMaxH = math.min(baseMax, roomMax);
+            if (availH < 480) {
+              cardMaxH = math.min(cardMaxH, (availH * 0.68).clamp(140.0, availH));
+            }
+            return Column(
           key: const Key('work_item_detail_body'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -307,6 +328,19 @@ class _WorkItemDetailBodyState extends State<WorkItemDetailBody> {
                     ),
                   ),
                   const SizedBox(height: 6),
+                  if (ctrl.paginationError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        ctrl.paginationError!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: AppType.uiXs,
+                          color: c.destructive,
+                        ),
+                      ),
+                    ),
                   if (detail.earlierCursor != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
@@ -339,6 +373,7 @@ class _WorkItemDetailBodyState extends State<WorkItemDetailBody> {
                 submitting: ctrl.submitting,
                 submitError: showDecisionExpanded ? ctrl.submitError : null,
                 conflictNotice: ctrl.conflictNotice,
+                maxHeight: cardMaxH,
                 codeHighlightEnabled: widget.codeHighlightEnabled,
                 onDraftChanged: ctrl.notifyDraftChanged,
                 onSubmit: () => unawaited(ctrl.submitPromptAnswer(
@@ -347,6 +382,18 @@ class _WorkItemDetailBodyState extends State<WorkItemDetailBody> {
                   workspaceId: summary.workspaceId,
                   conflictFallbackText: s.workItemsConflictReloaded,
                 )),
+              ),
+            if (showCommentComposer && !showDecisionExpanded && ctrl.submitError != null)
+              Container(
+                key: const Key('work_item_comment_error_banner'),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                color: c.destructive.withValues(alpha: isDark ? 0.16 : 0.08),
+                child: Text(
+                  ctrl.submitError!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: AppType.uiXs, color: c.destructive),
+                ),
               ),
             if (showCommentComposer)
               WorkItemPlainCommentBar(
@@ -370,6 +417,8 @@ class _WorkItemDetailBodyState extends State<WorkItemDetailBody> {
                 },
               ),
           ],
+        );
+          },
         );
       },
     );

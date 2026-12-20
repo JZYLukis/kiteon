@@ -128,6 +128,8 @@ bool displayItemNeedsFullWidth(ConversationDisplayItem item) {
     SegmentDividerDisplayItem() => false,
     InteractionReceiptDisplayItem() => false,
     UserMessageDisplayItem() => false,
+    ActivityCardDisplayItem() => false,
+    CollapsedUpdatesDisplayItem() => false,
     TurnWorkDisplayItem(:final entries) => entries.any(
         (e) =>
             e.entry.diffs.isNotEmpty ||
@@ -277,6 +279,10 @@ bool shouldCompactTopAlignConversation({
         final lines = math.max(1, estimateTextLines(item.entry.text));
         estHeight +=
             44.0 + lines * lineHeight + item.entry.attachments.length * 84.0;
+      case ActivityCardDisplayItem():
+        estHeight += 48.0 * textScale;
+      case CollapsedUpdatesDisplayItem():
+        estHeight += 36.0 * textScale;
       case TurnWorkDisplayItem():
         final expandable = item.hasCollapsibleWork;
         final isExpanded = !expandable ||

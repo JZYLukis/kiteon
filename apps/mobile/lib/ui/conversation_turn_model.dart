@@ -39,6 +39,24 @@ class UserMessageDisplayItem extends ConversationDisplayItem {
   final IndexedTimelineEntry item;
 }
 
+@immutable
+class ActivityCardDisplayItem extends ConversationDisplayItem {
+  const ActivityCardDisplayItem(this.item);
+
+  final IndexedTimelineEntry item;
+}
+
+@immutable
+class CollapsedUpdatesDisplayItem extends ConversationDisplayItem {
+  const CollapsedUpdatesDisplayItem({
+    required this.groupKey,
+    required this.entries,
+  });
+
+  final String groupKey;
+  final List<IndexedTimelineEntry> entries;
+}
+
 /// One logical agent turn grouping all contiguous work entries (`assistantTurn`,
 /// `toolCall`, `error`) between user prompts or segment boundaries.
 @immutable
@@ -203,8 +221,24 @@ List<ConversationDisplayItem> buildConversationDisplayItems(
 }) {
   final out = <ConversationDisplayItem>[];
   var currentTurnEntries = <IndexedTimelineEntry>[];
+  var pendingUpdates = <IndexedTimelineEntry>[];
   int? pendingUserTs;
   String? pendingUserId;
+
+  void flushUpdates() {
+    if (pendingUpdates.isEmpty) return;
+    if (pendingUpdates.length == 1) {
+      out.add(ActivityCardDisplayItem(pendingUpdates.first));
+    } else {
+      out.add(
+        CollapsedUpdatesDisplayItem(
+          groupKey: 'updates_${pendingUpdates.first.entry.id}',
+          entries: List.unmodifiable(pendingUpdates),
+        ),
+      );
+    }
+    pendingUpdates = <IndexedTimelineEntry>[];
+  }
 
   void flushTurn() {
     if (currentTurnEntries.isEmpty) return;
@@ -231,24 +265,39 @@ List<ConversationDisplayItem> buildConversationDisplayItems(
     switch (entry.kind) {
       case TimelineEntryKind.segmentDivider:
         flushTurn();
+        flushUpdates();
         out.add(SegmentDividerDisplayItem(indexed));
       case TimelineEntryKind.interactionReceipt:
         flushTurn();
+        flushUpdates();
         out.add(InteractionReceiptDisplayItem(indexed));
       case TimelineEntryKind.userMessage:
         flushTurn();
+        flushUpdates();
         pendingUserTs = entry.ts;
         pendingUserId = entry.id;
         out.add(UserMessageDisplayItem(indexed));
       case TimelineEntryKind.activityCard:
         flushTurn();
-        break;
+        final card = entry.activityCard;
+        final canCollapse = card != null &&
+            card.collapsible &&
+            card.cardKind != ActivityCardKind.workItemPrompt &&
+            card.tone != ActivityCardTone.error;
+        if (canCollapse) {
+          pendingUpdates.add(indexed);
+        } else {
+          flushUpdates();
+          out.add(ActivityCardDisplayItem(indexed));
+        }
       case TimelineEntryKind.assistantTurn:
       case TimelineEntryKind.toolCall:
       case TimelineEntryKind.error:
+        flushUpdates();
         currentTurnEntries.add(indexed);
     }
   }
+  flushUpdates();
 
   // Only mark a turn as the live latest turn when it sits at the very end of
   // the timeline (no newer user prompt or handoff divider came after it).
@@ -661,6 +710,10 @@ int displayItemIndexForEntry(
         if (indexed.index == entryIndex) return i;
       case UserMessageDisplayItem(item: final indexed):
         if (indexed.index == entryIndex) return i;
+      case ActivityCardDisplayItem(item: final indexed):
+        if (indexed.index == entryIndex) return i;
+      case CollapsedUpdatesDisplayItem(:final entries):
+        if (entries.any((e) => e.index == entryIndex)) return i;
       case TurnWorkDisplayItem():
         if (item.containsEntryIndex(entryIndex)) return i;
     }

@@ -39,6 +39,7 @@ class SessionController extends ChangeNotifier
     Duration networkProbeTimeout = const Duration(seconds: 2),
     Duration streamNotifyThrottle = Duration.zero,
     Duration storageLoadTimeout = const Duration(seconds: 6),
+    Duration stableConnectionResetDelay = const Duration(seconds: 5),
   })  : _hostStore = hostStore,
         _clientFactory = clientFactory ?? KiteonClient.new,
         _localCache = localCache,
@@ -50,6 +51,7 @@ class SessionController extends ChangeNotifier
         _networkProbeTimeout = networkProbeTimeout,
         _streamNotifyThrottle = streamNotifyThrottle,
         _storageLoadTimeout = storageLoadTimeout,
+        _stableConnectionResetDelay = stableConnectionResetDelay,
         _autoReconnectDelays = autoReconnectDelays ??
             const [
               Duration(seconds: 2),
@@ -78,6 +80,7 @@ class SessionController extends ChangeNotifier
   final Duration _networkProbeTimeout;
   final Duration _streamNotifyThrottle;
   final Duration _storageLoadTimeout;
+  final Duration _stableConnectionResetDelay;
   final List<Duration> _autoReconnectDelays;
   final Map<String, ActiveTransportKind> _lastWinningTransportByHost = {};
   NetworkTransportType _lastKnownNetworkTransport =
@@ -112,6 +115,7 @@ class SessionController extends ChangeNotifier
   })? _inFlightConnectParams;
   VoidCallback? _cancelActiveRace;
   Timer? _autoReconnectTimer;
+  Timer? _stableConnectionTimer;
   int _autoReconnectAttempt = 0;
   bool _allowAutoReconnect = false;
   bool _explicitlyDisconnected = false;
@@ -517,6 +521,29 @@ class SessionController extends ChangeNotifier
     return _backendCapabilities?.extensions?.workItems ?? false;
   }
 
+  bool supportsActivityCardsFor(ThreadSummary? thread) {
+    if (thread == null) return false;
+    final conn = connectorForThread(thread);
+    if (conn != null) return conn.extensions?.activityCards ?? false;
+    if (isMultiConnector) return false;
+    return _backendCapabilities?.extensions?.activityCards ?? false;
+  }
+
+  /// Whether the Items header button & 4th Inspector tab should be shown.
+  /// Keeps `item:<n>` markdown links clickable on ALL Orca threads via
+  /// [supportsWorkItemsFor], while hiding empty panels on non-assistant repos.
+  bool showsWorkItemsPanelFor(ThreadSummary? thread) {
+    if (!supportsWorkItemsFor(thread) || thread == null) return false;
+    if (thread.isAssistantThread) return true;
+    final wsId = thread.workspaceId;
+    if (wsId != null && wsId.isNotEmpty) {
+      final ws = _workspaces.where((w) => w.workspaceId == wsId).firstOrNull;
+      if (ws?.isAssistant == true) return true;
+      if (workItemController.needsAttentionForWorkspace(wsId) > 0) return true;
+    }
+    return false;
+  }
+
   bool supportsWorkItemsForWorkspace(String? workspaceId) {
     if (workspaceId == null || workspaceId.isEmpty) return false;
     final ws = _workspaces.where((w) => w.workspaceId == workspaceId).firstOrNull;
@@ -721,10 +748,34 @@ class SessionController extends ChangeNotifier
     );
   }
 
+  static bool _isPassiveDisconnectError(Object err) {
+    if (err is KiteonClientException &&
+        (err.code == 'DISCONNECTED' || err.code == 'NOT_CONNECTED')) {
+      return true;
+    }
+    final msg = err.toString().toLowerCase();
+    return msg.contains('not_connected') ||
+        msg.contains('client is not connected') ||
+        msg.contains('disconnected');
+  }
+
+  void _armStableConnectionReset(int epoch) {
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = null;
+    if (_autoReconnectAttempt <= 0) return;
+    _stableConnectionTimer = Timer(_stableConnectionResetDelay, () {
+      _stableConnectionTimer = null;
+      if (_disposed || epoch != _connectEpoch || !isConnected) return;
+      _autoReconnectAttempt = 0;
+    });
+  }
+
   void _cancelAutoReconnect({bool resetAttempts = true}) {
     final hadTimer = _autoReconnectTimer != null;
     _autoReconnectTimer?.cancel();
     _autoReconnectTimer = null;
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = null;
     if (resetAttempts) {
       _autoReconnectAttempt = 0;
     }
@@ -1974,8 +2025,13 @@ class SessionController extends ChangeNotifier
         _connectionState = state;
         if (state == KiteonConnectionState.disconnected ||
             state == KiteonConnectionState.error) {
+          _stableConnectionTimer?.cancel();
+          _stableConnectionTimer = null;
           if (!_isDemoMode) {
             _activeTransport = ActiveTransportKind.none;
+            if (_lastError != null && _isPassiveDisconnectError(_lastError!)) {
+              _lastError = null;
+            }
           }
         }
         _safeNotify();
@@ -2196,7 +2252,7 @@ class SessionController extends ChangeNotifier
       // Arm auto-reconnect as soon as E2EE handshake succeeds so a mid-sync
       // socket drop during listThreads/subscribeThread still recovers cleanly.
       _allowAutoReconnect = true;
-      _autoReconnectAttempt = 0;
+      _armStableConnectionReset(epoch);
       _haltedByAuthError = false;
       // Notify immediately so UI transitions out of "Establishing E2EE..." before RPCs finish.
       _safeNotify();
@@ -2367,10 +2423,14 @@ class SessionController extends ChangeNotifier
       if (_disposed || epoch != _connectEpoch) return false;
       final actualErr = err is RaceConnectException ? err.cause : err;
       final errTransport = err is RaceConnectException ? err.transport : null;
-      _lastError = actualErr.toString();
-      _busy = false;
       final nonRecoverable =
           isNonRecoverableConnectError(actualErr, transport: errTransport);
+      if (!(isAutoReconnect &&
+          !nonRecoverable &&
+          _isPassiveDisconnectError(actualErr))) {
+        _lastError = actualErr.toString();
+      }
+      _busy = false;
       if (nonRecoverable) {
         _haltedByAuthError = true;
         _allowAutoReconnect = false;
@@ -3252,7 +3312,9 @@ class SessionController extends ChangeNotifier
         if (_disposed || !identical(_client, client) || epoch != _selectEpoch) {
           return;
         }
-        _lastError = err.toString();
+        if (!_isPassiveDisconnectError(err) && client.isConnected) {
+          _lastError = err.toString();
+        }
         _safeNotify();
       }
     }
@@ -4361,6 +4423,8 @@ class SessionController extends ChangeNotifier
   /// Synchronously detaches active stream subscriptions and schedules disposal
   /// of the previous client so reconnect/disconnect never stalls on a dead socket.
   void _detachCurrentClient() {
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = null;
     _probingNetwork = false;
     _switchingEngine = false;
     _switchEngineEpoch += 1;
@@ -4389,6 +4453,8 @@ class SessionController extends ChangeNotifier
     _allowAutoReconnect = false;
     _autoReconnectTimer?.cancel();
     _autoReconnectTimer = null;
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = null;
     _streamNotifyTimer?.cancel();
     _streamNotifyTimer = null;
     _streamNotifyPending = false;

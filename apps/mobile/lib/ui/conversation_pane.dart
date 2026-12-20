@@ -38,6 +38,8 @@ import 'server_queue_section.dart';
 import '../state/server_queue_controller.dart';
 import 'session_controls_sheet.dart';
 import 'slash_command_menu.dart';
+import 'activity_card_widgets.dart';
+import 'activity_update_group_row.dart';
 import 'task_home_model.dart';
 import 'work_item_banner.dart';
 import 'work_item_detail_sheet.dart';
@@ -209,6 +211,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   final Map<String, bool> _toolGroupOpenMap = {};
   final Map<String, bool> _reasoningOpenMap = {};
   final Set<String> _searchDismissedKeys = {};
+  final Set<String> _openUpdateGroupKeys = {};
 
   bool _searchOpen = false;
   bool _localTabDropdownOpen = false;
@@ -2029,13 +2032,19 @@ class _ConversationPaneState extends State<ConversationPane> {
                     ),
                   ),
                 ),
-              if (!isEmptyWorkspaceMode &&
-                  currentThread != null &&
-                  ctrl.supportsWorkItemsFor(currentThread))
-                _buildWorkItemsHeaderButton(
-                  context,
-                  currentThread: currentThread,
-                  isNarrowHeader: isNarrowHeader,
+              if (!isEmptyWorkspaceMode && currentThread != null)
+                ListenableBuilder(
+                  listenable: ctrl.workItemController,
+                  builder: (context, _) {
+                    if (!ctrl.showsWorkItemsPanelFor(currentThread)) {
+                      return const SizedBox.shrink();
+                    }
+                    return _buildWorkItemsHeaderButton(
+                      context,
+                      currentThread: currentThread,
+                      isNarrowHeader: isNarrowHeader,
+                    );
+                  },
                 ),
               if (!isEmptyWorkspaceMode)
                 IconButton(
@@ -2996,9 +3005,10 @@ class _ConversationPaneState extends State<ConversationPane> {
                       hasAttachments:
                           ctrl.supportsImageAttachmentsFor(currentThread) &&
                               _pendingAttachments.isNotEmpty,
-                      canQueue: ctrl.sendQueueStore != null ||
-                          (ctrl.isConnected &&
-                              ctrl.supportsServerQueueFor(currentThread)),
+                      canQueue: currentThread != null &&
+                          (ctrl.sendQueueStore != null ||
+                              (ctrl.isConnected &&
+                                  ctrl.supportsServerQueueFor(currentThread))),
                       canSteer: ctrl.isConnected &&
                           ctrl.supportsTurnSteeringFor(currentThread),
                       onSteer: () => unawaited(
@@ -3114,6 +3124,53 @@ class _ConversationPaneState extends State<ConversationPane> {
                 ? () => _showUserMessageActions(item.entry.text)
                 : null,
           ),
+        );
+
+      case ActivityCardDisplayItem(:final item):
+        final card = item.entry.activityCard;
+        if (card == null) return const SizedBox.shrink();
+        return KeyedSubtree(
+          key: _caches.resolveEntryKey(item.entry, item.index),
+          child: ActivityCardWidget(
+            card: card,
+            strings: s,
+            codeHighlightEnabled: widget.codeHighlightEnabled,
+            onOpenWorkItem: (_effectiveThread != null &&
+                    widget.controller.supportsWorkItemsFor(_effectiveThread))
+                ? (ref) => _openWorkItem(ref, _effectiveThread)
+                : null,
+            onOpenThread: (tid) => unawaited(widget.controller.selectThread(tid)),
+          ),
+        );
+
+      case CollapsedUpdatesDisplayItem(:final groupKey, :final entries):
+        final expanded = _openUpdateGroupKeys.contains(groupKey);
+        return ActivityUpdateGroupRow(
+          key: ValueKey('group_$groupKey'),
+          groupKey: groupKey,
+          entries: entries.map((e) => e.entry).toList(growable: false),
+          expanded: expanded,
+          strings: s,
+          onToggle: () => setState(() {
+            if (!_openUpdateGroupKeys.remove(groupKey)) {
+              _openUpdateGroupKeys.add(groupKey);
+            }
+          }),
+          itemBuilder: (_, entry) {
+            final card = entry.activityCard;
+            if (card == null) return const SizedBox.shrink();
+            return ActivityCardWidget(
+              card: card,
+              strings: s,
+              codeHighlightEnabled: widget.codeHighlightEnabled,
+              onOpenWorkItem: (_effectiveThread != null &&
+                      widget.controller.supportsWorkItemsFor(_effectiveThread))
+                  ? (ref) => _openWorkItem(ref, _effectiveThread)
+                  : null,
+              onOpenThread: (tid) =>
+                  unawaited(widget.controller.selectThread(tid)),
+            );
+          },
         );
 
       case TurnWorkDisplayItem():

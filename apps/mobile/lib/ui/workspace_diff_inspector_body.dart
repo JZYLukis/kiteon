@@ -133,7 +133,7 @@ class _WorkspaceDiffInspectorBodyState
                           ctrl.setSourcePreference(widget.targetKey, src),
                     ),
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 6),
                   IconButton(
                     key: const Key('workspace_diff_refresh_btn'),
                     visualDensity: VisualDensity.compact,
@@ -459,6 +459,7 @@ class _SelectedFileBar extends StatelessWidget {
             icon: const Icon(Icons.arrow_back_ios_new, size: 13),
             onPressed: onBack,
           ),
+          const SizedBox(width: 6),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -677,7 +678,12 @@ class WorkspaceChangesGroupedList extends StatelessWidget {
                     ),
                   ],
                   if (entry.deletions != null && entry.deletions! > 0) ...[
-                    const SizedBox(width: 4),
+                    SizedBox(
+                      width:
+                          (entry.additions != null && entry.additions! > 0)
+                              ? 4
+                              : 6,
+                    ),
                     Text(
                       '-${entry.deletions}',
                       style: TextStyle(

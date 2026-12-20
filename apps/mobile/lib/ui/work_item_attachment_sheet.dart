@@ -253,6 +253,36 @@ class _WorkItemAttachmentSheetState extends State<WorkItemAttachmentSheet> {
                                   child: Image.memory(
                                     _imageBytes!,
                                     fit: BoxFit.contain,
+                                    errorBuilder: (_, __, ___) => Padding(
+                                      padding: const EdgeInsets.all(24),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.broken_image_outlined,
+                                            size: 36,
+                                            color: c.foregroundSubtlest,
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Text(
+                                            s.workItemsImageDecodeError,
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: c.foregroundSubtle,
+                                              fontSize: AppType.uiSm,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 12),
+                                          OutlinedButton(
+                                            key: const Key(
+                                              'work_item_image_retry_btn',
+                                            ),
+                                            onPressed: _loadInitial,
+                                            child: Text(s.workItemsRetry),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -298,6 +328,45 @@ class _WorkItemAttachmentSheetState extends State<WorkItemAttachmentSheet> {
                                           style: TextStyle(
                                             fontSize: AppType.uiXs,
                                             color: c.foregroundSubtlest,
+                                          ),
+                                        ),
+                                      ],
+                                      if (_error != null) ...[
+                                        const SizedBox(height: 10),
+                                        Container(
+                                          key: const Key(
+                                            'work_item_attachment_chunk_error',
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 8,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: c.destructive
+                                                .withValues(alpha: 0.08),
+                                            borderRadius: BorderRadius.circular(
+                                              AppRadius.sm,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  _error!,
+                                                  maxLines: 2,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: AppType.uiXs,
+                                                    color: c.destructive,
+                                                  ),
+                                                ),
+                                              ),
+                                              TextButton(
+                                                onPressed: _loadMore,
+                                                child: Text(s.workItemsRetry),
+                                              ),
+                                            ],
                                           ),
                                         ),
                                       ],

@@ -6,6 +6,7 @@ import 'package:kiteon_client/kiteon_client.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/work_item_controller.dart';
+import 'work_item_quick_reply_chips.dart';
 import 'work_item_status_widgets.dart';
 
 export 'work_item_status_widgets.dart';
@@ -228,7 +229,7 @@ class _WorkItemListViewState extends State<WorkItemListView> {
                                         count: needsGroup.length,
                                         color: c.warning,
                                       ),
-                                      for (final item in needsGroup)
+                                      for (final item in needsGroup) ...[
                                         WorkItemRowCard(
                                           item: item,
                                           strings: s,
@@ -236,6 +237,21 @@ class _WorkItemListViewState extends State<WorkItemListView> {
                                           onTap: () =>
                                               widget.onSelectItem(item),
                                         ),
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            left: 4,
+                                            right: 4,
+                                            bottom: 8,
+                                          ),
+                                          child: WorkItemQuickReplyChips(
+                                            item: item,
+                                            controller: ctrl,
+                                            strings: s,
+                                            capabilities: listRes?.capabilities,
+                                            onOpenDetail: widget.onSelectItem,
+                                          ),
+                                        ),
+                                      ],
                                       const SizedBox(height: 8),
                                     ],
                                     if (activeGroup.isNotEmpty) ...[

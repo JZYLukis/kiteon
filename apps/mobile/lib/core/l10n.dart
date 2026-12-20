@@ -853,10 +853,15 @@ class KiteonStrings {
   String get pinnedBadge => isZh ? '置顶' : 'Pinned';
 
   String localizeModeName(String modeId, [String? fallback]) {
-    final key = modeId.trim().toLowerCase();
+    final key = modeId.trim().toLowerCase().replaceAll('-', '_');
     return switch (key) {
       'build' || 'ask_before_changes' => isZh ? '变更前确认' : 'Ask before changes',
       'edit' || 'auto_edit' => isZh ? '自动编辑' : 'Auto edit',
+      'accept_edits' => isZh ? '自动接受编辑' : 'Accept edits',
+      'own' => isZh ? '自主权限' : 'Own',
+      'default' => isZh ? '默认' : 'Default',
+      'on' => isZh ? '开启' : 'On',
+      'off' => isZh ? '关闭' : 'Off',
       'guarded' => isZh ? '自主模式' : 'Autonomous',
       'plan' || 'architect' => isZh ? '计划模式' : 'Plan mode',
       'yolo' ||
@@ -864,7 +869,7 @@ class KiteonStrings {
       'bypasspermissions' =>
         isZh ? '完全访问' : 'Full access',
       'code' => isZh ? '编码模式' : 'Code',
-      'ask' || 'read-only' || 'readonly' => isZh ? '只读问答' : 'Ask',
+      'ask' || 'read_only' || 'readonly' => isZh ? '只读问答' : 'Ask',
       'auto' => isZh ? '自动模式' : 'Auto',
       _ => (fallback != null && fallback.trim().isNotEmpty)
           ? fallback.trim()
@@ -873,13 +878,19 @@ class KiteonStrings {
   }
 
   String localizeModeDescription(String modeId) =>
-      switch (modeId.trim().toLowerCase()) {
+      switch (modeId.trim().toLowerCase().replaceAll('-', '_')) {
         'build' || 'ask_before_changes' => isZh
             ? '修改文件或执行命令前先询问'
             : 'Ask before editing files or running commands',
         'edit' || 'auto_edit' => isZh
             ? '自动编辑文件，危险命令前确认'
             : 'Auto-edit files, ask before risky commands',
+        'accept_edits' => isZh
+            ? '自动应用文件修改，其余高危操作仍需确认'
+            : 'Auto-apply file edits; confirm other risky actions',
+        'own' => isZh
+            ? '按工作区独立配置执行权限策略'
+            : 'Follow workspace-specific permission policy',
         'guarded' =>
           isZh ? '自主推进，遇到风险操作时询问' : 'Work autonomously, ask on risky actions',
         'plan' ||
@@ -1257,4 +1268,22 @@ class KiteonStrings {
   String get workItemsActorSystem => isZh ? '系统' : 'System';
   String get workItemsActorAgent => 'Agent';
   String get workItemsAnsweredLabel => isZh ? '已答复' : 'Answered';
+  String get workItemsImageDecodeError =>
+      isZh ? '无法预览此图片格式或数据已损坏' : 'Unable to preview image format or data';
+
+  // Wave 2: Activity cards, quick-reply chips & unified Home Needs-you strip
+  String activityUpdatesCount(int n) => isZh ? '$n 条更新' : '$n updates';
+  String activityMoreItems(int n) => isZh ? '+$n 项' : '+$n more';
+  String activityMailCount(int n) => isZh ? '$n 条消息' : '$n messages';
+  String get activityOpenConversation => isZh ? '打开会话' : 'Open conversation';
+  String get quickReplyAnswerAction => isZh ? '去回复…' : 'Answer…';
+  String quickReplySending(String label) =>
+      isZh ? '正在发送「$label」…' : 'Sending “$label”…';
+  String quickReplySent(String label) =>
+      isZh ? '已回复「$label」' : 'Replied “$label”';
+  String get quickReplyStaleOpened => isZh
+      ? '事项已更新，请查看最新问题'
+      : 'Item updated — showing latest prompt';
+  String homeNeedsAttentionMore(int n) =>
+      isZh ? '展开其余 $n 项 ›' : 'Show $n more ›';
 }

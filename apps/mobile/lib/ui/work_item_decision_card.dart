@@ -100,6 +100,7 @@ class _WorkItemDecisionCardState extends State<WorkItemDecisionCard> {
   }
 
   bool get _canSubmitNow =>
+      widget.capabilities.canReplyToPrompt &&
       !widget.submitting &&
       WorkItemController.formatPromptAnswer(widget.prompt, widget.draft)
           .text
@@ -186,43 +187,61 @@ class _WorkItemDecisionCardState extends State<WorkItemDecisionCard> {
             color: amberBg,
             child: Row(
               children: [
-                Icon(Icons.diamond_outlined, size: 13, color: c.warning),
-                const SizedBox(width: 5),
-                Text(
-                  s.workItemsNeedsYou,
-                  style: TextStyle(
-                    fontSize: AppType.uiXs,
-                    fontWeight: FontWeight.w700,
-                    color: c.warning,
+                Expanded(
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.diamond_outlined, size: 13, color: c.warning),
+                          const SizedBox(width: 4),
+                          Text(
+                            s.workItemsNeedsYou,
+                            style: TextStyle(
+                              fontSize: AppType.uiXs,
+                              fontWeight: FontWeight.w700,
+                              color: c.warning,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (isMultiQ)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              s.workItemsQuestionStep(safeIdx + 1, qs.length),
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                fontWeight: FontWeight.w600,
+                                color: c.foregroundSubtle,
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            for (var i = 0; i < qs.length; i++)
+                              Container(
+                                width: i == safeIdx ? 10 : 5,
+                                height: 5,
+                                margin: const EdgeInsets.only(right: 2),
+                                decoration: BoxDecoration(
+                                  color: i == safeIdx
+                                      ? c.warning
+                                      : _questionHasAnswer(i)
+                                          ? c.brandAccent
+                                          : c.borderHover,
+                                  borderRadius:
+                                      BorderRadius.circular(AppRadius.pill),
+                                ),
+                              ),
+                          ],
+                        ),
+                    ],
                   ),
                 ),
-                if (isMultiQ) ...[
-                  const SizedBox(width: 8),
-                  Text(
-                    s.workItemsQuestionStep(safeIdx + 1, qs.length),
-                    style: TextStyle(
-                      fontSize: AppType.uiXs,
-                      fontWeight: FontWeight.w600,
-                      color: c.foregroundSubtle,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  for (var i = 0; i < qs.length; i++)
-                    Container(
-                      width: i == safeIdx ? 12 : 5,
-                      height: 5,
-                      margin: const EdgeInsets.only(right: 3),
-                      decoration: BoxDecoration(
-                        color: i == safeIdx
-                            ? c.warning
-                            : _questionHasAnswer(i)
-                                ? c.brandAccent
-                                : c.borderHover,
-                        borderRadius: BorderRadius.circular(AppRadius.pill),
-                      ),
-                    ),
-                ],
-                const Spacer(),
+                const SizedBox(width: 4),
                 TextButton.icon(
                   key: const Key('work_item_not_now_btn'),
                   style: TextButton.styleFrom(
