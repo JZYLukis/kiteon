@@ -1070,6 +1070,63 @@ class TaskHomeCompactThreadRow extends StatelessWidget {
     final spans =
         buildTaskQueryHighlightSpans(context, title, searchQuery, baseStyle);
 
+    final hasConnectorTag = showConnectorTag &&
+        (thread.connectorId?.isNotEmpty == true ||
+            thread.connectorName?.isNotEmpty == true);
+    final paneBadgeWidget = paneBadgeNumber != null
+        ? Container(
+            key: Key('compact_thread_pane_badge_${thread.threadId}'),
+            width: 16,
+            height: 16,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: selected ? c.brandAccent : c.surface,
+              borderRadius: BorderRadius.circular(4),
+              border: selected ? null : Border.all(color: c.border),
+            ),
+            child: Text(
+              '$paneBadgeNumber',
+              textScaler: const TextScaler.linear(1.0),
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                color: selected ? c.onBrandAccent : c.foregroundSubtle,
+              ),
+            ),
+          )
+        : null;
+    final titleTextWidget = spans != null
+        ? Text.rich(
+            TextSpan(children: spans),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          )
+        : Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: baseStyle,
+          );
+    final relTimeWidget = relTime.isNotEmpty
+        ? Flexible(
+            flex: 0,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 88),
+              child: Text(
+                relTime,
+                key: Key('thread_time_${thread.threadId}'),
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                textScaler: MediaQuery.textScalerOf(context)
+                    .clamp(maxScaleFactor: 1.3),
+                style: TextStyle(
+                    fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+              ),
+            ),
+          )
+        : null;
+
     return Semantics(
       selected: selected,
       button: true,
@@ -1141,107 +1198,96 @@ class TaskHomeCompactThreadRow extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 4),
-                    if (thread.isAssistantThread) ...[
-                      Icon(
-                        Icons.smart_toy_outlined,
-                        key: Key('compact_thread_assistant_icon_${thread.threadId}'),
-                        size: 12,
-                        color: c.foregroundSubtle,
-                      ),
-                      const SizedBox(width: 4),
-                    ],
-                    Expanded(
-                      child: spans != null
-                          ? Text.rich(
-                              TextSpan(children: spans),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            )
-                          : Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: baseStyle,
+                    if (hasConnectorTag)
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                if (thread.isAssistantThread) ...[
+                                  Icon(
+                                    Icons.smart_toy_outlined,
+                                    key: Key(
+                                        'compact_thread_assistant_icon_${thread.threadId}'),
+                                    size: 12,
+                                    color: c.foregroundSubtle,
+                                  ),
+                                  const SizedBox(width: 4),
+                                ],
+                                Expanded(child: titleTextWidget),
+                                if (paneBadgeWidget != null) ...[
+                                  const SizedBox(width: 5),
+                                  paneBadgeWidget,
+                                ],
+                              ],
                             ),
-                    ),
-                    if (showConnectorTag &&
-                        (thread.connectorId?.isNotEmpty == true ||
-                            thread.connectorName?.isNotEmpty == true)) ...[
-                      const SizedBox(width: 6),
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: paneBadgeNumber != null ? 44 : 68,
+                            const SizedBox(height: 2),
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 112),
+                                    child: Container(
+                                      key: Key(
+                                          'compact_thread_connector_tag_${thread.threadId}'),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 5, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: c.surface,
+                                        borderRadius: BorderRadius.circular(
+                                            AppRadius.pill),
+                                        border:
+                                            Border.all(color: c.borderFaint),
+                                      ),
+                                      child: Text(
+                                        thread.connectorId ??
+                                            thread.connectorName!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        textScaler:
+                                            MediaQuery.textScalerOf(context)
+                                                .clamp(maxScaleFactor: 1.3),
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontFamily: 'monospace',
+                                          color: c.foregroundSubtle,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                if (relTimeWidget != null) ...[
+                                  const SizedBox(width: 6),
+                                  relTimeWidget,
+                                ],
+                              ],
+                            ),
+                          ],
                         ),
-                        child: Container(
+                      )
+                    else ...[
+                      if (thread.isAssistantThread) ...[
+                        Icon(
+                          Icons.smart_toy_outlined,
                           key: Key(
-                              'compact_thread_connector_tag_${thread.threadId}'),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 5, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: c.surface,
-                            borderRadius: BorderRadius.circular(AppRadius.pill),
-                            border: Border.all(color: c.borderFaint),
-                          ),
-                          child: Text(
-                            thread.connectorId ?? thread.connectorName!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textScaler: MediaQuery.textScalerOf(context)
-                                .clamp(maxScaleFactor: 1.3),
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontFamily: 'monospace',
-                              color: c.foregroundSubtle,
-                            ),
-                          ),
+                              'compact_thread_assistant_icon_${thread.threadId}'),
+                          size: 12,
+                          color: c.foregroundSubtle,
                         ),
-                      ),
-                    ],
-                    if (paneBadgeNumber != null) ...[
-                      const SizedBox(width: 5),
-                      Container(
-                        key:
-                            Key('compact_thread_pane_badge_${thread.threadId}'),
-                        width: 16,
-                        height: 16,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: selected ? c.brandAccent : c.surface,
-                          borderRadius: BorderRadius.circular(4),
-                          border: selected ? null : Border.all(color: c.border),
-                        ),
-                        child: Text(
-                          '$paneBadgeNumber',
-                          textScaler: const TextScaler.linear(1.0),
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            color:
-                                selected ? c.onBrandAccent : c.foregroundSubtle,
-                          ),
-                        ),
-                      ),
-                    ],
-                    if (relTime.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      Flexible(
-                        flex: 0,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 88),
-                          child: Text(
-                            relTime,
-                            key: Key('thread_time_${thread.threadId}'),
-                            maxLines: 1,
-                            softWrap: false,
-                            overflow: TextOverflow.ellipsis,
-                            textScaler: MediaQuery.textScalerOf(context)
-                                .clamp(maxScaleFactor: 1.3),
-                            style: TextStyle(
-                                fontSize: AppType.uiXs,
-                                color: c.foregroundSubtlest),
-                          ),
-                        ),
-                      ),
+                        const SizedBox(width: 4),
+                      ],
+                      Expanded(child: titleTextWidget),
+                      if (paneBadgeWidget != null) ...[
+                        const SizedBox(width: 5),
+                        paneBadgeWidget,
+                      ],
+                      if (relTimeWidget != null) ...[
+                        const SizedBox(width: 8),
+                        relTimeWidget,
+                      ],
                     ],
                   ],
                 ),

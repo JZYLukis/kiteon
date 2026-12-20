@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kiteon_client/kiteon_client.dart';
+import 'package:kiteon_mobile/core/breakpoints.dart';
 import 'package:kiteon_mobile/core/error_format.dart';
 import 'package:kiteon_mobile/core/l10n.dart';
 import 'package:kiteon_mobile/core/theme.dart';
@@ -18,6 +19,7 @@ import 'package:kiteon_mobile/ui/conversation_widgets.dart';
 import 'package:kiteon_mobile/ui/diff_viewer_page.dart';
 import 'package:kiteon_mobile/ui/multi_pane_cockpit.dart';
 import 'package:kiteon_mobile/ui/server_queue_section.dart';
+import 'package:kiteon_mobile/ui/task_home_dialogs.dart';
 import 'package:kiteon_mobile/ui/task_home_list_items.dart';
 import 'package:kiteon_mobile/ui/task_home_model.dart';
 import 'package:kiteon_mobile/ui/workspace_diff_inspector_body.dart';
@@ -1484,7 +1486,164 @@ void main() {
       expect(find.text('-1'), findsOneWidget);
       expect(find.byIcon(Icons.copy_outlined), findsOneWidget);
     });
+
+    testWidgets('P2-U1..U4: unfolded Approve badge, wide engine chip, sidebar width & compact connector row', (tester) async {
+      const sEn = KiteonStrings(false);
+      const sZh = KiteonStrings(true);
+
+      // P2-U1: compact English badge fits cleanly without ellipsis in 2-pane header
+      expect(sEn.multiPaneNeedsInputBadge, 'Approve');
+      expect(sZh.multiPaneNeedsInputBadge, '待审批');
+
+      // P2-U3: unfolded wide default sidebar widens to 272-280dp while keeping 220dp min drag
+      expect(defaultWideSidebarWidth(711.4), inInclusiveRange(272.0, 280.0));
+      expect(resolveWideSidebarWidth(711.4, null), inInclusiveRange(272.0, 280.0));
+      expect(resolveWideSidebarWidth(711.4, 220.0), kiteonSidebarMinWidth);
+      expect(defaultWideSidebarWidth(600.0), 232.0);
+
+      // P2-U3 & P2-U4: multi-connector compact row places connector tag + time on Row 2
+      // and renders cleanly with zero overflow at both 276dp (default wide) and 220dp (min drag).
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final thread = ThreadSummary(
+        threadId: 'th_orca_u3',
+        title: 'Alpha Main Session',
+        cwd: '/repo/alpha',
+        activeSegmentId: 'seg_1',
+        activeEngineId: 'codex',
+        status: 'idle',
+        latestSeq: 1,
+        createdAt: nowMs - 120000,
+        updatedAt: nowMs - 120000,
+        connectorId: 'orca',
+        connectorName: 'Orca',
+      );
+      for (final w in [276.0, 220.0]) {
+        await tester.pumpWidget(_wrap(
+          SizedBox(
+            width: w,
+            child: TaskHomeCompactThreadRow(
+              thread: thread,
+              selected: false,
+              showConnectorTag: true,
+              strings: sEn,
+              paneBadgeNumber: 1,
+              onTap: _noop,
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'No overflow at sidebar width $w');
+        expect(find.text('Alpha Main Session'), findsOneWidget);
+        expect(find.byKey(const Key('compact_thread_connector_tag_th_orca_u3')), findsOneWidget);
+        final titleTop = tester.getTopLeft(find.text('Alpha Main Session')).dy;
+        final tagTop = tester.getTopLeft(find.byKey(const Key('compact_thread_connector_tag_th_orca_u3'))).dy;
+        expect(tagTop, greaterThan(titleTop), reason: 'Connector badge sits on secondary row so title gets full width');
+      }
+
+      // P2-U2: wide new-thread dialog engine chips expand beyond hardcoded 210dp
+      final hostStore = HostStore(InMemoryKeyValueStore());
+      final host = HostProfile(
+        daemonId: 'd_u2_wide',
+        daemonName: 'Wide Hub',
+        url: 'ws://127.0.0.1:8765/ws',
+        daemonIdentityPub: 'pub_u2_wide',
+        addedAt: 1000,
+      );
+      await hostStore.saveHost(host);
+      final aggCaps = BackendCapabilitiesSnapshot(
+        schemaVersion: 1,
+        backendId: 'aggregate',
+        displayName: 'Multi-Backend Hub',
+        continuityMode: BackendContinuityMode.liveDesktop,
+        protocolSummary: 'ACP + Orca',
+        deleteSemantics: ThreadDeleteSemantics.delete,
+        capabilities: _allNative,
+        connectors: const [
+          ConnectorCapabilitySummary(
+            connectorId: 'acp',
+            displayName: 'Native ACP Host',
+            status: ConnectorHealthStatus.online,
+            continuityMode: BackendContinuityMode.headlessLocal,
+            protocolSummary: 'ACP',
+            deleteSemantics: ThreadDeleteSemantics.delete,
+            capabilities: _allNative,
+          ),
+          ConnectorCapabilitySummary(
+            connectorId: 'orca',
+            displayName: 'Orca',
+            status: ConnectorHealthStatus.online,
+            continuityMode: BackendContinuityMode.liveDesktop,
+            protocolSummary: 'Orca E2EE v2',
+            deleteSemantics: ThreadDeleteSemantics.archive,
+            capabilities: _allNative,
+          ),
+        ],
+      );
+      final ctrl = SessionController(
+        hostStore: hostStore,
+        clientFactory: (opts) => _P2U2FakeClient(opts, caps: aggCaps),
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize(autoConnect: false);
+      await ctrl.connectSavedHost(host);
+
+      tester.view.physicalSize = const Size(711, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(_wrap(
+        Center(
+          child: CreateThreadDialog(
+            controller: ctrl,
+            strings: sEn,
+            recentWorkspaces: const ['/repo/alpha'],
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final chipBoxFinder = find.descendant(
+        of: find.byKey(const Key('new_thread_engine_kconn::acp::agy')),
+        matching: find.byType(ConstrainedBox),
+      );
+      final chipMaxW = tester.widgetList<ConstrainedBox>(chipBoxFinder)
+          .map((b) => b.constraints.maxWidth)
+          .where((w) => w.isFinite)
+          .fold<double>(0.0, math.max);
+      expect(chipMaxW, greaterThan(210.0));
+      expect(find.text('Antigravity (agy) · Native ACP Host'), findsOneWidget);
+    });
   });
+}
+
+class _P2U2FakeClient extends DemoKiteonClient {
+  _P2U2FakeClient(super.options, {required this.caps});
+  final BackendCapabilitiesSnapshot caps;
+
+  @override
+  Future<BackendCapabilitiesSnapshot> getCapabilities() async => caps;
+
+  @override
+  Future<EngineCatalog> listEngines() async => const EngineCatalog(
+        defaultEngineId: 'kconn::acp::agy',
+        engines: [
+          EngineDescriptor(
+            id: 'kconn::acp::agy',
+            name: 'Antigravity (agy)',
+            isDefault: true,
+            connectorId: 'acp',
+            connectorName: 'Native ACP Host',
+          ),
+          EngineDescriptor(
+            id: 'kconn::orca::codex',
+            name: 'Codex',
+            isDefault: false,
+            connectorId: 'orca',
+            connectorName: 'Orca',
+          ),
+        ],
+      );
 }
 
 void _noop() {}

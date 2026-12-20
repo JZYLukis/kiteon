@@ -1019,18 +1019,19 @@ void main() {
         await _pump(tester);
         expect(find.byKey(const Key('toggle_pane_expanded_btn')), findsOneWidget);
 
-        // 6. Expand again, then drag divider left past min-width (-80dp from
-        // 258dp -> 178dp, paused before lift) must snap-collapse cleanly.
+        // 6. Expand again, then drag divider left past snap-collapse threshold
+        // (~170dp, paused before lift) must snap-collapse cleanly.
         await tester.tap(find.byKey(const Key('toggle_pane_expanded_btn')));
         await _pump(tester);
         expect(find.byKey(const Key('wide_sidebar_resize_divider')),
             findsOneWidget);
         final divCenter = tester
             .getCenter(find.byKey(const Key('wide_sidebar_resize_divider')));
+        final targetDragDx = (170.0 - divCenter.dx).clamp(-220.0, -80.0);
         final divLeft = await tester.startGesture(divCenter);
-        await divLeft.moveBy(const Offset(-40, 0));
+        await divLeft.moveBy(Offset(targetDragDx * 0.5, 0));
         await tester.pump(const Duration(milliseconds: 60));
-        await divLeft.moveBy(const Offset(-40, 0));
+        await divLeft.moveBy(Offset(targetDragDx * 0.5, 0));
         await tester.pump(const Duration(milliseconds: 140));
         await divLeft.up();
         await _pump(tester);

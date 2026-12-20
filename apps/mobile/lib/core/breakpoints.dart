@@ -34,8 +34,9 @@ bool isWideLayout(double width) => width >= kiteonWideBreakpoint;
 
 bool isUltraWideLayout(double width) => width > kiteonUltraWideBreakpoint;
 
-double defaultWideSidebarWidth(double totalWidth) =>
-    (totalWidth * 0.34).clamp(232.0, 320.0);
+double defaultWideSidebarWidth(double totalWidth) => totalWidth >= 680.0
+    ? (totalWidth * 0.39).clamp(272.0, 320.0)
+    : (totalWidth * 0.34).clamp(232.0, 320.0);
 
 /// Resolves an effective left sidebar width bounded by both user bounds and a
 /// guaranteed minimum width for the right conversation pane.

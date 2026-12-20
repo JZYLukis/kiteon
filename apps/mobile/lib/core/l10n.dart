@@ -1176,7 +1176,7 @@ class KiteonStrings {
       isZh ? '消息内容不能为空' : 'Message cannot be empty';
   String get serverQueueDismissErrorTooltip =>
       isZh ? '关闭错误提示' : 'Dismiss error';
-  String get multiPaneNeedsInputBadge => isZh ? '待审批' : 'Needs input';
+  String get multiPaneNeedsInputBadge => isZh ? '待审批' : 'Approve';
   String multiPaneHiddenNeedsInput(int paneNumber) => isZh
       ? '窗格 $paneNumber 待审批 · 点击查看'
       : 'Pane $paneNumber needs input · View';

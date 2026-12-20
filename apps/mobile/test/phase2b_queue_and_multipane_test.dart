@@ -399,14 +399,14 @@ void main() {
 
       expect(find.byKey(const Key('multi_pane_needs_input_0')), findsNothing);
       expect(find.byKey(const Key('multi_pane_needs_input_1')), findsOneWidget);
-      expect(find.text('Needs input'), findsOneWidget);
+      expect(find.text('Approve'), findsOneWidget);
 
       final box1 = tester.widget<DecoratedBox>(find.byKey(const Key('multi_pane_cell_1')));
       final border1 = (box1.decoration as BoxDecoration).border! as Border;
       expect(border1.top.color, AppThemeSpec.light.colors.interactionAskForeground);
       expect(border1.top.width, 1.5);
 
-      // P1-1: verify WCAG AA >= 4.5:1 contrast for Needs input badge in BOTH light and dark themes
+      // P1-1: verify WCAG AA >= 4.5:1 contrast for Approve badge in BOTH light and dark themes
       double lum(Color c) => c.computeLuminance();
       double contrast(Color a, Color b) {
         final l1 = math.max(lum(a), lum(b));
@@ -414,7 +414,7 @@ void main() {
         return (l1 + 0.05) / (l2 + 0.05);
       }
 
-      final badgeTextLight = tester.widget<Text>(find.text('Needs input'));
+      final badgeTextLight = tester.widget<Text>(find.text('Approve'));
       expect(
         contrast(badgeTextLight.style!.color!, AppThemeSpec.light.colors.interactionAskForeground),
         greaterThanOrEqualTo(4.5),
