@@ -35,12 +35,11 @@ import { OrcaJournalRenderItem, OrcaSessionStatusSummary } from "./orca-types.js
 
 const MAX_RESOLVED_PERMISSION_ECHOES = 128;
 const MAX_DESYNC_RESUBSCRIBE_ATTEMPTS = 2;
+export const ORCA_HISTORY_SEQ_HEADROOM = 1_000_000;
 
 export interface OrcaCursor {
   epoch: string;
   sequence: number;
-  sequenceIndex?: number;
-  itemId?: string;
 }
 
 export interface BridgedOrcaThread {
@@ -59,6 +58,8 @@ export interface BridgedOrcaThread {
   resolvedPermissionRequestIdByItemId: Map<string, string>;
   pendingDesyncReset: boolean;
   lastCursor?: OrcaCursor;
+  oldestCursor?: OrcaCursor;
+  hasOlder?: boolean;
   config: SessionConfigSnapshot;
   queueState: OrcaThreadQueueState;
   steeringMode?: "inject" | "queue";
@@ -152,14 +153,31 @@ export function emitAsyncQuestionUpdated(
   for (const sub of state.subscribers) sub.send({ type: "event", event: record });
 }
 
+export function applyExternalOlderHint(
+  state: BridgedOrcaThread,
+  batch: ThreadSyncBatchMessage,
+): ThreadSyncBatchMessage {
+  if (!batch.hasOlder && state.hasOlder && state.oldestCursor && batch.events.length > 0 && batch.events[0]!.seq > 1) {
+    return {
+      ...batch,
+      hasOlder: true,
+      historyCursor: String(batch.events[0]!.seq),
+    };
+  }
+  return batch;
+}
+
 export function broadcastFullReset(state: BridgedOrcaThread, deps: OrcaStreamDeps): void {
-  const batch = state.timeline.buildSyncBatch({
-    thread: deps.buildThreadSummary(state),
-    segments: deps.buildSegments(state),
-    afterSeq: 0,
-    pendingPermissions: Array.from(state.pendingPermissions.values()),
-    config: state.config,
-  });
+  const batch = applyExternalOlderHint(
+    state,
+    state.timeline.buildSyncBatch({
+      thread: deps.buildThreadSummary(state),
+      segments: deps.buildSegments(state),
+      afterSeq: 0,
+      pendingPermissions: Array.from(state.pendingPermissions.values()),
+      config: state.config,
+    }),
+  );
   const resetMsg: ThreadSyncBatchMessage = {
     ...batch,
     fullReset: true,
@@ -169,19 +187,23 @@ export function broadcastFullReset(state: BridgedOrcaThread, deps: OrcaStreamDep
   for (const sub of state.subscribers) sub.send(resetMsg);
 }
 
-function extractCursor(rawCursor: Record<string, unknown> | null | undefined): OrcaCursor | undefined {
+/**
+ * Extracts a strict `{ epoch, sequence }` cursor compatible with Orca's Zod `.strict()` schema.
+ */
+export function extractCursor(rawCursor: Record<string, unknown> | null | undefined): OrcaCursor | undefined {
   if (!rawCursor) return undefined;
   const epoch = asString(rawCursor.epoch);
   if (!epoch) return undefined;
-  const sequence = typeof rawCursor.sequence === "number" ? rawCursor.sequence : 0;
-  const sequenceIndex = typeof rawCursor.sequenceIndex === "number" ? rawCursor.sequenceIndex : undefined;
-  const itemId = asString(rawCursor.itemId);
-  return {
-    epoch,
-    sequence,
-    ...(sequenceIndex !== undefined ? { sequenceIndex } : {}),
-    ...(itemId ? { itemId } : {}),
-  };
+  const sequence =
+    typeof rawCursor.sequence === "number" && Number.isFinite(rawCursor.sequence)
+      ? rawCursor.sequence
+      : 0;
+  return { epoch, sequence };
+}
+
+export function orcaCursorsEqual(a: OrcaCursor | undefined, b: OrcaCursor | undefined): boolean {
+  if (!a || !b) return false;
+  return a.epoch === b.epoch && a.sequence === b.sequence;
 }
 
 function handleRemovedItemIds(
@@ -215,8 +237,9 @@ function resetAndReconcileThread(
   removedIds: readonly string[],
   cursor: OrcaCursor | undefined,
   deps: OrcaStreamDeps,
+  initialSeq = 0,
 ): boolean {
-  state.timeline.reset();
+  state.timeline.reset(undefined, initialSeq);
   state.previousTextByItemId.clear();
   state.activePermissionRequestIdByItemId.clear();
   state.resolvedPermissionRequestIdByItemId.clear();
@@ -263,10 +286,12 @@ export function ingestJournalItems(
   freshPendingIds?: Set<string>,
   fromSnapshotOrReset = false,
 ): boolean {
-  const sorted = [...items].sort((a, b) =>
-    a.sequence !== b.sequence ? a.sequence - b.sequence : (a.sequenceIndex ?? 0) - (b.sequenceIndex ?? 0),
-  );
-  for (const rawItem of sorted) {
+  const ordered = fromSnapshotOrReset
+    ? [...items].sort((a, b) =>
+        a.sequence !== b.sequence ? a.sequence - b.sequence : (a.sequenceIndex ?? 0) - (b.sequenceIndex ?? 0),
+      )
+    : items;
+  for (const rawItem of ordered) {
     const applied = state.textAppendReader.apply(rawItem);
     if (!applied.ok) {
       if (fromSnapshotOrReset && state.desyncResubscribeAttempts >= MAX_DESYNC_RESUBSCRIBE_ATTEMPTS) {
@@ -346,19 +371,30 @@ export function handleJournalStreamEvent(
 
   if (type === "snapshot" || type === "reset") {
     const epoch = asString(page?.epoch);
-    const cursor = extractCursor(asRecord(page?.cursor));
+    const windowRec = asRecord(page?.window);
+    const cursor = extractCursor(
+      asRecord(page?.liveCursor) ?? asRecord(windowRec?.nextCursor) ?? asRecord(page?.cursor),
+    );
+    const oldestCursor = extractCursor(asRecord(windowRec?.oldest));
+    const hasOlder = page?.hasOlder === true && Boolean(oldestCursor);
     const items = Array.isArray(page?.items) ? (page.items as OrcaJournalRenderItem[]) : undefined;
     const shouldFullReset =
       type === "reset" ||
       state.pendingDesyncReset ||
       (Boolean(epoch) && state.textAppendReader.currentEpoch !== null && epoch !== state.textAppendReader.currentEpoch);
     state.pendingDesyncReset = false;
+    state.oldestCursor = oldestCursor;
+    state.hasOlder = hasOlder;
+    const initialSeq = hasOlder ? ORCA_HISTORY_SEQ_HEADROOM : 0;
     if (shouldFullReset) {
       resetOrcaThreadQueueState(state.queueState);
       applyQueueContainerUpdate(state.queueState, queueContainer, resolveQueueOpts());
-      const ok = resetAndReconcileThread(state, epoch, items, [], cursor, deps);
+      const ok = resetAndReconcileThread(state, epoch, items, [], cursor, deps, initialSeq);
       if (ok) state.desyncResubscribeAttempts = 0;
       return;
+    }
+    if (hasOlder && state.timeline.events.length === 0 && state.timeline.latestSeq === 0) {
+      state.timeline.reset(undefined, ORCA_HISTORY_SEQ_HEADROOM);
     }
     state.textAppendReader.reset(epoch);
     if (cursor) state.lastCursor = cursor;

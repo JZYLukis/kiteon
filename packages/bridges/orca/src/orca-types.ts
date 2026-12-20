@@ -185,7 +185,27 @@ export interface OrcaSessionOptionsResult {
   fastModeSupport?: { supported: boolean; reason?: string };
   current?: OrcaSessionOptionsCurrent;
   conversationCommands?: Array<{ name: string; description?: string }>;
-  contextUsage?: { used?: number; limit?: number; total?: number; window?: number };
+  contextUsage?: {
+    current?: {
+      window?: { tokens?: number };
+      used?:
+        | { kind: "report"; usedTokens?: number; windowTokens?: number }
+        | {
+            kind: "estimate";
+            usage?: {
+              inputTokens?: number;
+              cacheCreationInputTokens?: number;
+              cacheReadInputTokens?: number;
+            };
+          }
+        | { kind: "percentage"; percentage?: number }
+        | { kind: "unknown" };
+    };
+    used?: number;
+    limit?: number;
+    total?: number;
+    window?: number;
+  };
 }
 
 export interface OrcaJournalTextAppend {
@@ -215,8 +235,6 @@ export interface OrcaJournalRenderItem {
 export interface OrcaJournalCursor {
   epoch: string;
   sequence: number;
-  sequenceIndex?: number;
-  itemId?: string;
 }
 
 export interface OrcaSessionStatusSummary {
@@ -230,7 +248,7 @@ export interface OrcaSessionStatusSummary {
   awaitsQuestion?: boolean | Record<string, unknown>;
   asyncQuestionsSkippedThrough?: string;
   awaitsBlockingQuestion?: Record<string, unknown>;
-  latestPrompt?: Record<string, unknown>;
+  latestPrompt?: string | Record<string, unknown>;
   conversationName?: string;
   title?: string;
   preview?: string;
@@ -242,12 +260,18 @@ export interface OrcaSessionStatusSummary {
 }
 
 export interface OrcaSessionTab {
-  tabId: string;
+  id?: string;
+  tabId?: string;
   sessionId?: string;
+  type?: string;
   kind?: string;
   title?: string;
   agent?: string;
   worktree?: string;
+  isActive?: boolean;
+  isPinned?: boolean;
+  isUnread?: boolean;
+  chatStatus?: { state?: string; updatedAt?: number };
   updatedAt?: number;
   createdAt?: number;
   pinned?: boolean;

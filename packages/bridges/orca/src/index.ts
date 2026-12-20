@@ -11,6 +11,11 @@ export {
   OrcaBridgeOptions,
   runOrcaPairingHandshake,
 } from "./orca-bridge.js";
+export {
+  isOrcaCapabilitiesUpdateUnsupported,
+  ORCA_KITEON_CLIENT_CAPABILITIES,
+  shouldIncludeCapabilitiesInAuthFrame,
+} from "./orca-capabilities.js";
 export { OrcaCatalogCache } from "./orca-catalog.js";
 export {
   decryptOrcaFrame,
@@ -21,6 +26,9 @@ export {
   generateOrcaDeviceEd25519KeyPair,
   MAX_CONSECUTIVE_DECRYPT_FAILURES,
   MAX_DECOMPRESSED_FRAME_BYTES,
+  ORCA_COMPRESSED_FRAME_HEADER_BYTES,
+  ORCA_COMPRESSED_FRAME_MAGIC,
+  ORCA_COMPRESSED_PAYLOAD_KIND_TEXT,
   OrcaE2EEV2Session,
   signOrcaDeviceProof,
   validateMobileE2EEV2Hello,

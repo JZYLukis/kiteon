@@ -1,6 +1,12 @@
 import crypto from "node:crypto";
-import zlib from "node:zlib";
 import nacl from "tweetnacl";
+import {
+  decodePossiblyCompressedOrcaPayload,
+  MAX_DECOMPRESSED_FRAME_BYTES,
+  ORCA_COMPRESSED_FRAME_HEADER_BYTES,
+  ORCA_COMPRESSED_FRAME_MAGIC,
+  ORCA_COMPRESSED_PAYLOAD_KIND_TEXT,
+} from "./orca-compressed-frame.js";
 import {
   decodeCanonicalBase64,
   encodeCanonicalBase64,
@@ -19,8 +25,13 @@ export const ORCA_E2EE_INFO_LABEL = Buffer.from("orca-mobile-e2ee/v2/session\0",
 export const ORCA_DEVICE_PROOF_PREFIX = "orca-device-proof/v1\0";
 export const ORCA_FRAME_VERSION = 2;
 export const ORCA_HEADER_BYTES = 42;
-export const ORCA_COMPRESSED_FRAME_MAGIC = 0x7a;
-export const MAX_DECOMPRESSED_FRAME_BYTES = 8 * 1024 * 1024 + 64;
+export {
+  decodePossiblyCompressedOrcaPayload,
+  MAX_DECOMPRESSED_FRAME_BYTES,
+  ORCA_COMPRESSED_FRAME_HEADER_BYTES,
+  ORCA_COMPRESSED_FRAME_MAGIC,
+  ORCA_COMPRESSED_PAYLOAD_KIND_TEXT,
+};
 export const MAX_CONSECUTIVE_DECRYPT_FAILURES = 5;
 
 const RELAY_HOST_ID_RE = /^[A-Za-z0-9_-]{16}$/;
@@ -519,18 +530,6 @@ export function decryptOrcaFrame(
   const header = opened.subarray(0, ORCA_HEADER_BYTES);
   if (!crypto.timingSafeEqual(expectedHeader, header)) return null;
   return opened.slice(ORCA_HEADER_BYTES);
-}
-
-export function decodePossiblyCompressedOrcaPayload(
-  plaintext: Uint8Array,
-  isBinary: boolean,
-  maxOutputLength = MAX_DECOMPRESSED_FRAME_BYTES,
-): string {
-  if (isBinary && plaintext.byteLength >= 1 && plaintext[0] === ORCA_COMPRESSED_FRAME_MAGIC) {
-    const decompressed = zlib.gunzipSync(plaintext.subarray(1), { maxOutputLength });
-    return decompressed.toString("utf8");
-  }
-  return Buffer.from(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength).toString("utf8");
 }
 
 export interface OrcaE2EEV2SessionOptions {

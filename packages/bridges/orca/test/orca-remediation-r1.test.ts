@@ -125,8 +125,10 @@ async function startStrictR1MockServer(opts: {
         ok({ worktrees: [{ worktreeId: "wt_1", path: "/srv/repo-one", repoId: "repo_1", projectId: "proj_1", displayName: "Main", workspaceKind: "git" }] });
       } else if (method === "folderWorkspace.list") {
         ok({ folderWorkspaces: [] });
+      } else if (method === "runtime.clientCapabilities.update") {
+        ok({ ok: true });
       } else if (method === "session.tabs.listAll") {
-        ok({ snapshots: [{ worktree: "id:wt_1", tabs: [{ tabId: "tab_1", sessionId: "sess_1", kind: "agent-session", title: "Alpha", agent: "codex" }] }] });
+        ok({ authoritative: true, snapshots: [{ worktree: "id:wt_1", tabs: [{ id: "tab_1", sessionId: "sess_1", type: "agent-session", title: "Alpha", agent: "codex", isActive: true }] }] });
       } else if (method === "agentSession.modelCatalog") {
         ok({ origin: "probe", models: [{ id: "m1", label: "M1", isDefault: true }] });
       } else if (method === "agentSession.options") {
@@ -142,12 +144,25 @@ async function startStrictR1MockServer(opts: {
         }
         ok({ id: "wt_created", path: "/srv/repo-wt", displayName: params.name });
       } else if (method === "agentSession.unsubscribe") {
-        if (typeof params.sessionId !== "string" || !params.sessionId) { err("invalid_params", "Missing sessionId"); return; }
+        if (typeof params.sessionId !== "string" || !params.sessionId || typeof params.subscriptionId !== "string") {
+          err("invalid_params", "Missing sessionId/subscriptionId"); return;
+        }
+        ok({ ok: true });
+      } else if (method === "session.tabs.unsubscribeAll" || method === "runtime.clientEvents.unsubscribe") {
         ok({ ok: true });
       } else if (method === "agentSession.subscribe" || method === "agentSession.subscribeStatus" || method === "session.tabs.subscribeAll" || method === "runtime.clientEvents.subscribe") {
         const subId = `sub_${method}_${subs.size}`;
-        subs.set(subId, { send: (ev) => sendEnc({ subscriptionId: subId, event: ev }) });
-        ok({ subscriptionId: subId });
+        subs.set(subId, { send: (ev) => sendEnc({ id, ok: true, streaming: true, result: ev }) });
+        if (method === "runtime.clientEvents.subscribe") {
+          sendEnc({ id, ok: true, streaming: true, result: { type: "ready", subscriptionId: subId, snapshot: {} } });
+        } else if (method === "session.tabs.subscribeAll") {
+          sendEnc({ id, ok: true, streaming: true, result: { type: "snapshots", authoritative: true, snapshots: [{ worktree: "id:wt_1", tabs: [{ id: "tab_1", sessionId: "sess_1", type: "agent-session", title: "Alpha", agent: "codex", isActive: true }] }] } });
+        } else if (method === "agentSession.subscribeStatus") {
+          sendEnc({ id, ok: true, streaming: true, result: { type: "snapshot", sessions: [], conversationNames: [] } });
+          sendEnc({ id, ok: true, streaming: true, result: { type: "snapshot", sessions: [] } });
+        } else {
+          sendEnc({ id, ok: true, streaming: true, result: { type: "snapshot", page: { epoch: "ep_r1", items: [], liveCursor: { epoch: "ep_r1", sequence: 0 }, hasOlder: false } } });
+        }
       } else if (method === "agentSession.send") {
         const body = isPlainObject(params.body) ? params.body : undefined;
         if (!body || body.kind !== "message" || body.role !== "user" || !Array.isArray(body.blocks) || body.blocks.length === 0) {

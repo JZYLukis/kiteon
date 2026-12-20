@@ -1,0 +1,686 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import zlib from "node:zlib";
+import nacl from "tweetnacl";
+import { WebSocketServer } from "ws";
+import { createOrcaBridgeBackend, OrcaBridgeBackend } from "../src/orca-bridge.js";
+import { ORCA_KITEON_CLIENT_CAPABILITIES } from "../src/orca-capabilities.js";
+import { parseOrcaUsageWindows } from "../src/orca-catalog-helpers.js";
+import { OrcaCatalogCache } from "../src/orca-catalog.js";
+import {
+  decryptOrcaFrame,
+  deriveMobileE2EEV2Keys,
+  encryptOrcaFrame,
+  ORCA_COMPRESSED_FRAME_HEADER_BYTES,
+  ORCA_COMPRESSED_FRAME_MAGIC,
+  ORCA_COMPRESSED_PAYLOAD_KIND_TEXT,
+  OrcaDerivedKeys,
+  validateMobileE2EEV2Hello,
+} from "../src/orca-e2ee-v2.js";
+import { saveOrcaPairingCredentials } from "../src/orca-pairing.js";
+import { OrcaTransportError } from "../src/orca-rpc-helpers.js";
+import { extractCursor, handleJournalStreamEvent } from "../src/orca-stream.js";
+import { readStagedOrcaReply } from "../src/orca-staged-reply.js";
+import { buildSessionConfigSnapshot, OrcaTextAppendReader, translateJournalItem } from "../src/orca-translator.js";
+import { OrcaTransport } from "../src/orca-transport.js";
+import { decodeCanonicalBase64, encodeCanonicalBase64 } from "../src/orca-types.js";
+import { BridgeThreadTimeline } from "@kiteon/bridge-sdk";
+import { createOrcaThreadQueueState } from "../src/orca-queue.js";
+
+function packCompressedText(text: string): Uint8Array {
+  const payload = Buffer.from(text, "utf8");
+  const gz = zlib.gzipSync(payload);
+  const header = Buffer.alloc(ORCA_COMPRESSED_FRAME_HEADER_BYTES);
+  header[0] = ORCA_COMPRESSED_FRAME_MAGIC;
+  header[1] = ORCA_COMPRESSED_PAYLOAD_KIND_TEXT;
+  header.writeUInt32LE(payload.byteLength, 2);
+  return Buffer.concat([header, gz]);
+}
+
+async function startRealOrcaHost(opts: {
+  relayHostId?: string;
+  capabilitiesUpdateError?: string;
+  compressRepliesOverBytes?: number;
+  stagedPayloadJson?: string;
+  historyPages?: Record<string, { items: unknown[]; oldest?: { epoch: string; sequence: number }; hasOlder: boolean }>;
+  snapshotHasOlder?: boolean;
+  snapshotOldest?: { epoch: string; sequence: number };
+  endImmediatelyOnSubscribe?: boolean;
+  forbidDirectEndpoints?: boolean;
+} = {}) {
+  const desktopKp = nacl.box.keyPair();
+  const desktopPubB64 = encodeCanonicalBase64(desktopKp.publicKey);
+  const deviceToken = "tok_real_wire_0123456789";
+  const authFrames: Array<Record<string, unknown>> = [];
+  const callOrder: string[] = [];
+  const calls: Array<{ id: string; method: string; params: Record<string, unknown> }> = [];
+  const unsubCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const streams = new Map<string, { method: string; send: (ev: unknown) => void }>();
+  const requestIdsByMethod = new Map<string, string>();
+  const stagedStore = new Map<string, string>();
+
+  const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
+  const addr = wss.address() as { port: number };
+  const url = `ws://127.0.0.1:${addr.port}`;
+
+  wss.on("connection", (ws) => {
+    let keys: OrcaDerivedKeys | null = null;
+    let sendCounter = 0n;
+    let recvCounter = 0n;
+    let authed = false;
+    let clientCapabilities: string[] = [];
+
+    const sendEncrypted = (obj: unknown) => {
+      if (!keys) return;
+      const json = JSON.stringify(obj);
+      const buf = Buffer.from(json, "utf8");
+      if (opts.compressRepliesOverBytes !== undefined && buf.byteLength > opts.compressRepliesOverBytes) {
+        const compressed = packCompressedText(json);
+        const wire = encryptOrcaFrame(keys, "desktop-to-mobile", "binary", sendCounter++, compressed);
+        ws.send(Buffer.from(wire), { binary: true });
+        return;
+      }
+      const wire = encryptOrcaFrame(keys, "desktop-to-mobile", "text", sendCounter++, buf);
+      ws.send(encodeCanonicalBase64(wire));
+    };
+
+    ws.on("message", (raw) => {
+      if (!keys) {
+        const hello = validateMobileE2EEV2Hello(JSON.parse(raw.toString("utf8")));
+        assert.ok(hello, "Invalid e2ee_hello");
+        const desktopNonce = new Uint8Array(crypto.randomBytes(32));
+        const ready = {
+          type: "e2ee_ready" as const,
+          v: 2 as const,
+          desktopPublicKeyB64: desktopPubB64,
+          clientNonceB64: hello.clientNonceB64,
+          desktopNonceB64: encodeCanonicalBase64(desktopNonce),
+          selection: { framing: 2 as const, payloadKinds: ["text", "binary"] as ["text", "binary"] },
+          context: hello.context,
+        };
+        keys = deriveMobileE2EEV2Keys({ hello, ready }, decodeCanonicalBase64(hello.clientPublicKeyB64, 32)!, desktopKp.secretKey);
+        ws.send(JSON.stringify(ready));
+        return;
+      }
+      const wire = decodeCanonicalBase64(raw.toString("utf8"));
+      assert.ok(wire);
+      const plain = decryptOrcaFrame(keys, "mobile-to-desktop", "text", recvCounter++, wire);
+      assert.ok(plain);
+      const msg = JSON.parse(Buffer.from(plain).toString("utf8")) as Record<string, unknown>;
+
+      if (!authed) {
+        authFrames.push(msg);
+        if (Array.isArray(msg.clientCapabilities)) {
+          clientCapabilities = msg.clientCapabilities.filter((c): c is string => typeof c === "string");
+        }
+        authed = true;
+        sendEncrypted({ type: "e2ee_authenticated", v: 2, transcriptHashB64: keys.transcriptHashB64 });
+        return;
+      }
+
+      const id = String(msg.id);
+      const method = String(msg.method);
+      const params = (msg.params ?? {}) as Record<string, unknown>;
+      callOrder.push(method);
+      calls.push({ id, method, params });
+
+      const okReply = (result: unknown) => sendEncrypted({ id, ok: true, result });
+      const streamReply = (result: unknown) => sendEncrypted({ id, ok: true, streaming: true, result });
+      const errReply = (code: string, message: string, data?: unknown) =>
+        sendEncrypted({ id, ok: false, error: { code, message, ...(data !== undefined ? { data } : {}) } });
+
+      const hasStructured = clientCapabilities.includes("agent-session.structured.v1");
+      const hasRegistered = clientCapabilities.includes("agent-session.structured.registered-agents.v1");
+
+      if (method === "runtime.clientCapabilities.update") {
+        if (opts.capabilitiesUpdateError) {
+          errReply(opts.capabilitiesUpdateError, "Unsupported update");
+          return;
+        }
+        if (Array.isArray(params.clientCapabilities)) {
+          clientCapabilities = params.clientCapabilities.filter((c): c is string => typeof c === "string");
+        }
+        okReply({ ok: true });
+        return;
+      }
+
+      if (method === "status.get") {
+        okReply({ protocolVersion: 2, capabilities: [], hostName: "real-mock" });
+        return;
+      }
+
+      if (method === "rpc.readStagedReply") {
+        const replyId = String(params.replyId ?? "");
+        const offset = Number(params.offset ?? 0);
+        const full = stagedStore.get(replyId);
+        if (!full) {
+          errReply("not_found", "Unknown staged reply");
+          return;
+        }
+        okReply({ text: full.slice(offset, offset + 12) });
+        return;
+      }
+
+      if (method === "pairing.getDirectEndpoints" && opts.forbidDirectEndpoints) {
+        errReply("forbidden", "Mobile scope cannot read direct endpoints");
+        return;
+      }
+
+      if (method.startsWith("agentSession.") && !hasStructured) {
+        errReply("structured_agent_session_unsupported", "Missing agent-session.structured.v1", {
+          reason: "clientCapabilityMissing",
+        });
+        return;
+      }
+
+      if (method === "agentSession.agents") {
+        okReply({
+          agents: [
+            {
+              agent: "antigravity",
+              capabilities: { rewind: false, compact: false, threadGoal: false, contextUsage: true, imagePrompts: true, steering: "queue", approvalEnforcement: "orca" },
+            },
+          ],
+        });
+        return;
+      }
+      if (method === "project.list") {
+        okReply({ projects: [{ id: "p1", displayName: "Demo", sourceRepoIds: ["r1"] }] });
+        return;
+      }
+      if (method === "repo.list") {
+        okReply({ repos: [{ id: "r1", path: "/srv/demo", displayName: "demo" }] });
+        return;
+      }
+      if (method === "worktree.ps") {
+        if (opts.stagedPayloadJson) {
+          stagedStore.set("st_1", opts.stagedPayloadJson);
+          errReply("reply_staged", "Reply staged", { replyId: "st_1", length: opts.stagedPayloadJson.length });
+          return;
+        }
+        okReply({ worktrees: [{ worktreeId: "wt_1", path: "/srv/demo", repoId: "r1", projectId: "p1", displayName: "Main" }] });
+        return;
+      }
+      if (method === "folderWorkspace.list") {
+        okReply({ folderWorkspaces: [] });
+        return;
+      }
+      if (method === "session.tabs.listAll") {
+        const title = hasStructured && hasRegistered ? "Real Thread Title" : "Update mobile";
+        okReply({
+          authoritative: true,
+          snapshots: [
+            {
+              worktree: "id:wt_1",
+              activeTabId: "agent-session:sess_1",
+              tabs: [
+                {
+                  id: "agent-session:sess_1",
+                  type: "agent-session",
+                  sessionId: "sess_1",
+                  title,
+                  agent: "antigravity",
+                  isActive: true,
+                  isPinned: true,
+                  chatStatus: { state: "idle", updatedAt: 500 },
+                },
+                { id: "term:1", type: "terminal", title: "Shell", isActive: false },
+              ],
+            },
+          ],
+        });
+        return;
+      }
+      if (method === "runtime.clientEvents.subscribe") {
+        streams.set("ce_1", { method, send: streamReply });
+        streamReply({ type: "ready", subscriptionId: "ce_1", snapshot: {} });
+        return;
+      }
+      if (method === "runtime.clientEvents.unsubscribe" || method === "session.tabs.unsubscribeAll" || method === "agentSession.unsubscribe") {
+        unsubCalls.push({ method, params });
+        okReply({ ok: true });
+        return;
+      }
+      if (method === "session.tabs.subscribeAll") {
+        requestIdsByMethod.set(method, id);
+        streams.set(id, { method, send: streamReply });
+        streamReply({
+          type: "snapshots",
+          authoritative: true,
+          snapshots: [
+            {
+              worktree: "id:wt_1",
+              activeTabId: "agent-session:sess_1",
+              tabs: [
+                {
+                  id: "agent-session:sess_1",
+                  type: "agent-session",
+                  sessionId: "sess_1",
+                  title: "Real Thread Title",
+                  agent: "antigravity",
+                  isActive: true,
+                  isPinned: true,
+                  chatStatus: { state: "idle", updatedAt: 500 },
+                },
+              ],
+            },
+          ],
+        });
+        return;
+      }
+      if (method === "agentSession.subscribeStatus") {
+        requestIdsByMethod.set(method, id);
+        streams.set(id, { method, send: streamReply });
+        streamReply({
+          type: "snapshot",
+          sessions: [],
+          conversationNames: [{ sessionId: "sess_1", conversationName: "Named From Status Feed", agent: "antigravity" }],
+        });
+        streamReply({
+          type: "snapshot",
+          sessions: [{ sessionId: "sess_1", agent: "antigravity", status: "idle", latestPrompt: "Prompt fallback", updatedAt: 600 }],
+        });
+        return;
+      }
+      if (method === "agentSession.subscribe") {
+        if (params.cursor !== undefined) {
+          assert.deepEqual(Object.keys(params.cursor as Record<string, unknown>).sort(), ["epoch", "sequence"]);
+        }
+        requestIdsByMethod.set(method, id);
+        streams.set(id, { method, send: streamReply });
+        if (opts.endImmediatelyOnSubscribe) {
+          streamReply({ type: "end" });
+          return;
+        }
+        streamReply({
+          type: "snapshot",
+          page: {
+            epoch: "ep_real",
+            liveCursor: { epoch: "ep_real", sequence: 20 },
+            window: {
+              oldest: opts.snapshotOldest ?? { epoch: "ep_real", sequence: 11 },
+              newest: { epoch: "ep_real", sequence: 20 },
+              nextCursor: { epoch: "ep_real", sequence: 20 },
+            },
+            hasOlder: opts.snapshotHasOlder === true,
+            items: [
+              { itemId: "u_11", revision: 1, sequence: 11, observedAt: 1100, body: { kind: "message", role: "user", blocks: [{ type: "text", text: "Tail user" }] } },
+              { itemId: "a_12", revision: 1, sequence: 12, observedAt: 1200, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "Tail assistant" }] } },
+            ],
+          },
+        });
+        return;
+      }
+      if (method === "agentSession.history") {
+        const cursor = params.cursor as Record<string, unknown>;
+        assert.deepEqual(Object.keys(cursor).sort(), ["epoch", "sequence"]);
+        assert.equal(params.direction, "before");
+        const key = `${String(cursor.epoch)}:${String(cursor.sequence)}`;
+        const page = opts.historyPages?.[key] ?? { items: [], hasOlder: false };
+        okReply({
+          page: {
+            epoch: "ep_real",
+            items: page.items,
+            hasOlder: page.hasOlder,
+            window: page.oldest ? { oldest: page.oldest } : {},
+          },
+        });
+        return;
+      }
+      if (method === "agentSession.options") {
+        okReply({
+          models: [{ id: "m_fast", label: "Fast", isDefault: true, supportsFastMode: true }],
+          current: { model: "m_fast", interactionMode: "default", fastMode: false },
+          contextUsage: { current: { window: { tokens: 200_000 }, used: { kind: "report", usedTokens: 42_000, windowTokens: 200_000 } } },
+        });
+        return;
+      }
+      if (method === "agentSession.setOption") {
+        if (params.key === "fastMode" && params.value !== "true" && params.value !== "false") {
+          errReply("invalid_params", "fastMode requires 'true' or 'false'");
+          return;
+        }
+        okReply({ ok: true });
+        return;
+      }
+      if (method === "agentSession.close") {
+        errReply("method_not_found", "Use session.tabs.close");
+        return;
+      }
+      okReply({ ok: true });
+    });
+  });
+
+  return {
+    url,
+    desktopPubB64,
+    deviceToken,
+    authFrames,
+    callOrder,
+    calls,
+    unsubCalls,
+    streams,
+    requestIdsByMethod,
+    close: () => new Promise<void>((resolve) => wss.close(() => resolve())),
+  };
+}
+
+describe("Orca real stablyai/orca wire protocol contracts", () => {
+  it("advertises exact 15 safe capabilities and excludes forbidden side-effect capabilities", () => {
+    const expected = [
+      "agent-session.structured.v1",
+      "agent-session.structured.claude.v1",
+      "agent-session.structured.registered-agents.v1",
+      "agent-session.structured.pi-dialogs.v1",
+      "agent-session.turn-item.v1",
+      "agent-session.options.optional-model.v1",
+      "agent-session.coherent-model-catalog.v1",
+      "agent-session.pending-send-result.v1",
+      "agent-session.queued-image-cards.v1",
+      "agent-session.background-task-stop.v1",
+      "agent-session.background-task-row-stop.v1",
+      "agent-session.background-task-child-views.v1",
+      "session-tabs.authoritative-inventory.v1",
+      "rpc.staged-reply.v1",
+      "transport.compressed-frames.v1",
+    ];
+    assert.deepEqual([...ORCA_KITEON_CLIENT_CAPABILITIES], expected);
+    for (const forbidden of [
+      "agent-session.current-requests.v1",
+      "agent-session.commands-on-request.v1",
+      "agentSession.create.message.v1",
+      "session-tabs.tab-delta.v1",
+      "session-tabs.split-group-placement.v1",
+    ]) {
+      assert.equal(ORCA_KITEON_CLIENT_CAPABILITIES.includes(forbidden), false, `Forbidden cap present: ${forbidden}`);
+    }
+  });
+
+  it("enforces capability gate: bare client gets 'Update mobile' + structured_agent_session_unsupported, OrcaBridgeBackend recovers full titles + history", async () => {
+    const host = await startRealOrcaHost({ forbidDirectEndpoints: true });
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-capgate-"));
+    const logs: Array<{ level: string; message: string }> = [];
+    try {
+      // Bare transport with NO clientCapabilities
+      const bare = new OrcaTransport({
+        endpoint: host.url,
+        pinnedHostPublicKeyB64: host.desktopPubB64,
+        auth: { authKind: "token", deviceToken: host.deviceToken },
+        autoReconnect: false,
+      });
+      await bare.connect(4_000);
+      const bareTabs = await bare.call<{ snapshots: Array<{ tabs: Array<{ title: string }> }> }>("session.tabs.listAll", {});
+      assert.equal(bareTabs.snapshots[0]!.tabs[0]!.title, "Update mobile");
+      await assert.rejects(
+        () => bare.call("agentSession.agents", {}),
+        (err: unknown) => err instanceof OrcaTransportError && err.code === "structured_agent_session_unsupported",
+      );
+      bare.close();
+
+      // Full OrcaBridgeBackend negotiates capabilities before status.get & business RPCs
+      host.callOrder.length = 0;
+      saveOrcaPairingCredentials(tmpDir, {
+        version: 1,
+        v: 2,
+        endpoint: host.url,
+        endpointKind: "loopback",
+        hostPublicKeyB64: host.desktopPubB64,
+        hostKeyFingerprint: "fp_test",
+        authKind: "token",
+        deviceToken: host.deviceToken,
+        hasRelay: false,
+        preferredCipher: "xsalsa20-poly1305",
+        v2Latched: true,
+        pairedAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      const backend: OrcaBridgeBackend = await createOrcaBridgeBackend({
+        dataDir: tmpDir,
+        onLog: (level, message) => logs.push({ level, message }),
+      });
+      try {
+        const capIdx = host.callOrder.indexOf("runtime.clientCapabilities.update");
+        const statusIdx = host.callOrder.indexOf("status.get");
+        assert.equal(capIdx >= 0 && statusIdx > capIdx, true, "capabilities.update must precede status.get");
+        assert.equal(backend.listEngines().engines[0]?.id, "antigravity");
+        const threads = backend.listThreads();
+        assert.equal(threads.length, 1);
+        assert.equal(threads[0]!.title, "Named From Status Feed");
+        // forbidden on pairing.getDirectEndpoints stays quiet (no warn log)
+        assert.equal(logs.some((l) => l.message.includes("pairing.getDirectEndpoints")), false);
+
+        // First subscribeThread() returns full opening snapshot synchronously before resolving
+        const sub = { clientId: "c1", send: () => undefined };
+        const sync = await backend.subscribeThread("sess_1", 0, sub);
+        assert.equal(sync.events.length, 2);
+
+        // fastMode maps "on"/"off" -> "true"/"false"
+        await backend.setConfigOption("sess_1", "fast_mode", "on");
+        const setOptCall = host.calls.find((c) => c.method === "agentSession.setOption");
+        assert.equal(setOptCall?.params.key, "fastMode");
+        assert.equal(setOptCall?.params.value, "true");
+
+        // Flat session.tabs.subscribeAll updated + removed works
+        const tabsReqId = host.requestIdsByMethod.get("session.tabs.subscribeAll")!;
+        host.streams.get(tabsReqId)!.send({
+          type: "updated",
+          worktree: "id:wt_1",
+          tabs: [{ id: "agent-session:sess_2", type: "agent-session", sessionId: "sess_2", title: "Live Tab", agent: "antigravity", isActive: true }],
+        });
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(backend.listThreads()[0]?.threadId, "sess_2");
+        host.streams.get(tabsReqId)!.send({ type: "updated", worktree: "id:wt_1", removed: true });
+        await new Promise((r) => setTimeout(r, 20));
+        assert.deepEqual(backend.listThreads(), []);
+
+        // session.tabs.close fallback gets real tab.id (re-add sess_1 first)
+        host.streams.get(tabsReqId)!.send({
+          type: "updated",
+          worktree: "id:wt_1",
+          tabs: [{ id: "agent-session:sess_1", type: "agent-session", sessionId: "sess_1", title: "Back", agent: "antigravity", isActive: true }],
+        });
+        await new Promise((r) => setTimeout(r, 20));
+        await backend.deleteThread("sess_1");
+        const closeCall = host.calls.find((c) => c.method === "session.tabs.close");
+        assert.equal(closeCall?.params.tabId, "agent-session:sess_1");
+
+        // Unsubscribe checks: exact original requestId for agentSession/tabs, server ID for clientEvents, NONE for subscribeStatus
+        await backend.shutdown();
+        const sessUnsub = host.unsubCalls.find((c) => c.method === "agentSession.unsubscribe");
+        assert.deepEqual(sessUnsub?.params, { sessionId: "sess_1", subscriptionId: host.requestIdsByMethod.get("agentSession.subscribe") });
+        const tabsUnsub = host.unsubCalls.find((c) => c.method === "session.tabs.unsubscribeAll");
+        assert.deepEqual(tabsUnsub?.params, { subscriptionId: tabsReqId });
+        const ceUnsub = host.unsubCalls.find((c) => c.method === "runtime.clientEvents.unsubscribe");
+        assert.deepEqual(ceUnsub?.params, { subscriptionId: "ce_1" });
+        assert.equal(host.unsubCalls.some((c) => c.method.includes("subscribeStatus")), false);
+      } finally {
+        await backend.shutdown().catch(() => undefined);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await host.close();
+    }
+  });
+
+  it("omits clientCapabilities in e2ee_auth for relay+token mode and negotiates via runtime.clientCapabilities.update", async () => {
+    const host = await startRealOrcaHost({ relayHostId: "AbCdEf0123_-xyZ9" });
+    try {
+      const transport = new OrcaTransport({
+        endpoint: host.url,
+        pinnedHostPublicKeyB64: host.desktopPubB64,
+        transportKind: "relay",
+        relayHostId: "AbCdEf0123_-xyZ9",
+        auth: { authKind: "token", deviceToken: host.deviceToken },
+        clientCapabilities: [...ORCA_KITEON_CLIENT_CAPABILITIES],
+        autoReconnect: false,
+      });
+      await transport.connect(4_000);
+      assert.equal("clientCapabilities" in host.authFrames[0]!, false);
+      assert.equal(host.calls[0]?.method, "runtime.clientCapabilities.update");
+      transport.close();
+    } finally {
+      await host.close();
+    }
+  });
+
+  it("handles unsupported capabilities update gracefully, compressed binary RPC replies, reply_staged reassembly, and immediate end stream", async () => {
+    const bigPayload = JSON.stringify({ worktrees: [{ worktreeId: "wt_big", path: "/srv/big", displayName: "B".repeat(60) }] });
+    const host = await startRealOrcaHost({
+      capabilitiesUpdateError: "client_capabilities_update_unsupported",
+      compressRepliesOverBytes: 64,
+      stagedPayloadJson: bigPayload,
+      endImmediatelyOnSubscribe: true,
+    });
+    const logs: string[] = [];
+    try {
+      const transport = new OrcaTransport({
+        endpoint: host.url,
+        pinnedHostPublicKeyB64: host.desktopPubB64,
+        auth: { authKind: "token", deviceToken: host.deviceToken },
+        clientCapabilities: [...ORCA_KITEON_CLIENT_CAPABILITIES],
+        autoReconnect: false,
+        onLog: (_lvl, msg) => logs.push(msg),
+      });
+      await transport.connect(4_000);
+      assert.equal(logs.some((m) => m.includes("client_capabilities_update_unsupported")), true);
+      // Staged reply reassembly over multiple chunks (also decrypted over 6-byte compressed binary frame!)
+      const wt = await transport.call<{ worktrees: Array<{ worktreeId: string }> }>("worktree.ps", {});
+      assert.equal(wt.worktrees[0]!.worktreeId, "wt_big");
+      // Stream ending immediately with { type: "end" } resolves cleanly without hanging
+      const handle = await transport.subscribe("agentSession.subscribe", { sessionId: "s_end" }, () => undefined);
+      await handle.unsubscribe();
+      transport.close();
+    } finally {
+      await host.close();
+    }
+
+    // Invalid staged reply guards
+    await assert.rejects(() => readStagedOrcaReply({ replyId: "x", length: 0 }, async () => ({ text: "" })), /invalid/i);
+    await assert.rejects(() => readStagedOrcaReply({ replyId: "x", length: 10 }, async () => ({ text: "" })), /prematurely/i);
+    await assert.rejects(() => readStagedOrcaReply({ replyId: "x", length: 4 }, async () => ({ text: "abcdef" })), /exceeded declared length/i);
+  });
+
+  it("paginates older history via agentSession.history({ direction: 'before' }) with strict cursor and loop guard", async () => {
+    const host = await startRealOrcaHost({
+      snapshotHasOlder: true,
+      snapshotOldest: { epoch: "ep_real", sequence: 11 },
+      historyPages: {
+        "ep_real:11": {
+          items: [
+            { itemId: "u_1", revision: 1, sequence: 1, observedAt: 100, body: { kind: "message", role: "user", blocks: [{ type: "text", text: "Older user" }] } },
+            { itemId: "a_2", revision: 1, sequence: 2, observedAt: 200, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "Older reply" }] } },
+          ],
+          // Returning identical oldest cursor must terminate pagination safely!
+          oldest: { epoch: "ep_real", sequence: 11 },
+          hasOlder: true,
+        },
+      },
+    });
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-hist-"));
+    try {
+      saveOrcaPairingCredentials(tmpDir, {
+        version: 1, v: 2, endpoint: host.url, endpointKind: "loopback",
+        hostPublicKeyB64: host.desktopPubB64, hostKeyFingerprint: "fp_h",
+        authKind: "token", deviceToken: host.deviceToken, hasRelay: false,
+        preferredCipher: "xsalsa20-poly1305", v2Latched: true, pairedAt: Date.now(), updatedAt: Date.now(),
+      });
+      const backend = await createOrcaBridgeBackend({ dataDir: tmpDir });
+      try {
+        const sync = await backend.subscribeThread("sess_1", 0, { clientId: "c1", send: () => undefined });
+        assert.equal(sync.hasOlder, true);
+        assert.ok(sync.historyCursor);
+        const page = await backend.getThreadHistory("sess_1", sync.historyCursor!, sync.syncEpoch);
+        assert.equal(page.events.length, 2);
+        assert.equal(page.events[0]!.seq > 0 && page.events[0]!.seq < sync.events[0]!.seq, true);
+        assert.equal((page.events[0]!.payload as { text: string }).text, "Older user");
+        assert.equal(page.hasOlder, false, "Duplicate oldest cursor must stop further pagination");
+      } finally {
+        await backend.shutdown();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await host.close();
+    }
+  });
+
+  it("handles secondary field fixes: strict cursor, turn states, callId, intent, freeTextQuestionId, contextUsage.current, rateLimits, live batch order", () => {
+    // Strict JournalCursor strips extra keys
+    assert.deepEqual(
+      extractCursor({ epoch: "ep1", sequence: 9, sequenceIndex: 2, itemId: "x" }),
+      { epoch: "ep1", sequence: 9 },
+    );
+    // turn interrupted & unverifiable
+    const inter = translateJournalItem({ itemId: "t1", revision: 1, sequence: 1, observedAt: 1, body: { kind: "turn", state: "interrupted" } }, "s", "seg_1", new Map());
+    assert.equal(inter.events[0]?.payload.stopReason, "cancelled");
+    const unv = translateJournalItem({ itemId: "t2", revision: 1, sequence: 2, observedAt: 2, body: { kind: "turn", state: "unverifiable" } }, "s", "seg_1", new Map());
+    assert.equal(unv.events[0]?.payload.stopReason, "end_turn");
+    // tool-call callId
+    const tc = translateJournalItem({ itemId: "tc_item", revision: 1, sequence: 3, observedAt: 3, body: { kind: "tool-call", callId: "call_real_9", name: "Bash", state: "running" } }, "s", "seg_1", new Map());
+    assert.equal(tc.events[0]?.payload.toolCallId, "call_real_9");
+    // approval options intent
+    const apr = translateJournalItem({ itemId: "a1", revision: 2, sequence: 4, observedAt: 4, body: { kind: "approval", options: [{ optionId: "ok", label: "Yes", intent: "allow_once" }] } }, "s", "seg_1", new Map());
+    assert.equal(apr.pendingPermission?.options[0]?.kind, "allow_once");
+    // question.question + freeTextQuestionId (top-level single question)
+    const q = translateJournalItem({ itemId: "q1", revision: 1, sequence: 5, observedAt: 5, body: { kind: "question", question: "Enter branch?", freeTextQuestionId: "ft_1" } }, "s", "seg_1", new Map());
+    assert.equal(q.pendingPermission?.title, "Enter branch?");
+    assert.equal(q.pendingPermission?.questions?.[0]?.allowOther, true);
+    assert.equal(q.pendingPermission?.questions?.[0]?.id, "ft_1");
+    // contextUsage.current: report, estimate, percentage
+    assert.equal(buildSessionConfigSnapshot({ models: [], contextUsage: { current: { window: { tokens: 1000 }, used: { kind: "report", usedTokens: 250 } } } }).contextUsed, 250);
+    const est = buildSessionConfigSnapshot({ models: [], contextUsage: { current: { window: { tokens: 1000 }, used: { kind: "estimate", usage: { inputTokens: 100, cacheCreationInputTokens: 20, cacheReadInputTokens: 30 } } } } });
+    assert.equal(est.contextUsed, 150);
+    assert.equal(est.contextSize, 1000);
+    const pct = buildSessionConfigSnapshot({ models: [], contextUsage: { current: { window: { tokens: 2000 }, used: { kind: "percentage", percentage: 25 } } } });
+    assert.equal(pct.contextUsed, 500);
+    // accountUsage rateLimits
+    assert.equal(parseOrcaUsageWindows("codex", { rateLimits: [{ key: "five_hour", label: "5h", usedPercentage: 33 }] })[0]?.usedPercent, 33);
+    assert.equal(parseOrcaUsageWindows("codex", { rateLimits: { weekly: { utilization: 70 } } })[0]?.usedPercent, 70);
+    // live batch consumes items in exact server emission order (protects textAppend)
+    const state = {
+      threadId: "s_ord",
+      timeline: new BridgeThreadTimeline({ syncEpochPrefix: "orca" }),
+      subscribers: new Set<import("@kiteon/daemon").ClientSubscriber>(),
+      attachGeneration: 0,
+      desyncResubscribeAttempts: 0,
+      textAppendReader: new OrcaTextAppendReader(),
+      toolOutputAppendEnabled: false,
+      previousTextByItemId: new Map(),
+      pendingPermissions: new Map(),
+      activePermissionRequestIdByItemId: new Map(),
+      resolvedPermissionRequestIdByItemId: new Map(),
+      pendingDesyncReset: false,
+      config: { currentModeId: "default", configOptions: [], availableCommands: [] },
+      queueState: createOrcaThreadQueueState(),
+      asyncQuestion: null,
+    };
+    const deps = {
+      permissionMediator: { add: () => undefined, remove: () => undefined, reconcile: () => undefined, list: () => [] } as never,
+      buildThreadSummary: () => ({ threadId: "s_ord", title: "T", cwd: "", activeSegmentId: "seg_1", activeEngineId: "codex", status: "idle" as const, latestSeq: 0, createdAt: 0, updatedAt: 0 }),
+      buildSegments: () => [],
+      requestResubscribe: () => undefined,
+    };
+    handleJournalStreamEvent(state, {
+      batch: {
+        cursor: { epoch: "ep", sequence: 2 },
+        items: [
+          { itemId: "m1", revision: 1, sequence: 5, observedAt: 1, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "A" }] } },
+          // Lower sequence number intentionally sent second to verify emission order is preserved!
+          { itemId: "m1", revision: 2, sequence: 4, observedAt: 2, textAppend: { from: 1, text: "B" }, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "" }] } },
+        ],
+      },
+    }, deps);
+    assert.equal(state.timeline.events.map((e) => (e.payload as { text?: string }).text).join(""), "AB");
+    // conversationNames removal via null
+    const catalog = new OrcaCatalogCache();
+    catalog.applyTabsSnapshots([{ worktree: "id:w", activeTabId: "t", tabs: [{ id: "t", type: "agent-session", sessionId: "s_cn", title: "TabTitle", agent: "codex" }] }], true);
+    catalog.applyStatusEvent({ type: "snapshot", sessions: [], conversationNames: [{ sessionId: "s_cn", conversationName: "Named" }] });
+    assert.equal(catalog.listVisibleThreads(true)[0]?.title, "Named");
+    catalog.applyStatusEvent({ type: "snapshot", sessions: [], conversationNames: [{ sessionId: "s_cn", conversationName: null }] });
+    assert.equal(catalog.listVisibleThreads(true)[0]?.title, "TabTitle");
+  });
+});

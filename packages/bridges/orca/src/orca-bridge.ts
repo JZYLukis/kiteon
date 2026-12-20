@@ -11,7 +11,11 @@ import {
   ThreadHistoryPage, ThreadSummary, UsageReportSnapshot, WorkspaceChangesSnapshot,
   WorkspaceDescriptor, WorkspaceDirectorySnapshot, WorkspaceFileDiffResult,
 } from "@kiteon/protocol";
+import { ORCA_KITEON_CLIENT_CAPABILITIES } from "./orca-capabilities.js";
 import { OrcaCatalogCache } from "./orca-catalog.js";
+import { selectMatchingOrcaDirectEndpoint } from "./orca-catalog-usage.js";
+import { attachOrcaGlobalSubscriptions } from "./orca-global-subs.js";
+import { fetchOrcaThreadHistoryPage } from "./orca-history.js";
 import { buildCancelEnvelope, buildSetOptionEnvelope, OrcaOperationTracker } from "./orca-mutation.js";
 import { classifyOrcaEndpointKind, readOrcaPairingCredentials, runOrcaPairingHandshake, saveOrcaPairingCredentials } from "./orca-pairing.js";
 import {
@@ -25,7 +29,7 @@ import {
   executeOrcaSendPrompt, OrcaCrudDeps,
 } from "./orca-session-ops.js";
 import {
-  BridgedOrcaThread, emitAsyncQuestionUpdated, executeOrcaReplyPermission,
+  applyExternalOlderHint, BridgedOrcaThread, emitAsyncQuestionUpdated, executeOrcaReplyPermission,
   handleJournalStreamEvent, OrcaStreamDeps, syncThreadStatusDerivedState,
 } from "./orca-stream.js";
 import { buildSessionConfigSnapshot, decodeCasRequestId, OrcaTextAppendReader } from "./orca-translator.js";
@@ -33,9 +37,9 @@ import { OrcaSubscriptionHandle, OrcaTransport, OrcaWebSocketFactory } from "./o
 import { OrcaCipherSuite, OrcaPairingCredentials, OrcaSessionOptionsResult } from "./orca-types.js";
 import {
   broadcastEnginesUpdated, broadcastWorkspacesUpdated, diffAndBroadcastThreads,
-  snapshotThreadDigests, snapshotWorkspacesKey,
+  snapshotThreadDigests,
 } from "./orca-events.js";
-import { assertOrcaMutationAccepted, mapOrcaBridgeError } from "./orca-rpc-helpers.js";
+import { assertOrcaMutationAccepted, formatOrcaErrorForLog, mapOrcaBridgeError } from "./orca-rpc-helpers.js";
 import { fetchOrcaWorkspaceChanges, fetchOrcaWorkspaceFileDiff } from "./orca-workspace-diff.js";
 
 export { runOrcaPairingHandshake };
@@ -114,6 +118,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
           },
           allowInsecureRemote: options.allowInsecureRemote,
           preferredCipher: creds.preferredCipher,
+          clientCapabilities: [...ORCA_KITEON_CLIENT_CAPABILITIES],
           webSocketFactory: options.webSocketFactory,
           onAuthenticated: (status, cipher) => {
             const wasHardOffline = this.authFailed || (this.disconnectedAt !== null && Date.now() - this.disconnectedAt >= HARD_OFFLINE_MS);
@@ -192,43 +197,26 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     if (status !== null) {
       this.hostCapabilities = status.capabilities ?? [];
     }
-    await this.catalog.refreshLightweight(this.transport);
+    await this.catalog.refreshLightweight(this.transport, this.onLog);
     await this.attachGlobalSubscriptions();
     this.started = true;
-    void this.catalog.probeModels(this.transport, { force: false }).catch(() => undefined);
+    void this.catalog.probeModels(this.transport, { force: false }, this.onLog).catch(() => undefined);
     this.catalog.triggerBackgroundUsageRefresh(this.transport, false);
     void this.syncDirectEndpointIfChanged();
   }
 
   private async attachGlobalSubscriptions(): Promise<void> {
     if (!this.transport) return;
-    for (const h of this.globalSubs.splice(0)) await h.unsubscribe().catch(() => undefined);
-    const [clientEv, statusEv, tabsEv] = await Promise.allSettled([
-      this.transport.subscribe("runtime.clientEvents.subscribe", {}, (ev) => {
-        if (asRecord(ev)?.type === "endpointsChanged") void this.syncDirectEndpointIfChanged();
-      }),
-      this.transport.subscribe("agentSession.subscribeStatus", {}, (ev) => {
-        const prev = snapshotThreadDigests(this.catalog.listVisibleThreads(this.includeBotHome));
-        for (const tid of this.catalog.applyStatusEvent(ev)) this.syncStatusDerivedState(tid);
-        diffAndBroadcastThreads(this.clients, prev, this.catalog.listVisibleThreads(this.includeBotHome));
-      }),
-      this.transport.subscribe("session.tabs.subscribeAll", { scope: "agent-sessions" }, (ev) => {
-        const rec = asRecord(ev);
-        const snapshots = Array.isArray(rec?.snapshots) ? rec.snapshots : [];
-        if (rec?.replaceAll === true || snapshots.length > 0) {
-          const prev = snapshotThreadDigests(this.catalog.listVisibleThreads(this.includeBotHome));
-          const prevWs = snapshotWorkspacesKey(this.catalog, this.includeBotHome);
-          this.catalog.applyTabsSnapshots(snapshots as never[], rec?.replaceAll === true);
-          diffAndBroadcastThreads(this.clients, prev, this.catalog.listVisibleThreads(this.includeBotHome));
-          if (snapshotWorkspacesKey(this.catalog, this.includeBotHome) !== prevWs) {
-            broadcastWorkspacesUpdated(this.clients, this.catalog.listProjectsAndWorkspaces(this.includeBotHome));
-          }
-        }
-      }),
-    ]);
-    if (clientEv.status === "fulfilled") this.globalSubs.push(clientEv.value);
-    if (statusEv.status === "fulfilled") this.globalSubs.push(statusEv.value);
-    if (tabsEv.status === "fulfilled") this.globalSubs.push(tabsEv.value);
+    await attachOrcaGlobalSubscriptions({
+      transport: this.transport,
+      globalSubs: this.globalSubs,
+      catalog: this.catalog,
+      clients: this.clients,
+      includeBotHome: this.includeBotHome,
+      onSyncDirectEndpoints: () => { void this.syncDirectEndpointIfChanged(); },
+      onStatusTouched: (tid) => this.syncStatusDerivedState(tid),
+      onLog: this.onLog,
+    });
   }
 
   private buildThreadSummaryForState(state: BridgedOrcaThread): ThreadSummary {
@@ -253,7 +241,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     try {
       const prevThreads = snapshotThreadDigests(this.catalog.listVisibleThreads(this.includeBotHome));
       this.catalog.statusBySessionId.clear();
-      await this.catalog.refreshLightweight(this.transport);
+      await this.catalog.refreshLightweight(this.transport, this.onLog);
       await this.attachGlobalSubscriptions();
       const toolOutputAppend = this.hostCapabilities.includes("agent-session.tool-output-append.v1");
       for (const t of this.threads.values()) {
@@ -285,22 +273,9 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
 
   private async syncDirectEndpointIfChanged(): Promise<void> {
     if (!this.transport || !this.creds || this.hasExplicitEndpointOverride) return;
-    const urls = await this.catalog.syncDirectEndpoints(this.transport);
-    if (urls.length === 0) return;
-    let currentUrl: URL;
-    try { currentUrl = new URL(this.creds.endpoint); } catch { return; }
-    const currentHost = currentUrl.hostname.toLowerCase();
-    // Only update persisted endpoint on same-host AND same-protocol port change;
-    // never hijack LAN pairing to 127.0.0.1 or downgrade wss:// to ws://.
-    const candidate = urls.find((u) => {
-      try {
-        const parsed = new URL(u);
-        return parsed.protocol === currentUrl.protocol && parsed.hostname.toLowerCase() === currentHost;
-      } catch {
-        return false;
-      }
-    });
-    if (!candidate || candidate === this.creds.endpoint) return;
+    const urls = await this.catalog.syncDirectEndpoints(this.transport, this.onLog);
+    const candidate = selectMatchingOrcaDirectEndpoint(this.creds.endpoint, urls);
+    if (!candidate) return;
     try {
       this.transport.updateEndpoint(candidate);
       this.creds.endpoint = candidate;
@@ -375,7 +350,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
   }
 
   async probeEngineModels(options?: { engineId?: string; force?: boolean }): Promise<EngineListResult> {
-    if (this.transport && !this.disconnectedAt && !this.authFailed) await this.catalog.probeModels(this.transport, options).catch(() => undefined);
+    if (this.transport && !this.disconnectedAt && !this.authFailed) await this.catalog.probeModels(this.transport, options, this.onLog).catch(() => undefined);
     return this.listEngines();
   }
 
@@ -493,8 +468,10 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
         "agentSession.subscribe",
         { sessionId: state.threadId, ...(isReconnect && state.lastCursor ? { cursor: state.lastCursor } : {}), ...(Object.keys(subCaps).length > 0 ? { capabilities: subCaps } : {}) },
         (ev) => { handleJournalStreamEvent(state, ev, this.streamDeps); },
-        "agentSession.unsubscribe",
-        { sessionId: state.threadId },
+        {
+          unsubscribeMethod: "agentSession.unsubscribe",
+          unsubscribeParams: (subscriptionId) => ({ sessionId: state.threadId, subscriptionId }),
+        },
       );
       if (state.attachGeneration !== gen || !this.threads.has(state.threadId)) {
         await handle.unsubscribe().catch(() => undefined);
@@ -542,30 +519,44 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
   async subscribeThread(threadId: string, afterSeq: number, sub: ClientSubscriber, syncEpoch?: string): Promise<ThreadSyncBatchMessage> {
     const state = this.getOrCreateThreadState(threadId);
     if (this.transport && !this.disconnectedAt && !this.authFailed) {
-      const opts = await this.transport.call<OrcaSessionOptionsResult>("agentSession.options", { sessionId: threadId }, { timeoutMs: 4_000 }).catch(() => null);
+      const opts = await this.transport
+        .call<OrcaSessionOptionsResult>("agentSession.options", { sessionId: threadId }, { timeoutMs: 8_000 })
+        .catch((err) => {
+          this.onLog?.("warn", `Orca agentSession.options failed for ${threadId}: ${formatOrcaErrorForLog(err)}`);
+          return null;
+        });
       if (opts) {
         state.config = buildSessionConfigSnapshot(opts, undefined, this.getCatalogModelsForThread(threadId));
         if (opts.steering === "inject" || opts.steering === "queue") state.steeringMode = opts.steering;
       }
-      if (!state.subHandle) await this.attachThreadSubscription(state, false).catch(() => undefined);
+      if (!state.subHandle) {
+        await this.attachThreadSubscription(state, false).catch((err) => {
+          this.onLog?.("warn", `Orca agentSession.subscribe failed for ${threadId}: ${formatOrcaErrorForLog(err)}`);
+        });
+      }
     }
     state.asyncQuestion = projectAsyncQuestionFromStatus(this.catalog.statusBySessionId.get(threadId));
-    const batch = state.timeline.buildSyncBatch({
-      thread: this.buildThreadSummaryForState(state), segments: this.buildSegmentsForState(state),
-      afterSeq, clientSyncEpoch: syncEpoch, pendingPermissions: Array.from(state.pendingPermissions.values()), config: state.config,
-    });
+    const batch = applyExternalOlderHint(
+      state,
+      state.timeline.buildSyncBatch({
+        thread: this.buildThreadSummaryForState(state), segments: this.buildSegmentsForState(state),
+        afterSeq, clientSyncEpoch: syncEpoch, pendingPermissions: Array.from(state.pendingPermissions.values()), config: state.config,
+      }),
+    );
     const hydrated: ThreadSyncBatchMessage = {
       ...batch,
       ...(state.queueState.lastSnapshot ? { serverQueue: state.queueState.lastSnapshot } : {}),
       asyncQuestion: state.asyncQuestion,
     };
-    // P1-5: register subscriber AFTER initial buildSyncBatch to prevent duplicate delivery from earlySubEvents.
+    // Register subscriber AFTER initial buildSyncBatch to prevent duplicate delivery.
     state.subscribers.add(sub);
     return hydrated;
   }
 
   async getThreadHistory(threadId: string, historyCursor: string, syncEpoch?: string): Promise<ThreadHistoryPage> {
-    return this.getOrCreateThreadState(threadId).timeline.buildHistoryPage({ threadId, historyCursor, clientSyncEpoch: syncEpoch, label: "orca" });
+    const state = this.getOrCreateThreadState(threadId);
+    const transport = this.transport && !this.disconnectedAt && !this.authFailed ? this.transport : null;
+    return fetchOrcaThreadHistoryPage({ state, historyCursor, syncEpoch, transport, onLog: this.onLog });
   }
 
   unsubscribeThread(threadId: string, sub: ClientSubscriber): void {
@@ -640,11 +631,20 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
 
   async setConfigOption(threadId: string, configId: string, value: string): Promise<SessionConfigSnapshot> {
     const key = configId === "permission_mode" ? "permissionMode" : configId === "fast_mode" ? "fastMode" : configId;
-    const envelope = buildSetOptionEnvelope(threadId, key, value);
-    const setRes = await this.callRpc("agentSession.setOption", { key, value, envelope }, 6_000);
+    const wireValue =
+      key === "fastMode" ? (value === "on" ? "true" : value === "off" ? "false" : value) : value;
+    const envelope = buildSetOptionEnvelope(threadId, key, wireValue);
+    const setRes = await this.callRpc("agentSession.setOption", { key, value: wireValue, envelope }, 6_000);
     assertOrcaMutationAccepted("agentSession.setOption", setRes);
     const state = this.getOrCreateThreadState(threadId);
-    const opts = this.transport ? await this.transport.call<OrcaSessionOptionsResult>("agentSession.options", { sessionId: threadId }, { timeoutMs: 4_000 }).catch(() => null) : null;
+    const opts = this.transport
+      ? await this.transport
+          .call<OrcaSessionOptionsResult>("agentSession.options", { sessionId: threadId }, { timeoutMs: 8_000 })
+          .catch((err) => {
+            this.onLog?.("warn", `Orca agentSession.options failed for ${threadId}: ${formatOrcaErrorForLog(err)}`);
+            return null;
+          })
+      : null;
     if (opts) {
       state.config = buildSessionConfigSnapshot(opts, undefined, this.getCatalogModelsForThread(threadId));
       if (opts.steering === "inject" || opts.steering === "queue") state.steeringMode = opts.steering;

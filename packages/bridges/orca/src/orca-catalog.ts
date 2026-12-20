@@ -2,14 +2,21 @@ import { asRecord, asString } from "@kiteon/bridge-sdk";
 import {
   EngineDescriptor,
   ProjectDescriptor,
-  sanitizeWorkspaceReviewUrl,
   ThreadSummary,
   UsageProviderReport,
   WorkspaceDescriptor,
-  WorkspaceReviewBadge,
-  WorkspaceReviewChecks,
-  WorkspaceReviewState,
 } from "@kiteon/protocol";
+import {
+  buildReviewBadge,
+  extractLatestPromptTitle,
+  extractOrcaTabId,
+  extractOrcaTabSessionId,
+  extractOrcaTabType,
+  extractOrcaTabUpdatedAt,
+  isPositiveInt,
+} from "./orca-catalog-helpers.js";
+import { fetchOrcaAccountUsageReports, fetchOrcaDirectEndpoints } from "./orca-catalog-usage.js";
+import { formatOrcaErrorForLog } from "./orca-rpc-helpers.js";
 import { OrcaTransport } from "./orca-transport.js";
 import {
   OrcaFolderWorkspaceRecord,
@@ -24,51 +31,6 @@ import {
   OrcaSessionTabsSnapshot,
   OrcaWorktreeRecord,
 } from "./orca-types.js";
-
-function mapReviewState(raw: string | undefined): WorkspaceReviewState {
-  const s = (raw ?? "").toLowerCase();
-  if (s === "open" || s === "draft" || s === "merged" || s === "closed") return s;
-  return "unknown";
-}
-
-function mapReviewChecks(raw: string | undefined): WorkspaceReviewChecks | undefined {
-  const s = (raw ?? "").toLowerCase();
-  if (s === "passing" || s === "success" || s === "passed") return "passing";
-  if (s === "failing" || s === "failure" || s === "failed" || s === "error") return "failing";
-  if (s === "pending" || s === "running" || s === "in_progress") return "pending";
-  return undefined;
-}
-
-function isPositiveInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value > 0;
-}
-
-function buildReviewBadge(wt: OrcaWorktreeRecord): WorkspaceReviewBadge | undefined {
-  if (wt.linkedPR && isPositiveInt(wt.linkedPR.number)) {
-    const checks = mapReviewChecks(wt.linkedPR.checksStatus);
-    const url = sanitizeWorkspaceReviewUrl(wt.linkedPR.url);
-    return {
-      kind: "pr",
-      number: wt.linkedPR.number,
-      state: mapReviewState(wt.linkedPR.state),
-      ...(checks ? { checks } : {}),
-      ...(url ? { url } : {}),
-    };
-  }
-  if (isPositiveInt(wt.linkedGitLabMR)) {
-    return {
-      kind: "mr",
-      number: wt.linkedGitLabMR,
-      state: "unknown",
-    };
-  }
-  return undefined;
-}
-
-function extractLatestPromptTitle(prompt: Record<string, unknown> | undefined): string | undefined {
-  if (!prompt) return undefined;
-  return asString(prompt.text) ?? asString(prompt.title) ?? asString(prompt.summary);
-}
 
 export interface OrcaCatalogSnapshot {
   agents: OrcaRegisteredAgent[];
@@ -100,6 +62,7 @@ export class OrcaCatalogCache {
   readonly folders = new Map<string, OrcaFolderWorkspaceRecord>();
   readonly tabsByWorktree = new Map<string, OrcaSessionTab[]>();
   readonly statusBySessionId = new Map<string, OrcaSessionStatusSummary>();
+  readonly conversationNameBySessionId = new Map<string, string>();
   readonly tabRefBySessionId = new Map<string, { worktree: string; tabId: string }>();
   readonly dirtyCountByWorktreeId = new Map<string, number>();
 
@@ -118,28 +81,45 @@ export class OrcaCatalogCache {
     this.folders.clear();
     this.tabsByWorktree.clear();
     this.statusBySessionId.clear();
+    this.conversationNameBySessionId.clear();
     this.tabRefBySessionId.clear();
     this.dirtyCountByWorktreeId.clear();
   }
 
-  async refreshLightweight(transport: OrcaTransport): Promise<void> {
+  async refreshLightweight(
+    transport: OrcaTransport,
+    onLog?: (level: "info" | "warn" | "error", message: string) => void,
+  ): Promise<void> {
     const [agentsRes, projectsRes, reposRes, worktreesRes, foldersRes, tabsRes] =
       await Promise.allSettled([
-        transport.call<{ agents?: OrcaRegisteredAgent[] }>("agentSession.agents", {}, { timeoutMs: 4_000 }),
-        transport.call<unknown>("project.list", {}, { timeoutMs: 4_000 }),
-        transport.call<unknown>("repo.list", {}, { timeoutMs: 4_000 }),
-        transport.call<{ worktrees?: unknown[] }>("worktree.ps", {}, { timeoutMs: 4_000 }),
+        transport.call<{ agents?: OrcaRegisteredAgent[] }>("agentSession.agents", {}, { timeoutMs: 8_000 }),
+        transport.call<unknown>("project.list", {}, { timeoutMs: 8_000 }),
+        transport.call<unknown>("repo.list", {}, { timeoutMs: 8_000 }),
+        transport.call<{ worktrees?: unknown[] }>("worktree.ps", {}, { timeoutMs: 12_000 }),
         transport.call<{ folderWorkspaces?: OrcaFolderWorkspaceRecord[] }>(
           "folderWorkspace.list",
           {},
-          { timeoutMs: 4_000 },
+          { timeoutMs: 8_000 },
         ),
         transport.call<{ snapshots?: OrcaSessionTabsSnapshot[] }>(
           "session.tabs.listAll",
           {},
-          { timeoutMs: 4_000 },
+          { timeoutMs: 12_000 },
         ),
       ]);
+    const labeled: Array<[string, PromiseSettledResult<unknown>]> = [
+      ["agentSession.agents", agentsRes],
+      ["project.list", projectsRes],
+      ["repo.list", reposRes],
+      ["worktree.ps", worktreesRes],
+      ["folderWorkspace.list", foldersRes],
+      ["session.tabs.listAll", tabsRes],
+    ];
+    for (const [method, settled] of labeled) {
+      if (settled.status === "rejected") {
+        onLog?.("warn", `Orca catalog RPC '${method}' failed: ${formatOrcaErrorForLog(settled.reason)}`);
+      }
+    }
 
     if (agentsRes.status === "fulfilled" && Array.isArray(agentsRes.value?.agents)) {
       this.agents.clear();
@@ -261,6 +241,15 @@ export class OrcaCatalogCache {
     }
   }
 
+  removeWorktreeTabs(worktree: string): void {
+    const normKey = worktree.startsWith("id:") ? worktree.slice(3) : worktree;
+    this.tabsByWorktree.delete(normKey);
+    for (const [sid, ref] of Array.from(this.tabRefBySessionId.entries())) {
+      const refNorm = ref.worktree.startsWith("id:") ? ref.worktree.slice(3) : ref.worktree;
+      if (refNorm === normKey) this.tabRefBySessionId.delete(sid);
+    }
+  }
+
   applyTabsSnapshots(snapshots: readonly OrcaSessionTabsSnapshot[], replaceAll: boolean): void {
     if (replaceAll) {
       this.tabsByWorktree.clear();
@@ -278,9 +267,11 @@ export class OrcaCatalogCache {
       const tabs = Array.isArray(snap.tabs) ? snap.tabs : [];
       this.tabsByWorktree.set(normKey, tabs);
       for (const tab of tabs) {
-        const sid = tab.sessionId ?? (tab.kind === "agent-session" ? tab.tabId : undefined);
+        const tabType = extractOrcaTabType(tab);
+        const sid = extractOrcaTabSessionId(tab);
+        if (tabType && tabType !== "agent-session" && !sid) continue;
         if (sid) {
-          this.tabRefBySessionId.set(sid, { worktree: snap.worktree, tabId: tab.tabId });
+          this.tabRefBySessionId.set(sid, { worktree: snap.worktree, tabId: extractOrcaTabId(tab) ?? "" });
         }
       }
     }
@@ -319,10 +310,25 @@ export class OrcaCatalogCache {
       for (const id of rec.sessionIds) {
         if (typeof id === "string") {
           this.statusBySessionId.delete(id);
+          this.conversationNameBySessionId.delete(id);
           touchedIds.push(id);
         }
       }
       return touchedIds;
+    }
+    if (Array.isArray(rec.conversationNames)) {
+      for (const entry of rec.conversationNames) {
+        const cn = asRecord(entry);
+        const sessionId = asString(cn?.sessionId);
+        if (!sessionId) continue;
+        const name = typeof cn?.conversationName === "string" ? cn.conversationName.trim() : "";
+        if (name.length > 0) {
+          this.conversationNameBySessionId.set(sessionId, name);
+        } else {
+          this.conversationNameBySessionId.delete(sessionId);
+        }
+        touchedIds.push(sessionId);
+      }
     }
     const sessions = Array.isArray(rec.sessions)
       ? rec.sessions
@@ -336,6 +342,10 @@ export class OrcaCatalogCache {
       const sessionId = asString(s?.sessionId);
       if (!sessionId) continue;
       this.statusBySessionId.set(sessionId, s as unknown as OrcaSessionStatusSummary);
+      const inlineName = typeof s?.conversationName === "string" ? s.conversationName.trim() : "";
+      if (inlineName.length > 0) {
+        this.conversationNameBySessionId.set(sessionId, inlineName);
+      }
       touchedIds.push(sessionId);
     }
     return touchedIds;
@@ -343,6 +353,7 @@ export class OrcaCatalogCache {
 
   removeSessionLocally(sessionId: string): void {
     this.statusBySessionId.delete(sessionId);
+    this.conversationNameBySessionId.delete(sessionId);
     const ref = this.tabRefBySessionId.get(sessionId);
     this.tabRefBySessionId.delete(sessionId);
     if (ref) {
@@ -351,7 +362,7 @@ export class OrcaCatalogCache {
       if (existing) {
         this.tabsByWorktree.set(
           normKey,
-          existing.filter((t) => (t.sessionId ?? t.tabId) !== sessionId),
+          existing.filter((t) => (extractOrcaTabSessionId(t) ?? extractOrcaTabId(t)) !== sessionId),
         );
       }
     }
@@ -378,6 +389,7 @@ export class OrcaCatalogCache {
   async probeModels(
     transport: OrcaTransport,
     options?: { engineId?: string; force?: boolean },
+    onLog?: (level: "info" | "warn" | "error", message: string) => void,
   ): Promise<void> {
     if (!options?.force && this.modelsRefreshInFlight) return;
     if (!options?.force && Date.now() - this.modelsFetchedAt < 30_000 && this.modelsByAgent.size > 0) {
@@ -388,18 +400,24 @@ export class OrcaCatalogCache {
       const targets = options?.engineId
         ? [options.engineId]
         : Array.from(this.agents.keys());
-      await Promise.allSettled(
+      const settled = await Promise.allSettled(
         targets.map(async (agent) => {
           const res = await transport.call<OrcaModelCatalogResult>(
             "agentSession.modelCatalog",
             { agent, waitForListing: false },
-            { timeoutMs: 5_000 },
+            { timeoutMs: 8_000 },
           );
           if (res && res.origin !== "unknown" && Array.isArray(res.models)) {
             this.modelsByAgent.set(agent, res.models);
           }
         }),
       );
+      for (let i = 0; i < settled.length; i += 1) {
+        const entry = settled[i]!;
+        if (entry.status === "rejected") {
+          onLog?.("warn", `Orca agentSession.modelCatalog failed for '${targets[i]}': ${formatOrcaErrorForLog(entry.reason)}`);
+        }
+      }
       this.modelsFetchedAt = Date.now();
     } finally {
       this.modelsRefreshInFlight = false;
@@ -537,7 +555,9 @@ export class OrcaCatalogCache {
 
       for (const tab of tabs) {
         if (!includeBotHome && tab.botHome === true) continue;
-        const sessionId = tab.sessionId ?? (tab.kind === "agent-session" ? tab.tabId : undefined);
+        const tabType = extractOrcaTabType(tab);
+        const sessionId = extractOrcaTabSessionId(tab);
+        if (tabType && tabType !== "agent-session" && !sessionId) continue;
         if (!sessionId || seen.has(sessionId)) continue;
         seen.add(sessionId);
 
@@ -556,14 +576,20 @@ export class OrcaCatalogCache {
         const isAssistantThread = isAssistantWorkspace || tab.botHome === true;
         out.push({
           threadId: sessionId,
-          title: st?.conversationName || st?.title || extractLatestPromptTitle(st?.latestPrompt) || tab.title || sessionId,
+          title:
+            st?.conversationName ||
+            this.conversationNameBySessionId.get(sessionId) ||
+            st?.title ||
+            extractLatestPromptTitle(st?.latestPrompt) ||
+            tab.title ||
+            sessionId,
           cwd: wt?.path ?? folder?.folderPath ?? "",
           activeSegmentId: "seg_1",
           activeEngineId: st?.agent || tab.agent || defaultAgent,
           status: mappedStatus,
           latestSeq: 0,
           createdAt: st?.createdAt ?? tab.createdAt ?? wt?.createdAt ?? now,
-          updatedAt: st?.updatedAt ?? tab.updatedAt ?? wt?.updatedAt ?? now,
+          updatedAt: st?.updatedAt ?? extractOrcaTabUpdatedAt(tab) ?? wt?.updatedAt ?? now,
           ...(wt
             ? {
                 workspaceId: wt.id,
@@ -606,51 +632,9 @@ export class OrcaCatalogCache {
     }
     if (targets.length === 0) return;
     this.usageRefreshInFlight = true;
-    void Promise.allSettled(
-      targets.map(async ({ provider, sessionId }): Promise<UsageProviderReport> => {
-        try {
-          const res = await transport.call<Record<string, unknown>>(
-            "agentSession.accountUsage",
-            { sessionId },
-            { timeoutMs: 10_000 },
-          );
-          const windows = Array.isArray(res?.windows)
-            ? res.windows
-                .map((w) => asRecord(w))
-                .filter((w): w is Record<string, unknown> => Boolean(w))
-                .map((w, idx) => ({
-                  id: asString(w.id) ?? `${provider}_${idx}`,
-                  label: asString(w.label) ?? asString(w.name) ?? `Window ${idx + 1}`,
-                  ...(typeof w.usedPercent === "number" ? { usedPercent: w.usedPercent } : {}),
-                  ...(typeof w.remainingPercent === "number" ? { remainingPercent: w.remainingPercent } : {}),
-                  ...(asString(w.resetsAt) ? { resetsAt: asString(w.resetsAt) } : {}),
-                }))
-            : [];
-          return {
-            id: provider,
-            providerId: provider,
-            displayName: provider,
-            status: "available",
-            windows,
-            fetchedAt: Date.now(),
-          };
-        } catch (err) {
-          return {
-            id: provider,
-            providerId: provider,
-            displayName: provider,
-            status: "error",
-            windows: [],
-            error: err instanceof Error ? err.message : String(err),
-            fetchedAt: Date.now(),
-          };
-        }
-      }),
-    )
-      .then((settled) => {
-        this.usageProviders = settled
-          .filter((r): r is PromiseFulfilledResult<UsageProviderReport> => r.status === "fulfilled")
-          .map((r) => r.value);
+    void fetchOrcaAccountUsageReports(transport, targets)
+      .then((reports) => {
+        this.usageProviders = reports;
         this.usageFetchedAt = Date.now();
       })
       .finally(() => {
@@ -658,27 +642,10 @@ export class OrcaCatalogCache {
       });
   }
 
-  async syncDirectEndpoints(transport: OrcaTransport): Promise<string[]> {
-    try {
-      const res = await transport.call<{ endpoints?: unknown[] }>(
-        "pairing.getDirectEndpoints",
-        {},
-        { timeoutMs: 4_000 },
-      );
-      if (!Array.isArray(res?.endpoints)) return [];
-      const urls: string[] = [];
-      for (const entry of res.endpoints) {
-        if (typeof entry === "string" && entry.trim()) {
-          urls.push(entry.trim());
-        } else {
-          const rec = asRecord(entry);
-          const u = asString(rec?.url) ?? asString(rec?.endpoint);
-          if (u) urls.push(u);
-        }
-      }
-      return urls;
-    } catch {
-      return [];
-    }
+  syncDirectEndpoints(
+    transport: OrcaTransport,
+    onLog?: (level: "info" | "warn" | "error", message: string) => void,
+  ): Promise<string[]> {
+    return fetchOrcaDirectEndpoints(transport, onLog);
   }
 }

@@ -13,7 +13,9 @@ import {
   encryptOrcaFrame,
   generateOrcaDeviceEd25519KeyPair,
   MAX_CONSECUTIVE_DECRYPT_FAILURES,
+  ORCA_COMPRESSED_FRAME_HEADER_BYTES,
   ORCA_COMPRESSED_FRAME_MAGIC,
+  ORCA_COMPRESSED_PAYLOAD_KIND_TEXT,
   OrcaE2EEV2Session,
   signOrcaDeviceProof,
   validateMobileE2EEV2Hello,
@@ -268,12 +270,27 @@ describe("Orca E2EE v2 transcript, key schedule & framing", () => {
     assert.equal(verifyOrcaDeviceProof("auth", transcriptHash, kp.publicKeyB64, authProof), true);
   });
 
-  it("decompresses 0x7a binary frames safely and enforces maxOutputLength bomb guard", () => {
+  it("decompresses 6-byte header 0x7a binary frames safely and rejects malformed, wrong kind, length mismatch, and bombs", () => {
     const payload = Buffer.from("hello compressed orca ".repeat(50), "utf8");
     const gz = zlib.gzipSync(payload);
-    const framed = Buffer.concat([Buffer.from([ORCA_COMPRESSED_FRAME_MAGIC]), gz]);
+    const header = Buffer.alloc(ORCA_COMPRESSED_FRAME_HEADER_BYTES);
+    header[0] = ORCA_COMPRESSED_FRAME_MAGIC;
+    header[1] = ORCA_COMPRESSED_PAYLOAD_KIND_TEXT;
+    header.writeUInt32LE(payload.byteLength, 2);
+    const framed = Buffer.concat([header, gz]);
     assert.equal(decodePossiblyCompressedOrcaPayload(framed, true, 4096), payload.toString("utf8"));
-    assert.throws(() => decodePossiblyCompressedOrcaPayload(framed, true, 128));
+    // Oversize bomb guard
+    assert.throws(() => decodePossiblyCompressedOrcaPayload(framed, true, 128), /exceeds limit/i);
+    // Truncated header (< 6 bytes)
+    assert.throws(() => decodePossiblyCompressedOrcaPayload(Buffer.from([0x7a, 0x01, 0x00]), true, 4096), /expected at least 6 bytes/i);
+    // Unknown / non-text payloadKind
+    const badKind = Buffer.from(framed);
+    badKind[1] = 2;
+    assert.throws(() => decodePossiblyCompressedOrcaPayload(badKind, true, 4096), /payloadKind/i);
+    // Declared inflatedByteLength mismatch
+    const badLen = Buffer.from(framed);
+    badLen.writeUInt32LE(payload.byteLength + 1, 2);
+    assert.throws(() => decodePossiblyCompressedOrcaPayload(badLen, true, 4096), /length mismatch/i);
   });
 
   it("matches official MIT mobile-e2ee-v2-fixtures.ts golden vector byte-for-byte (P1-3)", () => {

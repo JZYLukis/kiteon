@@ -1,9 +1,12 @@
 import crypto from "node:crypto";
 import { validateBridgeWsUrl } from "@kiteon/bridge-sdk";
 import WebSocket, { type RawData } from "ws";
-import { OrcaE2EEV2Session, signOrcaDeviceProof } from "./orca-e2ee-v2.js";
+import { buildOrcaAuthFrame, verifyOrcaAuthenticatedTranscript } from "./orca-auth-frame.js";
+import { isOrcaCapabilitiesUpdateUnsupported } from "./orca-capabilities.js";
+import { OrcaE2EEV2Session } from "./orca-e2ee-v2.js";
 import {
   OrcaRpcCallOptions,
+  OrcaSubscribeOptions,
   OrcaSubscriptionHandle,
   OrcaTransportAuthConfig,
   OrcaTransportError,
@@ -13,11 +16,14 @@ import {
   OrcaWebSocketLike,
   rawDataToInput,
 } from "./orca-rpc-helpers.js";
-import { isExactRecord, isPlainObject, OrcaCipherSuite, OrcaStatusResult } from "./orca-types.js";
+import { readStagedOrcaReply } from "./orca-staged-reply.js";
+import { OrcaStreamRegistry } from "./orca-stream-registry.js";
+import { isPlainObject, OrcaCipherSuite, OrcaStatusResult, OrcaTransportKind } from "./orca-types.js";
 
 export { OrcaTransportError };
 export type {
   OrcaRpcCallOptions,
+  OrcaSubscribeOptions,
   OrcaSubscriptionHandle,
   OrcaTransportAuthConfig,
   OrcaTransportOptions,
@@ -42,16 +48,12 @@ interface PendingRpc {
   method: string;
 }
 
-interface ActiveSubscription {
-  id: string;
-  onEvent: (event: unknown) => void;
-  unsubscribeMethod?: string;
-}
-
 export class OrcaTransport {
   private endpoint: string;
   private readonly pinnedHostPublicKeyB64: string;
   private auth: OrcaTransportAuthConfig;
+  private readonly transportKind: OrcaTransportKind;
+  private readonly relayHostId?: string;
   private readonly allowInsecureRemote: boolean;
   private readonly autoReconnect: boolean;
   private readonly watchdogIdleMs: number;
@@ -75,8 +77,7 @@ export class OrcaTransport {
   private lastStatus: OrcaStatusResult | null = null;
   private rpcSeq = 1;
   private pending = new Map<string, PendingRpc>();
-  private subscriptions = new Map<string, ActiveSubscription>();
-  private earlySubEvents = new Map<string, Array<{ ts: number; event: unknown }>>();
+  private readonly streamRegistry: OrcaStreamRegistry;
   private reconnectAttempt = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private healthyResetTimer: NodeJS.Timeout | null = null;
@@ -97,6 +98,8 @@ export class OrcaTransport {
     });
     this.pinnedHostPublicKeyB64 = options.pinnedHostPublicKeyB64;
     this.auth = { ...options.auth };
+    this.transportKind = options.transportKind ?? "direct";
+    this.relayHostId = options.relayHostId;
     this.allowInsecureRemote = Boolean(options.allowInsecureRemote);
     this.autoReconnect = options.autoReconnect !== false;
     this.watchdogIdleMs = options.watchdogIdleMs ?? ORCA_WATCHDOG_IDLE_MS;
@@ -112,6 +115,7 @@ export class OrcaTransport {
     this.onDisconnected = options.onDisconnected;
     this.onEvent = options.onEvent;
     this.onLog = options.onLog;
+    this.streamRegistry = new OrcaStreamRegistry(options.onLog);
     this.webSocketFactory = options.webSocketFactory ?? ((url, opts) => new WebSocket(url, opts) as unknown as OrcaWebSocketLike);
   }
 
@@ -170,7 +174,8 @@ export class OrcaTransport {
 
     const session = new OrcaE2EEV2Session({
       pinnedHostPublicKeyB64: this.pinnedHostPublicKeyB64,
-      transportKind: "direct",
+      transportKind: this.transportKind,
+      ...(this.relayHostId ? { relayHostId: this.relayHostId } : {}),
       ...(offerCiphers ? { offerCiphers } : {}),
     });
     this.e2ee = session;
@@ -241,12 +246,13 @@ export class OrcaTransport {
         const wasAuth = this.state === "authenticated";
         const hadDerivedKeys = Boolean(session.derivedKeys);
         this.cleanupTimers();
-        this.clearSubscriptions();
         this.probeInFlight = false;
         this.watchdogMisses = 0;
         this.ws = null;
         this.e2ee = null;
-        this.rejectAllPending(new OrcaTransportError("ORCA_RECONNECTING", `Orca stream paused (${reason})`, true));
+        const pauseErr = new OrcaTransportError("ORCA_RECONNECTING", `Orca stream paused (${reason})`, true);
+        this.rejectAllPending(pauseErr);
+        this.clearSubscriptions(pauseErr);
 
         // Single automatic fallback ONLY if host rejected ciphers in hello (before e2ee_ready / auth_failed).
         if (!wasAuth && this.state !== "auth_failed" && !hadDerivedKeys && code === 4001 && this.offeredCiphersOnThisAttempt && !this.retriedWithoutCiphers) {
@@ -341,13 +347,7 @@ export class OrcaTransport {
 
     if (this.state !== "authenticated") {
       if (msg.type === "e2ee_authenticated" && msg.v === 2) {
-        const expectedHashBuf = Buffer.from(session.derivedKeys.transcriptHashB64, "utf8");
-        const receivedHashBuf = typeof msg.transcriptHashB64 === "string" ? Buffer.from(msg.transcriptHashB64, "utf8") : Buffer.alloc(0);
-        const hashMatches =
-          isExactRecord(msg, ["type", "v", "transcriptHashB64"]) &&
-          expectedHashBuf.byteLength === receivedHashBuf.byteLength &&
-          crypto.timingSafeEqual(expectedHashBuf, receivedHashBuf);
-        if (!hashMatches) {
+        if (!verifyOrcaAuthenticatedTranscript(msg, session.derivedKeys.transcriptHashB64)) {
           this.latchAuthFailure("auth_mismatch", "Transcript hash mismatch in e2ee_authenticated");
           finishErr(new OrcaTransportError("auth_mismatch", "Transcript hash mismatch"));
           return;
@@ -357,28 +357,7 @@ export class OrcaTransport {
         this.watchdogMisses = 0;
         this.scheduleHealthyReset();
         this.startWatchdog();
-        void this.call<OrcaStatusResult>("status.get", { probe: false }, { timeoutMs: 4_000 })
-          .then((status) => {
-            if (attemptEpoch !== this.connectEpoch || this.state !== "authenticated") {
-              finishErr(new OrcaTransportError("closed", "Orca connection closed during status probe", true));
-              return;
-            }
-            this.lastStatus = status;
-            if (status?.capabilities?.includes("pairing.e2ee-v2-aes256gcm.v1")) {
-              this.serverAdvertisedGcm = true;
-              this.cipherOfferAllowed = true;
-            }
-            this.onAuthenticated?.(status, session.activeCipher);
-            finishOk(status);
-          })
-          .catch((err) => {
-            if (attemptEpoch !== this.connectEpoch || this.state !== "authenticated") {
-              finishErr(err instanceof Error ? err : new OrcaTransportError("closed", "Orca connection closed during status probe", true));
-              return;
-            }
-            this.onAuthenticated?.(null, session.activeCipher);
-            finishOk(null);
-          });
+        void this.completePostAuthHandshake(attemptEpoch, session.activeCipher, finishOk, finishErr);
         return;
       }
       if (msg.type === "e2ee_error") {
@@ -398,41 +377,64 @@ export class OrcaTransport {
     this.dispatchAuthenticatedMessage(msg);
   }
 
+  private async completePostAuthHandshake(
+    attemptEpoch: number,
+    activeCipher: OrcaCipherSuite,
+    finishOk: (status: OrcaStatusResult | null) => void,
+    finishErr: (err: Error) => void,
+  ): Promise<void> {
+    if (this.clientCapabilities.length > 0) {
+      try {
+        await this.call(
+          "runtime.clientCapabilities.update",
+          { clientCapabilities: this.clientCapabilities },
+          { timeoutMs: 5_000 },
+        );
+      } catch (err) {
+        if (attemptEpoch !== this.connectEpoch || this.state !== "authenticated") {
+          finishErr(err instanceof Error ? err : new OrcaTransportError("closed", "Orca connection closed during capability update", true));
+          return;
+        }
+        const code = err instanceof OrcaTransportError ? err.code : undefined;
+        if (isOrcaCapabilitiesUpdateUnsupported(code)) {
+          this.onLog?.("warn", `Orca host does not support runtime.clientCapabilities.update (${code}); continuing`);
+        } else {
+          this.onLog?.("warn", `Orca runtime.clientCapabilities.update failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
+    try {
+      const status = await this.call<OrcaStatusResult>("status.get", { probe: false }, { timeoutMs: 4_000 });
+      if (attemptEpoch !== this.connectEpoch || this.state !== "authenticated") {
+        finishErr(new OrcaTransportError("closed", "Orca connection closed during status probe", true));
+        return;
+      }
+      this.lastStatus = status;
+      if (status?.capabilities?.includes("pairing.e2ee-v2-aes256gcm.v1")) {
+        this.serverAdvertisedGcm = true;
+        this.cipherOfferAllowed = true;
+      }
+      this.onAuthenticated?.(status, activeCipher);
+      finishOk(status);
+    } catch (err) {
+      if (attemptEpoch !== this.connectEpoch || this.state !== "authenticated") {
+        finishErr(err instanceof Error ? err : new OrcaTransportError("closed", "Orca connection closed during status probe", true));
+        return;
+      }
+      this.onAuthenticated?.(null, activeCipher);
+      finishOk(null);
+    }
+  }
+
   private sendAuthFrame(session: OrcaE2EEV2Session): void {
     const keys = session.derivedKeys;
     if (!keys) throw new Error("Missing derived keys before e2ee_auth");
-    let authFrame: Record<string, unknown>;
-    if (this.auth.authKind === "device-key") {
-      if (!this.auth.deviceId || !this.auth.deviceEd25519PrivateKeyB64) {
-        throw new OrcaTransportError("auth_failed", "Missing device-key credentials for Orca auth");
-      }
-      let proof: string;
-      try {
-        proof = signOrcaDeviceProof("auth", keys.transcriptHash, this.auth.deviceEd25519PrivateKeyB64);
-      } catch (err) {
-        throw new OrcaTransportError("auth_failed", `Invalid device-key credential (${err instanceof Error ? err.message : String(err)})`);
-      }
-      // MUST omit deviceToken in device-key mode (H1 §3.2)
-      authFrame = {
-        type: "e2ee_auth",
-        v: 2,
-        transcriptHashB64: keys.transcriptHashB64,
-        deviceId: this.auth.deviceId,
-        deviceProofB64: proof,
-        ...(this.clientCapabilities.length > 0 ? { clientCapabilities: this.clientCapabilities } : {}),
-      };
-    } else {
-      if (!this.auth.deviceToken) {
-        throw new OrcaTransportError("auth_failed", "Missing deviceToken for Orca auth");
-      }
-      authFrame = {
-        type: "e2ee_auth",
-        v: 2,
-        transcriptHashB64: keys.transcriptHashB64,
-        deviceToken: this.auth.deviceToken,
-        ...(this.clientCapabilities.length > 0 ? { clientCapabilities: this.clientCapabilities } : {}),
-      };
-    }
+    const authFrame = buildOrcaAuthFrame({
+      keys,
+      auth: this.auth,
+      clientCapabilities: this.clientCapabilities,
+      transportKind: this.transportKind,
+    });
     this.sendEncryptedJson(authFrame, session);
   }
 
@@ -459,6 +461,8 @@ export class OrcaTransport {
   }
 
   private dispatchAuthenticatedMessage(msg: Record<string, unknown>): void {
+    if (this.streamRegistry.dispatch(msg)) return;
+
     if (typeof msg.id === "string" && this.pending.has(msg.id)) {
       const pending = this.pending.get(msg.id)!;
       this.pending.delete(msg.id);
@@ -471,6 +475,7 @@ export class OrcaTransport {
             typeof errObj.message === "string" ? errObj.message : `Orca RPC error (${pending.method})`,
             false,
             true,
+            errObj.data,
           ),
         );
       } else {
@@ -479,32 +484,16 @@ export class OrcaTransport {
       return;
     }
 
-    const subId = typeof msg.subscriptionId === "string" ? msg.subscriptionId : typeof msg.streamId === "string" ? msg.streamId : undefined;
-    if (subId) {
-      const payload = "event" in msg ? msg.event : "data" in msg ? msg.data : msg;
-      const active = this.subscriptions.get(subId);
-      if (active) {
-        active.onEvent(payload);
-      } else {
-        let queue = this.earlySubEvents.get(subId);
-        if (!queue) {
-          if (this.earlySubEvents.size >= 32) {
-            const oldest = this.earlySubEvents.keys().next().value;
-            if (oldest !== undefined) this.earlySubEvents.delete(oldest);
-          }
-          queue = [];
-          this.earlySubEvents.set(subId, queue);
-        }
-        queue.push({ ts: Date.now(), event: payload });
-        if (queue.length > 64) queue.shift();
-      }
-      return;
-    }
-
     if (typeof msg.method === "string") this.onEvent?.(msg.method, msg.params);
   }
 
-  call<T = unknown>(method: string, params: Record<string, unknown> = {}, options: OrcaRpcCallOptions = {}): Promise<T> {
+  private buildRpcRequest(id: string, method: string, params: Record<string, unknown>): Record<string, unknown> {
+    return this.auth.authKind === "device-key"
+      ? { id, method, params }
+      : { id, deviceToken: this.auth.deviceToken, method, params };
+  }
+
+  private sendUnaryCall<T>(method: string, params: Record<string, unknown>, options: OrcaRpcCallOptions): Promise<T> {
     if (this.state === "auth_failed") {
       return Promise.reject(new OrcaTransportError(this.authFailureCode ?? "auth_failed", `Orca authentication failed (${this.authFailureCode ?? "auth_failed"})`));
     }
@@ -513,10 +502,7 @@ export class OrcaTransport {
     }
     const id = `r_${this.rpcSeq++}_${crypto.randomBytes(4).toString("hex")}`;
     const timeoutMs = options.timeoutMs ?? 15_000;
-    // H1 §3.3: top-level RPC frame is { id, method, params } (plus deviceToken only on non-keyed sockets).
-    const request: Record<string, unknown> = this.auth.authKind === "device-key"
-      ? { id, method, params }
-      : { id, deviceToken: this.auth.deviceToken, method, params };
+    const request = this.buildRpcRequest(id, method, params);
 
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -534,48 +520,51 @@ export class OrcaTransport {
     });
   }
 
-  async subscribe(
+  async call<T = unknown>(method: string, params: Record<string, unknown> = {}, options: OrcaRpcCallOptions = {}): Promise<T> {
+    try {
+      return await this.sendUnaryCall<T>(method, params, options);
+    } catch (err) {
+      if (method === "rpc.readStagedReply" || !(err instanceof OrcaTransportError) || err.code !== "reply_staged") {
+        throw err;
+      }
+      return readStagedOrcaReply<T>(err.data, (replyId, offset) =>
+        this.sendUnaryCall<unknown>("rpc.readStagedReply", { replyId, offset }, { timeoutMs: options.timeoutMs ?? 15_000 }),
+      );
+    }
+  }
+
+  subscribe(
     method: string,
     params: Record<string, unknown>,
     onEvent: (event: unknown) => void,
-    unsubscribeMethod?: string,
-    unsubscribeParams?: Record<string, unknown>,
+    options: OrcaSubscribeOptions = {},
   ): Promise<OrcaSubscriptionHandle> {
+    if (this.state === "auth_failed") {
+      return Promise.reject(new OrcaTransportError(this.authFailureCode ?? "auth_failed", `Orca authentication failed (${this.authFailureCode ?? "auth_failed"})`));
+    }
+    if (this.state !== "authenticated" || !this.ws || !this.e2ee) {
+      return Promise.reject(new OrcaTransportError("ORCA_RECONNECTING", "Orca transport is currently reconnecting", true));
+    }
     const subEpoch = this.connectEpoch;
-    const subSocket = this.ws;
-    const res = await this.call<Record<string, unknown>>(method, params, { timeoutMs: 8_000 });
-    if (subEpoch !== this.connectEpoch || this.ws !== subSocket || this.state !== "authenticated") {
-      throw new OrcaTransportError("ORCA_RECONNECTING", "Orca connection changed during subscribe", true);
-    }
-    const subscriptionId = typeof res?.subscriptionId === "string"
-      ? res.subscriptionId
-      : typeof res?.streamId === "string"
-        ? res.streamId
-        : `${method}:${crypto.randomBytes(6).toString("hex")}`;
-    this.subscriptions.set(subscriptionId, { id: subscriptionId, onEvent, unsubscribeMethod });
-    const buffered = this.earlySubEvents.get(subscriptionId);
-    if (buffered) {
-      this.earlySubEvents.delete(subscriptionId);
-      for (const entry of buffered) onEvent(entry.event);
-    }
-    return {
-      subscriptionId,
-      unsubscribe: async () => {
-        this.subscriptions.delete(subscriptionId);
-        if (unsubscribeMethod && this.state === "authenticated" && this.connectEpoch === subEpoch) {
-          await this.call(
-            unsubscribeMethod,
-            { ...(unsubscribeParams ?? {}), subscriptionId },
-            { timeoutMs: 4_000 },
-          ).catch(() => undefined);
-        }
+    const id = `r_${this.rpcSeq++}_${crypto.randomBytes(4).toString("hex")}`;
+    const request = this.buildRpcRequest(id, method, params);
+    return this.streamRegistry.open({
+      requestId: id,
+      method,
+      onEvent,
+      options,
+      send: () => this.sendEncryptedJson(request),
+      onUnsubscribe: async (unsubMethod, unsubParams) => {
+        if (this.state !== "authenticated" || this.connectEpoch !== subEpoch) return;
+        await this.call(unsubMethod, unsubParams, { timeoutMs: 4_000 }).catch((err) => {
+          this.onLog?.("warn", `Orca unsubscribe '${unsubMethod}' failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
       },
-    };
+    });
   }
 
-  clearSubscriptions(): void {
-    this.subscriptions.clear();
-    this.earlySubEvents.clear();
+  clearSubscriptions(err?: Error): void {
+    this.streamRegistry.clear(err);
   }
 
   private latchAuthFailure(code: string, message: string, closeSocket = true): void {
@@ -682,8 +671,9 @@ export class OrcaTransport {
     this.pendingConnectAbort = null;
     this.clearReconnectTimer();
     this.cleanupTimers();
-    this.clearSubscriptions();
-    this.rejectAllPending(new OrcaTransportError("CLOSED", "Orca transport closed"));
+    const closeErr = new OrcaTransportError("CLOSED", "Orca transport closed");
+    this.rejectAllPending(closeErr);
+    this.clearSubscriptions(closeErr);
     if (this.ws) { try { this.ws.close(1000, "Client closing"); } catch { /* ignore */ } this.ws = null; }
     this.e2ee = null;
   }

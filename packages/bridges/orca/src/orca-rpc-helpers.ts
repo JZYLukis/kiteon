@@ -1,6 +1,6 @@
 import { createBridgeError } from "@kiteon/bridge-sdk";
 import type { RawData } from "ws";
-import { isPlainObject, OrcaAuthKind, OrcaCipherSuite, OrcaStatusResult } from "./orca-types.js";
+import { isPlainObject, OrcaAuthKind, OrcaCipherSuite, OrcaStatusResult, OrcaTransportKind } from "./orca-types.js";
 
 export type OrcaTransportState =
   | "idle"
@@ -37,8 +37,14 @@ export interface OrcaRpcCallOptions {
   timeoutMs?: number;
 }
 
+export interface OrcaSubscribeOptions {
+  unsubscribeMethod?: string;
+  unsubscribeParams?: (subscriptionId: string) => Record<string, unknown>;
+  firstFrameTimeoutMs?: number;
+}
+
 export interface OrcaSubscriptionHandle {
-  subscriptionId: string;
+  readonly subscriptionId: string;
   unsubscribe(): Promise<void>;
 }
 
@@ -46,12 +52,14 @@ export class OrcaTransportError extends Error {
   readonly code: string;
   readonly retryable: boolean;
   readonly isRpcError: boolean;
+  readonly data?: unknown;
 
-  constructor(code: string, message: string, retryable = false, isRpcError = false) {
+  constructor(code: string, message: string, retryable = false, isRpcError = false, data?: unknown) {
     super(message);
     this.code = code;
     this.retryable = retryable;
     this.isRpcError = isRpcError;
+    if (data !== undefined) this.data = data;
   }
 }
 
@@ -59,6 +67,8 @@ export interface OrcaTransportOptions {
   endpoint: string;
   pinnedHostPublicKeyB64: string;
   auth: OrcaTransportAuthConfig;
+  transportKind?: OrcaTransportKind;
+  relayHostId?: string;
   allowInsecureRemote?: boolean;
   preferredCipher?: OrcaCipherSuite;
   clientCapabilities?: string[];
@@ -137,6 +147,15 @@ export function assertOrcaMutationAccepted(
   const err = createBridgeError(code, safeMsg) as Error & { isRpcError?: boolean };
   err.isRpcError = true;
   throw err;
+}
+
+export function formatOrcaErrorForLog(err: unknown): string {
+  if (err instanceof OrcaTransportError) {
+    return `${err.code}: ${err.message}`;
+  }
+  const code = (err as { code?: unknown } | null)?.code;
+  const msg = err instanceof Error ? err.message : String(err);
+  return typeof code === "string" && code.length > 0 ? `${code}: ${msg}` : msg;
 }
 
 export function mapOrcaBridgeError(err: unknown): Error {

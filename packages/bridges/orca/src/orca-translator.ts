@@ -5,7 +5,6 @@ import {
   DEFAULT_BRIDGE_PERMISSION_OPTIONS,
 } from "@kiteon/bridge-sdk";
 import {
-  ConfigOption,
   DiffContent,
   EventRecord,
   InteractionQuestion,
@@ -13,20 +12,17 @@ import {
   PendingPermission,
   PermissionOption,
   PermissionResolvedDevice,
-  SessionConfigSnapshot,
-  SlashCommandInfo,
   ThreadEventKind,
 } from "@kiteon/protocol";
-import {
-  OrcaJournalRenderItem,
-  OrcaModelOption,
-  OrcaSessionOptionsResult,
-} from "./orca-types.js";
+import { buildSessionConfigSnapshot } from "./orca-config-snapshot.js";
+import { OrcaJournalRenderItem } from "./orca-types.js";
 import {
   convertEditPatchHunksToDiffContents,
   EditPatchPayload,
   parseUnifiedPatchToDiffContents,
 } from "./unified-patch-to-diff.js";
+
+export { buildSessionConfigSnapshot };
 
 export const MAX_REPLY_APPEND_BASES = 8;
 export const MAX_TEXT_APPEND_BASES = 16;
@@ -201,53 +197,72 @@ function extractPermissionOptions(rawOptions: unknown): PermissionOption[] {
     const optionId = asString(rec.optionId) ?? asString(rec.id);
     if (!optionId) continue;
     const name = asString(rec.label) ?? asString(rec.name) ?? optionId;
-    const kind = asString(rec.kind) ?? "other";
+    const kind = asString(rec.kind) ?? asString(rec.intent) ?? "other";
     out.push({ optionId, name, kind });
   }
   return out.length > 0 ? out : [...DEFAULT_BRIDGE_PERMISSION_OPTIONS];
 }
 
-function extractQuestions(rawQuestions: unknown): InteractionQuestion[] {
-  if (!Array.isArray(rawQuestions)) return [];
-  const out: InteractionQuestion[] = [];
-  for (const entry of rawQuestions) {
-    const q = asRecord(entry);
-    if (!q) continue;
-    // Preserve raw questionId verbatim (H1 §1.2)
-    const id = typeof q.id === "string" ? q.id : typeof q.questionId === "string" ? q.questionId : undefined;
-    const question = asString(q.question) ?? asString(q.prompt) ?? asString(q.title) ?? "Question";
-    const header = asString(q.header);
-    const multiSelect = q.multiSelect === true;
-    const allowOther = q.allowOther === true;
-    const optsRaw = Array.isArray(q.options) ? q.options : [];
-    const options = optsRaw
-      .map((o) => asRecord(o))
-      .filter((o): o is Record<string, unknown> => Boolean(o))
-      .map((o) => {
-        const optionId =
-          typeof o.optionId === "string"
-            ? o.optionId
-            : typeof o.id === "string"
-              ? o.id
-              : undefined;
-        const value = typeof o.value === "string" ? o.value : optionId;
-        return {
-          label: asString(o.label) ?? asString(o.name) ?? optionId ?? "Option",
-          ...(asString(o.description) ? { description: asString(o.description) } : {}),
-          ...(value !== undefined ? { value } : {}),
-          ...(optionId !== undefined ? { optionId } : {}),
-        };
-      });
-    out.push({
-      ...(id !== undefined ? { id } : {}),
-      ...(header ? { header } : {}),
-      question,
-      multiSelect,
-      allowOther,
-      options,
+function extractOneQuestion(q: Record<string, unknown>): InteractionQuestion {
+  // Preserve raw questionId verbatim
+  const id =
+    typeof q.id === "string"
+      ? q.id
+      : typeof q.questionId === "string"
+        ? q.questionId
+        : asString(q.freeTextQuestionId);
+  const question = asString(q.question) ?? asString(q.prompt) ?? asString(q.title) ?? "Question";
+  const header = asString(q.header);
+  const multiSelect = q.multiSelect === true;
+  const allowOther =
+    q.allowOther === true ||
+    Boolean(asString(q.freeTextQuestionId)) ||
+    Boolean(asRecord(q.freeTextInput));
+  const optsRaw = Array.isArray(q.options) ? q.options : [];
+  const options = optsRaw
+    .map((o) => asRecord(o))
+    .filter((o): o is Record<string, unknown> => Boolean(o))
+    .map((o) => {
+      const optionId =
+        typeof o.optionId === "string"
+          ? o.optionId
+          : typeof o.id === "string"
+            ? o.id
+            : undefined;
+      const value = typeof o.value === "string" ? o.value : optionId;
+      return {
+        label: asString(o.label) ?? asString(o.name) ?? optionId ?? "Option",
+        ...(asString(o.description) ? { description: asString(o.description) } : {}),
+        ...(value !== undefined ? { value } : {}),
+        ...(optionId !== undefined ? { optionId } : {}),
+      };
     });
+  return {
+    ...(id !== undefined ? { id } : {}),
+    ...(header ? { header } : {}),
+    question,
+    multiSelect,
+    allowOther,
+    options,
+  };
+}
+
+function extractQuestions(rawQuestions: unknown, bodyFallback?: Record<string, unknown>): InteractionQuestion[] {
+  if (Array.isArray(rawQuestions) && rawQuestions.length > 0) {
+    return rawQuestions
+      .map((entry) => asRecord(entry))
+      .filter((q): q is Record<string, unknown> => Boolean(q))
+      .map((q) => extractOneQuestion(q));
   }
-  return out;
+  if (
+    bodyFallback &&
+    (asString(bodyFallback.question) ||
+      asString(bodyFallback.freeTextQuestionId) ||
+      asRecord(bodyFallback.freeTextInput))
+  ) {
+    return [extractOneQuestion(bodyFallback)];
+  }
+  return [];
 }
 
 function isOrcaLocalResolver(resolvedBy: string | undefined): boolean {
@@ -404,7 +419,7 @@ export function translateJournalItem(
   }
 
   if (kind === "tool-call") {
-    const toolCallId = asString(body.toolCallId) ?? item.itemId;
+    const toolCallId = asString(body.callId) ?? asString(body.toolCallId) ?? item.itemId;
     const title = asString(body.title) ?? asString(body.name) ?? "Tool call";
     const state = asString(body.state) ?? "running";
     const status =
@@ -510,13 +525,19 @@ export function translateJournalItem(
     const diffs = patchText
       ? parseUnifiedPatchToDiffContents(patchText, { itemPath: asString(body.path) })
       : [];
-    const questions = kind === "question" ? extractQuestions(body.questions) : [];
+    const questions = kind === "question" ? extractQuestions(body.questions, body) : [];
     const permission: PendingPermission = {
       requestId,
       threadId,
       segmentId,
-      toolCallId: asString(body.toolCallId) ?? item.itemId,
-      title: asString(body.title) ?? (interactionType === "question" ? "Question" : interactionType === "plan" ? "Plan review" : "Approval required"),
+      toolCallId: asString(body.callId) ?? asString(body.toolCallId) ?? item.itemId,
+      title:
+        asString(body.title) ??
+        (interactionType === "question"
+          ? (asString(body.question) ?? "Question")
+          : interactionType === "plan"
+            ? "Plan review"
+            : "Approval required"),
       interactionType,
       ...(asString(body.description) ? { description: asString(body.description) } : {}),
       ...(questions.length > 0 ? { questions } : {}),
@@ -532,12 +553,19 @@ export function translateJournalItem(
 
   if (kind === "turn") {
     const state = asString(body.state);
-    if (state === "completed" || state === "done" || state === "stopped" || state === "failed") {
+    if (
+      state === "completed" ||
+      state === "done" ||
+      state === "stopped" ||
+      state === "interrupted" ||
+      state === "unverifiable" ||
+      state === "failed"
+    ) {
       return {
         events: [
           baseEvent("turn_completed", {
             stopReason:
-              state === "stopped"
+              state === "stopped" || state === "interrupted"
                 ? "cancelled"
                 : state === "failed"
                   ? "error"
@@ -568,118 +596,4 @@ export function translateJournalItem(
   }
 
   return { events: [] };
-}
-
-export function buildSessionConfigSnapshot(
-  options: OrcaSessionOptionsResult | null | undefined,
-  fallbackModelId?: string,
-  catalogModels?: OrcaModelOption[],
-): SessionConfigSnapshot {
-  const current = options?.current;
-  const models = options?.models && options.models.length > 0 ? options.models : (catalogModels ?? []);
-  // H2 §3a: use current.model for selector echo (ignore current.reportedModel).
-  const currentModelId = current?.model || fallbackModelId || models.find((m) => m.isDefault)?.id;
-  const currentModeId = current?.interactionMode ?? "default";
-
-  const configOptions: ConfigOption[] = [];
-
-  if (models.length > 0) {
-    configOptions.push({
-      id: "model",
-      name: "Model",
-      category: "model",
-      currentValue: currentModelId ?? models[0]!.id,
-      options: models.map((m) => ({
-        value: m.id,
-        name: m.label || m.id,
-        ...(m.description ? { description: m.description } : {}),
-      })),
-    });
-  }
-
-  const activeModel = models.find((m) => m.id === currentModelId) ?? models[0];
-  const efforts = activeModel?.efforts ?? activeModel?.chatEfforts ?? [];
-  if (efforts.length > 0) {
-    configOptions.push({
-      id: "effort",
-      name: "Reasoning Effort",
-      category: "thought_level",
-      currentValue: current?.effort ?? activeModel?.defaultEffort ?? efforts[0]!.value,
-      options: efforts.map((e) => ({
-        value: e.value,
-        name: e.label || e.value,
-        ...(e.description ? { description: e.description } : {}),
-      })),
-    });
-  }
-
-  if (
-    current?.interactionMode !== undefined ||
-    current?.permissionMode !== undefined ||
-    current?.reportedPermissionMode !== undefined
-  ) {
-    configOptions.push({
-      id: "interactionMode",
-      name: "Interaction Mode",
-      category: "plan",
-      currentValue: current?.interactionMode ?? "default",
-      options: [
-        { value: "default", name: "Default" },
-        { value: "plan", name: "Plan" },
-      ],
-    });
-  }
-
-  const basePermissionModes: Array<{ value: string; name: string }> = [
-    { value: "ask", name: "Ask" },
-    { value: "accept-edits", name: "Accept edits" },
-    { value: "auto", name: "Auto" },
-    { value: "full-access", name: "Full access" },
-    { value: "own", name: "Own" },
-  ];
-  if (current?.permissionMode !== undefined || current?.reportedPermissionMode !== undefined) {
-    const activePerm = current?.permissionMode ?? "ask";
-    const optionsList = basePermissionModes.some((m) => m.value === activePerm)
-      ? basePermissionModes
-      : [...basePermissionModes, { value: activePerm, name: activePerm }];
-    const reported = current?.reportedPermissionMode;
-    configOptions.push({
-      id: "permission_mode",
-      name: reported ? `Permission (${reported})` : "Permission",
-      category: "permission",
-      currentValue: activePerm,
-      options: optionsList,
-    });
-  }
-
-  if (activeModel?.supportsFastMode) {
-    configOptions.push({
-      id: "fast_mode",
-      name: "Fast Mode",
-      category: "mode",
-      currentValue: current?.fastMode ? "on" : "off",
-      options: [
-        { value: "off", name: "Off" },
-        { value: "on", name: "On" },
-      ],
-    });
-  }
-
-  const availableCommands: SlashCommandInfo[] = (options?.conversationCommands ?? []).map((cmd) => ({
-    name: cmd.name,
-    ...(cmd.description ? { description: cmd.description } : {}),
-  }));
-
-  return {
-    ...(currentModelId ? { currentModelId } : {}),
-    currentModeId,
-    configOptions,
-    availableCommands,
-    ...(options?.contextUsage?.used !== undefined ? { contextUsed: options.contextUsage.used } : {}),
-    ...(options?.contextUsage?.limit !== undefined
-      ? { contextSize: options.contextUsage.limit }
-      : options?.contextUsage?.window !== undefined
-        ? { contextSize: options.contextUsage.window }
-        : {}),
-  };
 }

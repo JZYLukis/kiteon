@@ -55,7 +55,7 @@ async function startMockOrcaServer(options: {
   const calls: MockRpcCall[] = [];
   const registeredKeys = new Map<string, string>();
   const sockets = new Set<import("ws").WebSocket>();
-  const subscriptions = new Map<string, { send: (ev: unknown) => void }>();
+  const subscriptions = new Map<string, { send: (ev: unknown) => void; end: () => void; method: string }>();
   let rejectedCiphers = false;
   let failedUpload = false;
   let failedSend = false;
@@ -73,6 +73,7 @@ async function startMockOrcaServer(options: {
     let recvCounter = 0n;
     let authed = false;
     let authKind: "token" | "device-key" = "token";
+    let clientCapabilities: string[] = [];
 
     const sendEncrypted = (obj: unknown) => {
       if (!keys) return;
@@ -127,6 +128,9 @@ async function startMockOrcaServer(options: {
           assert.equal(msg.deviceToken, deviceToken);
           authKind = "token";
         }
+        if (Array.isArray(msg.clientCapabilities)) {
+          clientCapabilities = msg.clientCapabilities.filter((c): c is string => typeof c === "string");
+        }
         authed = true;
         sendEncrypted({ type: "e2ee_authenticated", v: 2, transcriptHashB64: keys.transcriptHashB64 });
         return;
@@ -157,7 +161,23 @@ async function startMockOrcaServer(options: {
 
       calls.push({ method, params, ...(typeof msg.deviceToken === "string" ? { deviceToken: msg.deviceToken } : {}) });
       const okReply = (result: unknown) => sendEncrypted({ id, ok: true, result });
-      const errReply = (code: string, message: string) => sendEncrypted({ id, ok: false, error: { code, message } });
+      const streamReply = (result: unknown) => sendEncrypted({ id, ok: true, streaming: true, result });
+      const errReply = (code: string, message: string, data?: unknown) =>
+        sendEncrypted({ id, ok: false, error: { code, message, ...(data !== undefined ? { data } : {}) } });
+      const hasStructuredCap = clientCapabilities.includes("agent-session.structured.v1");
+      const hasRegisteredCap = clientCapabilities.includes("agent-session.structured.registered-agents.v1");
+
+      if (method === "runtime.clientCapabilities.update") {
+        if (Array.isArray(params.clientCapabilities)) {
+          clientCapabilities = params.clientCapabilities.filter((c): c is string => typeof c === "string");
+        }
+        okReply({ ok: true });
+        return;
+      }
+      if (method.startsWith("agentSession.") && !hasStructuredCap) {
+        errReply("structured_agent_session_unsupported", "Missing agent-session.structured.v1", { reason: "clientCapabilityMissing" });
+        return;
+      }
 
       if (method === "status.get") okReply({ protocolVersion: 2, capabilities: caps, hostName: "mock-desktop" });
       else if (method === "pairing.registerDeviceKey") {
@@ -173,30 +193,74 @@ async function startMockOrcaServer(options: {
         { id: "wt_bot", path: "/workspace/bot", displayName: "bot-home", botHome: true, isArchived: false },
       ] });
       else if (method === "folderWorkspace.list") okReply({ folderWorkspaces: [{ id: "fld_1", folderPath: "/workspace/notes", name: "Notes", isArchived: false }] });
-      else if (method === "session.tabs.listAll") okReply({ snapshots: [
-        { worktree: "wt_1", activeTabId: "tab_1", tabs: [{ tabId: "tab_1", sessionId: "sess_1", kind: "agent-session", title: "Alpha Task", agent: "codex", updatedAt: 100 }] },
-        { worktree: "wt_bot", activeTabId: "tab_bot", tabs: [{ tabId: "tab_bot", sessionId: "sess_bot", kind: "agent-session", title: "Bot Hidden", agent: "codex", botHome: true }] },
-      ] });
-      else if (method === "runtime.clientEvents.subscribe" || method === "agentSession.subscribeStatus" || method === "session.tabs.subscribeAll" || method === "agentSession.subscribe") {
-        const subId = `sub_${method}_${subscriptions.size}`;
-        subscriptions.set(subId, { send: (ev: unknown) => sendEncrypted({ subscriptionId: subId, event: ev }) });
-        okReply({ subscriptionId: subId });
-        if (method === "agentSession.subscribe") {
-          subscriptions.get(subId)!.send({
-            type: "snapshot",
-            page: {
-              epoch: "ep_1",
-              items: [
-                { itemId: "msg_1", revision: 1, sequence: 1, observedAt: 1000, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "Hello " }] } },
-                { itemId: "diff_1", revision: 1, sequence: 2, observedAt: 1001, body: { kind: "diff", path: "src/app.ts", patch: "--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,2 +1,2 @@\n-const a = 1;\n+const a = 2;\n export { a };" } },
-                { itemId: "apr_1", revision: 3, sequence: 3, observedAt: 1002, body: { kind: "approval", title: "Run tests", status: "pending", options: [{ optionId: "allow_once", label: "Allow", kind: "allow_once" }] } },
-                { itemId: "q_1", revision: 1, sequence: 4, observedAt: 1003, body: { kind: "question", title: "Pick mode", status: "pending", questions: [{ id: "q_id_raw ", question: "Which?", options: [{ optionId: "opt_a", label: "A" }] }] } },
-              ],
-            },
-          });
+      else if (method === "session.tabs.listAll") {
+        const alphaTitle = hasStructuredCap && hasRegisteredCap ? "Alpha Task" : "Update mobile";
+        okReply({
+          authoritative: true,
+          snapshots: [
+            { worktree: "wt_1", activeTabId: "tab_1", tabs: [{ id: "tab_1", sessionId: "sess_1", type: "agent-session", title: alphaTitle, agent: "codex", isActive: true, chatStatus: { updatedAt: 100 } }] },
+            { worktree: "wt_bot", activeTabId: "tab_bot", tabs: [{ id: "tab_bot", sessionId: "sess_bot", type: "agent-session", title: "Bot Hidden", agent: "codex", isActive: false, botHome: true }] },
+          ],
+        });
+      }
+      else if (method === "runtime.clientEvents.subscribe") {
+        const serverSubId = `ce_${subscriptions.size + 1}`;
+        const handle = { method, send: (ev: unknown) => streamReply(ev), end: () => streamReply({ type: "end" }) };
+        subscriptions.set(serverSubId, handle);
+        streamReply({ type: "ready", subscriptionId: serverSubId, snapshot: {} });
+      }
+      else if (method === "agentSession.subscribeStatus") {
+        const subKey = `${method}:${id}`;
+        const handle = { method, send: (ev: unknown) => streamReply(ev), end: () => streamReply({ type: "end" }) };
+        subscriptions.set(subKey, handle);
+        streamReply({ type: "snapshot", sessions: [], conversationNames: [] });
+        streamReply({ type: "snapshot", sessions: [] });
+      }
+      else if (method === "session.tabs.subscribeAll") {
+        const subKey = `${method}:${id}`;
+        const handle = { method, send: (ev: unknown) => streamReply(ev), end: () => streamReply({ type: "end" }) };
+        subscriptions.set(subKey, handle);
+        streamReply({
+          type: "snapshots",
+          authoritative: true,
+          snapshots: [
+            { worktree: "wt_1", activeTabId: "tab_1", tabs: [{ id: "tab_1", sessionId: "sess_1", type: "agent-session", title: "Alpha Task", agent: "codex", isActive: true, chatStatus: { updatedAt: 100 } }] },
+            { worktree: "wt_bot", activeTabId: "tab_bot", tabs: [{ id: "tab_bot", sessionId: "sess_bot", type: "agent-session", title: "Bot Hidden", agent: "codex", isActive: false, botHome: true }] },
+          ],
+        });
+      }
+      else if (method === "agentSession.subscribe") {
+        if (params.cursor !== undefined) {
+          const cur = params.cursor as Record<string, unknown>;
+          for (const k of Object.keys(cur)) {
+            assert.equal(k === "epoch" || k === "sequence", true, `Unexpected cursor key '${k}'`);
+          }
         }
+        const subKey = `${method}:${id}`;
+        const handle = { method, send: (ev: unknown) => streamReply(ev), end: () => streamReply({ type: "end" }) };
+        subscriptions.set(subKey, handle);
+        streamReply({
+          type: "snapshot",
+          page: {
+            epoch: "ep_1",
+            liveCursor: { epoch: "ep_1", sequence: 4 },
+            window: { oldest: { epoch: "ep_1", sequence: 1 }, newest: { epoch: "ep_1", sequence: 4 }, nextCursor: { epoch: "ep_1", sequence: 4 } },
+            hasOlder: false,
+            items: [
+              { itemId: "msg_1", revision: 1, sequence: 1, observedAt: 1000, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "Hello " }] } },
+              { itemId: "diff_1", revision: 1, sequence: 2, observedAt: 1001, body: { kind: "diff", path: "src/app.ts", patch: "--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,2 +1,2 @@\n-const a = 1;\n+const a = 2;\n export { a };" } },
+              { itemId: "apr_1", revision: 3, sequence: 3, observedAt: 1002, body: { kind: "approval", title: "Run tests", status: "pending", options: [{ optionId: "allow_once", label: "Allow", intent: "allow_once" }] } },
+              { itemId: "q_1", revision: 1, sequence: 4, observedAt: 1003, body: { kind: "question", status: "pending", question: "Pick mode", questions: [{ id: "q_id_raw ", question: "Which?", options: [{ optionId: "opt_a", label: "A" }] }] } },
+            ],
+          },
+        });
       } else if (method === "agentSession.unsubscribe") {
-        if (typeof params.sessionId !== "string" || !params.sessionId) { errReply("invalid_params", "agentSession.unsubscribe requires sessionId"); return; }
+        if (typeof params.sessionId !== "string" || !params.sessionId || typeof params.subscriptionId !== "string") {
+          errReply("invalid_params", "agentSession.unsubscribe requires sessionId and subscriptionId"); return;
+        }
+        okReply({ ok: true });
+      } else if (method === "session.tabs.unsubscribeAll" || method === "runtime.clientEvents.unsubscribe") {
+        if (typeof params.subscriptionId !== "string") { errReply("invalid_params", "Missing subscriptionId"); return; }
         okReply({ ok: true });
       }
       else if (method === "agentSession.options") okReply({ models: [{ id: "o3", label: "o3", isDefault: true, efforts: [{ value: "high", label: "High" }] }], current: { model: "o3", reportedModel: "o3-internal-snap", effort: "high", interactionMode: "default", permissionMode: "own", reportedPermissionMode: "ask" } });
@@ -221,7 +285,12 @@ async function startMockOrcaServer(options: {
         if (typeof params.repo !== "string" || !params.repo) { errReply("invalid_params", "Missing repo selector"); return; }
         if ("projectId" in params || "displayName" in params || "branchName" in params) { errReply("invalid_params", "Unexpected legacy worktree.create key"); return; }
         okReply({ id: "wt_new", path: "/repo-new", displayName: params.name ?? "New" });
-      } else if (method === "agentSession.respondToApproval" || method === "agentSession.respondToQuestion" || method === "agentSession.setOption" || method === "agentSession.cancel" || method === "agentSession.rename" || method === "worktree.set") okReply({ ok: true });
+      } else if (method === "agentSession.setOption") {
+        if (params.key === "fastMode" && params.value !== "true" && params.value !== "false") {
+          errReply("invalid_params", "fastMode requires 'true' or 'false'"); return;
+        }
+        okReply({ ok: true });
+      } else if (method === "agentSession.respondToApproval" || method === "agentSession.respondToQuestion" || method === "agentSession.cancel" || method === "agentSession.rename" || method === "worktree.set") okReply({ ok: true });
       else if (method === "agentSession.close") {
         if (options.failCloseWithMethodNotFound) errReply("method_not_found", "unsupported");
         else okReply({ closed: true });
@@ -308,7 +377,7 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
         assert.equal("feedback" in aprCall.params, false);
         // R2 P1-1: local permission_resolved emitted immediately with apr_1@3, and mismatched revision+1 echo suppressed
         assert.ok(pushed.some((m) => m.type === "event" && m.event?.kind === "permission_resolved" && m.event.payload.requestId === "apr_1@3"));
-        const sessSubInit = Array.from(mock.subscriptions.entries()).find(([k]) => k.includes("agentSession.subscribe_"))!;
+        const sessSubInit = Array.from(mock.subscriptions.entries()).find(([, v]) => v.method === "agentSession.subscribe")!;
         sessSubInit[1].send({ batch: { cursor: { epoch: "ep_1", sequence: 8 }, items: [{ itemId: "apr_1", revision: 4, sequence: 8, observedAt: 1999, body: { kind: "approval", title: "Run tests", status: "resolved", selectedOptionId: "allow_once" } }] } });
         await new Promise((r) => setTimeout(r, 20));
         assert.equal(pushed.some((m) => m.type === "event" && m.event?.kind === "permission_resolved" && m.event.payload.requestId === "apr_1@4"), false);
@@ -319,7 +388,7 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
         assert.deepEqual(qCall.params.answers, [{ questionId: "q_id_raw ", optionIds: [], other: "custom answer " }]);
 
         // P1-2: item revision bumping on resolved clears old apr_2@3 and emits permission_resolved for apr_2@3
-        const sessSub = Array.from(mock.subscriptions.entries()).find(([k]) => k.includes("agentSession.subscribe_"))!;
+        const sessSub = Array.from(mock.subscriptions.entries()).find(([, v]) => v.method === "agentSession.subscribe")!;
         sessSub[1].send({ batch: { cursor: { epoch: "ep_1", sequence: 10 }, items: [{ itemId: "apr_2", revision: 3, sequence: 10, observedAt: 2000, body: { kind: "approval", title: "Cmd", status: "pending", options: [{ optionId: "allow_once", label: "Allow", kind: "allow_once" }] } }] } });
         sessSub[1].send({ batch: { cursor: { epoch: "ep_1", sequence: 11 }, items: [{ itemId: "apr_2", revision: 4, sequence: 11, observedAt: 2001, body: { kind: "approval", title: "Cmd", status: "resolved", selectedOptionId: "allow_once" } }] } });
         await new Promise((r) => setTimeout(r, 40));
@@ -336,9 +405,9 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
         await new Promise((r) => setTimeout(r, 40));
         assert.ok(pushed.some((m) => m.type === "sync_batch" && m.fullReset === true));
 
-        // R2 P1-6: session.tabs.subscribeAll with empty snapshots + replaceAll:true clears last closed session
-        const tabsSub = Array.from(mock.subscriptions.entries()).find(([k]) => k.includes("session.tabs.subscribeAll_"))!;
-        tabsSub[1].send({ snapshots: [], replaceAll: true });
+        // session.tabs.subscribeAll with empty snapshots array (type: "snapshots", no replaceAll required) clears last closed session
+        const tabsSub = Array.from(mock.subscriptions.entries()).find(([, v]) => v.method === "session.tabs.subscribeAll")!;
+        tabsSub[1].send({ type: "snapshots", authoritative: true, snapshots: [] });
         await new Promise((r) => setTimeout(r, 30));
         assert.deepEqual(bridge.listThreads(), []);
 
@@ -658,7 +727,7 @@ describe("OrcaBridgeBackend strict offline contract tests", () => {
       try {
         const pushed: Array<{ type: string; fullReset?: boolean; pendingPermissions?: Array<{ requestId: string }>; events?: Array<{ kind: string }> }> = [];
         await bridge.subscribeThread("sess_1", 0, { clientId: "c1", send: (m) => pushed.push(m as never) });
-        const sessSub = Array.from(mock.subscriptions.entries()).find(([k]) => k.includes("agentSession.subscribe_"))!;
+        const sessSub = Array.from(mock.subscriptions.entries()).find(([, v]) => v.method === "agentSession.subscribe")!;
         // Claim apr_1@3 in-flight via permissionMediator directly to simulate concurrent reply across epoch switch
         const mediator = (bridge as unknown as { permissionMediator: { claim: (t: string, r: string) => { rollback: () => void } } }).permissionMediator;
         const claim = mediator.claim("sess_1", "apr_1@3");
