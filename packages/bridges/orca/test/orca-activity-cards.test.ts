@@ -66,28 +66,28 @@ test("translates all 7 Orca activity card kinds and enforces non-collapsible gua
   assert.equal(ownerDrop.dropped, true);
   assert.equal(ownerDrop.events.length, 0);
 
-  // 3. agent-start -> agent_dispatch with targetThreadId & followUp label
+  // 3. agent-start -> agent_dispatch strips "orca_session_id:" prefix & keeps followUp label
   const startRes = translateJournalItem(
     item("s1", 1, {
       kind: "agent-start",
       dispatchId: "ctx_1",
-      worker: { party: { orcaSessionId: "orca_worker_1" }, name: "Worker-A", agent: "claude" },
+      worker: { party: { orcaSessionId: "orca_session_id:6732eff6-f6e4-4edb-9409-0b9d50942eab" }, name: "Worker-A", agent: "claude" },
       task: "Run audit",
       followUp: { of: "ctx_0", reopened: true },
     }),
     "t1", "seg_1", prev, { isBotThread: true },
   );
   assert.equal(startRes.events[0]?.payload.cardKind, "agent_dispatch");
-  assert.equal(startRes.events[0]?.payload.targetThreadId, "orca_worker_1");
+  assert.equal(startRes.events[0]?.payload.targetThreadId, "6732eff6-f6e4-4edb-9409-0b9d50942eab");
   assert.equal(startRes.events[0]?.payload.collapsible, true);
   assert.match(String(startRes.events[0]?.payload.title), /^Reopened worker/);
 
-  // 4. automation-saved: persistent webhook is non-collapsible; regular is collapsible
+  // 4. automation-saved: persistent webhook (including once: null) is non-collapsible; regular is collapsible
   const webhookRes = translateJournalItem(
     item("a1", 1, {
       kind: "automation-saved",
       change: "created",
-      automation: { id: "au1", name: "Hook", on: [{ source: "webhook", hookId: "wh_1" }] },
+      automation: { id: "au1", name: "Hook", once: null, on: [{ source: "webhook", hookId: "wh_1" }] },
     }),
     "t1", "seg_1", prev, { isBotThread: true },
   );
@@ -162,4 +162,52 @@ test("quiet turn filter preserves work_item_prompt and automation-run-not-starte
   // Plain quiet turn with no urgent card still gets silenced
   const silenced = filterQuietOrcaJournalItems([opener, quietReply, turnEnd], { isBotThread: true });
   assert.equal(silenced.length, 0);
+
+  // P0-1: routine commented bot-item-note WITHOUT question must NOT become urgent prompt or block quiet silencing
+  const routineComment = item("n_routine", 1, {
+    kind: "bot-item-note",
+    noteId: "n_r",
+    by: "bot",
+    entries: [
+      null,
+      "bad",
+      { uid: "itm_9", number: 9, title: "Progress", status: "working", event: "commented", text: "Still working" },
+    ],
+  });
+  const routineRes = translateJournalItem(routineComment, "t1", "seg_1", new Map(), { isBotThread: true });
+  assert.equal(routineRes.events.length, 0);
+  assert.equal(routineRes.dropped, true);
+  const silencedRoutine = filterQuietOrcaJournalItems([opener, routineComment, quietReply, turnEnd], { isBotThread: true });
+  assert.equal(silencedRoutine.length, 0);
+
+  // P0-2 & P1-2: agent_mail strips "agent-session:" / "orca_session_id:" prefix, and inline cards clamp UTF-8 bytes & title chars
+  const cjkLong = "中".repeat(7000);
+  const autoCard = translateJournalItem(
+    item("auto_cjk", 1, {
+      kind: "message",
+      role: "user",
+      origin: "automation-run",
+      automationRun: { automation: { name: "名".repeat(300) } },
+      blocks: [{ type: "text", text: cjkLong }],
+    }),
+    "t1", "seg_1", new Map(), { isBotThread: true },
+  );
+  assert.equal(autoCard.events[0]?.kind, "activity_card");
+  assert.ok(String(autoCard.events[0]?.payload.title).length <= 240);
+  assert.ok(Buffer.byteLength(String(autoCard.events[0]?.payload.body), "utf8") <= 16384);
+
+  const mailCard = translateJournalItem(
+    item("mail_norm", 1, {
+      kind: "message",
+      role: "user",
+      from: {
+        kind: "agent",
+        senders: [{ name: "Worker", party: { orcaSessionId: "agent-session:abc-123" }, toConversation: true }],
+        orchestration: { message: "mail-notice" },
+      },
+      blocks: [{ type: "text", text: "Done" }],
+    }),
+    "t1", "seg_1", new Map(), { isBotThread: true },
+  );
+  assert.equal(mailCard.events[0]?.payload.targetThreadId, "abc-123");
 });

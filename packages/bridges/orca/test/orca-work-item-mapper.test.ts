@@ -280,4 +280,48 @@ test("P0-3/P1-5/Wave2: off-page decisions, quickPrompt, data.answers suppression
   );
   assert.equal(partialSkipped?.activePrompt?.questions.length, 1);
   assert.equal(partialSkipped?.activePrompt?.questions[0]?.prompt, "Include polish?");
+
+  // P1-1: unknown future event preceding qEventId must NOT shift raw data pairing,
+  // and off-page qEventId answered explicitly via data.answers suppresses activePrompt.
+  const misalignedSafe = mapOrcaBotItemDetail(
+    {
+      uid: "itm_34",
+      number: 34,
+      owner: { botId: "bot_1" },
+      title: "Unknown event before ask",
+      status: "needs_you",
+      question: { eventId: "e50", text: "Proceed?", decisions: [decisions[0]!] },
+      version: 2,
+      lastActivityAt: 600,
+      createdAt: 100,
+      updatedAt: 600,
+    },
+    [
+      { id: "e49", kind: "future_kind_v9", actor: { kind: "orca" }, at: 150, data: { plain: true } },
+      { id: "e50", kind: "commented", actor: { kind: "bot", botId: "bot_1" }, at: 200, data: { text: "Proceed?" } },
+      { id: "e51", kind: "commented", actor: { kind: "owner" }, at: 250, data: { text: "Side comment", plain: true } },
+    ],
+    { hostCapabilities: ["bots.items.v1"] },
+  );
+  assert.equal(misalignedSafe?.activePrompt?.promptId, "e50");
+
+  const offPageAnswered = mapOrcaBotItemDetail(
+    {
+      uid: "itm_35",
+      number: 35,
+      owner: { botId: "bot_1" },
+      title: "Off-page answered",
+      status: "needs_you",
+      question: { eventId: "e1", text: "Old q", decisions: [decisions[0]!] },
+      version: 2,
+      lastActivityAt: 700,
+      createdAt: 100,
+      updatedAt: 700,
+    },
+    [
+      { id: "e60", kind: "commented", actor: { kind: "owner" }, at: 650, data: { text: "Ship now", answers: "e1" } },
+    ],
+    { hostCapabilities: ["bots.items.v1"] },
+  );
+  assert.equal(offPageAnswered?.activePrompt, undefined);
 });

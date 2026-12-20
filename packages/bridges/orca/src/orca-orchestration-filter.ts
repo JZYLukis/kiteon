@@ -1,6 +1,16 @@
 import { asRecord, asString } from "@kiteon/bridge-sdk";
-import type { ActivityCardPayload } from "@kiteon/protocol";
-import { buildAgentMailCard, extractMailEntriesFromSource } from "./orca-activity-cards.js";
+import {
+  MAX_ACTIVITY_CARD_BODY_BYTES,
+  MAX_ACTIVITY_CARD_TITLE_CHARS,
+  type ActivityCardPayload,
+} from "@kiteon/protocol";
+import {
+  buildAgentMailCard,
+  clipChars,
+  clipUtf8Bytes,
+  extractMailEntriesFromSource,
+  normalizeOrcaSessionId,
+} from "./orca-activity-cards.js";
 import { OrcaJournalRenderItem } from "./orca-types.js";
 
 export const BOT_QUIET_MARKER = "NO_REPLY";
@@ -426,7 +436,7 @@ export function classifyOrcaJournalMessage(
     const msgKind = asString(orch?.message);
     const ts = typeof item.observedAt === "number" && Number.isFinite(item.observedAt) ? Math.trunc(item.observedAt) : Date.now();
     const firstSenderRec = Array.isArray(fromRec?.senders) ? asRecord(fromRec.senders[0]) : undefined;
-    const senderThreadId = asString(asRecord(firstSenderRec?.party)?.orcaSessionId);
+    const senderThreadId = normalizeOrcaSessionId(asString(asRecord(firstSenderRec?.party)?.orcaSessionId));
 
     // Internal bot lifecycle origins stay silent in Bot threads.
     if (isBotThread && fromRec === null && origin !== undefined && INTERNAL_BOT_ORIGINS.has(origin)) {
@@ -440,9 +450,9 @@ export function classifyOrcaJournalMessage(
             cardId: `orca-card:${item.itemId}`,
             cardKind: "automation",
             collapsible: true,
-            title: `Automation ran · ${autoName}`,
+            title: clipChars(`Automation ran · ${autoName}`, MAX_ACTIVITY_CARD_TITLE_CHARS),
             ...(firstLinePreview(cleanBody, 200) ? { subtitle: firstLinePreview(cleanBody, 200) } : {}),
-            ...(cleanBody ? { body: cleanBody.slice(0, 16384) } : {}),
+            ...(cleanBody ? { body: clipUtf8Bytes(cleanBody, MAX_ACTIVITY_CARD_BODY_BYTES) } : {}),
             timestamp: ts,
             tone: "neutral",
             senderName: autoName,
@@ -463,9 +473,9 @@ export function classifyOrcaJournalMessage(
           cardId: `orca-handover:${item.itemId}`,
           cardKind: "agent_dispatch",
           collapsible: false,
-          title: `Handover · ${ws}`,
+          title: clipChars(`Handover · ${ws}`, MAX_ACTIVITY_CARD_TITLE_CHARS),
           subtitle: firstLinePreview(goal, 200),
-          body: goal.slice(0, 16384),
+          body: clipUtf8Bytes(goal, MAX_ACTIVITY_CARD_BODY_BYTES),
           timestamp: ts,
           tone: "neutral",
         },
@@ -511,8 +521,8 @@ export function classifyOrcaJournalMessage(
           cardId: `orca-card:${item.itemId}`,
           cardKind: "automation",
           collapsible: true,
-          title: summary ? `${origin} · ${summary}` : origin,
-          ...(cleanBody ? { body: cleanBody.slice(0, 16384) } : {}),
+          title: clipChars(summary ? `${origin} · ${summary}` : origin, MAX_ACTIVITY_CARD_TITLE_CHARS),
+          ...(cleanBody ? { body: clipUtf8Bytes(cleanBody, MAX_ACTIVITY_CARD_BODY_BYTES) } : {}),
           timestamp: ts,
           tone: "neutral",
         },

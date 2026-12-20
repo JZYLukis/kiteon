@@ -456,11 +456,12 @@ export function mapOrcaBotItemDetail(
   const summary = mapOrcaBotItemSummary(rawItem, ctx);
   if (!summary) return null;
   const itemRec = asRecord(rawItem) ?? {};
-  const events: WorkItemEvent[] = [];
+  const pairedEvents: Array<{ ev: WorkItemEvent; data: Record<string, unknown> }> = [];
   for (const evRaw of rawEvents) {
     const mapped = mapOrcaBotItemEvent(evRaw);
-    if (mapped) events.push(mapped);
+    if (mapped) pairedEvents.push({ ev: mapped, data: asRecord(asRecord(evRaw)?.data) ?? {} });
   }
+  const events = pairedEvents.map((p) => p.ev);
   const links: WorkItemLink[] = [];
   for (const linkRaw of Array.isArray(itemRec.links) ? itemRec.links : []) {
     const mapped = mapOrcaBotItemLink(linkRaw, ctx.resolveThreadId);
@@ -471,19 +472,18 @@ export function mapOrcaBotItemDetail(
   const qEventId = asString(qRec?.eventId);
   const isClosed = summary.status === "done" || summary.status === "canceled";
   if (!isClosed && summary.status === "needs_attention" && qEventId) {
-    const qIdx = events.findIndex((e) => e.eventId === qEventId);
-    const matched = qIdx >= 0 ? events[qIdx] : undefined;
-    const rawLater = qIdx >= 0 ? rawEvents.slice(qIdx + 1) : [];
-    const matchedLater = qIdx >= 0 ? events.slice(qIdx + 1) : [];
+    const qIdx = pairedEvents.findIndex((p) => p.ev.eventId === qEventId);
+    const matched = qIdx >= 0 ? pairedEvents[qIdx]!.ev : undefined;
+    const candidates = qIdx >= 0 ? pairedEvents.slice(qIdx + 1) : pairedEvents;
     let promptAnswered = false;
     const skippedIndices = new Set<number>();
-    for (let i = 0; i < rawLater.length; i += 1) {
-      const ev = matchedLater[i];
-      const data = asRecord(asRecord(rawLater[i])?.data) ?? {};
-      if (!ev || ev.actor.kind !== "owner" || ev.kind !== "commented") continue;
+    for (const { ev, data } of candidates) {
+      if (ev.actor.kind !== "owner" || ev.kind !== "commented") continue;
       if (data.plain === true) continue;
       const named = asString(data.answers) ?? asString(data.questionId) ?? asString(data.answeredPromptId);
       if (named !== undefined && named !== qEventId) continue;
+      // When the ask event is off-page (qIdx === -1), only match explicit answers for qEventId.
+      if (qIdx === -1 && named !== qEventId) continue;
       if (Array.isArray(data.skipped)) {
         for (const s of data.skipped) {
           if (typeof s === "number" && Number.isInteger(s) && s >= 0) skippedIndices.add(s);

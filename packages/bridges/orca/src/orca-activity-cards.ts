@@ -11,21 +11,32 @@ import {
 import type { OrcaJournalRenderItem } from "./orca-types.js";
 import { mapOrcaBotItemStatus, toIntTimestamp } from "./orca-work-item-mapper.js";
 
-function clipChars(raw: string, maxChars: number): string {
+export function clipChars(raw: string, maxChars: number): string {
   if (raw.length <= maxChars) return raw;
   return `${raw.slice(0, Math.max(0, maxChars - 1))}…`;
 }
 
-function clipUtf8Bytes(raw: string, maxBytes: number): string {
+export function clipUtf8Bytes(raw: string, maxBytes: number): string {
   if (Buffer.byteLength(raw, "utf8") <= maxBytes) return raw;
-  let end = raw.length;
   const buf = Buffer.from(raw, "utf8");
-  if (buf.length > maxBytes) {
-    let slice = buf.subarray(0, maxBytes).toString("utf8");
-    if (slice.endsWith("\uFFFD")) slice = slice.slice(0, -1);
-    return slice;
+  let slice = buf.subarray(0, maxBytes).toString("utf8");
+  if (slice.endsWith("\uFFFD")) slice = slice.slice(0, -1);
+  return slice;
+}
+
+export function normalizeOrcaSessionId(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("orca_session_id:")) {
+    const rest = trimmed.slice("orca_session_id:".length).trim();
+    return rest || undefined;
   }
-  return raw.slice(0, end);
+  if (trimmed.startsWith("agent-session:")) {
+    const rest = trimmed.slice("agent-session:".length).trim();
+    return rest || undefined;
+  }
+  return trimmed;
 }
 
 function firstNonEmptyLine(raw: string, maxChars = MAX_ACTIVITY_CARD_SUBTITLE_CHARS): string | undefined {
@@ -67,7 +78,7 @@ function findAskEntry(
     grouped.set(uid, list);
   }
   for (const group of grouped.values()) {
-    const explicit = [...group].reverse().find((e) => e.event === "commented" && asRecord(e.question) !== undefined);
+    const explicit = [...group].reverse().find((e) => e.event === "commented" && asRecord(e.question) !== null);
     if (explicit) {
       const qRec = asRecord(explicit.question);
       const images = Array.isArray(explicit.images) ? explicit.images : [];
@@ -111,7 +122,7 @@ function findAskEntry(
 
 export function isPersistentWebhookAutomationSaved(body: Record<string, unknown>): boolean {
   const auto = asRecord(body.automation);
-  if (!auto || auto.once !== undefined) return false;
+  if (!auto || auto.once != null) return false;
   const on = Array.isArray(auto.on) ? auto.on : [];
   return on.some((entry) => {
     const rec = asRecord(entry);
@@ -125,7 +136,7 @@ export function isUrgentOrcaCardBody(body: Record<string, unknown>): boolean {
   if (kind === "automation-saved") return isPersistentWebhookAutomationSaved(body);
   if (kind === "bot-item-note") {
     const entries = Array.isArray(body.entries)
-      ? body.entries.map((e) => asRecord(e)).filter((e): e is Record<string, unknown> => e !== undefined)
+      ? body.entries.map((e) => asRecord(e)).filter((e): e is Record<string, unknown> => e !== null)
       : [];
     return findAskEntry(body.by, entries) !== null;
   }
@@ -144,7 +155,7 @@ export function translateOrcaCardItem(
   if (kind === "bot-item-note") {
     if (body.by === "owner") return "drop";
     const entries = Array.isArray(body.entries)
-      ? body.entries.map((e) => asRecord(e)).filter((e): e is Record<string, unknown> => e !== undefined)
+      ? body.entries.map((e) => asRecord(e)).filter((e): e is Record<string, unknown> => e !== null)
       : [];
     if (entries.length === 0) return "drop";
     const owner = asRecord(body.owner);
@@ -199,7 +210,7 @@ export function translateOrcaCardItem(
   if (kind === "agent-start" || kind === "agent-handoff") {
     const actor = asRecord(kind === "agent-start" ? body.worker : body.agent);
     const party = asRecord(actor?.party);
-    const targetThreadId = asString(party?.orcaSessionId);
+    const targetThreadId = normalizeOrcaSessionId(asString(party?.orcaSessionId));
     const senderName = asString(actor?.name) ?? asString(actor?.agent) ?? asString(body.agent);
     const followUp = asRecord(body.followUp);
     const prefix =
