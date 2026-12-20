@@ -495,6 +495,25 @@ class _SelectedFileBar extends StatelessWidget {
   }
 }
 
+String _formatRenameSubtitle(String oldPath, String newPath) {
+  final oldSlash = oldPath.lastIndexOf('/');
+  final newSlash = newPath.lastIndexOf('/');
+  final oldDir = oldSlash >= 0 ? oldPath.substring(0, oldSlash) : '';
+  final newDir = newSlash >= 0 ? newPath.substring(0, newSlash) : '';
+  final oldName = oldSlash >= 0 && oldSlash < oldPath.length - 1
+      ? oldPath.substring(oldSlash + 1)
+      : oldPath;
+  final newName = newSlash >= 0 && newSlash < newPath.length - 1
+      ? newPath.substring(newSlash + 1)
+      : newPath;
+  if (oldDir == newDir) {
+    return '$oldName → $newName';
+  }
+  final oldDisplay = oldDir.isEmpty ? oldName : '…/$oldName';
+  final newDisplay = newDir.isEmpty ? newName : '…/$newName';
+  return '$oldDisplay → $newDisplay';
+}
+
 class WorkspaceChangesGroupedList extends StatelessWidget {
   const WorkspaceChangesGroupedList({
     super.key,
@@ -596,7 +615,7 @@ class WorkspaceChangesGroupedList extends StatelessWidget {
                       ),
                       if (hasRename)
                         Text(
-                          '${entry.oldPath} → ${entry.path}',
+                          _formatRenameSubtitle(entry.oldPath!.trim(), entry.path),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -800,6 +819,7 @@ class WorkspaceFileDiffBody extends StatelessWidget {
             strings: strings,
             initialPath: res.diff!.path,
             codeHighlightEnabled: codeHighlightEnabled,
+            hideSingleFilePathHeader: true,
           ),
         ),
       ],

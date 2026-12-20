@@ -799,6 +799,7 @@ class CompactDiffInspectorView extends StatefulWidget {
     required this.strings,
     this.initialPath,
     this.codeHighlightEnabled = true,
+    this.hideSingleFilePathHeader = false,
     this.onSelectedPathChanged,
   });
 
@@ -806,6 +807,7 @@ class CompactDiffInspectorView extends StatefulWidget {
   final KiteonStrings strings;
   final String? initialPath;
   final bool codeHighlightEnabled;
+  final bool hideSingleFilePathHeader;
   final ValueChanged<String?>? onSelectedPathChanged;
 
   @override
@@ -983,19 +985,22 @@ class _CompactDiffInspectorViewState extends State<CompactDiffInspectorView> {
           ),
           child: Row(
             children: [
-              Expanded(
-                child: Text(
-                  active.normalizedPath,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: AppType.uiXs,
-                    fontFamily: 'monospace',
-                    fontWeight: FontWeight.w600,
-                    color: c.foregroundSubtle,
+              if (widget.hideSingleFilePathHeader && _prepared.length == 1)
+                const Spacer()
+              else
+                Expanded(
+                  child: Text(
+                    active.normalizedPath,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppType.uiXs,
+                      fontFamily: 'monospace',
+                      fontWeight: FontWeight.w600,
+                      color: c.foregroundSubtle,
+                    ),
                   ),
                 ),
-              ),
               const SizedBox(width: 6),
               Text(
                 '+${active.additions}',

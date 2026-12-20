@@ -14,11 +14,13 @@ import 'package:kiteon_mobile/state/workspace_diff_controller.dart';
 import 'package:kiteon_mobile/ui/composer_dual_control_pills.dart';
 import 'package:kiteon_mobile/ui/conversation_composer.dart';
 import 'package:kiteon_mobile/ui/conversation_pane.dart';
+import 'package:kiteon_mobile/ui/conversation_widgets.dart';
 import 'package:kiteon_mobile/ui/diff_viewer_page.dart';
 import 'package:kiteon_mobile/ui/multi_pane_cockpit.dart';
 import 'package:kiteon_mobile/ui/server_queue_section.dart';
 import 'package:kiteon_mobile/ui/task_home_list_items.dart';
 import 'package:kiteon_mobile/ui/task_home_model.dart';
+import 'package:kiteon_mobile/ui/workspace_diff_inspector_body.dart';
 import 'package:kiteon_mobile/ui/workspace_diff_sheet.dart';
 import 'package:kiteon_mobile/ui/workspace_meta_badges.dart';
 
@@ -1025,6 +1027,50 @@ void main() {
         await tester.pump();
         expect(promptCtrl.text, 'reply ok', reason: sc.label);
         expect(tester.takeException(), isNull, reason: sc.label);
+
+        // UX-P1-01: In the non-IME cover-screen stack, dragging directly on a
+        // queued item drives the outer scroll view to reveal AsyncQuestionCard.
+        if (sc.label == 'cover 344.6x777.8') {
+          expect(
+            find.byKey(const Key('conversation_bottom_panels_scrollbar')),
+            findsOneWidget,
+          );
+          final scrollFinder = find.byKey(
+            const Key('conversation_bottom_panels_scroll_view'),
+          );
+          final outerScroll = tester.widget<SingleChildScrollView>(scrollFinder);
+          expect(outerScroll.controller, isNotNull);
+          expect(outerScroll.controller!.position.maxScrollExtent, greaterThan(0));
+          final queueSection = tester.widget<ServerQueueSection>(
+            find.byType(ServerQueueSection),
+          );
+          expect(queueSection.embedInOuterScroll, isTrue);
+
+          final beforeOffset = outerScroll.controller!.offset;
+          await tester.drag(
+            find.text('First queued follow-up prompt after current turn'),
+            const Offset(0, -320),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(
+            outerScroll.controller!.offset,
+            greaterThan(beforeOffset),
+            reason: 'Dragging ServerQueueSection row must scroll outer panel',
+          );
+
+          final panelBounds = tester.getRect(
+            find.byKey(const Key('conversation_bottom_panels_scroll')),
+          );
+          final skipBtnFinder = find.byKey(const Key('async_question_skip_btn'));
+          expect(skipBtnFinder, findsOneWidget);
+          final skipRect = tester.getRect(skipBtnFinder);
+          expect(skipRect.top, greaterThanOrEqualTo(panelBounds.top - 0.5));
+          expect(skipRect.bottom, lessThanOrEqualTo(panelBounds.bottom + 0.5));
+          await tester.tap(skipBtnFinder);
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+        }
       }
     });
 
@@ -1323,5 +1369,122 @@ void main() {
         expect(btnSize.height, greaterThanOrEqualTo(44.0));
       }
     });
+
+    testWidgets(
+        'UX-P2-01..06: interrupt title, rename basenames, compact jump orb, concise minimized hints, conflict localization, and no duplicate single-file diff path',
+        (tester) async {
+      // UX-P2-01: concise interrupt confirmation title avoids orphan wrap on 344.6dp
+      expect(sZh.serverQueueInterruptConfirmTitle, '打断并立即发送？');
+      expect(sEn.serverQueueInterruptConfirmTitle, 'Interrupt and send?');
+
+      // UX-P2-04: concise minimized card hints drop verbose tap-to-expand suffix
+      expect(sZh.minimizedApprovalHint('Run tests'), 'Run tests · 待处理');
+      expect(sEn.minimizedApprovalHint('Run tests'), 'Run tests · Pending');
+      expect(sZh.minimizedQuestionHint('Pick mode'), 'Pick mode · 待回答');
+      expect(sEn.minimizedQuestionHint('Pick mode'), 'Pick mode · Question pending');
+      expect(sZh.minimizedPlanHint('Refactor'), 'Refactor · 待审批计划');
+      expect(sEn.minimizedPlanHint('Refactor'), 'Refactor · Plan pending');
+
+      // UX-P2-05: conflict / stale_version / queue_conflict map cleanly in ZH & EN
+      for (final raw in [
+        'conflict',
+        'queue_conflict',
+        'stale_version',
+        'KiteonClientException(QUEUE_REFUSED: conflict: Queue item changed on desktop)',
+        'Queue item changed on desktop',
+      ]) {
+        expect(formatUserFriendlyError(raw, sZh), sZh.errQueueConflict, reason: raw);
+        expect(formatUserFriendlyError(raw, sEn), sEn.errQueueConflict, reason: raw);
+      }
+      expect(
+        formatUserFriendlyError('KiteonClientException(QUEUE_REFUSED: policy)', sZh),
+        sZh.errQueueRefused,
+      );
+
+      // UX-P2-02: rename subtitle prioritizes basenames in same-dir & cross-dir cases
+      tester.view.physicalSize = const Size(344.6, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(_wrap(
+        SizedBox(
+          width: 344.6,
+          height: 300,
+          child: WorkspaceChangesGroupedList(
+            entries: const [
+              WorkspaceChangeEntry(
+                path: 'apps/mobile/lib/ui/new_panel_name.dart',
+                oldPath: 'apps/mobile/lib/ui/old_panel_name.dart',
+                status: 'renamed',
+                area: 'staged',
+              ),
+              WorkspaceChangeEntry(
+                path: 'packages/daemon/src/renamed_b.ts',
+                oldPath: 'packages/core/src/renamed_a.ts',
+                status: 'renamed',
+                area: 'unstaged',
+              ),
+            ],
+            strings: sEn,
+            onSelect: (_) {},
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('old_panel_name.dart → new_panel_name.dart'), findsOneWidget);
+      expect(find.text('…/renamed_a.ts → …/renamed_b.ts'), findsOneWidget);
+
+      // UX-P2-03: DraggableJumpOrb renders compact 34x34dp button
+      await tester.pumpWidget(_wrap(
+        LayoutBuilder(
+          builder: (_, box) => Stack(
+            children: [
+              DraggableJumpOrb(
+                threadId: 'th_orb',
+                strings: sEn,
+                viewport: box,
+                snapRight: true,
+                top: null,
+                onSnapped: (_, __) {},
+                onTapJumpToBottom: () {},
+                onLongPressQuickActions: () {},
+              ),
+            ],
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final orbSize = tester.getSize(find.byKey(const Key('scroll_to_bottom_btn')));
+      expect(orbSize.width, 34.0);
+      expect(orbSize.height, 34.0);
+
+      // UX-P2-06: WorkspaceFileDiffBody omits redundant full path inside single-file card header
+      await tester.pumpWidget(_wrap(
+        const WorkspaceFileDiffBody(
+          result: WorkspaceFileDiffResult.text(
+            diff: DiffContent(
+              path: 'apps/mobile/lib/ui/workspace_diff_sheet.dart',
+              oldText: 'final a = 1;\n',
+              newText: 'final a = 2;\n',
+            ),
+          ),
+          loading: false,
+          error: null,
+          strings: sEn,
+          codeHighlightEnabled: false,
+          onRetry: _noop,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('apps/mobile/lib/ui/workspace_diff_sheet.dart'), findsNothing);
+      expect(find.text('+1'), findsOneWidget);
+      expect(find.text('-1'), findsOneWidget);
+      expect(find.byIcon(Icons.copy_outlined), findsOneWidget);
+    });
   });
 }
+
+void _noop() {}

@@ -635,7 +635,7 @@ class KiteonStrings {
   String get collapseDetailsTooltip => isZh ? '收起明细' : 'Hide details';
   String get minimizeBannerTooltip => isZh ? '暂时收起' : 'Minimize';
   String minimizedApprovalHint(String title) =>
-      isZh ? '$title · 待处理，点击展开' : '$title · Pending, tap to expand';
+      isZh ? '$title · 待处理' : '$title · Pending';
   String get questionCardTitle => isZh ? '等待你的回答' : 'Question';
   String get planApprovalTitle => isZh ? '计划审批' : 'Plan Approval';
   String get modeChangeTitle => isZh ? '模式切换确认' : 'Mode Change';
@@ -652,9 +652,9 @@ class KiteonStrings {
   String get planViewFullAction => isZh ? '展开完整计划' : 'View full plan';
   String get approvalInputHeading => isZh ? '参数详情' : 'Details';
   String minimizedQuestionHint(String title) =>
-      isZh ? '$title · 待回答，点击展开' : '$title · Question pending, tap to expand';
+      isZh ? '$title · 待回答' : '$title · Question pending';
   String minimizedPlanHint(String title) =>
-      isZh ? '$title · 待审批计划，点击展开' : '$title · Plan pending, tap to expand';
+      isZh ? '$title · 待审批计划' : '$title · Plan pending';
   String get copyThreadIdAction => isZh ? '复制会话 ID' : 'Copy thread ID';
   String get threadIdCopied => isZh ? '会话 ID 已复制' : 'Thread ID copied';
   String get moreActionsTooltip => isZh ? '更多操作' : 'More actions';
@@ -763,6 +763,9 @@ class KiteonStrings {
   String get errQueueRefused => isZh
       ? '桌面端拒绝了该队列操作。'
       : 'The desktop host refused this queue action.';
+  String get errQueueConflict => isZh
+      ? '排队项已在桌面端变更，已为你刷新。'
+      : 'Queued item changed on desktop; list refreshed.';
   String get errPermissionStale => isZh
       ? '该审批已在桌面端或其他设备处理。'
       : 'This approval was already resolved elsewhere.';
@@ -1140,7 +1143,7 @@ class KiteonStrings {
   String get serverQueueSteerLabel => isZh ? '插话 ↳' : 'Steer ↳';
   String get serverQueueInterruptLabel => isZh ? '打断并发送' : 'Interrupt & send';
   String get serverQueueInterruptConfirmTitle =>
-      isZh ? '打断当前生成并发送？' : 'Interrupt current turn and send?';
+      isZh ? '打断并立即发送？' : 'Interrupt and send?';
   String get serverQueueInterruptConfirmBody => isZh
       ? '这将中止当前正在运行的回复并立即发送该排队消息。'
       : 'This stops the active turn and sends this queued message immediately.';

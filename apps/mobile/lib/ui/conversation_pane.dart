@@ -156,6 +156,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   final GlobalKey _listViewportKey = GlobalKey();
   final ConversationTimelineCaches _caches = ConversationTimelineCaches();
   final ScrollController _scrollController = ScrollController();
+  final ScrollController _bottomPanelsScrollController = ScrollController();
 
   bool _pinnedToBottom = true;
   bool _animatingToBottom = false;
@@ -306,6 +307,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     widget.promptController.removeListener(_onPromptChanged);
     widget.controller.removeListener(_onControllerChanged);
     _disposeScrollState();
+    _bottomPanelsScrollController.dispose();
     _searchController.dispose();
     _promptFocusNode.dispose();
     super.dispose();
@@ -1606,99 +1608,116 @@ class _ConversationPaneState extends State<ConversationPane> {
                                           constraints: BoxConstraints(
                                             maxHeight: sharedAccessoryBudget,
                                           ),
-                                          child: SingleChildScrollView(
+                                          child: Scrollbar(
                                             key: const Key(
-                                              'conversation_bottom_panels_scroll_view',
+                                              'conversation_bottom_panels_scrollbar',
                                             ),
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                if (hasInteractionBanner)
-                                                  _buildInteractionBanners(
-                                                    thread: thread,
-                                                    pendingPermissions:
-                                                        pendingPermissions,
-                                                    unansweredTimelineQuestion:
-                                                        unansweredTimelineQuestion,
-                                                    maxPermHeight:
-                                                        maxPermHeight,
-                                                    allDiffs: allDiffs,
-                                                  ),
-                                                if (hasServerQueue)
-                                                  ServerQueueSection(
-                                                    threadId: effectiveTid,
-                                                    snapshot:
-                                                        timeline.serverQueue!,
-                                                    controller: ctrl
-                                                        .serverQueueController,
-                                                    strings: widget.strings,
-                                                    activeHostKey:
-                                                        ctrl.activeHostKey,
-                                                    getCurrentHostKey: () =>
-                                                        ctrl.activeHostKey,
-                                                    maxListHeight:
-                                                        maxServerQueueListH,
-                                                  ),
-                                                if (hasAsyncQuestion)
-                                                  ListenableBuilder(
-                                                    listenable: ctrl
-                                                        .serverQueueController,
-                                                    builder: (context, _) {
-                                                      final aq = timeline
-                                                          .asyncQuestion!;
-                                                      final aqErr = ctrl
-                                                          .serverQueueController
-                                                          .asyncErrorFor(
-                                                        effectiveTid,
-                                                      );
-                                                      return AsyncQuestionCard(
-                                                        question: aq,
-                                                        strings: widget.strings,
-                                                        skipBusy: ctrl
+                                            controller:
+                                                _bottomPanelsScrollController,
+                                            thumbVisibility: true,
+                                            thickness: 3.0,
+                                            radius: const Radius.circular(2),
+                                            child: SingleChildScrollView(
+                                              key: const Key(
+                                                'conversation_bottom_panels_scroll_view',
+                                              ),
+                                              controller:
+                                                  _bottomPanelsScrollController,
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  if (hasInteractionBanner)
+                                                    _buildInteractionBanners(
+                                                      thread: thread,
+                                                      pendingPermissions:
+                                                          pendingPermissions,
+                                                      unansweredTimelineQuestion:
+                                                          unansweredTimelineQuestion,
+                                                      maxPermHeight:
+                                                          maxPermHeight,
+                                                      allDiffs: allDiffs,
+                                                    ),
+                                                  if (hasServerQueue)
+                                                    ServerQueueSection(
+                                                      threadId: effectiveTid,
+                                                      snapshot:
+                                                          timeline.serverQueue!,
+                                                      controller: ctrl
+                                                          .serverQueueController,
+                                                      strings: widget.strings,
+                                                      activeHostKey:
+                                                          ctrl.activeHostKey,
+                                                      getCurrentHostKey: () =>
+                                                          ctrl.activeHostKey,
+                                                      maxListHeight:
+                                                          maxServerQueueListH,
+                                                      embedInOuterScroll: true,
+                                                    ),
+                                                  if (hasAsyncQuestion)
+                                                    ListenableBuilder(
+                                                      listenable: ctrl
+                                                          .serverQueueController,
+                                                      builder: (context, _) {
+                                                        final aq = timeline
+                                                            .asyncQuestion!;
+                                                        final aqErr = ctrl
                                                             .serverQueueController
-                                                            .isAsyncSkipBusy(
+                                                            .asyncErrorFor(
                                                           effectiveTid,
-                                                          aq.itemId,
-                                                        ),
-                                                        errorText: aqErr != null
-                                                            ? formatUserFriendlyError(
-                                                                aqErr,
-                                                                widget.strings,
-                                                              )
-                                                            : null,
-                                                        onDismissError: () => ctrl
-                                                            .serverQueueController
-                                                            .clearAsyncError(
-                                                          effectiveTid,
-                                                        ),
-                                                        onReply: () => widget
-                                                                    .onReplyAsyncQuestion !=
-                                                                null
-                                                            ? widget
-                                                                .onReplyAsyncQuestion!()
-                                                            : _promptFocusNode
-                                                                .requestFocus(),
-                                                        onSkip: () => unawaited(
-                                                          ctrl.serverQueueController
-                                                              .skipAsyncQuestion(
+                                                        );
+                                                        return AsyncQuestionCard(
+                                                          question: aq,
+                                                          strings:
+                                                              widget.strings,
+                                                          skipBusy: ctrl
+                                                              .serverQueueController
+                                                              .isAsyncSkipBusy(
                                                             effectiveTid,
                                                             aq.itemId,
                                                           ),
-                                                        ),
-                                                      );
-                                                    },
-                                                  ),
-                                                if (hasLocalQueueStore)
-                                                  _buildQueueSection(
-                                                    effectiveThreadId:
-                                                        effectiveTid,
-                                                    hasQueue: hasQueue,
-                                                    maxQueueHeight:
-                                                        maxQueueHeight,
-                                                    nonTimelineBudget:
-                                                        sharedAccessoryBudget,
-                                                  ),
-                                              ],
+                                                          errorText: aqErr !=
+                                                                  null
+                                                              ? formatUserFriendlyError(
+                                                                  aqErr,
+                                                                  widget
+                                                                      .strings,
+                                                                )
+                                                              : null,
+                                                          onDismissError: () =>
+                                                              ctrl.serverQueueController
+                                                                  .clearAsyncError(
+                                                            effectiveTid,
+                                                          ),
+                                                          onReply: () => widget
+                                                                      .onReplyAsyncQuestion !=
+                                                                  null
+                                                              ? widget
+                                                                  .onReplyAsyncQuestion!()
+                                                              : _promptFocusNode
+                                                                  .requestFocus(),
+                                                          onSkip: () =>
+                                                              unawaited(
+                                                            ctrl.serverQueueController
+                                                                .skipAsyncQuestion(
+                                                              effectiveTid,
+                                                              aq.itemId,
+                                                            ),
+                                                          ),
+                                                        );
+                                                      },
+                                                    ),
+                                                  if (hasLocalQueueStore)
+                                                    _buildQueueSection(
+                                                      effectiveThreadId:
+                                                          effectiveTid,
+                                                      hasQueue: hasQueue,
+                                                      maxQueueHeight:
+                                                          maxQueueHeight,
+                                                      nonTimelineBudget:
+                                                          sharedAccessoryBudget,
+                                                    ),
+                                                ],
+                                              ),
                                             ),
                                           ),
                                         ),
