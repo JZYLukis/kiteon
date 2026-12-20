@@ -107,19 +107,43 @@ function defaultExecOrcaCli(
   });
 }
 
-function extractPayload(rawStdout: string): Record<string, unknown> | null {
-  const trimmed = rawStdout.trim();
-  if (!trimmed) return null;
+function parseJsonObject(text: string): Record<string, unknown> | null {
   let parsed: unknown;
-  try { parsed = JSON.parse(trimmed); } catch { return null; }
+  try { parsed = JSON.parse(text); } catch { return null; }
   if (!isPlainObject(parsed)) return null;
   return isPlainObject(parsed.result) ? parsed.result : parsed;
 }
 
+/** Extracts a JSON object payload, tolerating leading warning lines before `{`. */
+function extractPayload(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const direct = parseJsonObject(trimmed);
+  if (direct) return direct;
+  let idx = trimmed.indexOf("{");
+  while (idx !== -1) {
+    const candidate = parseJsonObject(trimmed.slice(idx));
+    if (candidate) return candidate;
+    idx = trimmed.indexOf("{", idx + 1);
+  }
+  return null;
+}
+
+function hasStructuredError(payload: Record<string, unknown>): boolean {
+  return (
+    payload.available === false ||
+    payload.ok === false ||
+    typeof payload.reason === "string" ||
+    typeof payload.guidance === "string" ||
+    typeof payload.error === "string"
+  );
+}
+
 function buildUnavailableError(payload: Record<string, unknown>): LocalOrcaCliError {
-  const detail = [scrubLocalOrcaCliMessage(payload.reason), scrubLocalOrcaCliMessage(payload.guidance)]
-    .filter(Boolean)
-    .join(" — ");
+  const reason = scrubLocalOrcaCliMessage(payload.reason);
+  const guidance = scrubLocalOrcaCliMessage(payload.guidance);
+  const errText = !reason && !guidance ? scrubLocalOrcaCliMessage(payload.error) : "";
+  const detail = [reason, guidance, errText].filter(Boolean).join(" — ");
   return new LocalOrcaCliError(
     "ORCA_LOCAL_UNAVAILABLE",
     detail
@@ -143,23 +167,24 @@ export async function fetchLocalOrcaPairingOffer(
   const execFn = deps.execOrcaCli ?? defaultExecOrcaCli;
   const childEnv = buildSanitizedChildEnv(env, undefined, ORCA_STRIPPED_CHILD_ENV_KEYS);
 
-  if (!deps.execOrcaCli && !resolveCommandOnPath("orca", env, platform)) {
-    throw new LocalOrcaCliError(
-      "ORCA_CLI_NOT_FOUND",
-      "Orca CLI ('orca') was not found on PATH. Open Orca Desktop or expand manual pairing code entry.",
-    );
-  }
-
   let targetCommand = "orca";
   let targetArgs: readonly string[] = ORCA_LOCAL_PAIR_ARGS;
   let windowsVerbatimArguments: boolean | undefined;
-  try {
-    const target = resolveSpawnTarget("orca", ORCA_LOCAL_PAIR_ARGS, { env, platform, nodeExecPath });
-    targetCommand = target.command;
-    targetArgs = target.args;
-    windowsVerbatimArguments = target.windowsVerbatimArguments;
-  } catch {
-    if (!deps.execOrcaCli) {
+
+  // Skip host PATH lookup when `execOrcaCli` is injected so unit tests stay isolated from host `orca.cmd`.
+  if (!deps.execOrcaCli) {
+    if (!resolveCommandOnPath("orca", env, platform)) {
+      throw new LocalOrcaCliError(
+        "ORCA_CLI_NOT_FOUND",
+        "Orca CLI ('orca') was not found on PATH. Open Orca Desktop or expand manual pairing code entry.",
+      );
+    }
+    try {
+      const target = resolveSpawnTarget("orca", ORCA_LOCAL_PAIR_ARGS, { env, platform, nodeExecPath });
+      targetCommand = target.command;
+      targetArgs = target.args;
+      windowsVerbatimArguments = target.windowsVerbatimArguments;
+    } catch {
       throw new LocalOrcaCliError(
         "ORCA_LOCAL_UNAVAILABLE",
         "Unable to safely invoke the local 'orca' CLI executable. Expand manual pairing code entry instead.",
@@ -177,16 +202,17 @@ export async function fetchLocalOrcaPairingOffer(
     });
   } catch (err) {
     if (err instanceof LocalOrcaCliError) throw err;
-    const nodeErr = err as NodeJS.ErrnoException & { stdout?: string; killed?: boolean };
+    const nodeErr = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string; killed?: boolean };
     if (nodeErr?.code === "ENOENT") {
       throw new LocalOrcaCliError(
         "ORCA_CLI_NOT_FOUND",
         "Orca CLI ('orca') was not found on PATH. Open Orca Desktop or expand manual pairing code entry.",
       );
     }
-    if (typeof nodeErr?.stdout === "string") {
-      const errPayload = extractPayload(nodeErr.stdout);
-      if (errPayload && errPayload.available === false) throw buildUnavailableError(errPayload);
+    for (const stream of [nodeErr?.stdout, nodeErr?.stderr]) {
+      if (typeof stream !== "string") continue;
+      const errPayload = extractPayload(stream);
+      if (errPayload && hasStructuredError(errPayload)) throw buildUnavailableError(errPayload);
     }
     throw new LocalOrcaCliError(
       "ORCA_LOCAL_UNAVAILABLE",
@@ -200,7 +226,7 @@ export async function fetchLocalOrcaPairingOffer(
   if (!payload) {
     throw new LocalOrcaCliError("ORCA_PAIR_INVALID_OUTPUT", "Local Orca CLI returned invalid JSON output.");
   }
-  if (payload.available === false) throw buildUnavailableError(payload);
+  if (payload.available === false || payload.ok === false) throw buildUnavailableError(payload);
 
   const pairingUrl = typeof payload.pairingUrl === "string" ? payload.pairingUrl.trim() : "";
   if (!pairingUrl || !pairingUrl.toLowerCase().startsWith("orca://pair")) {

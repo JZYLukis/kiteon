@@ -1344,36 +1344,32 @@ export const CONSOLE_APP_JS = String.raw`(function () {
 
     if (d.orca && window.kiteonBuildOrcaDiscoveryRow) {
       box.appendChild(
-        window.kiteonBuildOrcaDiscoveryRow(d.orca, state.lang, function (paired, action, actionBtn) {
-          if (state.enabledBackends.indexOf("orca") === -1) {
-            state.enabledBackends.push("orca");
-          }
-          renderBackendChoiceUi();
+        window.kiteonBuildOrcaDiscoveryRow(d.orca, state.lang, function (paired, action) {
           if (paired) {
+            if (state.enabledBackends.indexOf("orca") === -1) {
+              state.enabledBackends.push("orca");
+            }
+            renderBackendChoiceUi();
             saveBackendSettings();
           } else if (action === "local" && window.kiteonConnectLocalOrca) {
-            if (actionBtn) {
-              actionBtn.disabled = true;
-              actionBtn.textContent = state.lang === "zh" ? "连接中…" : "Connecting…";
-            }
             window.kiteonConnectLocalOrca("merge", {
               lang: state.lang,
               onSuccess: function (_data, msg) { showToast(msg, false); },
-              onError: function (msg) {
-                if (actionBtn) {
-                  actionBtn.disabled = false;
-                  actionBtn.textContent = state.lang === "zh" ? "一键连接" : "Connect";
-                }
-                showToast(msg, true);
-              },
+              onError: function (msg) { showToast(msg, true); },
             });
-          } else if (window.kiteonOpenOrcaManualPanel) {
-            window.kiteonOpenOrcaManualPanel();
           } else {
-            var panel = document.getElementById("orca-pairing-panel");
-            if (panel && panel.scrollIntoView) panel.scrollIntoView({ behavior: "smooth", block: "center" });
-            var pairInput = document.getElementById("orca-pair-input");
-            if (pairInput && pairInput.focus) pairInput.focus();
+            if (state.enabledBackends.indexOf("orca") === -1) {
+              state.enabledBackends.push("orca");
+            }
+            renderBackendChoiceUi();
+            if (window.kiteonOpenOrcaManualPanel) {
+              window.kiteonOpenOrcaManualPanel();
+            } else {
+              var panel = document.getElementById("orca-pairing-panel");
+              if (panel && panel.scrollIntoView) panel.scrollIntoView({ behavior: "smooth", block: "center" });
+              var pairInput = document.getElementById("orca-pair-input");
+              if (pairInput && pairInput.focus) pairInput.focus();
+            }
           }
         })
       );
@@ -2328,6 +2324,14 @@ export const CONSOLE_APP_JS = String.raw`(function () {
         detBox.appendChild(
           window.kiteonBuildOrcaWizardInlineBox({
             lang: state.lang,
+            onBusyChange: function (busy) {
+              state.wizSaving = Boolean(busy);
+              var nb = document.getElementById("btn-wiz-next-2");
+              if (nb) {
+                nb.disabled = state.wizSaving || state.wizProbing;
+                nb.textContent = (state.wizSaving || state.wizProbing) ? tr("wizChecking") : tr("wizNextCheck");
+              }
+            },
             onConnected: function (_nextStatus, msg) {
               showToast(msg, false);
               setTimeout(function () {
@@ -2335,6 +2339,9 @@ export const CONSOLE_APP_JS = String.raw`(function () {
                   setWizardScreen("3");
                 }
               }, 450);
+            },
+            onError: function (msg) {
+              showToast(msg, true);
             },
             onOpenManual: function () {
               setViewMode("advanced");
@@ -2410,9 +2417,10 @@ export const CONSOLE_APP_JS = String.raw`(function () {
     }
 
     var chosenCount = items.filter(function (it) { return Boolean(state.wizSelected[it.key]); }).length;
+    var orcaInFlight = Boolean(window.kiteonIsLocalOrcaPairInFlight && window.kiteonIsLocalOrcaPairInFlight());
     if (nextBtn) {
-      nextBtn.disabled = state.wizSaving || state.wizProbing || chosenCount === 0;
-      nextBtn.textContent = (state.wizSaving || state.wizProbing) ? tr("wizChecking") : tr("wizNextCheck");
+      nextBtn.disabled = state.wizSaving || state.wizProbing || orcaInFlight || chosenCount === 0;
+      nextBtn.textContent = (state.wizSaving || state.wizProbing || orcaInFlight) ? tr("wizChecking") : tr("wizNextCheck");
     }
     renderWizardProbeInline();
   }

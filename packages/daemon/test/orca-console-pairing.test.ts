@@ -1183,4 +1183,188 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("audit P1-1/P1-2/P2-1/P2-2/P2-3: 409 single-flight lock, stderr/non-zero JSON extraction, PATH isolation, and live DOM feedback guards", async () => {
+    const {
+      fetchLocalOrcaPairingOffer,
+      LocalOrcaCliError,
+      ORCA_LOCAL_PAIR_ARGS,
+    } = await import("../src/runtime/orca-local-cli-pair.js");
+    const fakeMod = makeFakeOrcaModule({ credSeq: 0 });
+    const loopback = makeFakePairingInput("ws://127.0.0.1:6768", 21, "tok_audit_loopback_321");
+
+    // 1. P2-2: injected execOrcaCli is 100% isolated from host PATH even if orca.cmd exists on PATH
+    const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-fake-orca-bin-"));
+    try {
+      fs.writeFileSync(path.join(fakeBinDir, "orca.cmd"), "@echo off\r\necho SHOULD_NOT_RUN\r\n");
+      let capturedArgs: readonly string[] = [];
+      let capturedFile = "";
+      const isolatedOffer = await fetchLocalOrcaPairingOffer({
+        parseOrcaPairingInput: fakeMod.parseOrcaPairingInput,
+        env: { ...process.env, PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH ?? ""}` },
+        platform: "win32",
+        execOrcaCli: async (file, args) => {
+          capturedFile = file;
+          capturedArgs = args;
+          return { stdout: `(node:999) ExperimentalWarning: test\n${JSON.stringify({ result: { pairingUrl: loopback.uri } })}`, stderr: "" };
+        },
+      });
+      assert.equal(capturedFile, "orca");
+      assert.deepEqual(capturedArgs, ORCA_LOCAL_PAIR_ARGS);
+      assert.equal(isolatedOffer.endpoint, "ws://127.0.0.1:6768");
+    } finally {
+      fs.rmSync(fakeBinDir, { recursive: true, force: true });
+    }
+
+    // 2. P2-1: non-zero exit extracts JSON from stderr AND from stdout omitting available:false (with redaction)
+    await assert.rejects(
+      () =>
+        fetchLocalOrcaPairingOffer({
+          parseOrcaPairingInput: fakeMod.parseOrcaPairingInput,
+          execOrcaCli: async () => {
+            const err = Object.assign(new Error("exit 1"), {
+              stdout: "",
+              stderr: JSON.stringify({ result: { available: false, reason: "Mobile server disabled deviceToken=secret_abc", guidance: "Enable Settings > Mobile" } }),
+            });
+            throw err;
+          },
+        }),
+      (err: unknown) =>
+        err instanceof LocalOrcaCliError &&
+        err.code === "ORCA_LOCAL_UNAVAILABLE" &&
+        err.message.includes("Mobile server disabled") &&
+        err.message.includes("Enable Settings > Mobile") &&
+        !err.message.includes("secret_abc"),
+    );
+
+    await assert.rejects(
+      () =>
+        fetchLocalOrcaPairingOffer({
+          parseOrcaPairingInput: fakeMod.parseOrcaPairingInput,
+          execOrcaCli: async () => {
+            const err = Object.assign(new Error("exit 2"), {
+              stdout: JSON.stringify({ ok: false, error: "Desktop asleep", reason: "Daemon stopped", guidance: "Start Orca" }),
+              stderr: "",
+            });
+            throw err;
+          },
+        }),
+      (err: unknown) =>
+        err instanceof LocalOrcaCliError &&
+        err.code === "ORCA_LOCAL_UNAVAILABLE" &&
+        err.message.includes("Daemon stopped") &&
+        err.message.includes("Start Orca"),
+    );
+
+    // 3. P1-1/P1-2/P2-3 frontend source invariants (0 inline style=, single-flight lock, live DOM lookup, toast & dynamic err re-translation)
+    assert.equal(/style\s*=/i.test(CONSOLE_ORCA_PAIRING_JS), false);
+    assert.equal(/style\s*=/i.test(CONSOLE_APP_JS), false);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("localPairInFlight"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("kiteonIsLocalOrcaPairInFlight"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("writeLiveLocalFeedback"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("extractErrorDetail"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("ORCA_PAIR_IN_PROGRESS"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("lastLocalOrcaErr = { code:"), true);
+    assert.equal(CONSOLE_APP_JS.includes("kiteonIsLocalOrcaPairInFlight"), true);
+    assert.equal(CONSOLE_APP_JS.includes("onBusyChange"), true);
+    assert.equal(CONSOLE_APP_JS.includes("onError: function (msg) {"), true);
+    // Ensure discovery click handler no longer mutates enabledBackends before local-cli succeeds
+    const discIdx = CONSOLE_APP_JS.indexOf("window.kiteonBuildOrcaDiscoveryRow(d.orca");
+    assert.ok(discIdx !== -1);
+    const discBlock = CONSOLE_APP_JS.slice(discIdx, discIdx + 550);
+    assert.ok(discBlock.indexOf("if (paired)") < discBlock.indexOf('state.enabledBackends.push("orca")'));
+
+    // 4. P1-1: Server single-flight mutex returns 409 for concurrent local-cli AND manual confirm (previewConsumed: false)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-mutex-"));
+    const cfg = createDefaultHostConfig("Mutex Hub");
+    cfg.backend = "acp";
+    cfg.enabledBackends = ["acp"];
+    cfg.acp.enableAgy = false;
+    cfg.acp.enableZcode = false;
+    cfg.acp.customEngines = [{ id: "echo", name: "Echo", command: process.execPath, args: ["-e", ""] }];
+
+    let releaseCli!: () => void;
+    let cliStarted!: () => void;
+    const cliStartedPromise = new Promise<void>((r) => { cliStarted = r; });
+    const cliGate = new Promise<void>((r) => { releaseCli = r; });
+    let cliCalls = 0;
+
+    const hub = new DaemonHub({
+      dataDir: tmpDir,
+      wsHost: "127.0.0.1",
+      wsPort: 0,
+      initialConfig: cfg,
+      backendFactory: async (params): Promise<KiteonSessionBackend> =>
+        new DaemonCore({
+          dataDir: params.dataDir,
+          daemonName: params.config.daemonName,
+          identityHost: params.identityHost,
+          engines: [{ id: "echo", name: "Echo", command: process.execPath, args: ["-e", ""] }],
+          defaultEngineId: "echo",
+        }),
+      orcaBridgeLoader: async () => fakeMod,
+      fetchLocalOrcaPairingOffer: async ({ parseOrcaPairingInput }) => {
+        cliCalls += 1;
+        cliStarted();
+        await cliGate;
+        return {
+          pairingUrl: loopback.uri,
+          endpoint: "ws://127.0.0.1:6768",
+          fingerprint: loopback.fingerprint,
+          parsed: parseOrcaPairingInput(loopback.uri, { allowInsecureRemote: false }),
+        };
+      },
+    });
+    await hub.start();
+    const server = new KiteonConsoleServer({ hub, port: 0 });
+    await server.start();
+
+    try {
+      const sid = await loginConsole(server);
+      const origin = server.baseUrl;
+      const post = (p: string, body: unknown) =>
+        fetch(`${origin}${p}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: origin, Cookie: sid },
+          body: JSON.stringify(body),
+        });
+
+      const prevRes = (await (await post("/api/orca/pair/preview", { pairingInput: loopback.uri })).json()) as {
+        preview: { previewToken: string };
+      };
+
+      const firstPromise = post("/api/orca/pair/local-cli", { mode: "replace" });
+      await cliStartedPromise;
+
+      // Concurrent local-cli and manual confirm both return 409 without spawning another CLI or consuming previewToken
+      const secondLocalRes = await post("/api/orca/pair/local-cli", { mode: "merge" });
+      assert.equal(secondLocalRes.status, 409);
+      assert.equal(((await secondLocalRes.json()) as { code?: string }).code, "ORCA_PAIR_IN_PROGRESS");
+
+      const concurrentConfirmRes = await post("/api/orca/pair/confirm", {
+        previewToken: prevRes.preview.previewToken,
+        expectedFingerprint: loopback.fingerprint,
+      });
+      assert.equal(concurrentConfirmRes.status, 409);
+      const concurrentConfirmBody = (await concurrentConfirmRes.json()) as { code?: string; previewConsumed?: boolean };
+      assert.equal(concurrentConfirmBody.code, "ORCA_PAIR_IN_PROGRESS");
+      assert.equal(concurrentConfirmBody.previewConsumed, false);
+
+      releaseCli();
+      const firstRes = await firstPromise;
+      assert.equal(firstRes.status, 200);
+      assert.equal(cliCalls, 1);
+
+      // Preview token remained unconsumed after 409 and succeeds once lock is released
+      const laterConfirm = await post("/api/orca/pair/confirm", {
+        previewToken: prevRes.preview.previewToken,
+        expectedFingerprint: loopback.fingerprint,
+      });
+      assert.equal(laterConfirm.status, 200);
+    } finally {
+      await server.close();
+      await hub.shutdown();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

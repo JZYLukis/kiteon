@@ -13,7 +13,9 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
   var pendingOrcaPreview = null;
   var lastRenderedOrcaSig = null;
   var manualDetailsOpen = false;
-  var lastLocalOrcaErr = "";
+  var localPairInFlight = false;
+  var lastLocalOrcaErr = null; // { code: string, rawMsg: string }
+  var activeWizardBusyCb = null;
 
   function orcaStrings(lang) {
     var zh = (lang || document.documentElement.lang) === "zh";
@@ -24,7 +26,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       updateUrlBtn: "更新端点", endpointUpdatedOk: "已原地更新 Orca 端点。",
       title: "Orca 桌面桥接（E2EE v2）",
       desc: "仅通过官方 Orca E2EE v2 配对 WebSocket 接入结构化会话（零私有文件读取、零端口扫描）。粘贴配对码不会自动连接。",
-      oneClickBtn: "一键连接本机 Orca", oneClickShortBtn: "一键连接", oneClickManualBtn: "手动配对",
+      oneClickBtn: "一键连接本机 Orca", oneClickShortBtn: "一键连接", oneClickShortConnecting: "连接中…", oneClickManualBtn: "手动配对",
       oneClickConnecting: "正在连接本机 Orca…", oneClickOk: "已连接本机 Orca！",
       oneClickDesc: "点击即可通过本机官方 Orca CLI 自动完成 127.0.0.1 回环配对并热重载，无需手动复制粘贴。",
       manualSummary: "高级：手动粘贴配对码（连接远程或局域网 Orca）",
@@ -50,8 +52,9 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       wizManualFallback: "手动粘贴配对码（远程或未安装 CLI 时使用）",
       wizOpenManualLink: "在高级控制台打开手动配对面板",
       errCliNotFound: "未检测到本机 Orca CLI：请确认已安装 Orca 桌面端并将其 CLI 加入 PATH，或展开下方手动粘贴配对码。",
-      errLocalUnavail: "未检测到运行中的本机 Orca：请先打开 Orca 桌面端再重试，或展开下方手动粘贴配对码。",
-      errNonLoopback: "本机 CLI 返回了非回环地址，已拒绝自动信任。请展开下方手动粘贴配对码并核对指纹。"
+      errLocalUnavail: "无法连接本机 Orca：请确认已打开 Orca 桌面端并开启本地配对，或展开下方手动粘贴配对码。",
+      errNonLoopback: "本机 CLI 返回了非回环地址，已拒绝自动信任。请展开下方手动粘贴配对码并核对指纹。",
+      errInProgress: "已有 Orca 配对操作正在进行中，请稍候重试。"
     } : {
       cardTitle: "Orca Desktop Bridge", cardTag: "Live Desktop Continuity",
       cardDesc: "Connects with one click via the official local Orca CLI or paired E2EE v2 WebSocket (zero private files, zero port scans).",
@@ -59,7 +62,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       updateUrlBtn: "Update Endpoint", endpointUpdatedOk: "Orca endpoint updated in place.",
       title: "Orca Desktop Bridge (E2EE v2)",
       desc: "Connects to structured Orca sessions over paired E2EE v2 WebSocket (zero private files, zero port scans). Pasting never auto-connects.",
-      oneClickBtn: "One-Click Connect Local Orca", oneClickShortBtn: "Connect", oneClickManualBtn: "Manual Pair",
+      oneClickBtn: "One-Click Connect Local Orca", oneClickShortBtn: "Connect", oneClickShortConnecting: "Connecting…", oneClickManualBtn: "Manual Pair",
       oneClickConnecting: "Connecting to local Orca…", oneClickOk: "Connected to local Orca!",
       oneClickDesc: "Automatically pairs over 127.0.0.1 loopback via the official local Orca CLI and hot-reloads — no copy/paste needed.",
       manualSummary: "Advanced: Manual pairing code (for remote or LAN Orca)",
@@ -85,17 +88,29 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       wizManualFallback: "Paste a pairing code manually (remote or no CLI)",
       wizOpenManualLink: "Open manual pairing in Advanced Console",
       errCliNotFound: "Local Orca CLI was not detected: install Orca Desktop with its CLI on PATH, or expand manual pairing below.",
-      errLocalUnavail: "Running local Orca was not detected: start Orca Desktop and retry, or expand manual pairing code entry below.",
-      errNonLoopback: "Local CLI returned a non-loopback endpoint. Automatic trust was refused; use manual pairing below to verify the fingerprint."
+      errLocalUnavail: "Unable to connect to local Orca: start Orca Desktop and enable local pairing, or expand manual pairing below.",
+      errNonLoopback: "Local CLI returned a non-loopback endpoint. Automatic trust was refused; use manual pairing below to verify the fingerprint.",
+      errInProgress: "Another Orca pairing operation is already in progress. Please wait and retry."
     };
+  }
+
+  function extractErrorDetail(msg) {
+    var text = String(msg || "");
+    var idx = text.indexOf(": ");
+    if (idx === -1) return "";
+    return text.slice(idx + 2).trim().slice(0, 220);
   }
 
   function translateOrcaError(msg, lang, code) {
     var text = String(msg || "");
     var s = orcaStrings(lang);
     if (code === "ORCA_CLI_NOT_FOUND") return s.errCliNotFound;
-    if (code === "ORCA_LOCAL_UNAVAILABLE") return s.errLocalUnavail;
     if (code === "ORCA_PAIR_NON_LOOPBACK") return s.errNonLoopback;
+    if (code === "ORCA_PAIR_IN_PROGRESS") return s.errInProgress;
+    if (code === "ORCA_LOCAL_UNAVAILABLE") {
+      var detail = extractErrorDetail(text);
+      return detail ? s.errLocalUnavail + " (" + detail + ")" : s.errLocalUnavail;
+    }
     if ((lang || document.documentElement.lang) !== "zh") return text;
     if (/orca:\/\/pair|pairing input/i.test(text)) return "配对码格式无效，请粘贴完整的 orca://pair?code=... 链接或配对码。";
     if (/canonical base64url|base64/i.test(text)) return "配对码编码损坏或不完整，请重新复制。";
@@ -107,6 +122,11 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
     return text;
   }
 
+  function getCachedErrText(lang) {
+    if (!lastLocalOrcaErr) return "";
+    return translateOrcaError(lastLocalOrcaErr.rawMsg, lang, lastLocalOrcaErr.code);
+  }
+
   function setOrcaFeedback(el, msg, kind) {
     if (!el) return;
     el.textContent = msg || "";
@@ -115,6 +135,32 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       : kind === "error"
         ? "small orca-mt-4 orca-feedback-err"
         : "small orca-mt-4";
+  }
+
+  function writeLiveLocalFeedback(msg, kind) {
+    setOrcaFeedback(document.getElementById("wiz-orca-feedback"), msg, kind);
+    setOrcaFeedback(document.getElementById("orca-local-feedback"), msg, kind);
+    if (kind === "ok") {
+      setOrcaFeedback(document.getElementById("orca-status-feedback"), msg, "ok");
+    }
+  }
+
+  function syncLocalPairButtons(lang) {
+    var s = orcaStrings(lang || document.documentElement.lang || "en");
+    var ids = ["btn-orca-local-connect", "btn-wiz-orca-connect"];
+    ids.forEach(function(id) {
+      var btn = document.getElementById(id);
+      if (!btn) return;
+      btn.disabled = localPairInFlight;
+      btn.textContent = localPairInFlight ? s.oneClickConnecting : s.oneClickBtn;
+    });
+    var discBtn = document.getElementById("btn-disc-orca-local");
+    if (discBtn) {
+      discBtn.disabled = localPairInFlight;
+      discBtn.textContent = localPairInFlight ? s.oneClickShortConnecting : s.oneClickShortBtn;
+    }
+    var wizNext = document.getElementById("btn-wiz-next-2");
+    if (wizNext && localPairInFlight) wizNext.disabled = true;
   }
 
   function parseJsonSafe(r) {
@@ -134,9 +180,21 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
 
   function connectLocalOrca(mode, opts) {
     var options = opts || {};
-    var effectiveLang = options.lang || document.documentElement.lang || "en";
-    var s = orcaStrings(effectiveLang);
+    var getLang = function() { return document.documentElement.lang || options.lang || "en"; };
+    var s = orcaStrings(getLang());
+    if (localPairInFlight) {
+      var busyMsg = s.errInProgress;
+      writeLiveLocalFeedback(busyMsg, "info");
+      return Promise.resolve({ ok: false, code: "ORCA_PAIR_IN_PROGRESS", error: busyMsg });
+    }
+    localPairInFlight = true;
+    lastLocalOrcaErr = null;
+    syncLocalPairButtons(getLang());
+    writeLiveLocalFeedback(s.oneClickConnecting, "info");
+    if (typeof options.onBusyChange === "function") options.onBusyChange(true);
+    else if (typeof activeWizardBusyCb === "function") activeWizardBusyCb(true);
     if (options.onStart) options.onStart(s.oneClickConnecting);
+
     return fetch("/api/orca/pair/local-cli", {
       method: "POST",
       credentials: "same-origin",
@@ -145,26 +203,43 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
     })
       .then(parseJsonSafe)
       .then(function(data) {
+        localPairInFlight = false;
+        var curLang = getLang();
+        var curS = orcaStrings(curLang);
         if (!data.ok) {
-          var errMsg = translateOrcaError(data.error || "Connect failed", effectiveLang, data.code);
-          lastLocalOrcaErr = errMsg;
+          lastLocalOrcaErr = { code: data.code || "", rawMsg: data.error || "Connect failed" };
+          var errMsg = getCachedErrText(curLang);
+          if (typeof options.onBusyChange === "function") options.onBusyChange(false);
+          else if (typeof activeWizardBusyCb === "function") activeWizardBusyCb(false);
+          syncLocalPairButtons(curLang);
+          writeLiveLocalFeedback(errMsg, "error");
           if (options.onError) options.onError(errMsg, data.code);
           return { ok: false, error: errMsg, code: data.code };
         }
-        lastLocalOrcaErr = "";
+        lastLocalOrcaErr = null;
         pendingOrcaPreview = null;
         lastRenderedOrcaSig = null;
         manualDetailsOpen = false;
+        if (typeof options.onBusyChange === "function") options.onBusyChange(false);
+        else if (typeof activeWizardBusyCb === "function") activeWizardBusyCb(false);
         if (data.status && window.kiteonSyncExternalStatus) {
           window.kiteonSyncExternalStatus(data.status);
         }
-        renderOrcaPanel(data.status || { orcaPairing: { paired: true, endpoint: data.endpoint, hostKeyFingerprint: data.fingerprint } }, effectiveLang, { force: true });
-        if (options.onSuccess) options.onSuccess(data, s.oneClickOk);
-        return { ok: true, data: data, message: s.oneClickOk };
+        renderOrcaPanel(data.status || { orcaPairing: { paired: true, endpoint: data.endpoint, hostKeyFingerprint: data.fingerprint } }, curLang, { force: true });
+        syncLocalPairButtons(curLang);
+        writeLiveLocalFeedback(curS.oneClickOk, "ok");
+        if (options.onSuccess) options.onSuccess(data, curS.oneClickOk);
+        return { ok: true, data: data, message: curS.oneClickOk };
       })
       .catch(function(err) {
-        var errMsg = translateOrcaError(err && err.message ? err.message : String(err), effectiveLang);
-        lastLocalOrcaErr = errMsg;
+        localPairInFlight = false;
+        var curLang = getLang();
+        lastLocalOrcaErr = { code: "", rawMsg: err && err.message ? err.message : String(err) };
+        var errMsg = getCachedErrText(curLang);
+        if (typeof options.onBusyChange === "function") options.onBusyChange(false);
+        else if (typeof activeWizardBusyCb === "function") activeWizardBusyCb(false);
+        syncLocalPairButtons(curLang);
+        writeLiveLocalFeedback(errMsg, "error");
         if (options.onError) options.onError(errMsg);
         return { ok: false, error: errMsg };
       });
@@ -190,7 +265,8 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
     var currentUrl = orcaCfg.url || p.endpoint || "";
     var allowInsecureCfg = Boolean(orcaCfg.allowInsecureRemote);
     var force = Boolean(opts && opts.force);
-    var nextSig = JSON.stringify([effectiveLang, Boolean(p.paired), p.hostKeyFingerprint || "", currentUrl, allowInsecureCfg, Boolean(pendingOrcaPreview), manualDetailsOpen]);
+    var errSig = lastLocalOrcaErr ? lastLocalOrcaErr.code + ":" + lastLocalOrcaErr.rawMsg : "";
+    var nextSig = JSON.stringify([effectiveLang, Boolean(p.paired), p.hostKeyFingerprint || "", currentUrl, allowInsecureCfg, Boolean(pendingOrcaPreview), manualDetailsOpen, localPairInFlight, errSig]);
     if (!force && host.firstChild && lastRenderedOrcaSig === nextSig) return;
     var active = document.activeElement;
     var existingPairInput = document.getElementById("orca-pair-input");
@@ -208,7 +284,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
     var shouldOpenManual = manualDetailsOpen || Boolean(pendingOrcaPreview);
     var oneClickHtml = !p.paired
       ? '<div class="orca-local-box"><div class="small">' + s.oneClickDesc + '</div>' +
-        '<div class="orca-row"><button class="btn btn-primary" id="btn-orca-local-connect" type="button">' + s.oneClickBtn + '</button></div>' +
+        '<div class="orca-row"><button class="btn btn-primary" id="btn-orca-local-connect" type="button"' + (localPairInFlight ? ' disabled' : '') + '>' + (localPairInFlight ? s.oneClickConnecting : s.oneClickBtn) + '</button></div>' +
         '<div class="small orca-mt-4" id="orca-local-feedback"></div></div>'
       : "";
     var endpointHtml = p.paired
@@ -262,21 +338,13 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
     }
     var localBtn = document.getElementById("btn-orca-local-connect");
     var localFeedback = document.getElementById("orca-local-feedback");
-    if (localFeedback && lastLocalOrcaErr) setOrcaFeedback(localFeedback, lastLocalOrcaErr, "error");
+    if (localFeedback) {
+      if (localPairInFlight) setOrcaFeedback(localFeedback, s.oneClickConnecting, "info");
+      else if (lastLocalOrcaErr) setOrcaFeedback(localFeedback, getCachedErrText(effectiveLang), "error");
+    }
     if (localBtn) {
       localBtn.addEventListener("click", function() {
-        localBtn.disabled = true;
-        localBtn.textContent = s.oneClickConnecting;
-        setOrcaFeedback(localFeedback, s.oneClickConnecting, "info");
-        connectLocalOrca("merge", {
-          lang: effectiveLang,
-          onSuccess: function(_data, msg) { setOrcaFeedback(document.getElementById("orca-status-feedback"), msg, "ok"); },
-          onError: function(msg) {
-            localBtn.disabled = false;
-            localBtn.textContent = s.oneClickBtn;
-            setOrcaFeedback(localFeedback, msg, "error");
-          }
-        });
+        connectLocalOrca("merge", { lang: effectiveLang });
       });
     }
     var inputEl = document.getElementById("orca-pair-input");
@@ -325,7 +393,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
           .then(parseJsonSafe)
           .then(function(data) {
             if (!data.ok) {
-              var msg = translateOrcaError(data.error || "Confirm failed", effectiveLang);
+              var msg = translateOrcaError(data.error || "Confirm failed", effectiveLang, data.code);
               if (data.previewConsumed !== false) {
                 pendingOrcaPreview = null;
                 renderOrcaPanel(status, effectiveLang, { force: true });
@@ -338,7 +406,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
             }
             pendingOrcaPreview = null;
             manualDetailsOpen = false;
-            lastLocalOrcaErr = "";
+            lastLocalOrcaErr = null;
             lastRenderedOrcaSig = null;
             if (data.status && window.kiteonSyncExternalStatus) window.kiteonSyncExternalStatus(data.status);
             renderOrcaPanel(data.status || status, effectiveLang, { force: true });
@@ -412,7 +480,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
             }
             pendingOrcaPreview = null;
             manualDetailsOpen = false;
-            lastLocalOrcaErr = "";
+            lastLocalOrcaErr = null;
             lastRenderedOrcaSig = null;
             if (data.status && window.kiteonSyncExternalStatus) window.kiteonSyncExternalStatus(data.status);
             renderOrcaPanel(data.status || { orcaPairing: { paired: false } }, effectiveLang, { force: true });
@@ -474,8 +542,9 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
       useBtn.addEventListener("click", function() { if (typeof onAction === "function") onAction(true, "use"); });
       actions.appendChild(useBtn);
     } else {
-      var quickBtn = makeEl("button", "btn btn-sm btn-primary", s.oneClickShortBtn, "btn-disc-orca-local");
+      var quickBtn = makeEl("button", "btn btn-sm btn-primary", localPairInFlight ? s.oneClickShortConnecting : s.oneClickShortBtn, "btn-disc-orca-local");
       quickBtn.type = "button";
+      quickBtn.disabled = localPairInFlight;
       quickBtn.addEventListener("click", function() { if (typeof onAction === "function") onAction(false, "local", quickBtn); });
       var manualBtn = makeEl("button", "btn btn-sm", s.oneClickManualBtn, "btn-disc-orca-manual");
       manualBtn.type = "button";
@@ -492,30 +561,28 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
     var options = opts || {};
     var effectiveLang = options.lang || document.documentElement.lang || "en";
     var s = orcaStrings(effectiveLang);
+    activeWizardBusyCb = typeof options.onBusyChange === "function" ? options.onBusyChange : null;
     var box = makeEl("div", "orca-local-box orca-mt-6", undefined, "wiz-orca-inline-box");
     box.appendChild(makeEl("div", "small", s.oneClickDesc));
     var btnRow = makeEl("div", "orca-row");
-    var connectBtn = makeEl("button", "btn btn-primary", s.oneClickBtn, "btn-wiz-orca-connect");
+    var connectBtn = makeEl("button", "btn btn-primary", localPairInFlight ? s.oneClickConnecting : s.oneClickBtn, "btn-wiz-orca-connect");
     connectBtn.type = "button";
+    connectBtn.disabled = localPairInFlight;
     btnRow.appendChild(connectBtn);
     box.appendChild(btnRow);
-    var fb = makeEl("div", lastLocalOrcaErr ? "small orca-mt-4 orca-feedback-err" : "small orca-mt-4", lastLocalOrcaErr || "", "wiz-orca-feedback");
-    box.appendChild(fb);
+    var errText = getCachedErrText(effectiveLang);
+    var fbText = localPairInFlight ? s.oneClickConnecting : errText;
+    var fbCls = localPairInFlight ? "small orca-mt-4" : (errText ? "small orca-mt-4 orca-feedback-err" : "small orca-mt-4");
+    box.appendChild(makeEl("div", fbCls, fbText, "wiz-orca-feedback"));
     connectBtn.addEventListener("click", function() {
-      connectBtn.disabled = true;
-      connectBtn.textContent = s.oneClickConnecting;
-      setOrcaFeedback(fb, s.oneClickConnecting, "info");
       connectLocalOrca("replace", {
         lang: effectiveLang,
+        onBusyChange: options.onBusyChange,
         onSuccess: function(data, msg) {
-          connectBtn.textContent = msg;
-          setOrcaFeedback(fb, msg, "ok");
           if (options.onConnected) options.onConnected(data.status, msg);
         },
-        onError: function(msg) {
-          connectBtn.disabled = false;
-          connectBtn.textContent = s.oneClickBtn;
-          setOrcaFeedback(fb, msg, "error");
+        onError: function(msg, code) {
+          if (options.onError) options.onError(msg, code);
         }
       });
     });
@@ -549,6 +616,7 @@ export const CONSOLE_ORCA_PAIRING_JS = String.raw`
   window.kiteonSyncOrcaCardLang = syncOrcaCardLang;
   window.kiteonReadOrcaPatch = readOrcaPatch;
   window.kiteonConnectLocalOrca = connectLocalOrca;
+  window.kiteonIsLocalOrcaPairInFlight = function() { return localPairInFlight; };
   window.kiteonOpenOrcaManualPanel = openManualPanel;
   window.kiteonBuildOrcaDiscoveryRow = buildOrcaDiscoveryRow;
   window.kiteonBuildOrcaWizardInlineBox = buildOrcaWizardInlineBox;

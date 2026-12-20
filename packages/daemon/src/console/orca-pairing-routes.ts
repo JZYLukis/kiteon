@@ -33,6 +33,7 @@ export interface OrcaPairingRouteResult {
 export class OrcaPairingRouteHandler {
   private readonly hub: DaemonHub;
   private readonly previews = new Map<string, PendingOrcaPreview>();
+  private pairingOpInFlight = false;
 
   constructor(hub: DaemonHub) {
     this.hub = hub;
@@ -113,6 +114,18 @@ export class OrcaPairingRouteHandler {
     }
     const mode: "merge" | "replace" = rawMode === "replace" ? "replace" : "merge";
 
+    if (this.pairingOpInFlight) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          code: "ORCA_PAIR_IN_PROGRESS",
+          error: "Another Orca pairing operation is already in progress. Please wait and retry.",
+        },
+      };
+    }
+
+    this.pairingOpInFlight = true;
     try {
       const mod = await this.hub.loadOrcaModule();
       const offer = await this.hub.fetchLocalOrcaOffer((rawInput, opts) =>
@@ -196,6 +209,8 @@ export class OrcaPairingRouteHandler {
           error: this.hub.logHub.redactText(err instanceof Error ? err.message : String(err)),
         },
       };
+    } finally {
+      this.pairingOpInFlight = false;
     }
   }
 
@@ -303,8 +318,21 @@ export class OrcaPairingRouteHandler {
       };
     }
 
+    if (this.pairingOpInFlight) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          code: "ORCA_PAIR_IN_PROGRESS",
+          error: "Another Orca pairing operation is already in progress. Please wait and retry.",
+          previewConsumed: false,
+        },
+      };
+    }
+
     // Consume strictly once before network handshake (prevents replay / double-click).
     this.previews.delete(verified.key);
+    this.pairingOpInFlight = true;
 
     try {
       const result = await this.hub.confirmOrcaPairingSerialized(verified.entry.parsed, {
@@ -324,6 +352,8 @@ export class OrcaPairingRouteHandler {
           previewConsumed: true,
         },
       };
+    } finally {
+      this.pairingOpInFlight = false;
     }
   }
 
