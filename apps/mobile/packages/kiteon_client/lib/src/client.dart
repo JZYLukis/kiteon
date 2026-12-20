@@ -10,7 +10,10 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'e2ee.dart';
 import 'protocol_types.dart';
 import 'queue_and_async_types.dart';
+import 'work_item_types.dart';
 import 'workspace_diff_types.dart';
+
+part 'client_work_items.dart';
 
 typedef WebSocketChannelFactory = WebSocketChannel Function(Uri uri);
 
@@ -190,6 +193,8 @@ class KiteonClient {
   final StreamController<WorkspaceDirectorySnapshot>
       _workspacesUpdatedController =
       StreamController<WorkspaceDirectorySnapshot>.broadcast();
+  final StreamController<WorkItemsUpdatedEvent> _workItemsUpdatedController =
+      StreamController<WorkItemsUpdatedEvent>.broadcast();
   final StreamController<KiteonConnectionState> _stateController =
       StreamController<KiteonConnectionState>.broadcast();
 
@@ -200,6 +205,8 @@ class KiteonClient {
   Stream<EngineCatalog> get engineUpdates => _enginesUpdatedController.stream;
   Stream<WorkspaceDirectorySnapshot> get workspaceUpdates =>
       _workspacesUpdatedController.stream;
+  Stream<WorkItemsUpdatedEvent> get workItemsUpdates =>
+      _workItemsUpdatedController.stream;
   Stream<KiteonConnectionState> get connectionStates => _stateController.stream;
   KiteonConnectionState get connectionState => _connectionState;
   bool get isConnected => _phase == _HandshakePhase.established;
@@ -758,7 +765,9 @@ class KiteonClient {
     if (_holdingBootstrapPushEvents) {
       // Coalesce replaceable snapshot/metadata broadcasts so noisy directory
       // updates can never crowd out monotonic `sync_batch` / `event` frames.
-      if (kind == 'engines_updated' || kind == 'workspaces_updated') {
+      if (kind == 'engines_updated' ||
+          kind == 'workspaces_updated' ||
+          kind == 'work_items_updated') {
         _bufferedBootstrapPushEvents.removeWhere((item) => item.kind == kind);
       } else if (kind == 'thread_updated') {
         final tid = (value as ThreadSummary).threadId;
@@ -816,6 +825,10 @@ class KiteonClient {
         if (!_workspacesUpdatedController.isClosed) {
           _workspacesUpdatedController
               .add(value as WorkspaceDirectorySnapshot);
+        }
+      case 'work_items_updated':
+        if (!_workItemsUpdatedController.isClosed) {
+          _workItemsUpdatedController.add(value as WorkItemsUpdatedEvent);
         }
     }
   }
@@ -974,6 +987,11 @@ class KiteonClient {
       final snapshot =
           WorkspaceDirectorySnapshot.fromJson(msg, defaultSupported: true);
       _emitOrBufferPush('workspaces_updated', snapshot);
+      return;
+    }
+    if (type == 'work_items_updated') {
+      final event = WorkItemsUpdatedEvent.fromJson(msg);
+      _emitOrBufferPush('work_items_updated', event);
     }
   }
 
@@ -1965,6 +1983,7 @@ class KiteonClient {
     await _threadDeletedController.close();
     await _enginesUpdatedController.close();
     await _workspacesUpdatedController.close();
+    await _workItemsUpdatedController.close();
     await _stateController.close();
   }
 }

@@ -29,6 +29,8 @@ class BackendCapabilityExtensions {
     this.serverQueue = false,
     this.turnSteering = false,
     this.asyncQuestions = false,
+    this.workItems = false,
+    this.workItemAttachments = false,
   });
 
   final bool workspaceDiff;
@@ -36,13 +38,17 @@ class BackendCapabilityExtensions {
   final bool serverQueue;
   final bool turnSteering;
   final bool asyncQuestions;
+  final bool workItems;
+  final bool workItemAttachments;
 
   bool get hasAny =>
       workspaceDiff ||
       resolvedByDevice ||
       serverQueue ||
       turnSteering ||
-      asyncQuestions;
+      asyncQuestions ||
+      workItems ||
+      workItemAttachments;
 
   Map<String, Object?> toJson() => {
         if (workspaceDiff) 'workspaceDiff': true,
@@ -50,6 +56,8 @@ class BackendCapabilityExtensions {
         if (serverQueue) 'serverQueue': true,
         if (turnSteering) 'turnSteering': true,
         if (asyncQuestions) 'asyncQuestions': true,
+        if (workItems) 'workItems': true,
+        if (workItemAttachments) 'workItemAttachments': true,
       };
 
   static BackendCapabilityExtensions? tryFromJson(Object? raw) {
@@ -63,7 +71,9 @@ class BackendCapabilityExtensions {
         raw['resolvedByDevice'] is bool ||
         raw['serverQueue'] is bool ||
         raw['turnSteering'] is bool ||
-        raw['asyncQuestions'] is bool;
+        raw['asyncQuestions'] is bool ||
+        raw['workItems'] is bool ||
+        raw['workItemAttachments'] is bool;
     if (!hasKnown) return null;
     return BackendCapabilityExtensions(
       workspaceDiff: readBool('workspaceDiff'),
@@ -71,6 +81,8 @@ class BackendCapabilityExtensions {
       serverQueue: readBool('serverQueue'),
       turnSteering: readBool('turnSteering'),
       asyncQuestions: readBool('asyncQuestions'),
+      workItems: readBool('workItems'),
+      workItemAttachments: readBool('workItemAttachments'),
     );
   }
 
@@ -82,7 +94,9 @@ class BackendCapabilityExtensions {
           resolvedByDevice == other.resolvedByDevice &&
           serverQueue == other.serverQueue &&
           turnSteering == other.turnSteering &&
-          asyncQuestions == other.asyncQuestions;
+          asyncQuestions == other.asyncQuestions &&
+          workItems == other.workItems &&
+          workItemAttachments == other.workItemAttachments;
 
   @override
   int get hashCode => Object.hash(
@@ -91,6 +105,8 @@ class BackendCapabilityExtensions {
         serverQueue,
         turnSteering,
         asyncQuestions,
+        workItems,
+        workItemAttachments,
       );
 }
 
