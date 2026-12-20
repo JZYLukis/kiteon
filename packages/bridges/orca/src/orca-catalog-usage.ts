@@ -3,6 +3,44 @@ import { UsageProviderReport } from "@kiteon/protocol";
 import { parseOrcaUsageWindows } from "./orca-catalog-helpers.js";
 import { formatOrcaErrorForLog, OrcaTransportError } from "./orca-rpc-helpers.js";
 import { OrcaTransport } from "./orca-transport.js";
+import { OrcaModelCatalogResult } from "./orca-types.js";
+
+export async function fetchOrcaAgentModelCatalog(
+  transport: OrcaTransport,
+  agent: string,
+  opts: { forceSingle: boolean; hostSupportsSavedOnly: boolean },
+): Promise<OrcaModelCatalogResult | undefined> {
+  if (opts.forceSingle) {
+    return transport.call<OrcaModelCatalogResult>(
+      "agentSession.modelCatalog",
+      { agent, waitForListing: true },
+      { timeoutMs: 15_000 },
+    );
+  }
+  if (opts.hostSupportsSavedOnly) {
+    return transport.call<OrcaModelCatalogResult>(
+      "agentSession.modelCatalog",
+      { agent, savedOnly: true },
+      { timeoutMs: 8_000 },
+    );
+  }
+  try {
+    return await transport.call<OrcaModelCatalogResult>(
+      "agentSession.modelCatalog",
+      { agent, savedOnly: true },
+      { timeoutMs: 8_000 },
+    );
+  } catch (err) {
+    if (err instanceof OrcaTransportError && (err.code === "invalid_params" || err.code === "unsupported")) {
+      return transport.call<OrcaModelCatalogResult>(
+        "agentSession.modelCatalog",
+        { agent, waitForListing: false },
+        { timeoutMs: 8_000 },
+      );
+    }
+    throw err;
+  }
+}
 
 export async function fetchOrcaAccountUsageReports(
   transport: OrcaTransport,

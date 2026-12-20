@@ -15,13 +15,12 @@ import {
   extractOrcaTabUpdatedAt,
   isPositiveInt,
 } from "./orca-catalog-helpers.js";
-import { fetchOrcaAccountUsageReports, fetchOrcaDirectEndpoints } from "./orca-catalog-usage.js";
+import { fetchOrcaAccountUsageReports, fetchOrcaAgentModelCatalog, fetchOrcaDirectEndpoints } from "./orca-catalog-usage.js";
 import { formatOrcaErrorForLog } from "./orca-rpc-helpers.js";
 import { OrcaTransport } from "./orca-transport.js";
 import {
   OrcaFolderWorkspaceRecord,
   OrcaLinkedPR,
-  OrcaModelCatalogResult,
   OrcaModelOption,
   OrcaProjectRecord,
   OrcaRegisteredAgent,
@@ -197,9 +196,9 @@ export class OrcaCatalogCache {
         const workspaceKind = rawKind === "folder-workspace" ? "folder-workspace" : rawKind === "git" ? "git" : undefined;
         const updatedAt =
           typeof rec?.lastActivityAt === "number" && Number.isFinite(rec.lastActivityAt)
-            ? rec.lastActivityAt
+            ? Math.trunc(rec.lastActivityAt)
             : typeof rec?.updatedAt === "number" && Number.isFinite(rec.updatedAt)
-              ? rec.updatedAt
+              ? Math.trunc(rec.updatedAt)
               : undefined;
         this.worktrees.set(id, {
           id,
@@ -222,7 +221,9 @@ export class OrcaCatalogCache {
           ...(asString(rec?.bot) ? { bot: asString(rec?.bot) } : {}),
           pinned: rec?.isPinned === true || rec?.pinned === true,
           ...(updatedAt !== undefined ? { updatedAt } : {}),
-          ...(typeof rec?.createdAt === "number" ? { createdAt: rec.createdAt } : {}),
+          ...(typeof rec?.createdAt === "number" && Number.isFinite(rec.createdAt)
+            ? { createdAt: Math.trunc(rec.createdAt) }
+            : {}),
         });
       }
       for (const staleId of Array.from(this.dirtyCountByWorktreeId.keys())) {
@@ -391,29 +392,45 @@ export class OrcaCatalogCache {
     return out;
   }
 
+  backfillModelsFromOptions(agent: string | undefined, rawModels: readonly OrcaModelOption[] | undefined): boolean {
+    if (!agent || !Array.isArray(rawModels) || rawModels.length === 0) return false;
+    const valid = rawModels.filter((m) => m && typeof m.id === "string" && m.id.trim().length > 0);
+    if (valid.length === 0) return false;
+    const hadModels = (this.modelsByAgent.get(agent)?.length ?? 0) > 0;
+    this.modelsByAgent.set(agent, valid);
+    return !hadModels;
+  }
+
   async probeModels(
     transport: OrcaTransport,
-    options?: { engineId?: string; force?: boolean },
+    options?: { engineId?: string; force?: boolean; hostCapabilities?: readonly string[] },
     onLog?: (level: "info" | "warn" | "error", message: string) => void,
-  ): Promise<void> {
-    if (!options?.force && this.modelsRefreshInFlight) return;
+  ): Promise<boolean> {
+    if (!options?.force && this.modelsRefreshInFlight) return false;
     if (!options?.force && Date.now() - this.modelsFetchedAt < 30_000 && this.modelsByAgent.size > 0) {
-      return;
+      return false;
     }
     this.modelsRefreshInFlight = true;
+    let updatedCount = 0;
     try {
       const targets = options?.engineId
         ? [options.engineId]
         : Array.from(this.agents.keys());
+      const forceSingle = options?.force === true && Boolean(options?.engineId);
+      const hostSupportsSavedOnly =
+        options?.hostCapabilities?.includes("agent-session.model-catalog.saved-only.v1") === true;
       const settled = await Promise.allSettled(
         targets.map(async (agent) => {
-          const res = await transport.call<OrcaModelCatalogResult>(
-            "agentSession.modelCatalog",
-            { agent, waitForListing: false },
-            { timeoutMs: 8_000 },
-          );
-          if (res && res.origin !== "unknown" && Array.isArray(res.models)) {
-            this.modelsByAgent.set(agent, res.models);
+          const res = await fetchOrcaAgentModelCatalog(transport, agent, {
+            forceSingle,
+            hostSupportsSavedOnly,
+          });
+          if (res && Array.isArray(res.models) && res.models.length > 0) {
+            const valid = res.models.filter((m) => m && typeof m.id === "string" && m.id.trim().length > 0);
+            if (valid.length > 0) {
+              this.modelsByAgent.set(agent, valid);
+              updatedCount += 1;
+            }
           }
         }),
       );
@@ -424,6 +441,7 @@ export class OrcaCatalogCache {
         }
       }
       this.modelsFetchedAt = Date.now();
+      return updatedCount > 0;
     } finally {
       this.modelsRefreshInFlight = false;
     }
@@ -593,8 +611,8 @@ export class OrcaCatalogCache {
           activeEngineId: st?.agent || tab.agent || defaultAgent,
           status: mappedStatus,
           latestSeq: 0,
-          createdAt: st?.createdAt ?? tab.createdAt ?? wt?.createdAt ?? now,
-          updatedAt: st?.updatedAt ?? extractOrcaTabUpdatedAt(tab) ?? wt?.updatedAt ?? now,
+          createdAt: Math.trunc(st?.createdAt ?? tab.createdAt ?? wt?.createdAt ?? now),
+          updatedAt: Math.trunc(st?.updatedAt ?? extractOrcaTabUpdatedAt(tab) ?? wt?.updatedAt ?? now),
           ...(wt
             ? {
                 workspaceId: wt.id,

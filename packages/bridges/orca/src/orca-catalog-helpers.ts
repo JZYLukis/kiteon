@@ -79,7 +79,8 @@ export function extractOrcaTabSessionId(tab: OrcaSessionTab | Record<string, unk
 
 export function extractOrcaTabUpdatedAt(tab: OrcaSessionTab | Record<string, unknown>): number | undefined {
   const rec = tab as Record<string, unknown>;
-  return asNumber(asRecord(rec.chatStatus)?.updatedAt) ?? asNumber(rec.updatedAt);
+  const raw = asNumber(asRecord(rec.chatStatus)?.updatedAt) ?? asNumber(rec.updatedAt);
+  return raw !== undefined ? Math.trunc(raw) : undefined;
 }
 
 export function isOrcaTabPinned(tab: OrcaSessionTab | Record<string, unknown>): boolean {

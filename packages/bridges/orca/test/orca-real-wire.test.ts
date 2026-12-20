@@ -9,7 +9,7 @@ import nacl from "tweetnacl";
 import { WebSocketServer } from "ws";
 import { createOrcaBridgeBackend, OrcaBridgeBackend } from "../src/orca-bridge.js";
 import { ORCA_KITEON_CLIENT_CAPABILITIES } from "../src/orca-capabilities.js";
-import { extractOrcaTabSessionId, parseOrcaUsageWindows } from "../src/orca-catalog-helpers.js";
+import { extractOrcaTabSessionId, extractOrcaTabUpdatedAt, parseOrcaUsageWindows } from "../src/orca-catalog-helpers.js";
 import { OrcaCatalogCache } from "../src/orca-catalog.js";
 import {
   decryptOrcaFrame,
@@ -344,6 +344,8 @@ async function startRealOrcaHost(opts: {
         okReply({
           models: [{ id: "m_fast", label: "Fast", isDefault: true, supportsFastMode: true }],
           current: { model: "m_fast", interactionMode: "default", fastMode: false },
+          // Real stablyai/orca returns string[] conversationCommands!
+          conversationCommands: ["clear", "compact"],
           contextUsage: { current: { window: { tokens: 200_000 }, used: { kind: "report", usedTokens: 42_000, windowTokens: 200_000 } } },
         });
         return;
@@ -466,6 +468,10 @@ describe("Orca real stablyai/orca wire protocol contracts", () => {
         const sub = { clientId: "c1", send: () => undefined };
         const sync = await backend.subscribeThread("sess_1", 0, sub);
         assert.equal(sync.events.length, 2);
+        // LIVE-P0-01: string[] conversationCommands must normalize to [{ name: "clear" }, { name: "compact" }], never {}!
+        assert.deepEqual(sync.config.availableCommands, [{ name: "clear" }, { name: "compact" }]);
+        // LIVE-P2-02: options models backfill engine catalog
+        assert.equal(backend.listEngines().engines[0]?.models?.[0]?.value, "m_fast");
 
         // fastMode maps "on"/"off" -> "true"/"false"
         await backend.setConfigOption("sess_1", "fast_mode", "on");
@@ -711,6 +717,115 @@ describe("Orca real stablyai/orca wire protocol contracts", () => {
     assert.equal(cat.listVisibleThreads(true)[0]?.title, "Stale Name");
     cat.clearStatusState();
     assert.equal(cat.listVisibleThreads(true)[0]?.title, "Orig");
+  });
+
+  it("LIVE-P0-01, model/effort hardening, integer timestamps & LIVE-P2-02 savedOnly probeModels", async () => {
+    // 1) conversationCommands normalization (strings, objects, empty/invalid, duplicates)
+    const cfg = buildSessionConfigSnapshot({
+      models: [
+        { id: "", label: "Bad Empty" } as never,
+        null as never,
+        {
+          id: "m1",
+          label: "",
+          isDefault: true,
+          efforts: [] as never,
+          chatEfforts: [
+            "low" as never,
+            { value: "high", label: "High" },
+            { value: "high", label: "High Dup" },
+            { value: "", label: "Empty" },
+            {} as never,
+          ],
+        },
+      ],
+      conversationCommands: [
+        " clear ",
+        "compact",
+        "clear",
+        "",
+        "   ",
+        { name: "status", description: " Show status " },
+        { name: "compact", description: "dup" },
+        {},
+        { description: "missing name" },
+        null as never,
+      ],
+    });
+    assert.deepEqual(cfg.availableCommands, [
+      { name: "clear" },
+      { name: "compact" },
+      { name: "status", description: "Show status" },
+    ]);
+    const modelOpt = cfg.configOptions.find((o) => o.id === "model");
+    assert.deepEqual(modelOpt?.options, [{ value: "m1", name: "m1" }]);
+    const effortOpt = cfg.configOptions.find((o) => o.id === "effort");
+    assert.deepEqual(effortOpt?.options, [
+      { value: "low", name: "low" },
+      { value: "high", name: "High" },
+    ]);
+
+    // 2) Float timestamps truncated to integers matching Dart _reqInt
+    const floatEv = translateJournalItem(
+      { itemId: "f1", revision: 1, sequence: 1, observedAt: 1700000000123.78, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "ok" }] } },
+      "s1", "seg_1", new Map(),
+    );
+    assert.equal(floatEv.events[0]?.ts, 1700000000123);
+    const tl = new BridgeThreadTimeline({ syncEpochPrefix: "int" });
+    const appEv = tl.append({ threadId: "s1", segmentId: "seg_1", kind: "message_chunk", payload: { text: "x" }, ts: 12345.9 });
+    assert.equal(appEv.ts, 12345);
+    assert.equal(extractOrcaTabUpdatedAt({ id: "t1", chatStatus: { updatedAt: 98765.4 } }), 98765);
+    const tsCat = new OrcaCatalogCache();
+    tsCat.applyTabsSnapshots([{ worktree: "id:w1", activeTabId: "t1", tabs: [{ id: "t1", type: "agent-session", sessionId: "s1", agent: "codex", createdAt: 111.9, chatStatus: { updatedAt: 222.8 } }] }], true);
+    assert.equal(tsCat.listVisibleThreads(true)[0]?.createdAt, 111);
+    assert.equal(tsCat.listVisibleThreads(true)[0]?.updatedAt, 222);
+
+    // 3) probeModels sends savedOnly: true on startup warmup and force: true uses waitForListing: true
+    const probeCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const fakeTransport = {
+      async call(method: string, params: Record<string, unknown>) {
+        probeCalls.push({ method, params });
+        if (params.savedOnly === true) {
+          return { origin: "saved", models: [{ id: "saved-m1", label: "Saved M1" }] };
+        }
+        return { origin: "probe", models: [{ id: "live-m1", label: "Live M1" }] };
+      },
+    } as unknown as OrcaTransport;
+    const probeCat = new OrcaCatalogCache();
+    probeCat.agents.set("codex", {
+      agent: "codex",
+      capabilities: { rewind: false, compact: false, threadGoal: false, contextUsage: false, imagePrompts: false, steering: "queue", approvalEnforcement: "orca" },
+    });
+    const warmed = await probeCat.probeModels(fakeTransport, {
+      force: false,
+      hostCapabilities: ["agent-session.model-catalog.saved-only.v1"],
+    });
+    assert.equal(warmed, true);
+    assert.deepEqual(probeCalls[0]?.params, { agent: "codex", savedOnly: true });
+    assert.equal(probeCat.modelsByAgent.get("codex")?.[0]?.id, "saved-m1");
+    await probeCat.probeModels(fakeTransport, { engineId: "codex", force: true });
+    assert.deepEqual(probeCalls[1]?.params, { agent: "codex", waitForListing: true });
+    assert.equal(probeCat.modelsByAgent.get("codex")?.[0]?.id, "live-m1");
+    assert.equal(probeCat.backfillModelsFromOptions("codex", [{ id: "x", label: "X" }]), false);
+    assert.equal(probeCat.backfillModelsFromOptions("claude", [{ id: "c1", label: "Claude" }]), true);
+
+    // 4) warmOrcaModelCatalog broadcasts engines_updated when warmup populates models
+    const { warmOrcaModelCatalog } = await import("../src/orca-global-subs.js");
+    const warmCat = new OrcaCatalogCache();
+    warmCat.agents.set("codex", {
+      agent: "codex",
+      capabilities: { rewind: false, compact: false, threadGoal: false, contextUsage: false, imagePrompts: false, steering: "queue", approvalEnforcement: "orca" },
+    });
+    const sent: unknown[] = [];
+    warmOrcaModelCatalog({
+      transport: fakeTransport,
+      catalog: warmCat,
+      clients: new Set([{ clientId: "c1", send: (m) => sent.push(m) }]),
+      hostCapabilities: ["agent-session.model-catalog.saved-only.v1"],
+      isShuttingDown: () => false,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sent.some((m) => (m as { type?: string })?.type === "engines_updated"), true);
   });
 
   it("paginates older history via agentSession.history({ direction: 'before' }) with strict cursor and loop guard", async () => {

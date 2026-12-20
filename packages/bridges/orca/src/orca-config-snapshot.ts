@@ -1,6 +1,73 @@
 import { asNumber, asRecord } from "@kiteon/bridge-sdk";
-import { ConfigOption, SessionConfigSnapshot, SlashCommandInfo } from "@kiteon/protocol";
+import { ConfigOption, ConfigOptionValue, SessionConfigSnapshot, SlashCommandInfo } from "@kiteon/protocol";
 import { OrcaModelOption, OrcaSessionOptionsResult } from "./orca-types.js";
+
+function normalizeModels(raw: unknown): OrcaModelOption[] {
+  if (!Array.isArray(raw)) return [];
+  const out: OrcaModelOption[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    const rec = asRecord(entry);
+    if (!rec || typeof rec.id !== "string") continue;
+    const id = rec.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = typeof rec.label === "string" && rec.label.trim().length > 0 ? rec.label.trim() : id;
+    out.push({ ...(rec as unknown as OrcaModelOption), id, label });
+  }
+  return out;
+}
+
+function normalizeEffortOptions(model: OrcaModelOption | undefined): ConfigOptionValue[] {
+  if (!model) return [];
+  const rawList: unknown[] = [
+    ...(Array.isArray(model.efforts) ? model.efforts : []),
+    ...(Array.isArray(model.chatEfforts) ? model.chatEfforts : []),
+  ];
+  const out: ConfigOptionValue[] = [];
+  const seen = new Set<string>();
+  for (const entry of rawList) {
+    if (typeof entry === "string") {
+      const value = entry.trim();
+      if (!value || seen.has(value)) continue;
+      seen.add(value);
+      out.push({ value, name: value });
+      continue;
+    }
+    const rec = asRecord(entry);
+    if (!rec || typeof rec.value !== "string") continue;
+    const value = rec.value.trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    const name = typeof rec.label === "string" && rec.label.trim().length > 0 ? rec.label.trim() : value;
+    const description = typeof rec.description === "string" && rec.description.trim().length > 0 ? rec.description.trim() : undefined;
+    out.push({ value, name, ...(description ? { description } : {}) });
+  }
+  return out;
+}
+
+function normalizeConversationCommands(raw: unknown): SlashCommandInfo[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SlashCommandInfo[] = [];
+  const seen = new Set<string>();
+  for (const cmd of raw) {
+    if (typeof cmd === "string") {
+      const name = cmd.trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      out.push({ name });
+      continue;
+    }
+    const rec = asRecord(cmd);
+    if (!rec || typeof rec.name !== "string") continue;
+    const name = rec.name.trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const description = typeof rec.description === "string" && rec.description.trim().length > 0 ? rec.description.trim() : undefined;
+    out.push({ name, ...(description ? { description } : {}) });
+  }
+  return out;
+}
 
 function parseOrcaContextUsage(raw: unknown): { contextUsed?: number; contextSize?: number } {
   const rec = asRecord(raw);
@@ -60,7 +127,8 @@ export function buildSessionConfigSnapshot(
   catalogModels?: OrcaModelOption[],
 ): SessionConfigSnapshot {
   const current = options?.current;
-  const models = options?.models && options.models.length > 0 ? options.models : (catalogModels ?? []);
+  const optModels = normalizeModels(options?.models);
+  const models = optModels.length > 0 ? optModels : normalizeModels(catalogModels);
   // Use current.model for selector echo (ignore current.reportedModel).
   const currentModelId = current?.model || fallbackModelId || models.find((m) => m.isDefault)?.id;
   const currentModeId = current?.interactionMode ?? "default";
@@ -76,24 +144,20 @@ export function buildSessionConfigSnapshot(
       options: models.map((m) => ({
         value: m.id,
         name: m.label || m.id,
-        ...(m.description ? { description: m.description } : {}),
+        ...(typeof m.description === "string" && m.description.length > 0 ? { description: m.description } : {}),
       })),
     });
   }
 
   const activeModel = models.find((m) => m.id === currentModelId) ?? models[0];
-  const efforts = activeModel?.efforts ?? activeModel?.chatEfforts ?? [];
-  if (efforts.length > 0) {
+  const effortOptions = normalizeEffortOptions(activeModel);
+  if (effortOptions.length > 0) {
     configOptions.push({
       id: "effort",
       name: "Reasoning Effort",
       category: "thought_level",
-      currentValue: current?.effort ?? activeModel?.defaultEffort ?? efforts[0]!.value,
-      options: efforts.map((e) => ({
-        value: e.value,
-        name: e.label || e.value,
-        ...(e.description ? { description: e.description } : {}),
-      })),
+      currentValue: current?.effort ?? activeModel?.defaultEffort ?? effortOptions[0]!.value,
+      options: effortOptions,
     });
   }
 
@@ -150,10 +214,7 @@ export function buildSessionConfigSnapshot(
     });
   }
 
-  const availableCommands: SlashCommandInfo[] = (options?.conversationCommands ?? []).map((cmd) => ({
-    name: cmd.name,
-    ...(cmd.description ? { description: cmd.description } : {}),
-  }));
+  const availableCommands: SlashCommandInfo[] = normalizeConversationCommands(options?.conversationCommands);
   const ctxUsage = parseOrcaContextUsage(options?.contextUsage);
 
   return {

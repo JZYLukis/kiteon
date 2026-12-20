@@ -184,7 +184,7 @@ export interface OrcaSessionOptionsResult {
   steering?: "inject" | "queue";
   fastModeSupport?: { supported: boolean; reason?: string };
   current?: OrcaSessionOptionsCurrent;
-  conversationCommands?: Array<{ name: string; description?: string }>;
+  conversationCommands?: ReadonlyArray<string | { name?: string; description?: string }>;
   contextUsage?: {
     current?: {
       window?: { tokens?: number };

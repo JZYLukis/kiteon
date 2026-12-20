@@ -383,7 +383,7 @@ export function translateJournalItem(
 ): TranslatedJournalItem {
   const body = item.body;
   const kind = asString(body.kind) ?? "unknown";
-  const ts = asNumber(item.observedAt) ?? Date.now();
+  const ts = Math.trunc(asNumber(item.observedAt) ?? Date.now());
   const baseEvent = (eventKind: ThreadEventKind, payload: Record<string, unknown>) => ({
     ts,
     threadId,

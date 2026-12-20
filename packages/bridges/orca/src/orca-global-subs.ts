@@ -2,14 +2,17 @@ import { asRecord } from "@kiteon/bridge-sdk";
 import { ClientSubscriber } from "@kiteon/daemon";
 import { OrcaCatalogCache } from "./orca-catalog.js";
 import {
+  broadcastEnginesUpdated,
   broadcastWorkspacesUpdated,
   diffAndBroadcastThreads,
   snapshotThreadDigests,
   snapshotWorkspacesKey,
 } from "./orca-events.js";
 import { formatOrcaErrorForLog } from "./orca-rpc-helpers.js";
+import { BridgedOrcaThread } from "./orca-stream.js";
+import { buildSessionConfigSnapshot } from "./orca-translator.js";
 import { OrcaSubscriptionHandle, OrcaTransport } from "./orca-transport.js";
-import { OrcaSessionTabsSnapshot } from "./orca-types.js";
+import { OrcaSessionOptionsResult, OrcaSessionTabsSnapshot } from "./orca-types.js";
 
 export function handleOrcaTabsStreamEvent(params: {
   ev: unknown;
@@ -92,4 +95,47 @@ export async function attachOrcaGlobalSubscriptions(params: {
       onLog?.("warn", `Orca global subscription '${name}' failed: ${formatOrcaErrorForLog(settled.reason)}`);
     }
   }
+}
+
+export function warmOrcaModelCatalog(params: {
+  transport: OrcaTransport;
+  catalog: OrcaCatalogCache;
+  clients: Set<ClientSubscriber>;
+  hostCapabilities: readonly string[];
+  defaultEngineId?: string;
+  isShuttingDown: () => boolean;
+  onLog?: (level: "info" | "warn" | "error", message: string) => void;
+}): void {
+  const { transport, catalog, clients, hostCapabilities, defaultEngineId, isShuttingDown, onLog } = params;
+  void catalog
+    .probeModels(transport, { force: false, hostCapabilities }, onLog)
+    .then((updated) => {
+      if (!updated || isShuttingDown()) return;
+      const engines = catalog.listEngines();
+      const defId = defaultEngineId && engines.some((e) => e.id === defaultEngineId) ? defaultEngineId : (engines[0]?.id ?? "");
+      onLog?.("info", `Orca model catalog warmed: ${catalog.modelsByAgent.size}/${engines.length} engine(s)`);
+      broadcastEnginesUpdated(clients, engines, defId);
+    })
+    .catch(() => undefined);
+}
+
+export function applyOrcaSessionOptionsToThread(params: {
+  state: BridgedOrcaThread;
+  opts: OrcaSessionOptionsResult;
+  catalog: OrcaCatalogCache;
+  clients: Set<ClientSubscriber>;
+  includeBotHome: boolean;
+  defaultEngineId?: string;
+}): void {
+  const { state, opts, catalog, clients, includeBotHome, defaultEngineId } = params;
+  const engines = catalog.listEngines();
+  const fallbackDef = defaultEngineId && engines.some((e) => e.id === defaultEngineId) ? defaultEngineId : (engines[0]?.id ?? "");
+  const agent = catalog.listVisibleThreads(includeBotHome).find((t) => t.threadId === state.threadId)?.activeEngineId ?? fallbackDef;
+  if (catalog.backfillModelsFromOptions(agent, opts.models)) {
+    const nextEngines = catalog.listEngines();
+    const nextDef = defaultEngineId && nextEngines.some((e) => e.id === defaultEngineId) ? defaultEngineId : (nextEngines[0]?.id ?? "");
+    broadcastEnginesUpdated(clients, nextEngines, nextDef);
+  }
+  state.config = buildSessionConfigSnapshot(opts, undefined, catalog.modelsByAgent.get(agent));
+  if (opts.steering === "inject" || opts.steering === "queue") state.steeringMode = opts.steering;
 }

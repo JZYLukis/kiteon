@@ -14,7 +14,7 @@ import {
 import { ORCA_KITEON_CLIENT_CAPABILITIES } from "./orca-capabilities.js";
 import { OrcaCatalogCache } from "./orca-catalog.js";
 import { selectMatchingOrcaDirectEndpoint } from "./orca-catalog-usage.js";
-import { attachOrcaGlobalSubscriptions } from "./orca-global-subs.js";
+import { applyOrcaSessionOptionsToThread, attachOrcaGlobalSubscriptions, warmOrcaModelCatalog } from "./orca-global-subs.js";
 import { fetchOrcaThreadHistoryPage } from "./orca-history.js";
 import { buildCancelEnvelope, buildSetOptionEnvelope, OrcaOperationTracker } from "./orca-mutation.js";
 import { classifyOrcaEndpointKind, readOrcaPairingCredentials, runOrcaPairingHandshake, saveOrcaPairingCredentials } from "./orca-pairing.js";
@@ -32,7 +32,7 @@ import {
   applyExternalOlderHint, BridgedOrcaThread, emitAsyncQuestionUpdated, executeOrcaReplyPermission,
   handleJournalStreamEvent, OrcaStreamDeps, syncThreadStatusDerivedState,
 } from "./orca-stream.js";
-import { buildSessionConfigSnapshot, decodeCasRequestId, OrcaTextAppendReader } from "./orca-translator.js";
+import { decodeCasRequestId, OrcaTextAppendReader } from "./orca-translator.js";
 import { OrcaSubscriptionHandle, OrcaTransport, OrcaWebSocketFactory } from "./orca-transport.js";
 import { OrcaCipherSuite, OrcaPairingCredentials, OrcaSessionOptionsResult } from "./orca-types.js";
 import {
@@ -200,7 +200,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     await this.catalog.refreshLightweight(this.transport, this.onLog);
     await this.attachGlobalSubscriptions();
     this.started = true;
-    void this.catalog.probeModels(this.transport, { force: false }, this.onLog).catch(() => undefined);
+    warmOrcaModelCatalog({ transport: this.transport, catalog: this.catalog, clients: this.clients, hostCapabilities: this.hostCapabilities, defaultEngineId: this.defaultEngineId, isShuttingDown: () => this.shuttingDown, onLog: this.onLog });
     this.catalog.triggerBackgroundUsageRefresh(this.transport, false);
     void this.syncDirectEndpointIfChanged();
   }
@@ -350,7 +350,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
   }
 
   async probeEngineModels(options?: { engineId?: string; force?: boolean }): Promise<EngineListResult> {
-    if (this.transport && !this.disconnectedAt && !this.authFailed) await this.catalog.probeModels(this.transport, options, this.onLog).catch(() => undefined);
+    if (this.transport && !this.disconnectedAt && !this.authFailed) await this.catalog.probeModels(this.transport, { ...options, hostCapabilities: this.hostCapabilities }, this.onLog).catch(() => undefined);
     return this.listEngines();
   }
 
@@ -505,11 +505,6 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     }
   }
 
-  private getCatalogModelsForThread(threadId: string) {
-    const agent = this.catalog.listVisibleThreads(this.includeBotHome).find((t) => t.threadId === threadId)?.activeEngineId ?? this.listEngines().defaultEngineId;
-    return this.catalog.modelsByAgent.get(agent);
-  }
-
   private syncStatusDerivedState(threadId: string): void {
     const state = this.threads.get(threadId);
     if (!state) return;
@@ -528,10 +523,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
           this.onLog?.("warn", `Orca agentSession.options failed for ${threadId}: ${formatOrcaErrorForLog(err)}`);
           return null;
         });
-      if (opts) {
-        state.config = buildSessionConfigSnapshot(opts, undefined, this.getCatalogModelsForThread(threadId));
-        if (opts.steering === "inject" || opts.steering === "queue") state.steeringMode = opts.steering;
-      }
+      if (opts) applyOrcaSessionOptionsToThread({ state, opts, catalog: this.catalog, clients: this.clients, includeBotHome: this.includeBotHome, defaultEngineId: this.defaultEngineId });
       if (!state.subHandle) {
         await this.attachThreadSubscription(state, false).catch((err) => {
           this.onLog?.("warn", `Orca agentSession.subscribe failed for ${threadId}: ${formatOrcaErrorForLog(err)}`);
@@ -649,10 +641,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
             return null;
           })
       : null;
-    if (opts) {
-      state.config = buildSessionConfigSnapshot(opts, undefined, this.getCatalogModelsForThread(threadId));
-      if (opts.steering === "inject" || opts.steering === "queue") state.steeringMode = opts.steering;
-    }
+    if (opts) applyOrcaSessionOptionsToThread({ state, opts, catalog: this.catalog, clients: this.clients, includeBotHome: this.includeBotHome, defaultEngineId: this.defaultEngineId });
     return state.config;
   }
 
