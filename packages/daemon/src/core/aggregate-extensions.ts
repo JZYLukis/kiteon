@@ -106,7 +106,7 @@ const NON_FATAL_APP_ERROR_CODES = new Set([
   "method_not_found",
 ]);
 
-function isSlotFatalError<TSlot extends ExtensionRouteSlot>(
+export function isSlotFatalError<TSlot extends ExtensionRouteSlot>(
   deps: AggregateExtensionDeps<TSlot>,
   err: unknown,
 ): boolean {
@@ -119,6 +119,7 @@ function isSlotFatalError<TSlot extends ExtensionRouteSlot>(
     if (
       NON_FATAL_APP_ERROR_CODES.has(code) ||
       code.startsWith("QUEUE_") ||
+      code.startsWith("WORK_ITEM_") ||
       code.startsWith("INVALID_") ||
       code.startsWith("UNSUPPORTED_") ||
       code.startsWith("agent_session_")

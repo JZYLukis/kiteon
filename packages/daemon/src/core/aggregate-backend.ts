@@ -25,6 +25,11 @@ import {
   WorkspaceDescriptor,
   WorkspaceDirectorySnapshot,
   WorkspaceFileDiffResult,
+  WorkItemAttachmentContent,
+  WorkItemDetail,
+  WorkItemReplyResult,
+  WorkItemsAttentionSnapshot,
+  WorkItemsListResult,
 } from "@kiteon/protocol";
 import {
   aggregateGetWorkspaceChanges,
@@ -34,15 +39,29 @@ import {
   mergeCapabilityExtensions,
 } from "./aggregate-extensions.js";
 import {
+  aggregateGetWorkItem,
+  aggregateListWorkItems,
+  aggregateMarkWorkItemsOpened,
+  aggregateReadWorkItemAttachment,
+  aggregateReplyWorkItem,
+  mergeWorkItemsAttentionSnapshots,
+  rewriteWorkItemsAttention,
+} from "./aggregate-work-items.js";
+import {
   BackendConnectionHealth,
   ClientSubscriber,
   createDaemonError,
   CreateWorkspaceOptions,
   EngineListResult,
+  GetWorkItemOptions,
   KiteonSessionBackend,
+  ListWorkItemsOptions,
+  MarkWorkItemsOpenedOptions,
   PermissionReplyExtra,
   QueueActionOptions,
   QueueActionResult,
+  ReadWorkItemAttachmentOptions,
+  ReplyWorkItemOptions,
   SendPromptOptions,
   SkipAsyncQuestionResult,
   SwitchEngineResult,
@@ -141,6 +160,7 @@ interface ConnectorSlot {
   lastCapabilities?: BackendCapabilitiesSnapshot;
   cachedEngines?: EngineListResult;
   cachedWorkspaces?: WorkspaceDirectorySnapshot;
+  cachedWorkItemsAttention?: WorkItemsAttentionSnapshot | null;
   cachedThreads: Map<string, ThreadSummary>;
   consecutiveFailures: number;
   broadcastProxy: ClientSubscriber | null;
@@ -481,9 +501,13 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       // Register ONE shared connection-level broadcast proxy per online connector,
       // then atomically publish the primed slot as online.
       const sharedProxy = this.createBroadcastProxy(slot);
+      const primedAttention = backend.getWorkItemsAttention?.() ?? null;
       slot.lastCapabilities = nextCapabilities;
       if (primedEngines) slot.cachedEngines = primedEngines;
       if (primedWorkspaces) slot.cachedWorkspaces = primedWorkspaces;
+      slot.cachedWorkItemsAttention = primedAttention
+        ? rewriteWorkItemsAttention(encodeNamespacedId, slot.connectorId, primedAttention)
+        : null;
       slot.backend = backend;
       slot.broadcastProxy = sharedProxy;
       slot.lastError = undefined;
@@ -523,6 +547,8 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
     slot.backend = null;
     slot.broadcastProxy = null;
     slot.threadProxies.clear();
+    const hadAttention = (slot.cachedWorkItemsAttention?.totalNeedsAttention ?? 0) > 0;
+    slot.cachedWorkItemsAttention = null;
     slot.consecutiveFailures = 0;
     this.log("warn", `Connector "${slot.connectorId}" transitioned offline: ${slot.lastError}`);
     if (prevBackend && prevBroadcast) {
@@ -542,6 +568,16 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
         engines: mergedEngines.engines,
         defaultEngineId: mergedEngines.defaultEngineId,
       });
+      if (hadAttention) {
+        const attention =
+          mergeWorkItemsAttentionSnapshots(this.slots) ?? {
+            byWorkspace: {},
+            byOwner: {},
+            totalNeedsAttention: 0,
+            updatedAt: Date.now(),
+          };
+        this.broadcastAll({ type: "work_items_updated", attention });
+      }
     }
   }
 
@@ -855,6 +891,35 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
               projects: merged.projects,
               workspaces: merged.workspaces,
             });
+            return;
+          }
+          case "work_items_updated": {
+            slot.cachedWorkItemsAttention = rewriteWorkItemsAttention(
+              encodeNamespacedId,
+              slot.connectorId,
+              msg.attention,
+            );
+            const merged = mergeWorkItemsAttentionSnapshots(this.slots);
+            if (merged) {
+              this.broadcastAll({
+                type: "work_items_updated",
+                attention: merged,
+                ...(msg.changedWorkspaceIds
+                  ? {
+                      changedWorkspaceIds: msg.changedWorkspaceIds.map((id) =>
+                        encodeNamespacedId(slot.connectorId, id),
+                      ),
+                    }
+                  : {}),
+                ...(msg.changedItemIds
+                  ? {
+                      changedItemIds: msg.changedItemIds.map((id) =>
+                        encodeNamespacedId(slot.connectorId, id),
+                      ),
+                    }
+                  : {}),
+              });
+            }
             return;
           }
           default:
@@ -1647,6 +1712,30 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
 
   getWorkspaceFileDiff(options: WorkspaceFileDiffOptions): Promise<WorkspaceFileDiffResult> {
     return aggregateGetWorkspaceFileDiff(this.getExtensionDeps(), options);
+  }
+
+  listWorkItems(options: ListWorkItemsOptions): Promise<WorkItemsListResult> {
+    return aggregateListWorkItems(this.getExtensionDeps(), this.slots, options);
+  }
+
+  getWorkItem(options: GetWorkItemOptions): Promise<WorkItemDetail> {
+    return aggregateGetWorkItem(this.getExtensionDeps(), options);
+  }
+
+  replyWorkItem(options: ReplyWorkItemOptions): Promise<WorkItemReplyResult> {
+    return aggregateReplyWorkItem(this.getExtensionDeps(), options);
+  }
+
+  readWorkItemAttachment(options: ReadWorkItemAttachmentOptions): Promise<WorkItemAttachmentContent> {
+    return aggregateReadWorkItemAttachment(this.getExtensionDeps(), options);
+  }
+
+  markWorkItemsOpened(options: MarkWorkItemsOpenedOptions): Promise<{ seenEventId?: string }> {
+    return aggregateMarkWorkItemsOpened(this.getExtensionDeps(), options);
+  }
+
+  getWorkItemsAttention(): WorkItemsAttentionSnapshot | null {
+    return mergeWorkItemsAttentionSnapshots(this.slots);
   }
 
   private aggregateCapabilityKey(

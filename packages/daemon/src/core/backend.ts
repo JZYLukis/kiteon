@@ -18,6 +18,12 @@ import {
   WorkspaceDirectorySnapshot,
   WorkspaceFileDiffResult,
   WorkspaceKind,
+  WorkItemAttachmentContent,
+  WorkItemAttachmentKind,
+  WorkItemDetail,
+  WorkItemReplyResult,
+  WorkItemsAttentionSnapshot,
+  WorkItemsListResult,
 } from "@kiteon/protocol";
 import { KiteonDaemonIdentityHost } from "./identity-host.js";
 
@@ -43,6 +49,50 @@ export interface WorkspaceFileDiffOptions {
   staged?: boolean;
   oldPath?: string;
   baseRef?: string;
+}
+
+export interface ListWorkItemsOptions {
+  workspaceId?: string;
+  threadId?: string;
+  ownerId?: string;
+  needsAttentionOnly?: boolean;
+  closedCursor?: string;
+  closedOnly?: boolean;
+}
+
+export interface GetWorkItemOptions {
+  itemRef: string;
+  workspaceId?: string;
+  threadId?: string;
+  ownerId?: string;
+  beforeCursor?: string;
+}
+
+export interface ReplyWorkItemOptions {
+  itemId: string;
+  workspaceId?: string;
+  threadId?: string;
+  text: string;
+  promptId?: string;
+  skippedIndices?: number[];
+  plainComment?: boolean;
+  clientRequestId?: string;
+}
+
+export interface ReadWorkItemAttachmentOptions {
+  itemId: string;
+  workspaceId?: string;
+  threadId?: string;
+  attachmentRef: string;
+  kind: WorkItemAttachmentKind;
+  offset?: number;
+  length?: number;
+}
+
+export interface MarkWorkItemsOpenedOptions {
+  workspaceId?: string;
+  ownerId?: string;
+  seenEventId?: string;
 }
 
 export interface CreateWorkspaceOptions {
@@ -183,6 +233,12 @@ export interface KiteonSessionBackend extends KiteonDaemonIdentityHost {
   getConnectionHealth?(): Promise<BackendConnectionHealth> | BackendConnectionHealth;
   getWorkspaceChanges?(options: WorkspaceChangesOptions): Promise<WorkspaceChangesSnapshot> | WorkspaceChangesSnapshot;
   getWorkspaceFileDiff?(options: WorkspaceFileDiffOptions): Promise<WorkspaceFileDiffResult> | WorkspaceFileDiffResult;
+  listWorkItems?(options: ListWorkItemsOptions): Promise<WorkItemsListResult> | WorkItemsListResult;
+  getWorkItem?(options: GetWorkItemOptions): Promise<WorkItemDetail> | WorkItemDetail;
+  replyWorkItem?(options: ReplyWorkItemOptions): Promise<WorkItemReplyResult> | WorkItemReplyResult;
+  readWorkItemAttachment?(options: ReadWorkItemAttachmentOptions): Promise<WorkItemAttachmentContent> | WorkItemAttachmentContent;
+  markWorkItemsOpened?(options: MarkWorkItemsOpenedOptions): Promise<{ seenEventId?: string }> | { seenEventId?: string };
+  getWorkItemsAttention?(): WorkItemsAttentionSnapshot | null;
 
   shutdown(): Promise<void>;
 }

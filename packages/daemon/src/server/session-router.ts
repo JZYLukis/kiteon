@@ -625,6 +625,10 @@ export class KiteonSessionRouter {
             paired: true,
           };
           this.sendJsonSafe(sock, ready);
+          const initialAttention = this.core.getWorkItemsAttention?.() ?? null;
+          if (initialAttention && subscriber) {
+            subscriber.send({ type: "work_items_updated", attention: initialAttention });
+          }
         } catch (err) {
           failAndClose("INVALID_FRAME", err instanceof Error ? err.message : "Invalid client_auth");
         }
@@ -1144,6 +1148,82 @@ export class KiteonSessionRouter {
             ...(msg.baseRef !== undefined ? { baseRef: msg.baseRef } : {}),
           });
           sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...diffResult } });
+          return;
+        }
+        case "list_work_items": {
+          const result = this.core.listWorkItems
+            ? await this.core.listWorkItems({
+                ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+                ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+                ...(msg.ownerId !== undefined ? { ownerId: msg.ownerId } : {}),
+                ...(msg.needsAttentionOnly !== undefined ? { needsAttentionOnly: msg.needsAttentionOnly } : {}),
+                ...(msg.closedCursor !== undefined ? { closedCursor: msg.closedCursor } : {}),
+                ...(msg.closedOnly !== undefined ? { closedOnly: msg.closedOnly } : {}),
+              })
+            : { supported: false, items: [], counts: {} };
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...result } });
+          return;
+        }
+        case "get_work_item": {
+          if (!this.core.getWorkItem) {
+            throw createDaemonError("UNSUPPORTED_BY_BACKEND", "Work items are not supported by this backend");
+          }
+          const detail = await this.core.getWorkItem({
+            itemRef: msg.itemRef,
+            ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+            ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+            ...(msg.ownerId !== undefined ? { ownerId: msg.ownerId } : {}),
+            ...(msg.beforeCursor !== undefined ? { beforeCursor: msg.beforeCursor } : {}),
+          });
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { detail } });
+          return;
+        }
+        case "reply_work_item": {
+          if (!this.core.replyWorkItem) {
+            throw createDaemonError("UNSUPPORTED_BY_BACKEND", "Work items are not supported by this backend");
+          }
+          const result = await this.core.replyWorkItem({
+            itemId: msg.itemId,
+            ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+            ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+            text: msg.text,
+            ...(msg.promptId !== undefined ? { promptId: msg.promptId } : {}),
+            ...(msg.skippedIndices !== undefined ? { skippedIndices: msg.skippedIndices } : {}),
+            ...(msg.plainComment !== undefined ? { plainComment: msg.plainComment } : {}),
+            ...(msg.clientRequestId !== undefined ? { clientRequestId: msg.clientRequestId } : {}),
+          });
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...result } });
+          return;
+        }
+        case "read_work_item_attachment": {
+          if (!this.core.readWorkItemAttachment) {
+            throw createDaemonError(
+              "UNSUPPORTED_BY_BACKEND",
+              "Work item attachments are not supported by this backend",
+            );
+          }
+          const content = await this.core.readWorkItemAttachment({
+            itemId: msg.itemId,
+            ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+            ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+            attachmentRef: msg.attachmentRef,
+            kind: msg.kind,
+            ...(msg.offset !== undefined ? { offset: msg.offset } : {}),
+            ...(msg.length !== undefined ? { length: msg.length } : {}),
+          });
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { content } });
+          return;
+        }
+        case "mark_work_items_opened": {
+          if (!this.core.markWorkItemsOpened) {
+            throw createDaemonError("UNSUPPORTED_BY_BACKEND", "Work items are not supported by this backend");
+          }
+          const result = await this.core.markWorkItemsOpened({
+            ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+            ...(msg.ownerId !== undefined ? { ownerId: msg.ownerId } : {}),
+            ...(msg.seenEventId !== undefined ? { seenEventId: msg.seenEventId } : {}),
+          });
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...result } });
           return;
         }
       }
