@@ -34,6 +34,37 @@ export interface AggregateExtensionDeps<TSlot extends ExtensionRouteSlot> {
   recordSlotFailure: (slot: TSlot, err: unknown) => void;
 }
 
+export function rewriteActivityCardEventPayload(
+  encode: (connectorId: string, rawId: string) => string,
+  connectorId: string,
+  rawPayload: Record<string, unknown>,
+): Record<string, unknown> {
+  const isBareNumber = (val: string) => /^[1-9]\d{0,9}$/.test(val);
+  let mutated = false;
+  const next: Record<string, unknown> = { ...rawPayload };
+  if (typeof next.targetThreadId === "string" && next.targetThreadId.length > 0) {
+    next.targetThreadId = encode(connectorId, next.targetThreadId);
+    mutated = true;
+  }
+  if (typeof next.targetItemRef === "string" && next.targetItemRef.length > 0 && !isBareNumber(next.targetItemRef)) {
+    next.targetItemRef = encode(connectorId, next.targetItemRef);
+    mutated = true;
+  }
+  if (Array.isArray(next.items)) {
+    const rewrittenItems = next.items.map((rawItem) => {
+      if (!rawItem || typeof rawItem !== "object") return rawItem;
+      const item = rawItem as Record<string, unknown>;
+      if (typeof item.itemRef === "string" && item.itemRef.length > 0 && !isBareNumber(item.itemRef)) {
+        mutated = true;
+        return { ...item, itemRef: encode(connectorId, item.itemRef) };
+      }
+      return rawItem;
+    });
+    if (mutated) next.items = rewrittenItems;
+  }
+  return mutated ? next : rawPayload;
+}
+
 export function mergeCapabilityExtensions(
   onlineCaps: readonly BackendCapabilitiesSnapshot[],
 ): BackendCapabilityExtensions | undefined {

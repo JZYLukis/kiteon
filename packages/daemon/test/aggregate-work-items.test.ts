@@ -191,6 +191,27 @@ test("AggregateSessionBackend namespaces work items across connectors with zero 
       const opened = await agg.markWorkItemsOpened({ workspaceId: wsA, seenEventId: "e55" });
       assert.equal(opened.seenEventId, "e55");
 
+      // Verify activity_card event rewriting namespaces targetThreadId & non-numeric itemRefs while keeping "28" bare
+      const { rewriteActivityCardEventPayload } = await import("../src/core/aggregate-extensions.js");
+      const rewrittenCard = rewriteActivityCardEventPayload(encodeNamespacedId, "orca-a", {
+        cardId: "orca-card:c1",
+        cardKind: "work_item_prompt",
+        collapsible: false,
+        title: "Need ok",
+        timestamp: 1000,
+        targetThreadId: "th_w1",
+        targetItemRef: "itm_28",
+        items: [
+          { itemRef: "itm_28", number: 28, title: "A", status: "needs_attention" },
+          { itemRef: "28", number: 28, title: "B", status: "needs_attention" },
+        ],
+      });
+      assert.equal(rewrittenCard.targetThreadId, encodeNamespacedId("orca-a", "th_w1"));
+      assert.equal(rewrittenCard.targetItemRef, encodeNamespacedId("orca-a", "itm_28"));
+      const items = rewrittenCard.items as Array<{ itemRef: string }>;
+      assert.equal(items[0]?.itemRef, encodeNamespacedId("orca-a", "itm_28"));
+      assert.equal(items[1]?.itemRef, "28");
+
       // Cross-connector ID mismatch must be rejected
       await assert.rejects(
         () => agg.getWorkItem({ itemRef: detailA.summary.itemId, workspaceId: wsB }),

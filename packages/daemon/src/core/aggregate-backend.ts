@@ -37,6 +37,7 @@ import {
   aggregatePerformQueueAction,
   aggregateSkipAsyncQuestion,
   mergeCapabilityExtensions,
+  rewriteActivityCardEventPayload,
 } from "./aggregate-extensions.js";
 import {
   aggregateGetWorkItem,
@@ -755,6 +756,8 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       if (mutated) {
         payload = nextPayload;
       }
+    } else if (ev.kind === "activity_card") {
+      payload = rewriteActivityCardEventPayload(encodeNamespacedId, slot.connectorId, ev.payload);
     }
     return {
       ...ev,
