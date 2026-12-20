@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:io' show HttpClient;
 import 'dart:typed_data';
 
@@ -646,6 +647,10 @@ class KiteonClient {
                 return;
               }
               if (_phase == _HandshakePhase.established) {
+                developer.log(
+                  '[KiteonClient] closing on frame error: ${err.runtimeType}: $err',
+                  name: 'kiteon_client',
+                );
                 _terminateSocket(
                     errorState: true,
                     reason: 'Decryption or frame validation failed: $err');

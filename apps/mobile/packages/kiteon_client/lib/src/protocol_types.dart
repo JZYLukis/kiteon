@@ -1260,17 +1260,22 @@ class ConfigOption {
 
   factory ConfigOption.fromJson(Map<String, Object?> json) {
     final rawOpts = json['options'];
+    final parsedOpts = <ConfigOptionValue>[];
+    if (rawOpts is List) {
+      for (final m in rawOpts.whereType<Map<Object?, Object?>>()) {
+        try {
+          parsedOpts.add(ConfigOptionValue.fromJson(_castMap(m)));
+        } on FormatException {
+          // Skip malformed optional option value rather than tearing down the session.
+        }
+      }
+    }
     return ConfigOption(
       id: _reqString(json, 'id'),
       name: _reqString(json, 'name'),
       category: _optString(json, 'category'),
       currentValue: _optString(json, 'currentValue') ?? '',
-      options: rawOpts is List
-          ? rawOpts
-              .whereType<Map<Object?, Object?>>()
-              .map((m) => ConfigOptionValue.fromJson(_castMap(m)))
-              .toList(growable: false)
-          : const [],
+      options: parsedOpts,
     );
   }
 }
@@ -2001,21 +2006,31 @@ class SessionConfigSnapshot {
   factory SessionConfigSnapshot.fromJson(Map<String, Object?> json) {
     final rawConfig = json['configOptions'];
     final rawCmds = json['availableCommands'];
+    final parsedConfig = <ConfigOption>[];
+    if (rawConfig is List) {
+      for (final m in rawConfig.whereType<Map<Object?, Object?>>()) {
+        try {
+          parsedConfig.add(ConfigOption.fromJson(_castMap(m)));
+        } on FormatException {
+          // Skip malformed optional config entry rather than tearing down the session.
+        }
+      }
+    }
+    final parsedCmds = <SlashCommandInfo>[];
+    if (rawCmds is List) {
+      for (final m in rawCmds.whereType<Map<Object?, Object?>>()) {
+        try {
+          parsedCmds.add(SlashCommandInfo.fromJson(_castMap(m)));
+        } on FormatException {
+          // Skip malformed slash command entry (e.g. `{}`) rather than tearing down the session.
+        }
+      }
+    }
     return SessionConfigSnapshot(
       currentModelId: _optString(json, 'currentModelId'),
       currentModeId: _optString(json, 'currentModeId'),
-      configOptions: rawConfig is List
-          ? rawConfig
-              .whereType<Map<Object?, Object?>>()
-              .map((m) => ConfigOption.fromJson(_castMap(m)))
-              .toList(growable: false)
-          : const [],
-      availableCommands: rawCmds is List
-          ? rawCmds
-              .whereType<Map<Object?, Object?>>()
-              .map((m) => SlashCommandInfo.fromJson(_castMap(m)))
-              .toList(growable: false)
-          : const [],
+      configOptions: parsedConfig,
+      availableCommands: parsedCmds,
       contextUsed: _optInt(json, 'contextUsed'),
       contextSize: _optInt(json, 'contextSize'),
     );

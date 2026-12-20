@@ -315,5 +315,34 @@ void main() {
       final connRt = ConnectorCapabilitySummary.fromJson(conn.toJson());
       expect(connRt.extensions?.workspaceDiff, isTrue);
     });
+
+    test('LIVE-P0-01 defensive: skips malformed SlashCommandInfo and ConfigOptionValue entries inside SessionConfigSnapshot', () {
+      final snap = SessionConfigSnapshot.fromJson({
+        'currentModeId': 'default',
+        'configOptions': [
+          {
+            'id': 'model',
+            'name': 'Model',
+            'currentValue': 'm1',
+            'options': [
+              <String, Object?>{},
+              {'value': 'm1', 'name': 'Model 1'},
+              {'value': 123, 'name': 'Bad Value'},
+            ],
+          },
+          <String, Object?>{},
+        ],
+        'availableCommands': [
+          <String, Object?>{},
+          {'name': 'clear'},
+          {'description': 'missing name'},
+          {'name': 'compact', 'description': 'Compact thread'},
+        ],
+      });
+      expect(snap.configOptions.length, 1);
+      expect(snap.configOptions.single.options.map((o) => o.value).toList(), ['m1']);
+      expect(snap.availableCommands.map((c) => c.name).toList(), ['clear', 'compact']);
+      expect(snap.availableCommands.last.description, 'Compact thread');
+    });
   });
 }
