@@ -8,6 +8,7 @@ export const BACKEND_EXTENSION_KEYS = [
   "asyncQuestions",
   "workItems",
   "workItemAttachments",
+  "activityCards",
 ] as const;
 
 export type BackendExtensionKey = (typeof BACKEND_EXTENSION_KEYS)[number];

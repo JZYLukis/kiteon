@@ -36,7 +36,7 @@ export const MAX_WORK_ITEM_TEXT_CHARS = 65536;
 export const MAX_WORK_ITEM_PROMPT_ID_CHARS = 128;
 export const MAX_WORK_ITEM_CLIENT_REQ_ID_CHARS = 128;
 export const MAX_WORK_ITEM_SKIPPED_INDICES = 20;
-export const MAX_WORK_ITEM_ATTACHMENT_REF_CHARS = 512;
+export const MAX_WORK_ITEM_ATTACHMENT_REF_CHARS = 4096;
 export const MAX_WORK_ITEM_ATTACHMENT_READ_BYTES = 262144;
 export const MAX_WORK_ITEM_CURSOR_CHARS = 256;
 
@@ -108,6 +108,8 @@ export interface WorkItemSummary {
   waitReason?: string;
   needsAttention: boolean;
   attentionPreview?: string;
+  /** Optional structured single/multi-choice prompt from list views (zero N+1 RPC). */
+  quickPrompt?: WorkItemDecisionPrompt;
   snoozedUntil?: number;
   version: number;
   lastEventId?: string;

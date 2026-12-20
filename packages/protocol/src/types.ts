@@ -424,6 +424,7 @@ export type ThreadEventKind =
   | "turn_completed"
   | "server_queue_updated"
   | "async_question_updated"
+  | "activity_card"
   | "error";
 
 export interface EventRecord {
