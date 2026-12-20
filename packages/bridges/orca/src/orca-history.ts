@@ -6,6 +6,7 @@ import {
   extractCursor,
   orcaCursorsEqual,
 } from "./orca-stream.js";
+import { filterQuietOrcaJournalItems } from "./orca-quiet-turns.js";
 import { translateJournalItem } from "./orca-translator.js";
 import { OrcaTransport } from "./orca-transport.js";
 import { OrcaJournalRenderItem } from "./orca-types.js";
@@ -17,9 +18,10 @@ export async function fetchOrcaThreadHistoryPage(params: {
   historyCursor: string;
   syncEpoch?: string;
   transport: OrcaTransport | null;
+  isBotThread?: boolean;
   onLog?: (level: "info" | "warn" | "error", message: string) => void;
 }): Promise<ThreadHistoryPage> {
-  const { state, historyCursor, syncEpoch, transport, onLog } = params;
+  const { state, historyCursor, syncEpoch, transport, isBotThread, onLog } = params;
   if (syncEpoch !== undefined && syncEpoch !== state.timeline.syncEpoch) {
     throw createBridgeError("SYNC_EPOCH_CHANGED", "Timeline changed while reading older history");
   }
@@ -84,10 +86,11 @@ export async function fetchOrcaThreadHistoryPage(params: {
       const sorted = [...rawItems].sort((a, b) =>
         a.sequence !== b.sequence ? a.sequence - b.sequence : (a.sequenceIndex ?? 0) - (b.sequenceIndex ?? 0),
       );
+      const filtered = filterQuietOrcaJournalItems(sorted, { isBotThread: isBotThread === true });
       const scratchTexts = new Map<string, string>();
       const translatedEvents = [];
-      for (const item of sorted) {
-        const translated = translateJournalItem(item, state.threadId, "seg_1", scratchTexts);
+      for (const item of filtered) {
+        const translated = translateJournalItem(item, state.threadId, "seg_1", scratchTexts, { isBotThread: isBotThread === true });
         for (const ev of translated.events) {
           translatedEvents.push(ev);
         }

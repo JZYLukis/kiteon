@@ -24,13 +24,17 @@ interface ParsedFileSection {
   hasHunks: boolean;
 }
 
+function normalizeWindowsDiffPath(raw: string): string {
+  return /^\/[A-Za-z]:\//.test(raw) ? raw.slice(1) : raw;
+}
+
 function stripDiffPrefix(rawPath: string): string {
   const cleaned = rawPath.trim().replace(/^"(.*)"$/, "$1");
   if (cleaned === "/dev/null") return "";
   if (cleaned.startsWith("a/") || cleaned.startsWith("b/")) {
-    return cleaned.slice(2);
+    return normalizeWindowsDiffPath(cleaned.slice(2));
   }
-  return cleaned;
+  return normalizeWindowsDiffPath(cleaned);
 }
 
 function parseDiffGitHeader(line: string): { oldPath: string; newPath: string } | null {
@@ -67,7 +71,7 @@ function parseBinaryFilesPath(line: string): string | null {
 }
 
 function finalizeSection(section: ParsedFileSection, fallbackPath?: string): DiffContent | null {
-  const resolvedPath = section.path || fallbackPath || "changes";
+  const resolvedPath = normalizeWindowsDiffPath(section.path || fallbackPath || "changes");
   if (section.isBinary) {
     return {
       path: resolvedPath,
@@ -309,7 +313,7 @@ export function parseUnifiedPatchToDiffContents(
   }
 
   if (diffs.length === 0 && options?.itemPath && patchText.includes("[truncated")) {
-    return [{ path: options.itemPath, newText: patchText.slice(0, 4096) }];
+    return [{ path: normalizeWindowsDiffPath(options.itemPath), newText: patchText.slice(0, 4096) }];
   }
   return diffs;
 }
@@ -324,7 +328,7 @@ export function convertEditPatchHunksToDiffContents(
   if (!editPatch || !Array.isArray(editPatch.hunks) || editPatch.hunks.length === 0) {
     return [];
   }
-  const filePath = editPatch.path || editPatch.filePath || fallbackPath;
+  const filePath = normalizeWindowsDiffPath(editPatch.path || editPatch.filePath || fallbackPath);
   const oldLines: string[] = [];
   const newLines: string[] = [];
 

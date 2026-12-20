@@ -110,11 +110,11 @@ export function warmOrcaModelCatalog(params: {
   void catalog
     .probeModels(transport, { force: false, hostCapabilities }, onLog)
     .then((updated) => {
-      if (!updated || isShuttingDown()) return;
+      if (isShuttingDown()) return;
       const engines = catalog.listEngines();
       const defId = defaultEngineId && engines.some((e) => e.id === defaultEngineId) ? defaultEngineId : (engines[0]?.id ?? "");
-      onLog?.("info", `Orca model catalog warmed: ${catalog.modelsByAgent.size}/${engines.length} engine(s)`);
-      broadcastEnginesUpdated(clients, engines, defId);
+      onLog?.("info", `Orca model catalog warmup done: ${catalog.modelsByAgent.size}/${engines.length} engine(s)`);
+      if (updated) broadcastEnginesUpdated(clients, engines, defId);
     })
     .catch(() => undefined);
 }

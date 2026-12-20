@@ -350,6 +350,32 @@ export type OrcaGitDiffResult =
       tooLarge?: boolean;
     };
 
+export interface OrcaAgentListVerdict {
+  listed: boolean;
+  status?: string;
+  unread?: boolean;
+  sortAt?: number;
+  title?: string;
+  clearable?: boolean;
+  childOf?: string;
+  foldedChild?: boolean;
+}
+
+export interface OrcaWorktreeAgentRow {
+  paneKey?: string;
+  orcaSessionId?: string;
+  parentPaneKey?: string | null;
+  activity?: OrcaAgentListVerdict;
+}
+
+export interface OrcaAgentRowMeta {
+  parentPaneKey?: string | null;
+  listed?: boolean;
+  childOf?: string;
+  foldedChild?: boolean;
+  verdictTitle?: string;
+}
+
 export interface OrcaWorktreeRecord {
   id: string;
   path: string;
@@ -368,6 +394,7 @@ export interface OrcaWorktreeRecord {
   updatedAt?: number;
   createdAt?: number;
   pinned?: boolean;
+  agents?: OrcaWorktreeAgentRow[];
 }
 
 export interface OrcaProjectRecord {

@@ -23,6 +23,7 @@ import {
   executeOrcaQueueAction, executeSkipAsyncQuestion,
   projectAsyncQuestionFromStatus, resetOrcaThreadQueueState,
 } from "./orca-queue.js";
+import { OrcaQuietStreamBuffer } from "./orca-quiet-turns.js";
 import {
   executeOrcaArchiveWorkspace, executeOrcaCreateThread, executeOrcaCreateWorkspace,
   executeOrcaDeleteThread, executeOrcaRenameThread, executeOrcaRenameWorkspace,
@@ -102,6 +103,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
       buildThreadSummary: (state) => this.buildThreadSummaryForState(state),
       buildSegments: (state) => this.buildSegmentsForState(state),
       isThreadRunning: (tid) => this.catalog.isSessionRunning(tid),
+      isBotThread: (tid) => this.catalog.isAssistantThread(tid),
       getSteeringMode: (tid, stMode) => this.catalog.getSteeringModeForSession(tid, stMode),
       requestResubscribe: (state) => { void this.attachThreadSubscription(state, false).catch(() => undefined); },
       onLog: options.onLog,
@@ -436,6 +438,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
         config: { currentModeId: "default", configOptions: [], availableCommands: [] },
         queueState: createOrcaThreadQueueState(),
         asyncQuestion: null,
+        quietStreamBuffer: new OrcaQuietStreamBuffer(),
       };
       this.threads.set(threadId, state);
     }
@@ -552,7 +555,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
   async getThreadHistory(threadId: string, historyCursor: string, syncEpoch?: string): Promise<ThreadHistoryPage> {
     const state = this.getOrCreateThreadState(threadId);
     const transport = this.transport && !this.disconnectedAt && !this.authFailed ? this.transport : null;
-    return fetchOrcaThreadHistoryPage({ state, historyCursor, syncEpoch, transport, onLog: this.onLog });
+    return fetchOrcaThreadHistoryPage({ state, historyCursor, syncEpoch, transport, isBotThread: this.catalog.isAssistantThread(threadId), onLog: this.onLog });
   }
 
   unsubscribeThread(threadId: string, sub: ClientSubscriber): void {
@@ -663,7 +666,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     this.authEpoch += 1;
     this.clearStatusRetryTimer();
     for (const h of this.globalSubs.splice(0)) await h.unsubscribe().catch(() => undefined);
-    for (const t of this.threads.values()) await t.subHandle?.unsubscribe().catch(() => undefined);
+    for (const t of this.threads.values()) { t.quietStreamBuffer?.clear(); await t.subHandle?.unsubscribe().catch(() => undefined); }
     this.threads.clear(); this.clients.clear(); this.permissionMediator.clearAll(); this.catalog.clearAll(); this.transport?.close();
   }
 }

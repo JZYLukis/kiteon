@@ -6,7 +6,8 @@ import {
   WorkspaceReviewChecks,
   WorkspaceReviewState,
 } from "@kiteon/protocol";
-import { OrcaSessionTab, OrcaWorktreeRecord } from "./orca-types.js";
+import { cleanOrcaPromptTitle } from "./orca-orchestration-filter.js";
+import { OrcaAgentRowMeta, OrcaSessionTab, OrcaWorktreeRecord } from "./orca-types.js";
 
 function mapReviewState(raw: string | undefined): WorkspaceReviewState {
   const s = (raw ?? "").toLowerCase();
@@ -46,12 +47,44 @@ export function buildReviewBadge(wt: OrcaWorktreeRecord): WorkspaceReviewBadge |
 
 export function extractLatestPromptTitle(prompt: unknown): string | undefined {
   if (typeof prompt === "string") {
-    const trimmed = prompt.trim();
-    return trimmed.length > 0 ? trimmed : undefined;
+    return cleanOrcaPromptTitle(prompt);
   }
   const rec = asRecord(prompt);
   if (!rec) return undefined;
-  return asString(rec.text) ?? asString(rec.title) ?? asString(rec.summary);
+  const raw = asString(rec.text) ?? asString(rec.title) ?? asString(rec.summary);
+  return raw ? cleanOrcaPromptTitle(raw) : undefined;
+}
+
+function stripAgentSessionPrefix(value: string): string {
+  return value.startsWith("agent-session:") ? value.slice("agent-session:".length) : value;
+}
+
+export function extractWorktreeAgentMetaEntries(rawAgents: unknown): Array<[string, OrcaAgentRowMeta]> {
+  if (!Array.isArray(rawAgents)) return [];
+  const out: Array<[string, OrcaAgentRowMeta]> = [];
+  for (const raw of rawAgents) {
+    const rec = asRecord(raw);
+    if (!rec) continue;
+    const activity = asRecord(rec.activity);
+    const meta: OrcaAgentRowMeta = {
+      ...(typeof rec.parentPaneKey === "string" || rec.parentPaneKey === null
+        ? { parentPaneKey: rec.parentPaneKey as string | null }
+        : {}),
+      ...(typeof activity?.listed === "boolean" ? { listed: activity.listed } : {}),
+      ...(asString(activity?.childOf) ? { childOf: asString(activity?.childOf) } : {}),
+      ...(typeof activity?.foldedChild === "boolean" ? { foldedChild: activity.foldedChild } : {}),
+      ...(asString(activity?.title) ? { verdictTitle: asString(activity?.title) } : {}),
+    };
+    const keys = new Set<string>();
+    const orcaSid = asString(rec.orcaSessionId);
+    if (orcaSid) keys.add(stripAgentSessionPrefix(orcaSid));
+    const paneKey = asString(rec.paneKey);
+    if (paneKey) keys.add(stripAgentSessionPrefix(paneKey));
+    for (const k of keys) {
+      if (k) out.push([k, meta]);
+    }
+  }
+  return out;
 }
 
 export function extractOrcaTabId(tab: OrcaSessionTab | Record<string, unknown>): string | undefined {

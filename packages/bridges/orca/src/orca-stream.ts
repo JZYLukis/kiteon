@@ -23,6 +23,7 @@ import {
   resetOrcaThreadQueueState,
 } from "./orca-queue.js";
 import { assertOrcaMutationAccepted } from "./orca-rpc-helpers.js";
+import { filterQuietOrcaJournalItems, OrcaQuietStreamBuffer } from "./orca-quiet-turns.js";
 import { OrcaSubscriptionHandle, OrcaTransport } from "./orca-transport.js";
 import {
   buildLocalReceiptMeta,
@@ -64,6 +65,7 @@ export interface BridgedOrcaThread {
   queueState: OrcaThreadQueueState;
   steeringMode?: "inject" | "queue";
   asyncQuestion: AsyncQuestionNotice | null;
+  quietStreamBuffer?: OrcaQuietStreamBuffer;
 }
 
 export interface OrcaStreamDeps {
@@ -71,6 +73,7 @@ export interface OrcaStreamDeps {
   buildThreadSummary: (state: BridgedOrcaThread) => ThreadSummary;
   buildSegments: (state: BridgedOrcaThread) => EngineSegment[];
   isThreadRunning?: (threadId: string) => boolean;
+  isBotThread?: (threadId: string) => boolean;
   getSteeringMode?: (threadId: string, stateSteeringMode?: "inject" | "queue") => "inject" | "queue" | undefined;
   requestResubscribe: (state: BridgedOrcaThread) => void;
   onLog?: (level: "info" | "warn" | "error", message: string) => void;
@@ -257,6 +260,7 @@ function resetAndReconcileThread(
   state.activePermissionRequestIdByItemId.clear();
   state.resolvedPermissionRequestIdByItemId.clear();
   state.pendingPermissions.clear();
+  state.quietStreamBuffer?.clear();
   state.textAppendReader.reset(epoch);
   if (removedIds.length > 0) {
     state.textAppendReader.removeItems(removedIds);
@@ -299,11 +303,13 @@ export function ingestJournalItems(
   freshPendingIds?: Set<string>,
   fromSnapshotOrReset = false,
 ): boolean {
-  const ordered = fromSnapshotOrReset
+  const isBotThread = deps.isBotThread?.(state.threadId) ?? false;
+  const sorted = fromSnapshotOrReset
     ? [...items].sort((a, b) =>
         a.sequence !== b.sequence ? a.sequence - b.sequence : (a.sequenceIndex ?? 0) - (b.sequenceIndex ?? 0),
       )
     : items;
+  const ordered = fromSnapshotOrReset ? filterQuietOrcaJournalItems(sorted, { isBotThread }) : sorted;
   for (const rawItem of ordered) {
     const applied = state.textAppendReader.apply(rawItem);
     if (!applied.ok) {
@@ -317,7 +323,10 @@ export function ingestJournalItems(
       deps.requestResubscribe(state);
       return false;
     }
-    const translated = translateJournalItem(applied.item, state.threadId, "seg_1", state.previousTextByItemId);
+    if (!fromSnapshotOrReset) {
+      state.quietStreamBuffer?.noteItem(applied.item);
+    }
+    const translated = translateJournalItem(applied.item, state.threadId, "seg_1", state.previousTextByItemId, { isBotThread });
     if (translated.pendingPermission) {
       const perm = translated.pendingPermission;
       state.resolvedPermissionRequestIdByItemId.delete(rawItem.itemId);
@@ -357,7 +366,24 @@ export function ingestJournalItems(
       continue;
     }
     for (const ev of translated.events) {
-      const record = state.timeline.append({ threadId: state.threadId, segmentId: ev.segmentId, kind: ev.kind, payload: ev.payload, ts: ev.ts });
+      let emitPayload = ev.payload;
+      if (!fromSnapshotOrReset && state.quietStreamBuffer) {
+        if (ev.kind === "message_chunk" && typeof ev.payload.text === "string") {
+          const completed = applied.item.body.completedAt !== undefined;
+          const filteredText = state.quietStreamBuffer.filterDelta(rawItem.itemId, ev.payload.text, completed);
+          if (!filteredText) continue;
+          emitPayload = { ...ev.payload, text: filteredText };
+        } else if (ev.kind === "turn_completed") {
+          for (const flushed of state.quietStreamBuffer.flushAll()) {
+            const flushedRec = state.timeline.append({
+              threadId: state.threadId, segmentId: ev.segmentId, kind: "message_chunk",
+              payload: { text: flushed.text, itemId: flushed.itemId }, ts: ev.ts,
+            });
+            if (!quiet) for (const sub of state.subscribers) sub.send({ type: "event", event: flushedRec });
+          }
+        }
+      }
+      const record = state.timeline.append({ threadId: state.threadId, segmentId: ev.segmentId, kind: ev.kind, payload: emitPayload, ts: ev.ts });
       if (!quiet) for (const sub of state.subscribers) sub.send({ type: "event", event: record });
     }
   }

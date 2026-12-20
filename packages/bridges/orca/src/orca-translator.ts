@@ -15,6 +15,7 @@ import {
   ThreadEventKind,
 } from "@kiteon/protocol";
 import { buildSessionConfigSnapshot } from "./orca-config-snapshot.js";
+import { classifyOrcaJournalMessage, isInternalOrcaStatusBody } from "./orca-orchestration-filter.js";
 import { OrcaJournalRenderItem } from "./orca-types.js";
 import {
   convertEditPatchHunksToDiffContents,
@@ -380,6 +381,7 @@ export function translateJournalItem(
   threadId: string,
   segmentId: string,
   previousTextByItemId: Map<string, string>,
+  options?: { isBotThread?: boolean },
 ): TranslatedJournalItem {
   const body = item.body;
   const kind = asString(body.kind) ?? "unknown";
@@ -396,21 +398,55 @@ export function translateJournalItem(
     const role = asString(body.role) ?? "assistant";
     const fullText = extractMessageText(body.blocks);
     const prevText = previousTextByItemId.get(item.itemId) ?? "";
-    const delta = fullText.startsWith(prevText) ? fullText.slice(prevText.length) : fullText;
+    const classification = classifyOrcaJournalMessage(item, fullText, {
+      isBotThread: options?.isBotThread === true,
+    });
+    if (classification.action === "drop") {
+      previousTextByItemId.set(item.itemId, fullText);
+      return { events: [] };
+    }
+    if (classification.action === "tool_call") {
+      if (prevText && prevText === fullText) return { events: [] };
+      previousTextByItemId.set(item.itemId, fullText);
+      return {
+        events: [
+          baseEvent("tool_call", {
+            toolCallId: classification.toolCallId,
+            title: classification.title,
+            kind: "other",
+            status: "completed",
+            rawOutput: classification.rawOutput,
+          }),
+        ],
+      };
+    }
+
+    const effectiveText =
+      classification.action === "user_text" || classification.action === "assistant_text"
+        ? classification.text
+        : fullText;
+    const prevEffective =
+      classification.action === "assistant_text"
+        ? (previousTextByItemId.get(`display:${item.itemId}`) ?? "")
+        : prevText;
     previousTextByItemId.set(item.itemId, fullText);
+    if (classification.action === "assistant_text") {
+      previousTextByItemId.set(`display:${item.itemId}`, effectiveText);
+    }
 
     if (role === "user") {
       if (prevText && prevText === fullText) return { events: [] };
       return {
         events: [
           baseEvent("user_message", {
-            text: fullText,
+            text: effectiveText,
             itemId: item.itemId,
             ...(asString(body.clientMessageId) ? { clientMessageId: asString(body.clientMessageId) } : {}),
           }),
         ],
       };
     }
+    const delta = effectiveText.startsWith(prevEffective) ? effectiveText.slice(prevEffective.length) : effectiveText;
     if (!delta) return { events: [] };
     const eventKind: ThreadEventKind = role === "reasoning" ? "thought_chunk" : "message_chunk";
     return {
@@ -579,6 +615,7 @@ export function translateJournalItem(
   }
 
   if (kind === "status") {
+    if (isInternalOrcaStatusBody(body)) return { events: [] };
     const message = asString(body.message) ?? asString(body.text);
     if (!message) return { events: [] };
     return { events: [baseEvent("session_info", { message })] };

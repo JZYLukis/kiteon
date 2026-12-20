@@ -13,12 +13,14 @@ import {
   extractOrcaTabSessionId,
   extractOrcaTabType,
   extractOrcaTabUpdatedAt,
+  extractWorktreeAgentMetaEntries,
   isPositiveInt,
 } from "./orca-catalog-helpers.js";
 import { fetchOrcaAccountUsageReports, fetchOrcaAgentModelCatalog, fetchOrcaDirectEndpoints } from "./orca-catalog-usage.js";
 import { formatOrcaErrorForLog } from "./orca-rpc-helpers.js";
 import { OrcaTransport } from "./orca-transport.js";
 import {
+  OrcaAgentRowMeta,
   OrcaFolderWorkspaceRecord,
   OrcaLinkedPR,
   OrcaModelOption,
@@ -63,6 +65,7 @@ export class OrcaCatalogCache {
   readonly statusBySessionId = new Map<string, OrcaSessionStatusSummary>();
   readonly conversationNameBySessionId = new Map<string, string>();
   readonly tabRefBySessionId = new Map<string, { worktree: string; tabId: string }>();
+  readonly agentMetaBySessionId = new Map<string, OrcaAgentRowMeta>();
   readonly dirtyCountByWorktreeId = new Map<string, number>();
 
   private usageProviders: UsageProviderReport[] = [];
@@ -87,6 +90,7 @@ export class OrcaCatalogCache {
     this.statusBySessionId.clear();
     this.conversationNameBySessionId.clear();
     this.tabRefBySessionId.clear();
+    this.agentMetaBySessionId.clear();
     this.dirtyCountByWorktreeId.clear();
   }
 
@@ -176,16 +180,19 @@ export class OrcaCatalogCache {
 
     if (worktreesRes.status === "fulfilled" && Array.isArray(worktreesRes.value?.worktrees)) {
       this.worktrees.clear();
+      this.agentMetaBySessionId.clear();
       for (const entry of worktreesRes.value.worktrees) {
         const rec = asRecord(entry);
         const id = asString(rec?.worktreeId) ?? asString(rec?.id);
         if (!id) continue;
+        for (const [k, meta] of extractWorktreeAgentMetaEntries(rec?.agents)) {
+          this.agentMetaBySessionId.set(k, meta);
+        }
         const linkedPrRec = asRecord(rec?.linkedPR);
         const linkedPR: OrcaLinkedPR | null =
           linkedPrRec && isPositiveInt(linkedPrRec.number)
             ? {
-                number: linkedPrRec.number,
-                state: asString(linkedPrRec.state) ?? "unknown",
+                number: linkedPrRec.number, state: asString(linkedPrRec.state) ?? "unknown",
                 ...(asString(linkedPrRec.title) ? { title: asString(linkedPrRec.title) } : {}),
                 ...(asString(linkedPrRec.url) ? { url: asString(linkedPrRec.url) } : {}),
                 ...(asString(linkedPrRec.checksStatus) ? { checksStatus: asString(linkedPrRec.checksStatus) } : {}),
@@ -195,11 +202,8 @@ export class OrcaCatalogCache {
         const rawKind = asString(rec?.workspaceKind);
         const workspaceKind = rawKind === "folder-workspace" ? "folder-workspace" : rawKind === "git" ? "git" : undefined;
         const updatedAt =
-          typeof rec?.lastActivityAt === "number" && Number.isFinite(rec.lastActivityAt)
-            ? Math.trunc(rec.lastActivityAt)
-            : typeof rec?.updatedAt === "number" && Number.isFinite(rec.updatedAt)
-              ? Math.trunc(rec.updatedAt)
-              : undefined;
+          typeof rec?.lastActivityAt === "number" && Number.isFinite(rec.lastActivityAt) ? Math.trunc(rec.lastActivityAt)
+            : typeof rec?.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? Math.trunc(rec.updatedAt) : undefined;
         this.worktrees.set(id, {
           id,
           path: asString(rec?.path) ?? "",
@@ -558,9 +562,21 @@ export class OrcaCatalogCache {
     return { projects, workspaces };
   }
 
+  isAssistantThread(sessionId: string): boolean {
+    const ref = this.tabRefBySessionId.get(sessionId);
+    if (!ref) return false;
+    const normWtId = ref.worktree.startsWith("id:") ? ref.worktree.slice(3) : ref.worktree;
+    const wt = this.worktrees.get(normWtId);
+    if (wt?.botHome === true) return true;
+    const folderId = normWtId.startsWith("folder:") ? normWtId.slice(7) : normWtId;
+    if (!wt && this.folders.get(folderId)?.botHome === true) return true;
+    const tab = this.tabsByWorktree.get(normWtId)?.find((t) => extractOrcaTabSessionId(t) === sessionId);
+    return tab?.botHome === true;
+  }
+
   /**
-   * Lists visible threads strictly from `tabsByWorktree` (H2 §1).
-   * `statusBySessionId` only decorates status/title/timestamps.
+   * Lists visible threads strictly from `tabsByWorktree`, filtered by `worktree.ps`
+   * `agents[].activity` verdicts (`listed === false` and idle `foldedChild === true`).
    */
   listVisibleThreads(includeBotHome = true): ThreadSummary[] {
     const out: ThreadSummary[] = [];
@@ -585,6 +601,8 @@ export class OrcaCatalogCache {
         seen.add(sessionId);
 
         const st = this.statusBySessionId.get(sessionId);
+        const meta = this.agentMetaBySessionId.get(sessionId);
+        if (meta?.listed === false) continue;
         const mappedStatus: ThreadSummary["status"] =
           st?.awaitsApproval ||
           st?.awaitsBlockingQuestion ||
@@ -595,6 +613,9 @@ export class OrcaCatalogCache {
               : st?.status === "error"
                 ? "error"
                 : "idle";
+        if (meta?.foldedChild === true && mappedStatus !== "running" && mappedStatus !== "waiting_permission") {
+          continue;
+        }
         const now = Date.now();
         const isAssistantThread = isAssistantWorkspace || tab.botHome === true;
         out.push({
@@ -602,6 +623,7 @@ export class OrcaCatalogCache {
           title:
             st?.conversationName ||
             this.conversationNameBySessionId.get(sessionId) ||
+            meta?.verdictTitle ||
             st?.title ||
             extractLatestPromptTitle(st?.latestPrompt) ||
             tab.title ||
