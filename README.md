@@ -25,7 +25,7 @@ Kiteon `v1.0` is an active early-adopter release. Please review what has been li
 | Surface | Status | Details |
 | :--- | :--- | :--- |
 | **Native ACP (`agy acp`, `zcode-acp`) & Paseo Bridge** | **Live-Verified** | Verified end-to-end against real local hosts, E2EE LAN, and cellular Blind Relay |
-| **OpenCode (`opencode serve`), Qwen Code (`qwen serve`) & Orca Bridges** | **Official-Spec & Contract-Tested** | Built strictly from official open-source specs; verified via mock-server & E2EE contract suites (Orca pairs via two-step `orca://pair` fingerprint verification in the local console) |
+| **OpenCode (`opencode serve`), Qwen Code (`qwen serve`) & Orca Bridges** | **Official-Spec & Contract-Tested** | Built strictly from official open-source specs; verified via mock-server & E2EE contract suites (Orca supports one-click local CLI pairing in the wizard/console with manual `orca://pair` fallback) |
 | **10 Built-in ACP CLI Presets** | **Protocol-Standard** | Auto-discovered and launched over standard stdio ACP (`Windows .cmd` zero-shell spawn + workspace-jailed `fs`) |
 | **Desktop Distribution** | **Windows Standalone + Cross-Platform Portable** | Zero-prerequisite Windows x64 bundle (embedded OpenJS Node 22) live-tested; macOS/Linux portable bundles require Node 22+ |
 | **Android Mobile Client** | **Signed GitHub Release APKs** | Sideloaded split APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`); not yet listed on Google Play / F-Droid |
@@ -133,7 +133,7 @@ Desktop AI coding tools are evolving fast — you shouldn't have to give up your
 | **Paseo Desktop Bridge (`--backend paseo`)** | **Live-Verified** — Local Paseo daemon over loopback `ws://127.0.0.1:6767/ws` via official Apache-2.0 `@getpaseo/client` |
 | **OpenCode Server Bridge (`--backend opencode`)** | **Official-Spec & Contract-Tested** — Local `opencode serve` over loopback `http://127.0.0.1:4096` (or TLS `https://`) via official MIT HTTP REST + SSE API (zero third-party runtime deps) |
 | **Qwen Code Server Bridge (`--backend qwen`)** | **Official-Spec & Contract-Tested** — Local `qwen serve` over loopback `http://127.0.0.1:4170` (or TLS `https://`) via official Apache-2.0 HTTP REST + per-session SSE EventBus (`Last-Event-ID`, zero third-party runtime deps) |
-| **Orca Desktop Bridge (`--backend orca`)** | **Official-Spec & Contract-Tested** — Local Orca structured `agentSession.*` RPC over two-step paired E2EE v2 WebSocket (`ws://127.0.0.1:6768`, zero PTY, zero private files, read-only workspace Git diffs) |
+| **Orca Desktop Bridge (`--backend orca`)** | **Official-Spec & Contract-Tested** — Local Orca structured `agentSession.*` RPC over paired E2EE v2 WebSocket (`ws://127.0.0.1:6768`, one-click local CLI pairing → QR or manual `orca://pair` fallback, zero PTY, zero private files, read-only workspace Git diffs) |
 | **Multi-Backend Hub (`--backends ...`)** | Combine multiple connectors simultaneously on one `Kiteon Daemon` (e.g., `--backends paseo,opencode,qwen,orca,acp`) over a single QR pairing |
 | **Self-Hosted Blind Relay (`@kiteon/relay`)** | Cloudflare Workers Durable Objects (Free or Paid tier) or Docker / Node 22+ behind TLS (`wss://`) |
 | **Mobile Client — Android (`apps/mobile`)** | Flutter 3.x / Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`); narrow `< 600dp` single-pane & `>= 600dp` dual-pane |

@@ -1344,13 +1344,31 @@ export const CONSOLE_APP_JS = String.raw`(function () {
 
     if (d.orca && window.kiteonBuildOrcaDiscoveryRow) {
       box.appendChild(
-        window.kiteonBuildOrcaDiscoveryRow(d.orca, state.lang, function (paired) {
+        window.kiteonBuildOrcaDiscoveryRow(d.orca, state.lang, function (paired, action, actionBtn) {
           if (state.enabledBackends.indexOf("orca") === -1) {
             state.enabledBackends.push("orca");
           }
           renderBackendChoiceUi();
           if (paired) {
             saveBackendSettings();
+          } else if (action === "local" && window.kiteonConnectLocalOrca) {
+            if (actionBtn) {
+              actionBtn.disabled = true;
+              actionBtn.textContent = state.lang === "zh" ? "连接中…" : "Connecting…";
+            }
+            window.kiteonConnectLocalOrca("merge", {
+              lang: state.lang,
+              onSuccess: function (_data, msg) { showToast(msg, false); },
+              onError: function (msg) {
+                if (actionBtn) {
+                  actionBtn.disabled = false;
+                  actionBtn.textContent = state.lang === "zh" ? "一键连接" : "Connect";
+                }
+                showToast(msg, true);
+              },
+            });
+          } else if (window.kiteonOpenOrcaManualPanel) {
+            window.kiteonOpenOrcaManualPanel();
           } else {
             var panel = document.getElementById("orca-pairing-panel");
             if (panel && panel.scrollIntoView) panel.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -2305,7 +2323,32 @@ export const CONSOLE_APP_JS = String.raw`(function () {
       var hubs = items.filter(function (it) { return it.category === "hub"; });
       var anyHubDetected = hubs.some(function (it) { return it.detected; });
       hubs.forEach(function (it) { detBox.appendChild(makeCleanCard(it, true)); });
-      if (!anyHubDetected && emptyHint) {
+      var selectedOrca = hubs.find(function (it) { return it.kind === "orca" && state.wizSelected[it.key] && !it.running; });
+      if (selectedOrca && window.kiteonBuildOrcaWizardInlineBox) {
+        detBox.appendChild(
+          window.kiteonBuildOrcaWizardInlineBox({
+            lang: state.lang,
+            onConnected: function (_nextStatus, msg) {
+              showToast(msg, false);
+              setTimeout(function () {
+                if (state.viewMode === "wizard" && state.wizardScreen === "2") {
+                  setWizardScreen("3");
+                }
+              }, 450);
+            },
+            onOpenManual: function () {
+              setViewMode("advanced");
+              switchTab("backend");
+              if (state.enabledBackends.indexOf("orca") === -1) {
+                state.enabledBackends.push("orca");
+              }
+              renderBackendChoiceUi();
+              if (window.kiteonOpenOrcaManualPanel) window.kiteonOpenOrcaManualPanel();
+            },
+          })
+        );
+      }
+      if (!anyHubDetected && !selectedOrca && emptyHint) {
         emptyHint.classList.remove("hidden");
         emptyHint.textContent = tr("wizEmptyHub");
       }
@@ -2482,17 +2525,39 @@ export const CONSOLE_APP_JS = String.raw`(function () {
 
     var needsOrcaPairing = chosen.some(function (it) { return it.kind === "orca" && !it.running; });
     if (needsOrcaPairing) {
+      if (window.kiteonConnectLocalOrca && chosen.length === 1) {
+        state.wizSaving = true;
+        renderWizardStep2();
+        window.kiteonConnectLocalOrca("replace", {
+          lang: state.lang,
+          onSuccess: function (_data, msg) {
+            state.wizSaving = false;
+            showToast(msg, false);
+            setWizardScreen("3");
+          },
+          onError: function (msg) {
+            state.wizSaving = false;
+            renderWizardStep2();
+            showToast(msg, true);
+          },
+        });
+        return;
+      }
       setViewMode("advanced");
       switchTab("backend");
       if (state.enabledBackends.indexOf("orca") === -1) {
         state.enabledBackends.push("orca");
       }
       renderBackendChoiceUi();
-      var orcaPanel = document.getElementById("orca-pairing-panel");
-      if (orcaPanel && orcaPanel.scrollIntoView) orcaPanel.scrollIntoView({ behavior: "smooth", block: "center" });
-      var orcaInput = document.getElementById("orca-pair-input");
-      if (orcaInput && orcaInput.focus) orcaInput.focus();
-      showToast(state.lang === "zh" ? "请粘贴 Orca 的 orca://pair 配对码完成配对" : "Paste your orca://pair code below to pair Orca", false);
+      if (window.kiteonOpenOrcaManualPanel) {
+        window.kiteonOpenOrcaManualPanel();
+      } else {
+        var orcaPanel = document.getElementById("orca-pairing-panel");
+        if (orcaPanel && orcaPanel.scrollIntoView) orcaPanel.scrollIntoView({ behavior: "smooth", block: "center" });
+        var orcaInput = document.getElementById("orca-pair-input");
+        if (orcaInput && orcaInput.focus) orcaInput.focus();
+      }
+      showToast(state.lang === "zh" ? "请点击一键连接或粘贴 Orca 的 orca://pair 配对码" : "Click One-Click Connect or paste your orca://pair code below", false);
       return;
     }
 

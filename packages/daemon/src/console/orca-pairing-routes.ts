@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import { isLoopbackHostname } from "@kiteon/bridge-sdk";
 import { DaemonHub } from "../runtime/daemon-hub.js";
+import { LocalOrcaCliError } from "../runtime/orca-local-cli-pair.js";
 import { timingSafeStringEqual } from "./security.js";
 
 const MAX_PENDING_ORCA_PREVIEWS = 8;
@@ -95,10 +97,106 @@ export class OrcaPairingRouteHandler {
     if (pathname === "/api/orca/pair/confirm") {
       return this.handleConfirm(body, consoleSid);
     }
+    if (pathname === "/api/orca/pair/local-cli") {
+      return this.handleLocalCliPair(body);
+    }
     if (pathname === "/api/orca/unpair") {
       return this.handleUnpair(body);
     }
     return null;
+  }
+
+  private async handleLocalCliPair(body: Record<string, unknown>): Promise<OrcaPairingRouteResult> {
+    const rawMode = body.mode;
+    if (rawMode !== undefined && rawMode !== "merge" && rawMode !== "replace") {
+      return { status: 400, body: { ok: false, error: "Invalid mode (expected 'merge' or 'replace')" } };
+    }
+    const mode: "merge" | "replace" = rawMode === "replace" ? "replace" : "merge";
+
+    try {
+      const mod = await this.hub.loadOrcaModule();
+      const offer = await this.hub.fetchLocalOrcaOffer((rawInput, opts) =>
+        mod.parseOrcaPairingInput(rawInput, opts),
+      );
+      if (offer.pairingUrl) {
+        this.hub.logHub.addRedactedSecret(offer.pairingUrl.trim());
+      }
+      const parsed = (offer.parsed ?? {}) as {
+        endpoint?: string;
+        endpointKind?: string;
+        hostKeyFingerprint?: string;
+        deviceToken?: string;
+        relay?: { inviteToken?: string };
+        requiresInsecureRemoteConfirm?: boolean;
+      };
+      if (parsed.deviceToken) this.hub.logHub.addRedactedSecret(parsed.deviceToken);
+      if (parsed.relay?.inviteToken) this.hub.logHub.addRedactedSecret(parsed.relay.inviteToken);
+
+      const endpoint = typeof parsed.endpoint === "string" ? parsed.endpoint.trim() : offer.endpoint;
+      let endpointUrl: URL;
+      try {
+        endpointUrl = new URL(endpoint);
+      } catch {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            code: "ORCA_PAIR_INVALID_OUTPUT",
+            error: "Local Orca CLI returned an invalid endpoint URL.",
+          },
+        };
+      }
+      if (!isLoopbackHostname(endpointUrl.hostname) || parsed.requiresInsecureRemoteConfirm === true) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            code: "ORCA_PAIR_NON_LOOPBACK",
+            error:
+              "Local Orca CLI returned a non-loopback endpoint. Automatic trust was refused; please use the manual pairing flow to verify the host key fingerprint.",
+          },
+        };
+      }
+
+      const result = await this.hub.confirmOrcaPairingSerialized(offer.parsed, {
+        allowInsecureRemote: false,
+        enabledBackendsMode: mode,
+      });
+      const status = await this.hub.getStatusSnapshot();
+      const pairingFingerprint =
+        typeof parsed.hostKeyFingerprint === "string"
+          ? parsed.hostKeyFingerprint
+          : typeof result.pairing.hostKeyFingerprint === "string"
+            ? result.pairing.hostKeyFingerprint
+            : undefined;
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          endpoint,
+          ...(pairingFingerprint ? { fingerprint: pairingFingerprint } : {}),
+          status,
+        },
+      };
+    } catch (err) {
+      if (err instanceof LocalOrcaCliError) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            code: err.code,
+            error: this.hub.logHub.redactText(err.message),
+          },
+        };
+      }
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: this.hub.logHub.redactText(err instanceof Error ? err.message : String(err)),
+        },
+      };
+    }
   }
 
   private async handlePreview(

@@ -919,4 +919,268 @@ describe("Orca console two-step pairing routes, CSP hygiene & P0-3 reload/unpair
     assert.equal(syncBody.includes("orcaPaired"), true);
     assert.equal(syncBody.includes("renderDiscovery();"), true);
   });
+
+  it("one-click local CLI pairing helper: constant args, env scrubbing, loopback check, error codes, zero leaks", async () => {
+    const {
+      fetchLocalOrcaPairingOffer,
+      LocalOrcaCliError,
+      ORCA_LOCAL_PAIR_ARGS,
+      scrubLocalOrcaCliMessage,
+    } = await import("../src/runtime/orca-local-cli-pair.js");
+    const fakeMod = makeFakeOrcaModule({ credSeq: 0 });
+    const loopback = makeFakePairingInput("ws://127.0.0.1:6768", 5, "tok_local_cli_secret_123");
+    const lan = makeFakePairingInput("ws://192.168.1.40:6768", 6, "tok_lan_cli_secret_456");
+
+    let capturedArgs: readonly string[] = [];
+    let capturedEnv: NodeJS.ProcessEnv = {};
+    const okOffer = await fetchLocalOrcaPairingOffer({
+      parseOrcaPairingInput: fakeMod.parseOrcaPairingInput,
+      env: {
+        ...process.env,
+        ORCA_TERMINAL_HANDLE: "term_abc",
+        ORCA_PAIRING_CODE: "old_code",
+        ORCA_ENVIRONMENT: "remote",
+      },
+      execOrcaCli: async (_file, args, opts) => {
+        capturedArgs = args;
+        capturedEnv = opts.env;
+        return { stdout: JSON.stringify({ result: { pairingUrl: loopback.uri } }), stderr: "" };
+      },
+    });
+    assert.deepEqual(capturedArgs, ORCA_LOCAL_PAIR_ARGS);
+    assert.equal(capturedEnv.ORCA_TERMINAL_HANDLE, undefined);
+    assert.equal(capturedEnv.ORCA_PAIRING_CODE, undefined);
+    assert.equal(capturedEnv.ORCA_ENVIRONMENT, undefined);
+    assert.equal(okOffer.endpoint, "ws://127.0.0.1:6768");
+    assert.equal(okOffer.fingerprint, loopback.fingerprint);
+
+    // Top-level pairingUrl also accepted
+    const topOffer = await fetchLocalOrcaPairingOffer({
+      parseOrcaPairingInput: fakeMod.parseOrcaPairingInput,
+      execOrcaCli: async () => ({ stdout: JSON.stringify({ pairingUrl: loopback.uri }), stderr: "" }),
+    });
+    assert.equal(topOffer.endpoint, "ws://127.0.0.1:6768");
+
+    // Non-loopback refused with zero secret leak
+    await assert.rejects(
+      () =>
+        fetchLocalOrcaPairingOffer({
+          parseOrcaPairingInput: fakeMod.parseOrcaPairingInput,
+          execOrcaCli: async () => ({ stdout: JSON.stringify({ result: { pairingUrl: lan.uri } }), stderr: "" }),
+        }),
+      (err: unknown) =>
+        err instanceof LocalOrcaCliError &&
+        err.code === "ORCA_PAIR_NON_LOOPBACK" &&
+        !err.message.includes("tok_lan_cli_secret_456") &&
+        !err.message.includes("orca://pair"),
+    );
+
+    // available: false -> ORCA_LOCAL_UNAVAILABLE with scrubbed reason
+    await assert.rejects(
+      () =>
+        fetchLocalOrcaPairingOffer({
+          parseOrcaPairingInput: fakeMod.parseOrcaPairingInput,
+          execOrcaCli: async () => ({
+            stdout: JSON.stringify({
+              result: {
+                available: false,
+                reason: `Orca desktop is not running deviceToken=secret_tok_999 ${loopback.uri}`,
+                guidance: "Open Orca Desktop",
+              },
+            }),
+            stderr: "",
+          }),
+        }),
+      (err: unknown) =>
+        err instanceof LocalOrcaCliError &&
+        err.code === "ORCA_LOCAL_UNAVAILABLE" &&
+        !err.message.includes("secret_tok_999") &&
+        !err.message.includes("tok_local_cli_secret_123") &&
+        err.message.includes("Open Orca Desktop"),
+    );
+
+    // ENOENT -> ORCA_CLI_NOT_FOUND
+    await assert.rejects(
+      () =>
+        fetchLocalOrcaPairingOffer({
+          parseOrcaPairingInput: fakeMod.parseOrcaPairingInput,
+          execOrcaCli: async () => {
+            const e = new Error("spawn orca ENOENT") as NodeJS.ErrnoException;
+            e.code = "ENOENT";
+            throw e;
+          },
+        }),
+      (err: unknown) => err instanceof LocalOrcaCliError && err.code === "ORCA_CLI_NOT_FOUND",
+    );
+
+    // Invalid JSON -> ORCA_PAIR_INVALID_OUTPUT with zero stdout leak
+    await assert.rejects(
+      () =>
+        fetchLocalOrcaPairingOffer({
+          parseOrcaPairingInput: fakeMod.parseOrcaPairingInput,
+          execOrcaCli: async () => ({ stdout: "NOT_JSON tok_should_not_leak", stderr: "" }),
+        }),
+      (err: unknown) =>
+        err instanceof LocalOrcaCliError &&
+        err.code === "ORCA_PAIR_INVALID_OUTPUT" &&
+        !err.message.includes("tok_should_not_leak"),
+    );
+
+    assert.equal(scrubLocalOrcaCliMessage(`code=abcdefghijklm ${loopback.uri}`).includes("tok_local_cli_secret_123"), false);
+  });
+
+  it("POST /api/orca/pair/local-cli: merge/replace success, non-loopback reject, CLI errors, atomic rollback, and UI hooks", async () => {
+    const { LocalOrcaCliError } = await import("../src/runtime/orca-local-cli-pair.js");
+    // UI & CSP hygiene assertions for one-click flow
+    assert.equal(/style\s*=/i.test(CONSOLE_ORCA_PAIRING_JS), false);
+    assert.equal(/style\s*=/i.test(CONSOLE_APP_JS), false);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("btn-orca-local-connect"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("btn-wiz-orca-connect"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("orca-manual-details"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("btn-disc-orca-local"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("btn-disc-orca-manual"), true);
+    assert.equal(CONSOLE_ORCA_PAIRING_JS.includes("/api/orca/pair/local-cli"), true);
+    assert.equal(CONSOLE_APP_JS.includes("kiteonBuildOrcaWizardInlineBox"), true);
+    assert.equal(CONSOLE_APP_JS.includes("kiteonConnectLocalOrca"), true);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-oneclick-"));
+    const cfg = createDefaultHostConfig("OneClick Hub");
+    cfg.backend = "acp";
+    cfg.enabledBackends = ["acp"];
+    cfg.acp.enableAgy = false;
+    cfg.acp.enableZcode = false;
+    cfg.acp.customEngines = [{ id: "echo", name: "Echo", command: process.execPath, args: ["-e", ""] }];
+
+    const modState = { failHandshake: false, credSeq: 0 };
+    const fakeMod = makeFakeOrcaModule(modState);
+    const localSample = makeFakePairingInput("ws://127.0.0.1:6768", 11, "tok_oneclick_secret_777");
+    const lanSample = makeFakePairingInput("ws://192.168.1.99:6768", 12, "tok_oneclick_lan_888");
+    let nextCliBehavior: "ok" | "lan" | "not_found" | "unavailable" = "ok";
+
+    const hub = new DaemonHub({
+      dataDir: tmpDir,
+      wsHost: "127.0.0.1",
+      wsPort: 0,
+      initialConfig: cfg,
+      backendFactory: async (params): Promise<KiteonSessionBackend> =>
+        new DaemonCore({
+          dataDir: params.dataDir,
+          daemonName: params.config.daemonName,
+          identityHost: params.identityHost,
+          engines: [{ id: "echo", name: "Echo", command: process.execPath, args: ["-e", ""] }],
+          defaultEngineId: "echo",
+        }),
+      orcaBridgeLoader: async () => fakeMod,
+      fetchLocalOrcaPairingOffer: async ({ parseOrcaPairingInput }) => {
+        if (nextCliBehavior === "not_found") {
+          throw new LocalOrcaCliError("ORCA_CLI_NOT_FOUND", "Orca CLI not found");
+        }
+        if (nextCliBehavior === "unavailable") {
+          throw new LocalOrcaCliError("ORCA_LOCAL_UNAVAILABLE", "Orca desktop not running");
+        }
+        if (nextCliBehavior === "lan") {
+          return {
+            pairingUrl: lanSample.uri,
+            endpoint: "ws://192.168.1.99:6768",
+            fingerprint: lanSample.fingerprint,
+            parsed: parseOrcaPairingInput(lanSample.uri, { allowInsecureRemote: false }),
+          };
+        }
+        return {
+          pairingUrl: localSample.uri,
+          endpoint: "ws://127.0.0.1:6768",
+          fingerprint: localSample.fingerprint,
+          parsed: parseOrcaPairingInput(localSample.uri, { allowInsecureRemote: false }),
+        };
+      },
+    });
+    await hub.start();
+    const server = new KiteonConsoleServer({ hub, port: 0 });
+    await server.start();
+
+    try {
+      const sid = await loginConsole(server);
+      const origin = server.baseUrl;
+      const post = (p: string, body: unknown) =>
+        fetch(`${origin}${p}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: origin, Cookie: sid },
+          body: JSON.stringify(body),
+        });
+
+      await hub.discoverLocal({ skipNetworkProbe: true });
+
+      // Invalid mode rejected
+      assert.equal((await post("/api/orca/pair/local-cli", { mode: "bogus" })).status, 400);
+
+      // ORCA_CLI_NOT_FOUND & ORCA_LOCAL_UNAVAILABLE leave config untouched
+      nextCliBehavior = "not_found";
+      const nfRes = await post("/api/orca/pair/local-cli", {});
+      assert.equal(nfRes.status, 400);
+      assert.equal(((await nfRes.json()) as { code?: string }).code, "ORCA_CLI_NOT_FOUND");
+      assert.deepEqual(loadHostConfig(tmpDir).enabledBackends, ["acp"]);
+
+      nextCliBehavior = "unavailable";
+      const unavailRes = await post("/api/orca/pair/local-cli", {});
+      assert.equal(unavailRes.status, 400);
+      assert.equal(((await unavailRes.json()) as { code?: string }).code, "ORCA_LOCAL_UNAVAILABLE");
+      assert.deepEqual(loadHostConfig(tmpDir).enabledBackends, ["acp"]);
+
+      // Non-loopback endpoint rejected without mutating config or writing pairing file
+      nextCliBehavior = "lan";
+      const lanRes = await post("/api/orca/pair/local-cli", {});
+      const lanText = await lanRes.text();
+      assert.equal(lanRes.status, 400);
+      assert.equal((JSON.parse(lanText) as { code?: string }).code, "ORCA_PAIR_NON_LOOPBACK");
+      assert.equal(lanText.includes("tok_oneclick_lan_888"), false);
+      assert.equal(fs.existsSync(path.join(tmpDir, "orca-pairing.json")), false);
+
+      // Handshake failure rolls back atomically (no orca-pairing.json, config untouched)
+      nextCliBehavior = "ok";
+      modState.failHandshake = true;
+      const hsFail = await post("/api/orca/pair/local-cli", { mode: "replace" });
+      assert.equal(hsFail.status, 400);
+      assert.equal(fs.existsSync(path.join(tmpDir, "orca-pairing.json")), false);
+      assert.deepEqual(loadHostConfig(tmpDir).enabledBackends, ["acp"]);
+
+      // Merge success: keeps "acp", adds "orca", updates discovery.orca.paired === true, zero secret leak
+      modState.failHandshake = false;
+      const mergeRes = await post("/api/orca/pair/local-cli", {});
+      const mergeRaw = await mergeRes.text();
+      assert.equal(mergeRes.status, 200);
+      assert.equal(mergeRaw.includes("tok_oneclick_secret_777"), false);
+      assert.equal(mergeRaw.includes("priv_super_secret"), false);
+      assert.equal(mergeRaw.includes("orca://pair"), false);
+      const mergeBody = JSON.parse(mergeRaw) as {
+        ok: boolean;
+        endpoint: string;
+        fingerprint: string;
+        status: { orcaPairing: { paired: boolean }; discovery?: { orca: { paired: boolean } } };
+      };
+      assert.equal(mergeBody.ok, true);
+      assert.equal(mergeBody.endpoint, "ws://127.0.0.1:6768");
+      assert.equal(mergeBody.fingerprint, localSample.fingerprint);
+      assert.equal(mergeBody.status.orcaPairing.paired, true);
+      assert.equal(mergeBody.status.discovery?.orca.paired, true);
+      assert.deepEqual(loadHostConfig(tmpDir).enabledBackends, ["acp", "orca"]);
+      const prevCredRaw = fs.readFileSync(path.join(tmpDir, "orca-pairing.json"), "utf8");
+
+      // Handshake failure on re-pair preserves previous pairing file & config
+      modState.failHandshake = true;
+      assert.equal((await post("/api/orca/pair/local-cli", { mode: "replace" })).status, 400);
+      assert.equal(fs.readFileSync(path.join(tmpDir, "orca-pairing.json"), "utf8"), prevCredRaw);
+      assert.deepEqual(loadHostConfig(tmpDir).enabledBackends, ["acp", "orca"]);
+
+      // Replace success: sets enabledBackends: ["orca"] & backend: "orca"
+      modState.failHandshake = false;
+      const repRes = await post("/api/orca/pair/local-cli", { mode: "replace" });
+      assert.equal(repRes.status, 200);
+      assert.deepEqual(loadHostConfig(tmpDir).enabledBackends, ["orca"]);
+      assert.equal(loadHostConfig(tmpDir).backend, "orca");
+    } finally {
+      await server.close();
+      await hub.shutdown();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

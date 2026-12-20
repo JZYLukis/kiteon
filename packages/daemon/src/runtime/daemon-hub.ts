@@ -58,6 +58,7 @@ import {
   ManagedServerSupervisor,
   ManagedServerSupervisorOptions,
 } from "./managed-servers.js";
+import { fetchLocalOrcaPairingOffer, LocalOrcaPairingOffer } from "./orca-local-cli-pair.js";
 
 export interface RelayHealthProbeResult {
   ok: boolean;
@@ -150,6 +151,9 @@ export interface DaemonHubOptions {
   daemonVersion?: string;
   backendFactory?: (params: CreateBackendParams) => Promise<KiteonSessionBackend>;
   orcaBridgeLoader?: () => Promise<OrcaBridgeModuleLike>;
+  fetchLocalOrcaPairingOffer?: (deps: {
+    parseOrcaPairingInput: (rawInput: string, options?: { allowInsecureRemote?: boolean }) => unknown;
+  }) => Promise<LocalOrcaPairingOffer>;
   managedServerOptions?: Omit<ManagedServerSupervisorOptions, "env" | "logHub">;
   onStateChange?: () => void;
   onRequestQuit?: () => void;
@@ -271,6 +275,9 @@ export class DaemonHub {
   private readonly env: NodeJS.ProcessEnv;
   private readonly backendFactory: (params: CreateBackendParams) => Promise<KiteonSessionBackend>;
   private readonly orcaBridgeLoader: () => Promise<OrcaBridgeModuleLike>;
+  private readonly localOrcaPairingFetcher: (deps: {
+    parseOrcaPairingInput: (rawInput: string, options?: { allowInsecureRemote?: boolean }) => unknown;
+  }) => Promise<LocalOrcaPairingOffer>;
   private readonly onStateChange?: () => void;
   private readonly onRequestQuit?: () => void;
 
@@ -299,6 +306,9 @@ export class DaemonHub {
     this.daemonVersion = options.daemonVersion ?? "1.0.2";
     this.backendFactory = options.backendFactory ?? createBackendFromHostConfig;
     this.orcaBridgeLoader = options.orcaBridgeLoader ?? loadOrcaBridgeModule;
+    this.localOrcaPairingFetcher =
+      options.fetchLocalOrcaPairingOffer ??
+      ((deps) => fetchLocalOrcaPairingOffer({ ...deps, env: this.env }));
     this.onStateChange = options.onStateChange;
     this.onRequestQuit = options.onRequestQuit;
     this.identityHost = new DaemonIdentityHost(this.dataDir, this.config.daemonName);
@@ -568,6 +578,12 @@ export class DaemonHub {
     return this.orcaBridgeLoader();
   }
 
+  async fetchLocalOrcaOffer(
+    parseOrcaPairingInput: (rawInput: string, options?: { allowInsecureRemote?: boolean }) => unknown,
+  ): Promise<LocalOrcaPairingOffer> {
+    return this.localOrcaPairingFetcher({ parseOrcaPairingInput });
+  }
+
   private restoreOrcaPairingAtomic(pairingPath: string, prevRaw: Buffer | null): void {
     if (prevRaw !== null) {
       const tmpPath = `${pairingPath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
@@ -587,7 +603,7 @@ export class DaemonHub {
 
   async confirmOrcaPairingSerialized(
     parsed: unknown,
-    options: { allowInsecureRemote: boolean; deviceLabel?: string },
+    options: { allowInsecureRemote: boolean; deviceLabel?: string; enabledBackendsMode?: "merge" | "replace" },
   ): Promise<{ pairing: Record<string, unknown>; config: PublicDaemonHostConfig }> {
     const run = this.configQueue.then(async () => {
       const mod = await this.orcaBridgeLoader();
@@ -602,9 +618,12 @@ export class DaemonHub {
       }
       mod.saveOrcaPairingCredentials(this.dataDir, nextCreds);
       try {
-        const nextEnabled = this.config.enabledBackends.includes("orca")
-          ? [...this.config.enabledBackends]
-          : [...this.config.enabledBackends, "orca" as const];
+        const nextEnabled =
+          options.enabledBackendsMode === "replace"
+            ? (["orca"] as const)
+            : this.config.enabledBackends.includes("orca")
+              ? [...this.config.enabledBackends]
+              : [...this.config.enabledBackends, "orca" as const];
         const credsRec = nextCreds as { endpoint?: string; endpointKind?: string; relayUrl?: string };
         let needsInsecureRemote = credsRec.endpointKind === "lan";
         if (!needsInsecureRemote && typeof credsRec.relayUrl === "string" && credsRec.relayUrl) {
@@ -616,7 +635,8 @@ export class DaemonHub {
           } catch { /* ignore invalid relayUrl */ }
         }
         const nextConfig = applyHostConfigPatch(this.config, {
-          enabledBackends: nextEnabled,
+          ...(options.enabledBackendsMode === "replace" ? { backend: "orca" as const } : {}),
+          enabledBackends: [...nextEnabled],
           orca: {
             url: credsRec.endpoint ?? null,
             allowInsecureRemote: needsInsecureRemote && options.allowInsecureRemote,

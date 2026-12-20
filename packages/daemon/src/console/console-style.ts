@@ -547,6 +547,9 @@ body {
 
 .orca-panel-wrap { margin-top: 12px; }
 .orca-panel-header { display: flex; justify-content: space-between; align-items: center; }
+.orca-local-box { border: 1px solid var(--accent-border); background: var(--accent-soft); border-radius: var(--radius-sm); padding: 12px; margin-top: 10px; }
+.orca-manual-summary { cursor: pointer; font-size: 13px; font-weight: 500; color: var(--text-secondary); }
+.orca-disc-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .orca-preview-box { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-top: 8px; }
 .orca-warn { color: var(--danger-text); font-weight: 600; margin-top: 6px; }
 .orca-fingerprint { letter-spacing: 0.06em; }

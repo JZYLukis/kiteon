@@ -12,15 +12,23 @@ See [docs/backend-capability-matrix.md](../../../docs/backend-capability-matrix.
 - **Orca** desktop app installed and running locally
 - Local Mobile Pairing enabled in Orca: **`Settings > Mobile`** (`local-only`)
 
-## Pairing Workflow (Two-Step Fingerprint Verification)
+## Quick Start: One-Click Local Orca Pairing (Recommended)
 
-Kiteon never probes local ports or reads Orca's private credential files. Pairing uses an explicit two-step flow in the loopback-only Kiteon Local Console:
+Kiteon never probes local ports or reads Orca's private credential files. For a local Orca Desktop instance on the same machine:
+
+1. Start **Orca Desktop** locally (with `Settings > Mobile` `local-only` enabled).
+2. Start Kiteon Daemon and open the Local Console URL printed at startup.
+3. In the **Guided Setup Wizard** (select **Orca**) or under **Backend & Engines → Orca Desktop Bridge** (or the top Auto-Discovery row), click **One-Click Connect Local Orca**.
+4. Kiteon invokes the official `orca pair --mobile --address 127.0.0.1 --environment local --json` CLI (`shell: false`, strict loopback check), registers an Ed25519 `device-key` credential (`0600` `orca-pairing.json`), enables `orca`, hot-reloads the daemon, and jumps straight to the **mobile QR code**.
+
+## Fallback: Manual Two-Step Fingerprint Verification (Remote / LAN / No CLI)
+
+When connecting to a remote or LAN Orca host, or if the `orca` CLI is not on `PATH`:
 
 1. In Orca desktop, open **`Settings > Mobile`** (`local-only`) and copy the generated **`orca://pair?code=...`** pairing URI (or raw pairing code).
-2. Start Kiteon Daemon (e.g., `node packages/daemon/dist/src/cli.js --backend orca` or `--backends acp,orca`) and open the one-time Local Console URL printed at startup.
-3. Navigate to **Backend & Engines** (`#backend`) and select the **Orca Desktop Bridge** card.
-4. Paste the `orca://pair` code into the pairing input. **Pasting never auto-connects.**
-5. Click **Preview Pairing Code**, verify the displayed **endpoint**, **installation ID**, and **8-byte host key fingerprint**, then click **Confirm Trust & Connect**.
+2. Open the Kiteon Local Console → **Backend & Engines** (`#backend`) → **Orca Desktop Bridge**, and expand **Advanced: Manual pairing code (for remote or LAN Orca)**.
+3. Paste the `orca://pair` code into the pairing input. **Pasting never auto-connects.**
+4. Click **Preview Pairing Code**, verify the displayed **endpoint**, **installation ID**, and **8-byte host key fingerprint**, then click **Confirm Trust & Connect**.
 
 Once confirmed, Kiteon registers an Ed25519 `device-key` credential (discarding the one-time pairing `deviceToken`) and stores it locally with `0600` permissions in `orca-pairing.json` inside your daemon `--data-dir`.
 
