@@ -607,7 +607,9 @@ export class KiteonSessionRouter {
                 const env = activeChannel.encryptJson(msg);
                 const isControl = msg.type === "response" || msg.type === "pong";
                 this.sendJsonSafe(sock, env, isControl);
-              } catch {
+              } catch (err) {
+                const detail = err instanceof Error ? `${err.name}: ${err.message}` : "unknown error";
+                console.warn(`[kiteon-daemon] encryptJson failed; closing client socket (1011): ${detail.slice(0, 200)}`);
                 cleanupState();
                 this.closeWithTerminateFallback(sock, 1011, "Encryption error", 250);
               }
@@ -634,7 +636,9 @@ export class KiteonSessionRouter {
         try {
           const envelope = parseEncryptedEnvelope(parsed);
           decrypted = channel.decryptJson(envelope);
-        } catch {
+        } catch (err) {
+          const detail = err instanceof Error ? `${err.name}: ${err.message}` : "unknown error";
+          console.warn(`[kiteon-daemon] decryptJson failed; closing client socket (1008): ${detail.slice(0, 200)}`);
           cleanupState();
           this.closeWithTerminateFallback(sock, 1008, "Encrypted envelope validation failed", 250);
           return;
