@@ -355,6 +355,7 @@ describe("Orca Phase 2B serverQueue, steering, and async questions", () => {
       serverQueue: true,
       turnSteering: true,
       asyncQuestions: true,
+      activityCards: true,
     });
 
     const minimal = buildOrcaCapabilitiesSnapshot({

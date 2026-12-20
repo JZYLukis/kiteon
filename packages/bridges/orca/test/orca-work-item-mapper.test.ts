@@ -174,3 +174,110 @@ test("mapOrcaBotItemDetail maps waiting status, non-comment events, url/automati
   assert.equal(detail.events[3]?.summary, "Snoozed");
   assert.equal(detail.events[4]?.summary, "Wait ended");
 });
+
+test("P0-3/P1-5/Wave2: off-page decisions, quickPrompt, data.answers suppression, closed suppression, and linked data.links", () => {
+  const decisions = [
+    {
+      question: "Ship Wave 2?",
+      replies: [
+        { label: "Ship now", detail: "Full parity", recommended: true },
+        { label: "Hold" },
+      ],
+    },
+    {
+      question: "Include polish?",
+      replies: [{ label: "Yes", recommended: false }, { label: "No", recommended: false }],
+    },
+  ];
+  const offPage = mapOrcaBotItemDetail(
+    {
+      uid: "itm_30",
+      number: 30,
+      owner: { botId: "bot_1", name: "Helper" },
+      title: "Off-page ask",
+      status: "needs_you",
+      question: { eventId: "e1", text: "Ship Wave 2?", decisions },
+      version: 2,
+      lastActivityAt: 300,
+      createdAt: 100,
+      updatedAt: 300,
+    },
+    [
+      { id: "e55", kind: "linked", actor: { kind: "bot", botId: "bot_1" }, at: 200, data: { links: ["pr:org/repo#1", "docs/a.md"] } },
+    ],
+    { hostCapabilities: ["bots.items.v1", "bots.item-comment-question-id.v1"] },
+  );
+  assert.ok(offPage);
+  assert.equal(offPage.summary.quickPrompt?.promptId, "e1");
+  assert.equal(offPage.summary.quickPrompt?.questions.length, 2);
+  assert.equal(offPage.summary.quickPrompt?.questions[0]?.options[0]?.recommended, true);
+  assert.equal(offPage.activePrompt?.promptId, "e1");
+  assert.equal(offPage.activePrompt?.questions.length, 2);
+  assert.equal(offPage.events[0]?.summary, "Linked pr:org/repo#1, docs/a.md");
+
+  // Closed item suppresses activePrompt
+  const closed = mapOrcaBotItemDetail(
+    {
+      uid: "itm_31",
+      number: 31,
+      owner: { botId: "bot_1" },
+      title: "Already done",
+      status: "done",
+      question: { eventId: "e1", text: "Old q", decisions },
+      version: 3,
+      lastActivityAt: 400,
+      createdAt: 100,
+      updatedAt: 400,
+    },
+    [],
+    { hostCapabilities: ["bots.items.v1"] },
+  );
+  assert.equal(closed?.activePrompt, undefined);
+  assert.equal(closed?.summary.quickPrompt, undefined);
+
+  // Answered owner comment via data.answers links answeredPromptId and suppresses activePrompt
+  const answered = mapOrcaBotItemDetail(
+    {
+      uid: "itm_32",
+      number: 32,
+      owner: { botId: "bot_1" },
+      title: "Answered ask",
+      status: "needs_you",
+      question: { eventId: "e10", text: "Go?", decisions: [decisions[0]!] },
+      version: 2,
+      lastActivityAt: 500,
+      createdAt: 100,
+      updatedAt: 500,
+    },
+    [
+      { id: "e10", kind: "commented", actor: { kind: "bot", botId: "bot_1" }, at: 200, data: { text: "Go?" } },
+      { id: "e11", kind: "commented", actor: { kind: "owner" }, at: 250, data: { text: "Ship now", answers: "e10" } },
+    ],
+    { hostCapabilities: ["bots.items.v1"] },
+  );
+  assert.equal(answered?.events[1]?.answeredPromptId, "e10");
+  assert.equal(answered?.activePrompt, undefined);
+
+  // Partial skip filters skipped sub-question index on multi-question ask
+  const partialSkipped = mapOrcaBotItemDetail(
+    {
+      uid: "itm_33",
+      number: 33,
+      owner: { botId: "bot_1" },
+      title: "Multi skip",
+      status: "needs_you",
+      question: { eventId: "e20", text: "Choose", decisions },
+      version: 2,
+      lastActivityAt: 500,
+      createdAt: 100,
+      updatedAt: 500,
+    },
+    [
+      { id: "e20", kind: "commented", actor: { kind: "bot", botId: "bot_1" }, at: 200, data: { text: "Choose" } },
+      { id: "e21", kind: "commented", actor: { kind: "owner" }, at: 250, data: { text: "skip 0", skipped: [0] } },
+    ],
+    { hostCapabilities: ["bots.items.v1"] },
+  );
+  assert.equal(partialSkipped?.activePrompt?.questions.length, 1);
+  assert.equal(partialSkipped?.activePrompt?.questions[0]?.prompt, "Include polish?");
+});

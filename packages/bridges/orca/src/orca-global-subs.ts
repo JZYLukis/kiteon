@@ -64,7 +64,7 @@ export async function attachOrcaGlobalSubscriptions(params: {
       (ev) => {
         const rec = asRecord(ev);
         if (rec?.type === "endpointsChanged") onSyncDirectEndpoints();
-        else if (rec?.type === "botsChanged") onBotsChanged?.(rec.scope);
+        else if (rec?.type === "botsChanged") onBotsChanged?.(rec.scope ?? rec);
       },
       {
         unsubscribeMethod: "runtime.clientEvents.unsubscribe",

@@ -613,6 +613,7 @@ export function buildOrcaCapabilitiesSnapshot(params: {
         ...(hasTurnSteering ? { turnSteering: true } : {}),
         ...(hasAsyncQuestions ? { asyncQuestions: true } : {}),
         ...(hasWorkItems ? { workItems: true, workItemAttachments: true } : {}),
+        activityCards: true,
       },
     }),
     capabilities: {

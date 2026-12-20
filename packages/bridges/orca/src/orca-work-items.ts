@@ -76,11 +76,18 @@ export class OrcaWorkItemsManager {
   private matchWorkspaceIdForBot(bot: OrcaBotRecord): string | undefined {
     const { catalog } = this.deps;
     if (bot.folderWorkspaceId) {
-      if (catalog.worktrees.has(bot.folderWorkspaceId)) return bot.folderWorkspaceId;
-      if (catalog.folders.has(bot.folderWorkspaceId)) return `folder:${bot.folderWorkspaceId}`;
+      const folderKey = bot.folderWorkspaceId.startsWith("folder:")
+        ? bot.folderWorkspaceId
+        : `folder:${bot.folderWorkspaceId}`;
+      const bareId = bot.folderWorkspaceId.startsWith("folder:")
+        ? bot.folderWorkspaceId.slice("folder:".length)
+        : bot.folderWorkspaceId;
+      if (catalog.worktrees.has(folderKey)) return folderKey;
+      if (catalog.folders.has(bareId)) return folderKey;
+      if (catalog.worktrees.has(bareId)) return bareId;
     }
     for (const wt of catalog.worktrees.values()) {
-      if (wt.botHome && (wt.bot === bot.id || wt.bot === bot.name || wt.displayName === bot.name)) {
+      if (wt.botHome && (wt.bot === bot.name || wt.bot === bot.id || wt.displayName === bot.name)) {
         return wt.id;
       }
     }
@@ -89,7 +96,11 @@ export class OrcaWorkItemsManager {
         return `folder:${folder.id}`;
       }
     }
-    return bot.folderWorkspaceId || undefined;
+    return bot.folderWorkspaceId
+      ? bot.folderWorkspaceId.startsWith("folder:")
+        ? bot.folderWorkspaceId
+        : `folder:${bot.folderWorkspaceId}`
+      : undefined;
   }
 
   private rebuildAttentionSnapshot(updatedAt = Date.now()): WorkItemsAttentionSnapshot {
@@ -191,19 +202,24 @@ export class OrcaWorkItemsManager {
   }
 
   private resolveBotId(params: { ownerId?: string; workspaceId?: string; threadId?: string }): string | undefined {
+    const lookupWorkspace = (rawWs: string): string | undefined => {
+      const noIdPrefix = rawWs.startsWith("id:") ? rawWs.slice(3) : rawWs;
+      const direct = this.botIdByWorkspaceId.get(noIdPrefix);
+      if (direct) return direct;
+      if (noIdPrefix.startsWith("folder:")) {
+        return this.botIdByWorkspaceId.get(noIdPrefix.slice("folder:".length));
+      }
+      return this.botIdByWorkspaceId.get(`folder:${noIdPrefix}`);
+    };
     if (params.ownerId) return params.ownerId;
     if (params.workspaceId) {
-      const direct = this.botIdByWorkspaceId.get(params.workspaceId);
-      if (direct) return direct;
-      if (params.workspaceId.startsWith("folder:")) {
-        const stripped = this.botIdByWorkspaceId.get(params.workspaceId.slice("folder:".length));
-        if (stripped) return stripped;
-      }
+      const found = lookupWorkspace(params.workspaceId);
+      if (found) return found;
     }
     if (params.threadId) {
       const tabRef = this.deps.catalog.tabRefBySessionId.get(params.threadId);
       if (tabRef?.worktree) {
-        const byWt = this.botIdByWorkspaceId.get(tabRef.worktree);
+        const byWt = lookupWorkspace(tabRef.worktree);
         if (byWt) return byWt;
       }
       for (const bot of this.botsById.values()) {
@@ -231,6 +247,40 @@ export class OrcaWorkItemsManager {
     if (this.deps.isUnpaired() || !this.hasWorkItemsHostCapability()) {
       return { supported: false, items: [], counts: {} };
     }
+    const isGlobal = !options.ownerId && !options.workspaceId && !options.threadId;
+    if (isGlobal) {
+      if (this.botsById.size === 0) await this.syncBotsCatalog();
+      const items: WorkItemSummary[] = [];
+      const counts: Partial<Record<WorkItemStatus, number>> = {};
+      await Promise.all(
+        Array.from(this.botsById.keys()).map(async (botId) => {
+          try {
+            const sub = await this.listWorkItems({
+              ownerId: botId,
+              ...(options.needsAttentionOnly !== undefined ? { needsAttentionOnly: options.needsAttentionOnly } : {}),
+              ...(options.closedCursor !== undefined ? { closedCursor: options.closedCursor } : {}),
+              ...(options.closedOnly !== undefined ? { closedOnly: options.closedOnly } : {}),
+            });
+            items.push(...sub.items);
+            for (const [k, v] of Object.entries(sub.counts)) {
+              if (typeof v === "number" && v > 0) {
+                const st = k as WorkItemStatus;
+                counts[st] = (counts[st] ?? 0) + v;
+              }
+            }
+          } catch {
+            // Isolate per-bot list errors during global fan-out
+          }
+        }),
+      );
+      items.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+      return {
+        supported: true,
+        items,
+        counts,
+        capabilities: buildWorkItemCapabilities(this.deps.getHostCapabilities()),
+      };
+    }
     let botId = this.resolveBotId(options);
     if (!botId && this.botsById.size === 0) {
       await this.syncBotsCatalog();
@@ -241,6 +291,7 @@ export class OrcaWorkItemsManager {
     }
     const rpcParams: Record<string, unknown> = {
       botId,
+      summary: true,
       ...(options.needsAttentionOnly === true ? { needsYouOnly: true } : {}),
       ...(options.closedCursor ? { closedCursor: options.closedCursor } : {}),
       ...(options.closedOnly === true ? { closedOnly: true } : {}),
@@ -281,11 +332,13 @@ export class OrcaWorkItemsManager {
     if (!this.hasWorkItemsHostCapability()) {
       throw createBridgeError("UNSUPPORTED_BY_BACKEND", "Work items are not supported by this Orca host");
     }
-    const botId = this.resolveBotId(options);
+    if (this.botsById.size === 0) {
+      await this.syncBotsCatalog();
+    }
+    // Omit botId so globally unique item:<N>/uid links work across bots without not_owner.
     const rpcParams: Record<string, unknown> = {
       item: options.itemRef,
-      ...(botId ? { botId } : {}),
-      newest: !options.beforeCursor,
+      newest: true,
       ...(options.beforeCursor ? { before: options.beforeCursor } : {}),
     };
     const raw = await this.deps.callRpc<unknown>("bots.items.owner.show", rpcParams, 10_000);
@@ -308,10 +361,9 @@ export class OrcaWorkItemsManager {
       throw createBridgeError("UNSUPPORTED_BY_BACKEND", "Work items are not supported by this Orca host");
     }
     const hostCaps = this.deps.getHostCapabilities();
-    const botId = this.resolveBotId(options);
+    // Omit botId so replies to cross-bot item links do not fail with not_owner.
     const payload: Record<string, unknown> = {
       item: options.itemId,
-      ...(botId ? { botId } : {}),
       text: options.text,
     };
     if (options.promptId && hostCaps.includes("bots.item-comment-question-id.v1")) {
@@ -376,7 +428,11 @@ export class OrcaWorkItemsManager {
     if (!this.hasWorkItemsHostCapability()) {
       throw createBridgeError("UNSUPPORTED_BY_BACKEND", "Work items are not supported by this Orca host");
     }
-    const botId = this.resolveBotId(options);
+    let botId = this.resolveBotId(options);
+    if (!botId && this.botsById.size === 0) {
+      await this.syncBotsCatalog();
+      botId = this.resolveBotId(options);
+    }
     if (!botId) {
       return {};
     }

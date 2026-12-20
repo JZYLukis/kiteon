@@ -70,14 +70,14 @@ export function extractCommentAttachments(text: string): {
   for (const match of text.matchAll(AT_TOKEN_RE)) {
     const token = match[0];
     const start = match.index ?? 0;
-    if (token.length > 8192) continue;
+    if (token.length > 4096) continue;
     const quoted = token[1] === '"' || token[1] === "'";
     const rawPath = quoted
       ? token[1] === '"'
         ? token.slice(2, -1).replace(/\\"/g, '"')
         : token.slice(2, -1)
       : token.slice(1);
-    if (!isChatAttachmentStorePath(rawPath)) continue;
+    if (rawPath.length > 4096 || !isChatAttachmentStorePath(rawPath)) continue;
     if (start > cursor) pieces.push(text.slice(cursor, start));
     cursor = start + token.length;
     if (!seen.has(rawPath)) {
@@ -173,6 +173,39 @@ export function buildWorkItemCapabilities(hostCapabilities: readonly string[]): 
     supportsWaitingStatus: hostCapabilities.includes("bots.item-waiting.v1"),
     supportsReadAttachments: true,
   };
+}
+
+export function mapBotItemDecisionsToQuestions(rawDecisions: unknown): WorkItemDecisionQuestion[] {
+  if (!Array.isArray(rawDecisions)) return [];
+  const questions: WorkItemDecisionQuestion[] = [];
+  for (const dRaw of rawDecisions.slice(0, 5)) {
+    const dRec = asRecord(dRaw);
+    const prompt = asString(dRec?.question)?.trim() ?? asString(dRec?.prompt)?.trim();
+    if (!dRec || !prompt) continue;
+    const rawOpts = Array.isArray(dRec.replies)
+      ? dRec.replies
+      : Array.isArray(dRec.options)
+        ? dRec.options
+        : [];
+    const options: WorkItemDecisionOption[] = [];
+    for (let i = 0; i < Math.min(rawOpts.length, 8); i += 1) {
+      const oRec = asRecord(rawOpts[i]);
+      const label = asString(oRec?.label)?.trim();
+      if (!label) continue;
+      const detail = asString(oRec?.detail)?.trim();
+      options.push({
+        label,
+        ...(detail ? { detail } : {}),
+        ...(oRec?.recommended === true ? { recommended: true } : {}),
+      });
+    }
+    questions.push({
+      prompt,
+      options,
+      ...(dRec.multi === true ? { multi: true } : {}),
+    });
+  }
+  return questions;
 }
 
 export function mapOrcaBotItemAsk(
@@ -316,6 +349,17 @@ export function mapOrcaBotItemSummary(
   const ownerName = asString(owner?.name);
   const lastEventId = asString(rec.lastEventId);
   const attentionPreview = asString(question?.text);
+  const qEventId = asString(question?.eventId);
+  const decisionQuestions = mapBotItemDecisionsToQuestions(question?.decisions);
+  const quickPrompt: WorkItemDecisionPrompt | undefined =
+    status === "needs_attention" && qEventId && decisionQuestions.length > 0
+      ? {
+          promptId: qEventId,
+          questions: decisionQuestions,
+          ...(attentionPreview ? { fallbackText: attentionPreview } : {}),
+          createdAt: updatedAt,
+        }
+      : undefined;
   return {
     itemId: uid,
     number: typeof rec.number === "number" && Number.isFinite(rec.number) ? Math.trunc(rec.number) : 0,
@@ -328,6 +372,7 @@ export function mapOrcaBotItemSummary(
     ...(waitReason ? { waitReason } : {}),
     needsAttention: status === "needs_attention",
     ...(attentionPreview ? { attentionPreview } : {}),
+    ...(quickPrompt ? { quickPrompt } : {}),
     ...(snoozedUntil !== undefined ? { snoozedUntil } : {}),
     version: typeof rec.version === "number" && Number.isFinite(rec.version) ? Math.trunc(rec.version) : 1,
     ...(lastEventId ? { lastEventId } : {}),
@@ -343,7 +388,13 @@ function summarizeNonCommentEvent(kind: WorkItemEventKind, data: Record<string, 
     const to = asString(data.to);
     return to ? `Status changed to ${to}` : "Status updated";
   }
-  if (kind === "linked") return asString(data.ref) ? `Linked ${asString(data.ref)}` : "Link added";
+  if (kind === "linked") {
+    const linksArr = Array.isArray(data.links)
+      ? data.links.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      : [];
+    if (linksArr.length > 0) return `Linked ${linksArr.join(", ")}`;
+    return asString(data.ref) ? `Linked ${asString(data.ref)}` : "Link added";
+  }
   if (kind === "snoozed") return "Snoozed";
   if (kind === "unsnoozed") return "Unsnoozed";
   if (kind === "wait_ended") return "Wait ended";
@@ -377,7 +428,7 @@ export function mapOrcaBotItemEvent(raw: unknown): WorkItemEvent | null {
   const ask = mapOrcaBotItemAsk(data.ask, eventId, at, parsed.cleanText ?? rawText);
   const fromStatus = data.from !== undefined ? mapOrcaBotItemStatus(data.from) : undefined;
   const toStatus = data.to !== undefined ? mapOrcaBotItemStatus(data.to) : undefined;
-  const answeredPromptId = asString(data.questionId) ?? asString(data.answeredPromptId);
+  const answeredPromptId = asString(data.answers) ?? asString(data.questionId) ?? asString(data.answeredPromptId);
   const summary = kind === "commented" ? undefined : summarizeNonCommentEvent(kind, data);
   return {
     eventId, kind, actor: mapActor(rec.actor), at,
@@ -418,14 +469,51 @@ export function mapOrcaBotItemDetail(
   let activePrompt: WorkItemDecisionPrompt | undefined;
   const qRec = asRecord(itemRec.question);
   const qEventId = asString(qRec?.eventId);
-  if (summary.status === "needs_attention" && qEventId) {
-    const matched = events.find((e) => e.eventId === qEventId);
-    activePrompt = matched?.ask ?? {
-      promptId: qEventId,
-      questions: [],
-      ...(asString(qRec?.text) ? { fallbackText: asString(qRec?.text) } : {}),
-      createdAt: matched?.at ?? summary.updatedAt,
-    };
+  const isClosed = summary.status === "done" || summary.status === "canceled";
+  if (!isClosed && summary.status === "needs_attention" && qEventId) {
+    const qIdx = events.findIndex((e) => e.eventId === qEventId);
+    const matched = qIdx >= 0 ? events[qIdx] : undefined;
+    const rawLater = qIdx >= 0 ? rawEvents.slice(qIdx + 1) : [];
+    const matchedLater = qIdx >= 0 ? events.slice(qIdx + 1) : [];
+    let promptAnswered = false;
+    const skippedIndices = new Set<number>();
+    for (let i = 0; i < rawLater.length; i += 1) {
+      const ev = matchedLater[i];
+      const data = asRecord(asRecord(rawLater[i])?.data) ?? {};
+      if (!ev || ev.actor.kind !== "owner" || ev.kind !== "commented") continue;
+      if (data.plain === true) continue;
+      const named = asString(data.answers) ?? asString(data.questionId) ?? asString(data.answeredPromptId);
+      if (named !== undefined && named !== qEventId) continue;
+      if (Array.isArray(data.skipped)) {
+        for (const s of data.skipped) {
+          if (typeof s === "number" && Number.isInteger(s) && s >= 0) skippedIndices.add(s);
+        }
+      }
+      if (named === qEventId || (named === undefined && !Array.isArray(data.skipped))) {
+        promptAnswered = true;
+      }
+    }
+    if (!promptAnswered) {
+      const baseQuestions =
+        matched?.ask?.questions && matched.ask.questions.length > 0
+          ? matched.ask.questions
+          : mapBotItemDecisionsToQuestions(qRec?.decisions);
+      const openQuestions =
+        baseQuestions.length > 1 && skippedIndices.size > 0
+          ? baseQuestions.filter((_, idx) => !skippedIndices.has(idx))
+          : baseQuestions;
+      activePrompt = {
+        promptId: qEventId,
+        ...(matched?.ask?.context ? { context: matched.ask.context } : {}),
+        questions: openQuestions,
+        ...(matched?.ask?.fallbackText
+          ? { fallbackText: matched.ask.fallbackText }
+          : asString(qRec?.text)
+            ? { fallbackText: asString(qRec?.text) }
+            : {}),
+        createdAt: matched?.at ?? summary.updatedAt,
+      };
+    }
   }
   const description = asString(itemRec.description);
   const doneMeans = asString(itemRec.doneMeans);

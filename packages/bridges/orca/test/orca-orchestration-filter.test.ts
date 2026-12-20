@@ -136,7 +136,7 @@ describe("Orca mobile orchestration, bot mail & worker filtering", () => {
     }
   });
 
-  it("Group 3: strips mail-notice (exact spans & legacy) and task preamble, renders tool_call in non-bot, hides internal in bot", () => {
+  it("Group 3: strips mail-notice (exact spans & legacy) and task preamble, emits activity_card with collapsible rules", () => {
     // Exact content spans (skipping internal botRequest JSON payload)
     const rawSpanMail = "HEADER\nBuild passed\nTests are green.\n{\"botRequest\":true}";
     const subjStart = rawSpanMail.indexOf("Build passed");
@@ -166,19 +166,22 @@ describe("Orca mobile orchestration, bot mail & worker filtering", () => {
       makeItem("mn_span", 1, { kind: "message", role: "user", from: spanFrom, blocks: [{ type: "text", text: rawSpanMail }] }),
       "s1", "seg_1", new Map(), { isBotThread: false },
     );
-    assert.equal(spanRes.events[0]?.kind, "tool_call");
-    assert.equal(spanRes.events[0]?.payload.toolCallId, "orca-mail:mn_span");
+    assert.equal(spanRes.events[0]?.kind, "activity_card");
+    assert.equal(spanRes.events[0]?.payload.cardId, "orca-mail:mn_span");
+    assert.equal(spanRes.events[0]?.payload.cardKind, "agent_mail");
+    assert.equal(spanRes.events[0]?.payload.collapsible, true);
     assert.equal(spanRes.events[0]?.payload.title, "Agent mail · Worker A · Build passed");
-    assert.equal(spanRes.events[0]?.payload.rawOutput, "Build passed\n\nTests are green.");
+    assert.equal(spanRes.events[0]?.payload.body, "Build passed\n\nTests are green.");
 
-    // Bot thread hides internal (no toConversation) mail-notice
-    const botHidden = translateJournalItem(
+    // Bot thread emits non-toConversation mail-notice as collapsible agent_mail card (folds into "N updates")
+    const botFolded = translateJournalItem(
       makeItem("mn_bot_hide", 2, { kind: "message", role: "user", from: spanFrom, blocks: [{ type: "text", text: rawSpanMail }] }),
       "s_bot", "seg_1", new Map(), { isBotThread: true },
     );
-    assert.equal(botHidden.events.length, 0);
+    assert.equal(botFolded.events[0]?.kind, "activity_card");
+    assert.equal(botFolded.events[0]?.payload.collapsible, true);
 
-    // Bot thread keeps explicit toConversation: true as collapsed tool_call
+    // Bot thread keeps explicit toConversation: true as non-collapsible agent_mail card
     const convFrom = {
       ...spanFrom,
       senders: [{ party: { address: "helper" }, name: "Helper", toConversation: true }],
@@ -187,7 +190,8 @@ describe("Orca mobile orchestration, bot mail & worker filtering", () => {
       makeItem("mn_bot_show", 3, { kind: "message", role: "user", from: convFrom, blocks: [{ type: "text", text: rawSpanMail }] }),
       "s_bot", "seg_1", new Map(), { isBotThread: true },
     );
-    assert.equal(botShown.events[0]?.kind, "tool_call");
+    assert.equal(botShown.events[0]?.kind, "activity_card");
+    assert.equal(botShown.events[0]?.payload.collapsible, false);
     assert.equal(botShown.events[0]?.payload.title, "Helper · Build passed");
 
     // Legacy envelope fallback
@@ -215,17 +219,18 @@ describe("Orca mobile orchestration, bot mail & worker filtering", () => {
       }),
       "s1", "seg_1", new Map(), { isBotThread: false },
     );
-    assert.equal(taskRes.events[0]?.kind, "tool_call");
-    assert.equal(taskRes.events[0]?.payload.toolCallId, "orca-task:t_1");
+    assert.equal(taskRes.events[0]?.kind, "activity_card");
+    assert.equal(taskRes.events[0]?.payload.cardKind, "agent_mail");
     assert.equal(taskRes.events[0]?.payload.title, "Task · Fix wire protocol");
-    assert.equal(taskRes.events[0]?.payload.rawOutput, "Fix wire protocol\nDetails here");
+    assert.equal(taskRes.events[0]?.payload.body, "Fix wire protocol\nDetails here");
 
-    // took-over with goal emits Handover tool_call; without goal drops
+    // took-over with goal emits non-collapsible Handover card; without goal drops
     const hoGoal = translateJournalItem(
       makeItem("ho1", 5, { kind: "message", role: "user", origin: "took-over", tookOver: { workspace: "demo", goal: "Ship v2" }, blocks: [{ type: "text", text: "handover" }] }),
       "s1", "seg_1", new Map(), { isBotThread: false },
     );
-    assert.equal(hoGoal.events[0]?.kind, "tool_call");
+    assert.equal(hoGoal.events[0]?.kind, "activity_card");
+    assert.equal(hoGoal.events[0]?.payload.collapsible, false);
     assert.equal(hoGoal.events[0]?.payload.title, "Handover · demo");
     const hoEmpty = translateJournalItem(
       makeItem("ho2", 6, { kind: "message", role: "user", origin: "took-over", blocks: [{ type: "text", text: "handover" }] }),

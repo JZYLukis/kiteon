@@ -6,7 +6,7 @@ import { isChatAttachmentStorePath } from "./orca-work-item-mapper.js";
 
 const DEFAULT_TEXT_CHUNK_BYTES = 64 * 1024;
 const MAX_TEXT_CHUNK_BYTES = 256 * 1024;
-const MAX_IMAGE_BASE64_CHARS = 6 * 1024 * 1024;
+const MAX_IMAGE_BASE64_CHARS = 4 * 1024 * 1024;
 
 function guessMimeType(ref: string, kind: "text" | "image"): string {
   const lower = ref.toLowerCase();
@@ -23,21 +23,26 @@ function guessMimeType(ref: string, kind: "text" | "image"): string {
   return "text/plain";
 }
 
+function normalizeOrcaWorktreeSelector(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  return trimmed.startsWith("id:") ? trimmed : `id:${trimmed}`;
+}
+
 function resolveWorktreeForFileRead(
   catalog: OrcaCatalogCache,
   options: ReadWorkItemAttachmentOptions,
   workspaceIdByOwner?: () => string | undefined,
 ): string | undefined {
   if (options.workspaceId) {
-    return options.workspaceId.startsWith("folder:")
-      ? options.workspaceId.slice("folder:".length)
-      : options.workspaceId;
+    return normalizeOrcaWorktreeSelector(options.workspaceId);
   }
   if (options.threadId) {
     const tabRef = catalog.tabRefBySessionId.get(options.threadId);
-    if (tabRef?.worktree) return tabRef.worktree;
+    if (tabRef?.worktree) return normalizeOrcaWorktreeSelector(tabRef.worktree);
   }
-  return workspaceIdByOwner?.();
+  const fallback = workspaceIdByOwner?.();
+  return fallback ? normalizeOrcaWorktreeSelector(fallback) : undefined;
 }
 
 export async function readOrcaWorkItemAttachment(params: {
@@ -50,7 +55,19 @@ export async function readOrcaWorkItemAttachment(params: {
   const ref = options.attachmentRef;
 
   if (options.kind === "image") {
-    const raw = await callRpc<unknown>("agentSessionAttachment.read", { path: ref }, 15_000);
+    let raw: unknown;
+    if (isChatAttachmentStorePath(ref)) {
+      raw = await callRpc<unknown>("agentSessionAttachment.read", { path: ref }, 15_000);
+    } else {
+      const worktree = resolveWorktreeForFileRead(catalog, options, fallbackWorkspaceId);
+      if (!worktree) {
+        throw createBridgeError(
+          "INVALID_REQUEST",
+          "A workspaceId or threadId is required to read a workspace image attachment",
+        );
+      }
+      raw = await callRpc<unknown>("files.readPreview", { worktree, relativePath: ref }, 15_000);
+    }
     const rec = asRecord(raw);
     const base64 = asString(rec?.content) ?? asString(rec?.base64) ?? "";
     const mimeType = asString(rec?.mimeType) ?? guessMimeType(ref, "image");

@@ -1,4 +1,6 @@
 import { asRecord, asString } from "@kiteon/bridge-sdk";
+import type { ActivityCardPayload } from "@kiteon/protocol";
+import { buildAgentMailCard, extractMailEntriesFromSource } from "./orca-activity-cards.js";
 import { OrcaJournalRenderItem } from "./orca-types.js";
 
 export const BOT_QUIET_MARKER = "NO_REPLY";
@@ -386,7 +388,8 @@ export type OrcaMessageClassification =
   | { action: "drop" }
   | { action: "user_text"; text: string }
   | { action: "assistant_text"; text: string }
-  | { action: "tool_call"; toolCallId: string; title: string; rawOutput: string };
+  | { action: "tool_call"; toolCallId: string; title: string; rawOutput: string }
+  | { action: "activity_card"; card: ActivityCardPayload };
 
 export function classifyOrcaJournalMessage(
   item: OrcaJournalRenderItem,
@@ -421,47 +424,32 @@ export function classifyOrcaJournalMessage(
     const fromRec = asRecord(body.from);
     const orch = asRecord(fromRec?.orchestration);
     const msgKind = asString(orch?.message);
+    const ts = typeof item.observedAt === "number" && Number.isFinite(item.observedAt) ? Math.trunc(item.observedAt) : Date.now();
+    const firstSenderRec = Array.isArray(fromRec?.senders) ? asRecord(fromRec.senders[0]) : undefined;
+    const senderThreadId = asString(asRecord(firstSenderRec?.party)?.orcaSessionId);
 
-    // Bot threads hide internal background traffic unless explicitly flagged `toConversation: true`.
-    if (isBotThread) {
-      const toConv = hasToConversationSender(fromRec);
-      if (!toConv && (fromRec !== null || (origin !== undefined && INTERNAL_BOT_ORIGINS.has(origin)))) {
-        return { action: "drop" };
-      }
-      if (toConv) {
-        const cleanBody = msgKind === "task" ? stripDispatchTaskPreamble(fullText) : stripOrchestrationMailEnvelope(fullText, fromRec);
-        const sender = extractSenderName(fromRec);
-        const summary = firstLinePreview(cleanBody, 60);
+    // Internal bot lifecycle origins stay silent in Bot threads.
+    if (isBotThread && fromRec === null && origin !== undefined && INTERNAL_BOT_ORIGINS.has(origin)) {
+      if (origin === "automation-run") {
+        const autoRun = asRecord(body.automationRun);
+        const autoName = asString(asRecord(autoRun?.automation)?.name) ?? "Automation";
+        const cleanBody = stripAntigravityOrcaContextPrefix(fullText);
         return {
-          action: "tool_call",
-          toolCallId: `orca-mail:${item.itemId}`,
-          title: summary ? `${sender} · ${summary}` : sender,
-          rawOutput: cleanBody,
+          action: "activity_card",
+          card: {
+            cardId: `orca-card:${item.itemId}`,
+            cardKind: "automation",
+            collapsible: true,
+            title: `Automation ran · ${autoName}`,
+            ...(firstLinePreview(cleanBody, 200) ? { subtitle: firstLinePreview(cleanBody, 200) } : {}),
+            ...(cleanBody ? { body: cleanBody.slice(0, 16384) } : {}),
+            timestamp: ts,
+            tone: "neutral",
+            senderName: autoName,
+          },
         };
       }
-    }
-
-    if (msgKind === "mail-notice") {
-      const cleanBody = stripOrchestrationMailEnvelope(fullText, fromRec);
-      const sender = extractSenderName(fromRec);
-      const summary = firstLinePreview(cleanBody, 60);
-      return {
-        action: "tool_call",
-        toolCallId: `orca-mail:${item.itemId}`,
-        title: summary ? `Agent mail · ${sender} · ${summary}` : `Agent mail · ${sender}`,
-        rawOutput: cleanBody,
-      };
-    }
-
-    if (msgKind === "task") {
-      const cleanBody = stripDispatchTaskPreamble(fullText);
-      const summary = firstLinePreview(cleanBody, 60);
-      return {
-        action: "tool_call",
-        toolCallId: `orca-task:${item.itemId}`,
-        title: summary ? `Task · ${summary}` : "Task",
-        rawOutput: cleanBody,
-      };
+      return { action: "drop" };
     }
 
     if (origin === "took-over") {
@@ -470,10 +458,47 @@ export function classifyOrcaJournalMessage(
       if (!goal) return { action: "drop" };
       const ws = asString(tookOver?.workspace) ?? "workspace";
       return {
-        action: "tool_call",
-        toolCallId: `orca-handover:${item.itemId}`,
-        title: `Handover · ${ws}`,
-        rawOutput: goal,
+        action: "activity_card",
+        card: {
+          cardId: `orca-handover:${item.itemId}`,
+          cardKind: "agent_dispatch",
+          collapsible: false,
+          title: `Handover · ${ws}`,
+          subtitle: firstLinePreview(goal, 200),
+          body: goal.slice(0, 16384),
+          timestamp: ts,
+          tone: "neutral",
+        },
+      };
+    }
+
+    if (fromRec) {
+      const toConv = hasToConversationSender(fromRec);
+      const cleanBody =
+        msgKind === "task"
+          ? stripDispatchTaskPreamble(fullText)
+          : stripOrchestrationMailEnvelope(fullText, fromRec);
+      const sender = extractSenderName(fromRec);
+      const summary = firstLinePreview(cleanBody, 60);
+      const title =
+        msgKind === "task"
+          ? (summary ? `Task · ${summary}` : "Task")
+          : msgKind === "mail-notice" && !toConv
+            ? (summary ? `Agent mail · ${sender} · ${summary}` : `Agent mail · ${sender}`)
+            : (summary ? `${sender} · ${summary}` : sender);
+      const mailEntries = extractMailEntriesFromSource(fromRec, fullText, sender, cleanBody);
+      return {
+        action: "activity_card",
+        card: buildAgentMailCard({
+          itemId: item.itemId,
+          timestamp: ts,
+          title,
+          body: cleanBody,
+          senderName: sender,
+          collapsible: !toConv,
+          ...(senderThreadId ? { targetThreadId: senderThreadId } : {}),
+          ...(mailEntries.length > 0 ? { mailEntries } : {}),
+        }),
       };
     }
 
@@ -481,23 +506,16 @@ export function classifyOrcaJournalMessage(
       const cleanBody = stripAntigravityOrcaContextPrefix(fullText);
       const summary = firstLinePreview(cleanBody, 60);
       return {
-        action: "tool_call",
-        toolCallId: `orca-origin:${item.itemId}`,
-        title: summary ? `${origin} · ${summary}` : origin,
-        rawOutput: cleanBody,
-      };
-    }
-
-    // Any remaining non-human `from` source renders collapsed as tool_call, never human bubble.
-    if (fromRec) {
-      const cleanBody = stripOrchestrationMailEnvelope(fullText, fromRec);
-      const sender = extractSenderName(fromRec);
-      const summary = firstLinePreview(cleanBody, 60);
-      return {
-        action: "tool_call",
-        toolCallId: `orca-mail:${item.itemId}`,
-        title: summary ? `${sender} · ${summary}` : sender,
-        rawOutput: cleanBody,
+        action: "activity_card",
+        card: {
+          cardId: `orca-card:${item.itemId}`,
+          cardKind: "automation",
+          collapsible: true,
+          title: summary ? `${origin} · ${summary}` : origin,
+          ...(cleanBody ? { body: cleanBody.slice(0, 16384) } : {}),
+          timestamp: ts,
+          tone: "neutral",
+        },
       };
     }
 

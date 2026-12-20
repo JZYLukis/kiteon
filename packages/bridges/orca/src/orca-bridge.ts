@@ -184,6 +184,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
           if (this.shuttingDown || epoch !== this.authEpoch || !status) return;
           this.hostCapabilities = status.capabilities ?? this.hostCapabilities;
           this.persistPreferredCipherIfChanged(status.capabilities, cipher);
+          if (this.hostCapabilities.includes("bots.items.v1")) void this.workItems.syncBotsCatalog();
           const eng = this.listEngines();
           broadcastEnginesUpdated(this.clients, eng.engines, eng.defaultEngineId);
         })

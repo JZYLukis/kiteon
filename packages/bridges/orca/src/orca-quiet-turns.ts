@@ -1,4 +1,5 @@
 import { asRecord, asString } from "@kiteon/bridge-sdk";
+import { isUrgentOrcaCardBody } from "./orca-activity-cards.js";
 import {
   BOT_QUIET_MARKER,
   codexHeartbeatDisplayText,
@@ -61,7 +62,7 @@ function shouldSilenceNonHumanTurn(
   for (let i = 1; i < slice.length; i += 1) {
     const body = slice[i]!.body;
     const kind = asString(body.kind);
-    if (kind === "error" || kind === "diff" || kind === "approval" || kind === "question") {
+    if (kind === "error" || kind === "diff" || kind === "approval" || kind === "question" || isUrgentOrcaCardBody(body)) {
       sawBlockingOrDiff = true;
       break;
     }

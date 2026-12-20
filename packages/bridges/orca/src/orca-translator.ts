@@ -15,6 +15,7 @@ import {
   ThreadEventKind,
 } from "@kiteon/protocol";
 import { buildSessionConfigSnapshot } from "./orca-config-snapshot.js";
+import { translateOrcaCardItem } from "./orca-activity-cards.js";
 import { classifyOrcaJournalMessage, isInternalOrcaStatusBody } from "./orca-orchestration-filter.js";
 import { OrcaJournalRenderItem } from "./orca-types.js";
 import {
@@ -409,6 +410,14 @@ export function translateJournalItem(
       }
       return { events: [], dropped: true };
     }
+    if (classification.action === "activity_card") {
+      const key = `${item.revision}:${fullText}`;
+      if (prevText === key) return { events: [] };
+      previousTextByItemId.set(item.itemId, key);
+      return {
+        events: [baseEvent("activity_card", { ...classification.card })],
+      };
+    }
     if (classification.action === "tool_call") {
       if (prevText && prevText === fullText) return { events: [] };
       previousTextByItemId.set(item.itemId, fullText);
@@ -635,6 +644,16 @@ export function translateJournalItem(
         }),
       ],
     };
+  }
+
+  const card = translateOrcaCardItem(item, ts);
+  if (card === "drop") return { events: [], dropped: true };
+  if (card !== null) {
+    const prevCardRev = previousTextByItemId.get(`card:${item.itemId}`);
+    const nextCardRev = String(item.revision);
+    if (prevCardRev === nextCardRev) return { events: [] };
+    previousTextByItemId.set(`card:${item.itemId}`, nextCardRev);
+    return { events: [baseEvent("activity_card", { ...card })] };
   }
 
   return { events: [] };
