@@ -232,7 +232,9 @@ function handleRemovedItemIds(
   state.textAppendReader.removeItems(removedIds);
   for (const id of removedIds) {
     state.previousTextByItemId.delete(id);
+    state.previousTextByItemId.delete(`display:${id}`);
     state.previousTextByItemId.delete(`tool:${id}`);
+    state.quietStreamBuffer?.discard(id);
     state.resolvedPermissionRequestIdByItemId.delete(id);
     const activeReq = state.activePermissionRequestIdByItemId.get(id);
     if (activeReq) {
@@ -310,6 +312,9 @@ export function ingestJournalItems(
       )
     : items;
   const ordered = fromSnapshotOrReset ? filterQuietOrcaJournalItems(sorted, { isBotThread }) : sorted;
+  if (fromSnapshotOrReset) {
+    state.quietStreamBuffer?.syncTurnFromSnapshot(ordered);
+  }
   for (const rawItem of ordered) {
     const applied = state.textAppendReader.apply(rawItem);
     if (!applied.ok) {
@@ -323,10 +328,20 @@ export function ingestJournalItems(
       deps.requestResubscribe(state);
       return false;
     }
-    if (!fromSnapshotOrReset) {
-      state.quietStreamBuffer?.noteItem(applied.item);
+    if (!fromSnapshotOrReset && state.quietStreamBuffer) {
+      for (const flushed of state.quietStreamBuffer.noteItem(applied.item)) {
+        const flushedRec = state.timeline.append({
+          threadId: state.threadId, segmentId: "seg_1", kind: "message_chunk",
+          payload: { text: flushed.text, itemId: flushed.itemId }, ts: Math.trunc(applied.item.observedAt ?? Date.now()),
+        });
+        if (!quiet) for (const sub of state.subscribers) sub.send({ type: "event", event: flushedRec });
+      }
     }
     const translated = translateJournalItem(applied.item, state.threadId, "seg_1", state.previousTextByItemId, { isBotThread });
+    if (translated.dropped) {
+      state.quietStreamBuffer?.discard(rawItem.itemId);
+      continue;
+    }
     if (translated.pendingPermission) {
       const perm = translated.pendingPermission;
       state.resolvedPermissionRequestIdByItemId.delete(rawItem.itemId);

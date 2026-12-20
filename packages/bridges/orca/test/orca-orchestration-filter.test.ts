@@ -15,6 +15,7 @@ import {
   stripQuietBotMarker,
 } from "../src/orca-orchestration-filter.js";
 import { createOrcaThreadQueueState } from "../src/orca-queue.js";
+import { fetchOrcaThreadHistoryPage } from "../src/orca-history.js";
 import { filterQuietOrcaJournalItems, OrcaQuietStreamBuffer } from "../src/orca-quiet-turns.js";
 import { BridgedOrcaThread, handleJournalStreamEvent } from "../src/orca-stream.js";
 import { OrcaTextAppendReader, translateJournalItem } from "../src/orca-translator.js";
@@ -320,24 +321,27 @@ describe("Orca mobile orchestration, bot mail & worker filtering", () => {
     );
   });
 
-  it("Group 5: handles Codex heartbeat XML and Antigravity echoes & context prefixes", () => {
-    assert.equal(codexHeartbeatDisplayText("<heartbeat><decision>DONT_NOTIFY</decision><message>skip</message></heartbeat>"), null);
-    assert.equal(codexHeartbeatDisplayText("<heartbeat><decision>NOTIFY</decision><message>Disk 95%</message></heartbeat>"), "Disk 95%");
+  it("Group 5: handles Codex heartbeat XML (<automation_id>), legacy-only Antigravity echoes & context false-positive guards", () => {
+    assert.equal(codexHeartbeatDisplayText("<heartbeat><automation_id>auto_1</automation_id><decision>DONT_NOTIFY</decision><message>skip</message></heartbeat>"), null);
+    assert.equal(codexHeartbeatDisplayText("<heartbeat><automation_id>auto_1</automation_id><decision>NOTIFY</decision><message>Disk 95%</message></heartbeat>"), "Disk 95%");
+    assert.equal(codexHeartbeatDisplayText("<automation_id>auto_1</automation_id><decision>DONT_NOTIFY</decision>\nExtra note"), "Extra note");
+    assert.equal(codexHeartbeatDisplayText("<heartbeat><decision>DONT_NOTIFY</decision></heartbeat>"), undefined);
 
     const hbDrop = translateJournalItem(
-      makeItem("hb1", 1, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "<heartbeat><decision>DONT_NOTIFY</decision></heartbeat>" }] }),
+      makeItem("hb1", 1, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "<heartbeat><automation_id>a1</automation_id><decision>DONT_NOTIFY</decision></heartbeat>" }] }),
       "s1", "seg_1", new Map(),
     );
     assert.equal(hbDrop.events.length, 0);
 
     const hbShow = translateJournalItem(
-      makeItem("hb2", 2, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "<heartbeat><decision>NOTIFY</decision><message>Alert!</message></heartbeat>" }] }),
+      makeItem("hb2", 2, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "<heartbeat><automation_id>a2</automation_id><decision>NOTIFY</decision><message>Alert!</message></heartbeat>" }] }),
       "s1", "seg_1", new Map(),
     );
     assert.equal(hbShow.events[0]?.payload.text, "Alert!");
 
+    // Legacy Antigravity echo IS stripped; non-legacy Codex coding discussion IS preserved!
     const echo = translateJournalItem(
-      makeItem("ec1", 3, {
+      makeItem("legacy:antigravity:sess:step:3", 3, {
         kind: "message",
         role: "assistant",
         blocks: [{ type: "text", text: "<USER_REQUEST>──── From: A ────</USER_REQUEST><ADDITIONAL_METADATA>meta</ADDITIONAL_METADATA>\nNO_REPLY" }],
@@ -345,6 +349,25 @@ describe("Orca mobile orchestration, bot mail & worker filtering", () => {
       "s1", "seg_1", new Map(),
     );
     assert.equal(echo.events.length, 0);
+
+    const codexDiscuss = translateJournalItem(
+      makeItem("codex:msg:1", 3, {
+        kind: "message",
+        role: "assistant",
+        blocks: [{ type: "text", text: "The parser handles <USER_REQUEST> tags carefully." }],
+      }),
+      "s1", "seg_1", new Map(),
+    );
+    assert.equal(codexDiscuss.events[0]?.payload.text, "The parser handles <USER_REQUEST> tags carefully.");
+
+    // Human message "[Orca: check this]" in a bot thread MUST be 100% preserved!
+    const humanBracket = translateJournalItem(
+      makeItem("u_bot_human", 4, { kind: "message", role: "user", blocks: [{ type: "text", text: "[Orca: check this]" }] }),
+      "s_bot", "seg_1", new Map(), { isBotThread: true },
+    );
+    assert.equal(humanBracket.events.length, 1);
+    assert.equal(humanBracket.events[0]?.kind, "user_message");
+    assert.equal(humanBracket.events[0]?.payload.text, "[Orca: check this]");
 
     const ctxText = "[Orca: your items in Needs you\n<<<\nitem-1\n>>>\nend note]\n[Your MEMORY.md changed]\nActual human prompt";
     assert.equal(stripAntigravityOrcaContextPrefix(ctxText), "Actual human prompt");
@@ -356,7 +379,7 @@ describe("Orca mobile orchestration, bot mail & worker filtering", () => {
     assert.equal(legacyUser.events[0]?.payload.text, "Actual human prompt");
   });
 
-  it("Group 6: applies worktree.ps agents[] activity verdicts, keeps running/waiting workers and botHome", async () => {
+  it("Group 6: applies real structured-agent-session paneKey and orca_session_id address verdicts", async () => {
     const catalog = new OrcaCatalogCache();
     await catalog.refreshLightweight({
       async call(method: string) {
@@ -368,9 +391,9 @@ describe("Orca mobile orchestration, bot mail & worker filtering", () => {
                 path: "/srv/repo",
                 displayName: "Main",
                 agents: [
-                  { paneKey: "agent-session:s_hidden", orcaSessionId: "s_hidden", activity: { listed: false } },
-                  { paneKey: "agent-session:s_folded_idle", activity: { listed: true, foldedChild: true, title: "Done Worker" } },
-                  { paneKey: "agent-session:s_folded_run", activity: { listed: true, foldedChild: true, title: "Active Worker" } },
+                  { paneKey: "structured-agent-session-s_hidden:abcdef01", activity: { listed: false } },
+                  { address: "orca_session_id:s_folded_idle", activity: { listed: true, foldedChild: true, title: "Done Worker" } },
+                  { paneKey: "structured-agent-session-s_folded_run:12345678", activity: { listed: true, foldedChild: true, title: "Active Worker" } },
                   { paneKey: "agent-session:s_folded_wait", activity: { listed: true, foldedChild: true, title: "Needs You Worker" } },
                 ],
               },
@@ -419,11 +442,12 @@ describe("Orca mobile orchestration, bot mail & worker filtering", () => {
     assert.equal(catalog.isAssistantThread("s_main"), false);
   });
 
-  it("Group 7: cleans orchestration prompt titles and strips spurious leading slash on Windows diff paths", () => {
+  it("Group 7: cleans orchestration prompt titles (incl. truncated preamble) and strips leading slash on Windows diff paths", () => {
     assert.equal(
       extractLatestPromptTitle(`You are working inside Orca.\n${"=".repeat(32)}\n=== TASK ===\nImplement parser\nMore`),
       "Implement parser",
     );
+    assert.equal(cleanOrcaPromptTitle("You are working inside Orca, a multi-agent IDE. truncated before marker"), undefined);
     assert.equal(
       cleanOrcaPromptTitle("──── From: A (a) (status) ────\nSubject: Re: Re: Build fixed\nBody\n" + "─".repeat(60)),
       "Re: Build fixed",
@@ -434,5 +458,106 @@ describe("Orca mobile orchestration, bot mail & worker filtering", () => {
     assert.equal(parsed[0]?.path, "C:/repo/src/app.ts");
     const edited = convertEditPatchHunksToDiffContents({ path: "/C:/repo/src/file.ts", hunks: [{ oldLines: ["a"], newLines: ["b"] }] });
     assert.equal(edited[0]?.path, "C:/repo/src/file.ts");
+  });
+
+  it("Audit b07e31a regressions: P0-1 buffer flush/discard/mid-turn, P0-2 no duplication, P1-2 history hops, P1-3 toConversation", async () => {
+    const deps = makeStreamDeps(true);
+    const nonHumanOpener = makeItem("u_nh", 1, { kind: "message", role: "user", origin: "automation-run", blocks: [{ type: "text", text: "check" }] });
+
+    // P0-1 (a): live "NO" + turn(completed) flushes "NO"
+    const sA = makeThreadState("s_flush_short");
+    handleJournalStreamEvent(sA, { batch: { cursor: { epoch: "ep", sequence: 1 }, items: [nonHumanOpener] } }, deps);
+    handleJournalStreamEvent(sA, { batch: { cursor: { epoch: "ep", sequence: 2 }, items: [makeItem("a_s", 2, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "NO" }] })] } }, deps);
+    assert.equal(sA.timeline.events.filter((e) => e.kind === "message_chunk").length, 0);
+    handleJournalStreamEvent(sA, { batch: { cursor: { epoch: "ep", sequence: 3 }, items: [makeItem("t_s", 3, { kind: "turn", state: "completed" })] } }, deps);
+    assert.deepEqual(sA.timeline.events.filter((e) => e.kind === "message_chunk").map((e) => e.payload.text), ["NO"]);
+
+    // P0-1 (b): live "NO" -> "NO_REPLY" + turn(completed) emits 0 chunks
+    const sB = makeThreadState("s_drop_clean");
+    handleJournalStreamEvent(sB, { batch: { cursor: { epoch: "ep", sequence: 1 }, items: [nonHumanOpener] } }, deps);
+    handleJournalStreamEvent(sB, { batch: { cursor: { epoch: "ep", sequence: 2 }, items: [makeItem("a_b", 2, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "NO" }] })] } }, deps);
+    handleJournalStreamEvent(sB, { batch: { cursor: { epoch: "ep", sequence: 3 }, items: [makeItem("a_b", 3, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "NO_REPLY" }] })] } }, deps);
+    handleJournalStreamEvent(sB, { batch: { cursor: { epoch: "ep", sequence: 4 }, items: [makeItem("t_b", 4, { kind: "turn", state: "completed" })] } }, deps);
+    assert.equal(sB.timeline.events.filter((e) => e.kind === "message_chunk").length, 0);
+
+    // P0-1 (c): live "NO" -> "NO_REPLY" -> "NO_REPLY\nReal alert!" emits exact "Real alert!"
+    const sC = makeThreadState("s_no_stale");
+    handleJournalStreamEvent(sC, { batch: { cursor: { epoch: "ep", sequence: 1 }, items: [nonHumanOpener] } }, deps);
+    handleJournalStreamEvent(sC, { batch: { cursor: { epoch: "ep", sequence: 2 }, items: [makeItem("a_c", 2, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "NO" }] })] } }, deps);
+    handleJournalStreamEvent(sC, { batch: { cursor: { epoch: "ep", sequence: 3 }, items: [makeItem("a_c", 3, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "NO_REPLY" }] })] } }, deps);
+    handleJournalStreamEvent(sC, { batch: { cursor: { epoch: "ep", sequence: 4 }, items: [makeItem("a_c", 4, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "NO_REPLY\nReal alert!" }] })] } }, deps);
+    assert.equal(sC.timeline.events.filter((e) => e.kind === "message_chunk").map((e) => String(e.payload.text)).join(""), "Real alert!");
+
+    // P0-1 (d): snapshot ending in an open non-human turn still buffers live "NO" -> "NO_REPLY"
+    const sD = makeThreadState("s_mid_turn");
+    handleJournalStreamEvent(sD, { type: "snapshot", page: { epoch: "ep", items: [nonHumanOpener] } }, deps);
+    handleJournalStreamEvent(sD, { batch: { cursor: { epoch: "ep", sequence: 2 }, items: [makeItem("a_d", 2, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "NO" }] })] } }, deps);
+    assert.equal(sD.timeline.events.filter((e) => e.kind === "message_chunk").length, 0);
+    handleJournalStreamEvent(sD, { batch: { cursor: { epoch: "ep", sequence: 3 }, items: [makeItem("a_d", 3, { kind: "message", role: "assistant", completedAt: 1003, blocks: [{ type: "text", text: "NO_REPLY" }] })] } }, deps);
+    assert.equal(sD.timeline.events.filter((e) => e.kind === "message_chunk").length, 0);
+
+    // P0-2: "Summary ready." -> "Summary ready.\nNO_REPLY" emits single "Summary ready." (NO duplication!)
+    const sDup = makeThreadState("s_no_dup");
+    handleJournalStreamEvent(sDup, { batch: { cursor: { epoch: "ep", sequence: 1 }, items: [makeItem("a_dup", 1, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "Summary ready." }] })] } }, deps);
+    handleJournalStreamEvent(sDup, { batch: { cursor: { epoch: "ep", sequence: 2 }, items: [makeItem("a_dup", 2, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "Summary ready.\nNO_REPLY" }] })] } }, deps);
+    assert.equal(sDup.timeline.events.filter((e) => e.kind === "message_chunk").map((e) => String(e.payload.text)).join(""), "Summary ready.");
+
+    // P2-2: removedItemIds clears display:<id> and quietStreamBuffer
+    handleJournalStreamEvent(sDup, { batch: { cursor: { epoch: "ep", sequence: 3 }, removedItemIds: ["a_dup"], items: [] } }, deps);
+    assert.equal(sDup.previousTextByItemId.has("display:a_dup"), false);
+
+    // P1-2: 6 consecutive all-quiet older pages keep hasOlder: true so older human messages aren't stranded
+    const sHist = makeThreadState("s_hist_quiet");
+    sHist.timeline.reset(undefined, 1_000_000);
+    sHist.timeline.append({ threadId: "s_hist_quiet", segmentId: "seg_1", kind: "user_message", payload: { text: "tail" } });
+    sHist.hasOlder = true;
+    sHist.oldestCursor = { epoch: "ep_h", sequence: 100 };
+    let seqCursor = 100;
+    const histTransport = {
+      async call() {
+        seqCursor -= 10;
+        return {
+          ok: true,
+          page: {
+            epoch: "ep_h",
+            hasOlder: true,
+            window: { oldest: { epoch: "ep_h", sequence: seqCursor } },
+            items: [
+              makeItem(`q_u_${seqCursor}`, seqCursor, { kind: "message", role: "user", origin: "automation-run", blocks: [{ type: "text", text: "bg" }] }),
+              makeItem(`q_a_${seqCursor}`, seqCursor + 1, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "NO_REPLY" }] }),
+              makeItem(`q_t_${seqCursor}`, seqCursor + 2, { kind: "turn", state: "completed" }),
+            ],
+          },
+        };
+      },
+    } as never;
+    const hPage = await fetchOrcaThreadHistoryPage({
+      state: sHist,
+      historyCursor: "1000001",
+      syncEpoch: sHist.timeline.syncEpoch,
+      transport: histTransport,
+      isBotThread: true,
+    });
+    assert.equal(hPage.events.length, 0);
+    assert.equal(hPage.hasOlder, true);
+    assert.equal(hPage.nextCursor, "1000001");
+
+    // P1-3: toConversation: true opener in Bot thread survives NO_REPLY reply
+    const convItems: OrcaJournalRenderItem[] = [
+      makeItem("u_conv", 1, {
+        kind: "message",
+        role: "user",
+        from: {
+          kind: "agent",
+          senders: [{ name: "Helper", toConversation: true }],
+          orchestration: { message: "mail-notice", messages: [{ messageId: "m_c", from: "helper" }] },
+        },
+        blocks: [{ type: "text", text: "Visible bot update" }],
+      }),
+      makeItem("a_conv_q", 2, { kind: "message", role: "assistant", blocks: [{ type: "text", text: "NO_REPLY" }] }),
+      makeItem("t_conv", 3, { kind: "turn", state: "completed" }),
+    ];
+    const convKept = filterQuietOrcaJournalItems(convItems, { isBotThread: true });
+    assert.deepEqual(convKept.map((i) => i.itemId), ["u_conv"]);
   });
 });

@@ -55,8 +55,26 @@ export function extractLatestPromptTitle(prompt: unknown): string | undefined {
   return raw ? cleanOrcaPromptTitle(raw) : undefined;
 }
 
-function stripAgentSessionPrefix(value: string): string {
-  return value.startsWith("agent-session:") ? value.slice("agent-session:".length) : value;
+const STRUCTURED_PANE_PREFIX = "structured-agent-session-";
+const ORCA_SESSION_ADDRESS_PREFIX = "orca_session_id:";
+
+function extractSessionIdFromAgentField(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith(STRUCTURED_PANE_PREFIX)) {
+    const lastColon = trimmed.lastIndexOf(":");
+    if (lastColon > STRUCTURED_PANE_PREFIX.length) {
+      return trimmed.slice(STRUCTURED_PANE_PREFIX.length, lastColon) || undefined;
+    }
+    return trimmed.slice(STRUCTURED_PANE_PREFIX.length) || undefined;
+  }
+  if (trimmed.startsWith(ORCA_SESSION_ADDRESS_PREFIX)) {
+    return trimmed.slice(ORCA_SESSION_ADDRESS_PREFIX.length) || undefined;
+  }
+  if (trimmed.startsWith("agent-session:")) {
+    return trimmed.slice("agent-session:".length) || undefined;
+  }
+  return trimmed;
 }
 
 export function extractWorktreeAgentMetaEntries(rawAgents: unknown): Array<[string, OrcaAgentRowMeta]> {
@@ -76,10 +94,21 @@ export function extractWorktreeAgentMetaEntries(rawAgents: unknown): Array<[stri
       ...(asString(activity?.title) ? { verdictTitle: asString(activity?.title) } : {}),
     };
     const keys = new Set<string>();
-    const orcaSid = asString(rec.orcaSessionId);
-    if (orcaSid) keys.add(stripAgentSessionPrefix(orcaSid));
     const paneKey = asString(rec.paneKey);
-    if (paneKey) keys.add(stripAgentSessionPrefix(paneKey));
+    if (paneKey) {
+      const sid = extractSessionIdFromAgentField(paneKey);
+      if (sid) keys.add(sid);
+    }
+    const address = asString(rec.address);
+    if (address) {
+      const sid = extractSessionIdFromAgentField(address);
+      if (sid) keys.add(sid);
+    }
+    const orcaSid = asString(rec.orcaSessionId);
+    if (orcaSid) {
+      const sid = extractSessionIdFromAgentField(orcaSid);
+      if (sid) keys.add(sid);
+    }
     for (const k of keys) {
       if (k) out.push([k, meta]);
     }

@@ -11,7 +11,7 @@ import { translateJournalItem } from "./orca-translator.js";
 import { OrcaTransport } from "./orca-transport.js";
 import { OrcaJournalRenderItem } from "./orca-types.js";
 
-const MAX_EMPTY_HISTORY_HOPS = 3;
+const MAX_EMPTY_HISTORY_HOPS = 6;
 
 export async function fetchOrcaThreadHistoryPage(params: {
   state: BridgedOrcaThread;
@@ -113,12 +113,21 @@ export async function fetchOrcaThreadHistoryPage(params: {
     clientSyncEpoch: syncEpoch,
     label: "orca",
   });
-  if (!page.hasOlder && state.hasOlder && state.oldestCursor && page.events.length > 0 && page.events[0]!.seq > 1) {
-    return {
-      ...page,
-      hasOlder: true,
-      nextCursor: String(page.events[0]!.seq),
-    };
+  if (!page.hasOlder && state.hasOlder && state.oldestCursor) {
+    if (page.events.length > 0 && page.events[0]!.seq > 1) {
+      return {
+        ...page,
+        hasOlder: true,
+        nextCursor: String(page.events[0]!.seq),
+      };
+    }
+    if (page.events.length === 0 && beforeSeq > 1) {
+      return {
+        ...page,
+        hasOlder: true,
+        nextCursor: historyCursor,
+      };
+    }
   }
   return page;
 }

@@ -76,22 +76,41 @@ export function stripQuietBotMarker(message: string): string {
 }
 
 /**
- * Matches `codex-heartbeat-display-text.ts`: returns `null` for `DONT_NOTIFY`,
- * unwrapped `<message>` text for `NOTIFY`, or `undefined` if not a heartbeat XML envelope.
+ * Matches `codex-heartbeat-display-text.ts`: requires `<automation_id>`, allows
+ * optional `<heartbeat>` wrapper and trailing prose.
  */
 export function codexHeartbeatDisplayText(text: string): string | null | undefined {
-  if (!text.includes("<heartbeat>") || !text.includes("</heartbeat>")) return undefined;
-  const match = /^\s*<heartbeat>([\s\S]*?)<\/heartbeat>\s*$/.exec(text);
-  if (!match) return undefined;
-  const inner = match[1]!;
+  if (!text.includes("<automation_id>")) return undefined;
+  const trimmed = text.trimStart();
+  let inner: string;
+  let trailing = "";
+  if (trimmed.startsWith("<heartbeat>")) {
+    const closeIdx = trimmed.indexOf("</heartbeat>");
+    if (closeIdx === -1) return undefined;
+    inner = trimmed.slice("<heartbeat>".length, closeIdx);
+    trailing = trimmed.slice(closeIdx + "</heartbeat>".length).trim();
+  } else if (trimmed.startsWith("<automation_id>")) {
+    const decisionEndMatch = /<\/decision>/.exec(trimmed);
+    if (!decisionEndMatch) return undefined;
+    const decisionEnd = decisionEndMatch.index + decisionEndMatch[0].length;
+    const msgCloseIdx = trimmed.indexOf("</message>");
+    const msgEnd = msgCloseIdx !== -1 ? msgCloseIdx + "</message>".length : -1;
+    const blockEnd = Math.max(decisionEnd, msgEnd);
+    inner = trimmed.slice(0, blockEnd);
+    trailing = trimmed.slice(blockEnd).trim();
+  } else {
+    return undefined;
+  }
+  if (!/<automation_id>[\s\S]*?<\/automation_id>/.test(inner)) return undefined;
   const decisionMatch = /<decision>\s*([A-Z_]+)\s*<\/decision>/.exec(inner);
   if (!decisionMatch) return undefined;
   const decision = decisionMatch[1];
-  if (decision === "DONT_NOTIFY") return null;
+  if (decision === "DONT_NOTIFY") return trailing.length > 0 ? trailing : null;
   if (decision === "NOTIFY") {
     const msgMatch = /<message>([\s\S]*?)<\/message>/.exec(inner);
     const body = msgMatch?.[1]?.trim() ?? "";
-    return body.length > 0 ? body : null;
+    const combined = [body, trailing].filter(Boolean).join("\n\n");
+    return combined.length > 0 ? combined : null;
   }
   return undefined;
 }
@@ -123,12 +142,20 @@ function skipLineBreaks(text: string, pos: number, end: number): number {
   return i;
 }
 
-function consumeOrcaBracketBlock(text: string, pos: number, end: number): number {
+function consumeOrcaBracketBlock(text: string, pos: number, end: number, allowGenericOrcaNote: boolean): number {
   if (!text.startsWith("[Orca: ", pos)) return -1;
   if (
     text.startsWith("[Orca: you are in your first run until your owner's first message here is handled.", pos) ||
     text.startsWith("[Orca: your owner just handed you the workspace ", pos)
   ) {
+    return -1;
+  }
+  const isKnownInjectedPrefix =
+    text.startsWith("[Orca: your live work now", pos) ||
+    text.startsWith("[Orca: your other chats active", pos) ||
+    text.startsWith("[Orca: your items in Needs you", pos) ||
+    text.startsWith("[Orca: your MEMORY.md,", pos);
+  if (!allowGenericOrcaNote && !isKnownInjectedPrefix) {
     return -1;
   }
   let idx = pos + 7;
@@ -164,7 +191,7 @@ function consumeOrcaBracketBlock(text: string, pos: number, end: number): number
   return closeIdx < end && text.charCodeAt(closeIdx) === 93 ? closeIdx + 1 : -1;
 }
 
-function consumeMemoryOrContextBlock(text: string, pos: number, end: number): number {
+function consumeMemoryOrContextBlock(text: string, pos: number, end: number, allowGenericOrcaNote: boolean): number {
   if (
     text.startsWith("[Your MEMORY.md changed", pos) ||
     text.startsWith("[Your memory/ topic files changed", pos) ||
@@ -184,18 +211,22 @@ function consumeMemoryOrContextBlock(text: string, pos: number, end: number): nu
     const closeIdx = text.indexOf("</orca_context>", pos + 14);
     return closeIdx > pos + 14 && closeIdx + 15 <= end ? closeIdx + 15 : -1;
   }
-  return consumeOrcaBracketBlock(text, pos, end);
+  return consumeOrcaBracketBlock(text, pos, end, allowGenericOrcaNote);
 }
 
 /**
  * Strips leading well-delimited Orca context blocks (`[Orca: ...]`, `[Your MEMORY.md changed ...]`,
  * `[Your memory/ topic files changed ...]`, `<orca_context>...</orca_context>`).
  */
-export function stripAntigravityOrcaContextPrefix(text: string): string {
+export function stripAntigravityOrcaContextPrefix(
+  text: string,
+  options: { allowGenericOrcaNote?: boolean } = {},
+): string {
+  const allowGeneric = options.allowGenericOrcaNote !== false;
   const end = text.length;
   let pos = 0;
   while (pos < end) {
-    const next = consumeMemoryOrContextBlock(text, pos, end);
+    const next = consumeMemoryOrContextBlock(text, pos, end, allowGeneric);
     if (next <= pos) break;
     pos = skipLineBreaks(text, next, end);
   }
@@ -321,8 +352,9 @@ function extractSenderName(from: Record<string, unknown> | null): string {
   return firstFrom ?? "agent";
 }
 
-function hasToConversationSender(from: Record<string, unknown> | null): boolean {
-  const senders = Array.isArray(from?.senders) ? from.senders : [];
+export function hasToConversationSender(from: unknown): boolean {
+  const fromRec = asRecord(from);
+  const senders = Array.isArray(fromRec?.senders) ? fromRec.senders : [];
   return senders.some((s) => asRecord(s)?.toConversation === true);
 }
 
@@ -336,6 +368,9 @@ export function isNonHumanTurnOpener(body: Record<string, unknown>): boolean {
 }
 
 export function cleanOrcaPromptTitle(raw: string): string | undefined {
+  if (raw.includes("You are working inside Orca") && !raw.includes("=== TASK ===")) {
+    return undefined;
+  }
   let cleaned = stripDispatchTaskPreamble(raw);
   if (/^─{4,}\s*From:/u.test(cleaned.trimStart())) {
     cleaned = stripOrchestrationMailEnvelope(cleaned, null);
@@ -371,8 +406,11 @@ export function classifyOrcaJournalMessage(
     // Genuine human message: preserve verbatim, stripping only Orca's injected context wrapper
     // on legacy Antigravity items or bot threads.
     if (isHumanUserMessageBody(body)) {
-      if (item.itemId.startsWith("legacy:antigravity:") || isBotThread) {
-        const stripped = stripAntigravityOrcaContextPrefix(fullText);
+      const isLegacyAg = item.itemId.startsWith("legacy:antigravity:");
+      if (isLegacyAg || isBotThread) {
+        const stripped = stripAntigravityOrcaContextPrefix(fullText, {
+          allowGenericOrcaNote: isLegacyAg,
+        });
         if (stripped !== fullText) {
           return stripped.length > 0 ? { action: "user_text", text: stripped } : { action: "drop" };
         }
@@ -472,10 +510,12 @@ export function classifyOrcaJournalMessage(
     if (hb !== undefined) {
       return isQuietBotResult(hb) ? { action: "drop" } : { action: "assistant_text", text: hb };
     }
-    const unwrapped = unwrapAntigravityAssistantEchoText(fullText);
-    if (unwrapped !== fullText) {
-      if (!unwrapped || isQuietBotResult(unwrapped)) return { action: "drop" };
-      return { action: "assistant_text", text: stripQuietBotMarker(unwrapped) };
+    if (item.itemId.startsWith("legacy:antigravity:")) {
+      const unwrapped = unwrapAntigravityAssistantEchoText(fullText);
+      if (unwrapped !== fullText) {
+        if (!unwrapped || isQuietBotResult(unwrapped)) return { action: "drop" };
+        return { action: "assistant_text", text: stripQuietBotMarker(unwrapped) };
+      }
     }
     if (isQuietBotResult(fullText)) return { action: "drop" };
     const stripped = stripQuietBotMarker(fullText);

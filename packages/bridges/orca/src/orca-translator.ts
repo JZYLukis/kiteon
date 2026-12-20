@@ -170,6 +170,7 @@ export interface TranslatedJournalItem {
   events: Array<Omit<EventRecord, "seq">>;
   pendingPermission?: PendingPermission;
   resolvedRequestId?: string;
+  dropped?: true;
 }
 
 function extractMessageText(blocks: unknown): string {
@@ -403,7 +404,10 @@ export function translateJournalItem(
     });
     if (classification.action === "drop") {
       previousTextByItemId.set(item.itemId, fullText);
-      return { events: [] };
+      if (role !== "user") {
+        previousTextByItemId.delete(`display:${item.itemId}`);
+      }
+      return { events: [], dropped: true };
     }
     if (classification.action === "tool_call") {
       if (prevText && prevText === fullText) return { events: [] };
@@ -425,16 +429,16 @@ export function translateJournalItem(
       classification.action === "user_text" || classification.action === "assistant_text"
         ? classification.text
         : fullText;
-    const prevEffective =
-      classification.action === "assistant_text"
-        ? (previousTextByItemId.get(`display:${item.itemId}`) ?? "")
-        : prevText;
+    const isUserRole = role === "user";
+    const prevEffective = isUserRole
+      ? prevText
+      : (previousTextByItemId.get(`display:${item.itemId}`) ?? "");
     previousTextByItemId.set(item.itemId, fullText);
-    if (classification.action === "assistant_text") {
+    if (!isUserRole) {
       previousTextByItemId.set(`display:${item.itemId}`, effectiveText);
     }
 
-    if (role === "user") {
+    if (isUserRole) {
       if (prevText && prevText === fullText) return { events: [] };
       return {
         events: [
@@ -446,6 +450,7 @@ export function translateJournalItem(
         ],
       };
     }
+    if (effectiveText === prevEffective) return { events: [] };
     const delta = effectiveText.startsWith(prevEffective) ? effectiveText.slice(prevEffective.length) : effectiveText;
     if (!delta) return { events: [] };
     const eventKind: ThreadEventKind = role === "reasoning" ? "thought_chunk" : "message_chunk";

@@ -2,6 +2,7 @@ import { asRecord, asString } from "@kiteon/bridge-sdk";
 import {
   BOT_QUIET_MARKER,
   codexHeartbeatDisplayText,
+  hasToConversationSender,
   isBotItemMailSource,
   isHumanUserMessageBody,
   isNonHumanTurnOpener,
@@ -123,6 +124,9 @@ export function filterQuietOrcaJournalItems(
     }
     const settled = isSettledTurnSlice(slice, s < slices.length - 1);
     if (settled && shouldSilenceNonHumanTurn(slice, options.isBotThread)) {
+      if (options.isBotThread && hasToConversationSender(opener.body.from)) {
+        out.push(opener);
+      }
       continue;
     }
     out.push(...slice);
@@ -148,19 +152,37 @@ export class OrcaQuietStreamBuffer {
   private activeTurnIsNonHuman = false;
   private readonly buffers = new Map<string, string>();
 
-  noteItem(item: OrcaJournalRenderItem): void {
+  noteItem(item: OrcaJournalRenderItem): Array<{ itemId: string; text: string }> {
     const body = item.body;
     if (body.kind === "message" && body.role === "user") {
+      const flushed = this.flushAll();
       this.activeTurnIsNonHuman = isNonHumanTurnOpener(body) || isBotItemMailSource(body.from);
-      this.buffers.clear();
-      return;
+      return flushed;
     }
-    if (body.kind === "turn") {
-      const state = asString(body.state);
-      if (state && TERMINAL_TURN_STATES.has(state)) {
-        this.buffers.clear();
+    return [];
+  }
+
+  /** Sets `activeTurnIsNonHuman` from a snapshot/reset page without buffering snapshot items. */
+  syncTurnFromSnapshot(items: readonly OrcaJournalRenderItem[]): void {
+    this.buffers.clear();
+    let lastOpenerIsNonHuman = false;
+    let settled = true;
+    for (const item of items) {
+      if (item.body.kind === "message" && item.body.role === "user") {
+        lastOpenerIsNonHuman = isNonHumanTurnOpener(item.body) || isBotItemMailSource(item.body.from);
+        settled = false;
+      } else if (item.body.kind === "turn") {
+        const state = asString(item.body.state);
+        if (state && TERMINAL_TURN_STATES.has(state)) {
+          settled = true;
+        }
       }
     }
+    this.activeTurnIsNonHuman = !settled && lastOpenerIsNonHuman;
+  }
+
+  discard(itemId: string): void {
+    this.buffers.delete(itemId);
   }
 
   get isNonHumanTurn(): boolean {
