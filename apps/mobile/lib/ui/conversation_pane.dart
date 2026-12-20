@@ -1331,37 +1331,31 @@ class _ConversationPaneState extends State<ConversationPane> {
             ? ctrl.sendQueueStore!.itemsFor(ctrl.activeHostKey!, effectiveTid)
             : const <QueuedPrompt>[];
         final hasQueue = queuedNow.isNotEmpty;
-
-        // Vertical height allocation dividing remaining space across queue,
-        // interaction banners, and composer so tight viewports + IME + 2.0x
-        // text never overflow.
-        final availableBottom =
-            math.max(0.0, paneHeight - headerReserve - 20.0);
-        final prefQueue = hasQueue
-            ? math.min(148.0, math.max(56.0, availableBottom * 0.28))
+        final hasServerQueue = effectiveTid != null &&
+            thread != null &&
+            timeline != null &&
+            ctrl.supportsServerQueueFor(thread) &&
+            timeline.serverQueue != null &&
+            !timeline.serverQueue!.isEmpty;
+        final hasAsyncQuestion = effectiveTid != null &&
+            thread != null &&
+            timeline != null &&
+            ctrl.supportsAsyncQuestionsFor(thread) &&
+            timeline.asyncQuestion != null;
+        final hasLocalQueueStore = ctrl.sendQueueStore != null &&
+            ctrl.activeHostKey != null &&
+            effectiveTid != null;
+        final hasAnyBottomPanel = hasInteractionBanner ||
+            hasServerQueue ||
+            hasAsyncQuestion ||
+            hasQueue;
+        final renderBottomPanelArea = hasAnyBottomPanel || hasLocalQueueStore;
+        final searchReserve = _searchOpen
+            ? (52.0 + (searchResult.errorCode != null ? 24.0 : 0.0)) *
+                headerScale
             : 0.0;
-        final permCap = paneHeight >= 560 ? 404.0 : 292.0;
-        final minPermFloor =
-            widget.multiPaneCell ? math.min(availableBottom, 116.0) : 64.0;
-        final prefPerm = hasInteractionBanner
-            ? math.min(
-                permCap,
-                math.max(minPermFloor,
-                    (availableBottom - prefQueue) * (hasQueue ? 0.46 : 0.60)))
-            : 0.0;
-        final prefComposerOuter = widget.multiPaneCell
-            ? 0.0
-            : math.min(
-                360.0, math.max(96.0, availableBottom - prefQueue - prefPerm));
-        final totalPref = prefQueue + prefPerm + prefComposerOuter;
-        final budgetScale = (totalPref > availableBottom && totalPref > 0)
-            ? (availableBottom / totalPref)
-            : 1.0;
-        final maxQueueHeight = prefQueue * budgetScale;
-        final maxPermHeight = prefPerm * budgetScale;
-        final composerOuterBudget = prefComposerOuter * budgetScale;
-        final maxSlashHeight =
-            math.min(180.0, math.max(48.0, composerOuterBudget - 128.0));
+        final syncingReserve =
+            (isThreadLoading && entries.isNotEmpty) ? 2.0 : 0.0;
 
         return Column(
           children: [
@@ -1401,6 +1395,25 @@ class _ConversationPaneState extends State<ConversationPane> {
                   final availH = stackBox.maxHeight.isFinite
                       ? stackBox.maxHeight
                       : math.max(0.0, paneHeight - headerReserve);
+                  // Allocate from actual rendered stackBox height so the
+                  // composer never overflows even at 2.0x text scale or IME.
+                  final bodyOuterBudget = math.max(
+                    0.0,
+                    availH - searchReserve - syncingReserve,
+                  );
+                  final composerOuterBudget = widget.multiPaneCell
+                      ? 0.0
+                      : math.min(
+                          360.0,
+                          math.max(
+                            0.0,
+                            bodyOuterBudget - (hasAnyBottomPanel ? 48.0 : 0.0),
+                          ),
+                        );
+                  final maxSlashHeight = math.min(
+                    180.0,
+                    math.max(48.0, composerOuterBudget - 128.0),
+                  );
                   final dropdownMaxHeight = math.min(
                       360.0, math.min(availH, math.max(120.0, availH * 0.72)));
                   return Stack(
@@ -1497,105 +1510,203 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 ),
                               ),
                             Expanded(
-                              child: _buildTimelineViewport(
-                                thread: thread,
-                                timeline: timeline,
-                                entries: entries,
-                                displayItems: displayItems,
-                                showLoadingSkeleton: showLoadingSkeleton,
-                                showOlderHistoryHeader: showOlderHistoryHeader,
-                                isLoadingOlder: isLoadingOlder,
-                                olderHeaderCount: olderHeaderCount,
-                                showStarterCard: showStarterCard,
-                                showWorkingRow: showWorkingRow,
-                                listItemCount: listItemCount,
-                                horizontalListPad: horizontalListPad,
-                                ultraWide: ultraWide,
-                                textScale: textScale,
-                                matchIndexSet: matchIndexSet,
-                                activeEntryIdx: activeEntryIdx,
-                                activeMatchInThought: activeMatchInThought,
-                                allDiffs: allDiffs,
-                              ),
-                            ),
-                            if (hasInteractionBanner)
-                              _buildInteractionBanners(
-                                thread: thread,
-                                pendingPermissions: pendingPermissions,
-                                unansweredTimelineQuestion:
-                                    unansweredTimelineQuestion,
-                                maxPermHeight: maxPermHeight,
-                                allDiffs: allDiffs,
-                              ),
-                            if (effectiveTid != null &&
-                                thread != null &&
-                                timeline != null &&
-                                ctrl.supportsServerQueueFor(thread) &&
-                                timeline.serverQueue != null &&
-                                !timeline.serverQueue!.isEmpty)
-                              ServerQueueSection(
-                                threadId: effectiveTid,
-                                snapshot: timeline.serverQueue!,
-                                controller: ctrl.serverQueueController,
-                                strings: widget.strings,
-                                activeHostKey: ctrl.activeHostKey,
-                                getCurrentHostKey: () => ctrl.activeHostKey,
-                                maxListHeight: math.max(
-                                  48.0,
-                                  math.min(140.0, availableBottom * 0.35),
-                                ),
-                              ),
-                            if (effectiveTid != null &&
-                                thread != null &&
-                                timeline != null &&
-                                ctrl.supportsAsyncQuestionsFor(thread) &&
-                                timeline.asyncQuestion != null)
-                              ListenableBuilder(
-                                listenable: ctrl.serverQueueController,
-                                builder: (context, _) {
-                                  final aq = timeline.asyncQuestion!;
-                                  final aqErr = ctrl.serverQueueController
-                                      .asyncErrorFor(effectiveTid);
-                                  return AsyncQuestionCard(
-                                    question: aq,
-                                    strings: widget.strings,
-                                    skipBusy: ctrl.serverQueueController
-                                        .isAsyncSkipBusy(
-                                      effectiveTid,
-                                      aq.itemId,
-                                    ),
-                                    errorText: aqErr != null
-                                        ? formatUserFriendlyError(
-                                            aqErr,
-                                            widget.strings,
+                              child: LayoutBuilder(
+                                builder: (context, bodyBox) {
+                                  final bodyH = bodyBox.maxHeight.isFinite
+                                      ? bodyBox.maxHeight
+                                      : math.max(
+                                          0.0,
+                                          availH -
+                                              searchReserve -
+                                              syncingReserve -
+                                              composerOuterBudget,
+                                        );
+                                  final minTimeline = bodyH >= 280.0
+                                      ? 84.0
+                                      : math.max(0.0, bodyH * 0.22);
+                                  final sharedAccessoryBudget =
+                                      math.max(0.0, bodyH - minTimeline);
+                                  final permCap =
+                                      paneHeight >= 560 ? 404.0 : 292.0;
+                                  final hasOtherBottomPanels = hasServerQueue ||
+                                      hasAsyncQuestion ||
+                                      hasQueue;
+                                  final maxPermHeight = math.min(
+                                    sharedAccessoryBudget,
+                                    widget.multiPaneCell
+                                        ? math.max(
+                                            math.min(
+                                                sharedAccessoryBudget, 116.0),
+                                            sharedAccessoryBudget *
+                                                (hasOtherBottomPanels
+                                                    ? 0.56
+                                                    : 0.72),
                                           )
-                                        : null,
-                                    onDismissError: () => ctrl
-                                        .serverQueueController
-                                        .clearAsyncError(effectiveTid),
-                                    onReply: () =>
-                                        widget.onReplyAsyncQuestion != null
-                                            ? widget.onReplyAsyncQuestion!()
-                                            : _promptFocusNode.requestFocus(),
-                                    onSkip: () => unawaited(
-                                      ctrl.serverQueueController
-                                          .skipAsyncQuestion(
-                                        effectiveTid,
-                                        aq.itemId,
-                                      ),
+                                        : (hasOtherBottomPanels
+                                            ? math.min(
+                                                permCap,
+                                                math.max(
+                                                  96.0,
+                                                  sharedAccessoryBudget * 0.58,
+                                                ),
+                                              )
+                                            : permCap),
+                                  );
+                                  final maxQueueHeight = hasQueue
+                                      ? math.min(
+                                          148.0,
+                                          math.min(
+                                            sharedAccessoryBudget,
+                                            math.max(
+                                              56.0,
+                                              sharedAccessoryBudget * 0.28,
+                                            ),
+                                          ),
+                                        )
+                                      : 0.0;
+                                  final maxServerQueueListH = math.max(
+                                    48.0,
+                                    math.min(
+                                      140.0,
+                                      sharedAccessoryBudget * 0.35,
                                     ),
+                                  );
+                                  return Column(
+                                    children: [
+                                      Expanded(
+                                        child: _buildTimelineViewport(
+                                          thread: thread,
+                                          timeline: timeline,
+                                          entries: entries,
+                                          displayItems: displayItems,
+                                          showLoadingSkeleton:
+                                              showLoadingSkeleton,
+                                          showOlderHistoryHeader:
+                                              showOlderHistoryHeader,
+                                          isLoadingOlder: isLoadingOlder,
+                                          olderHeaderCount: olderHeaderCount,
+                                          showStarterCard: showStarterCard,
+                                          showWorkingRow: showWorkingRow,
+                                          listItemCount: listItemCount,
+                                          horizontalListPad: horizontalListPad,
+                                          ultraWide: ultraWide,
+                                          textScale: textScale,
+                                          matchIndexSet: matchIndexSet,
+                                          activeEntryIdx: activeEntryIdx,
+                                          activeMatchInThought:
+                                              activeMatchInThought,
+                                          allDiffs: allDiffs,
+                                        ),
+                                      ),
+                                      if (renderBottomPanelArea)
+                                        ConstrainedBox(
+                                          key: const Key(
+                                            'conversation_bottom_panels_scroll',
+                                          ),
+                                          constraints: BoxConstraints(
+                                            maxHeight: sharedAccessoryBudget,
+                                          ),
+                                          child: SingleChildScrollView(
+                                            key: const Key(
+                                              'conversation_bottom_panels_scroll_view',
+                                            ),
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                if (hasInteractionBanner)
+                                                  _buildInteractionBanners(
+                                                    thread: thread,
+                                                    pendingPermissions:
+                                                        pendingPermissions,
+                                                    unansweredTimelineQuestion:
+                                                        unansweredTimelineQuestion,
+                                                    maxPermHeight:
+                                                        maxPermHeight,
+                                                    allDiffs: allDiffs,
+                                                  ),
+                                                if (hasServerQueue)
+                                                  ServerQueueSection(
+                                                    threadId: effectiveTid,
+                                                    snapshot:
+                                                        timeline.serverQueue!,
+                                                    controller: ctrl
+                                                        .serverQueueController,
+                                                    strings: widget.strings,
+                                                    activeHostKey:
+                                                        ctrl.activeHostKey,
+                                                    getCurrentHostKey: () =>
+                                                        ctrl.activeHostKey,
+                                                    maxListHeight:
+                                                        maxServerQueueListH,
+                                                  ),
+                                                if (hasAsyncQuestion)
+                                                  ListenableBuilder(
+                                                    listenable: ctrl
+                                                        .serverQueueController,
+                                                    builder: (context, _) {
+                                                      final aq = timeline
+                                                          .asyncQuestion!;
+                                                      final aqErr = ctrl
+                                                          .serverQueueController
+                                                          .asyncErrorFor(
+                                                        effectiveTid,
+                                                      );
+                                                      return AsyncQuestionCard(
+                                                        question: aq,
+                                                        strings: widget.strings,
+                                                        skipBusy: ctrl
+                                                            .serverQueueController
+                                                            .isAsyncSkipBusy(
+                                                          effectiveTid,
+                                                          aq.itemId,
+                                                        ),
+                                                        errorText: aqErr != null
+                                                            ? formatUserFriendlyError(
+                                                                aqErr,
+                                                                widget.strings,
+                                                              )
+                                                            : null,
+                                                        onDismissError: () => ctrl
+                                                            .serverQueueController
+                                                            .clearAsyncError(
+                                                          effectiveTid,
+                                                        ),
+                                                        onReply: () => widget
+                                                                    .onReplyAsyncQuestion !=
+                                                                null
+                                                            ? widget
+                                                                .onReplyAsyncQuestion!()
+                                                            : _promptFocusNode
+                                                                .requestFocus(),
+                                                        onSkip: () => unawaited(
+                                                          ctrl.serverQueueController
+                                                              .skipAsyncQuestion(
+                                                            effectiveTid,
+                                                            aq.itemId,
+                                                          ),
+                                                        ),
+                                                      );
+                                                    },
+                                                  ),
+                                                if (hasLocalQueueStore)
+                                                  _buildQueueSection(
+                                                    effectiveThreadId:
+                                                        effectiveTid,
+                                                    hasQueue: hasQueue,
+                                                    maxQueueHeight:
+                                                        maxQueueHeight,
+                                                    nonTimelineBudget:
+                                                        sharedAccessoryBudget,
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                    ],
                                   );
                                 },
                               ),
-                            if (ctrl.sendQueueStore != null &&
-                                ctrl.activeHostKey != null &&
-                                effectiveTid != null)
-                              _buildQueueSection(
-                                effectiveThreadId: effectiveTid,
-                                hasQueue: hasQueue,
-                                maxQueueHeight: maxQueueHeight,
-                                nonTimelineBudget: availableBottom,
-                              ),
+                            ),
                             if (!widget.multiPaneCell)
                               _buildComposerDock(
                                 context,

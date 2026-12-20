@@ -434,6 +434,13 @@ class _SelectedFileBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final slashIdx = entry.path.lastIndexOf('/');
+    final fileName =
+        slashIdx >= 0 && slashIdx < entry.path.length - 1
+            ? entry.path.substring(slashIdx + 1)
+            : entry.path;
+    final dirPrefix =
+        slashIdx > 0 ? entry.path.substring(0, slashIdx) : (slashIdx == 0 ? '/' : null);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
       decoration: BoxDecoration(
@@ -453,15 +460,33 @@ class _SelectedFileBar extends StatelessWidget {
             onPressed: onBack,
           ),
           Expanded(
-            child: Text(
-              entry.path,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: AppType.uiXs,
-                fontFamily: 'monospace',
-                color: c.foreground,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  fileName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: AppType.uiXs,
+                    fontWeight: FontWeight.w600,
+                    fontFamily: 'monospace',
+                    color: c.foreground,
+                  ),
+                ),
+                if (dirPrefix != null)
+                  Text(
+                    dirPrefix,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontFamily: 'monospace',
+                      color: c.foregroundSubtlest,
+                    ),
+                  ),
+              ],
             ),
           ),
         ],
@@ -594,27 +619,55 @@ class WorkspaceChangesGroupedList extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (entry.additions != null && entry.additions! > 0) ...[
+                if (entry.binary == true) ...[
                   const SizedBox(width: 6),
-                  Text(
-                    '+${entry.additions}',
-                    style: TextStyle(
-                      fontSize: AppType.uiXs,
-                      fontFamily: 'monospace',
-                      color: c.diffAdded,
+                  Container(
+                    key: Key(
+                      'workspace_diff_binary_badge_${entry.area}_${entry.path}',
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.idleTaskSurface,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                      border: Border.all(color: c.borderFaint),
+                    ),
+                    child: Text(
+                      strings.workspaceDiffBinaryBadge,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: c.idleTask,
+                      ),
                     ),
                   ),
-                ],
-                if (entry.deletions != null && entry.deletions! > 0) ...[
-                  const SizedBox(width: 4),
-                  Text(
-                    '-${entry.deletions}',
-                    style: TextStyle(
-                      fontSize: AppType.uiXs,
-                      fontFamily: 'monospace',
-                      color: c.diffRemoved,
+                ] else ...[
+                  if (entry.additions != null && entry.additions! > 0) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      '+${entry.additions}',
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        fontFamily: 'monospace',
+                        color: c.diffAdded,
+                      ),
                     ),
-                  ),
+                  ],
+                  if (entry.deletions != null && entry.deletions! > 0) ...[
+                    const SizedBox(width: 4),
+                    Text(
+                      '-${entry.deletions}',
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        fontFamily: 'monospace',
+                        color: c.diffRemoved,
+                      ),
+                    ),
+                  ],
                 ],
               ],
             ),

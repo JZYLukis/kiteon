@@ -1100,6 +1100,7 @@ class KiteonStrings {
   String get workspaceDiffGroupBranch => isZh ? '分支对比' : 'Branch';
   String get workspaceDiffBinaryTitle =>
       isZh ? '二进制文件，暂不支持预览文本差异' : 'Binary file — text diff unavailable';
+  String get workspaceDiffBinaryBadge => isZh ? '二进制' : 'Binary';
   String get workspaceDiffImageLabel => isZh ? '图片文件' : 'Image file';
   String get workspaceDiffDeletedLabel => isZh ? '已删除' : 'Deleted';
   String get workspaceDiffTooLargeTitle =>

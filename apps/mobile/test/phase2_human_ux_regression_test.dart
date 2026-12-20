@@ -12,6 +12,9 @@ import 'package:kiteon_mobile/state/server_queue_controller.dart';
 import 'package:kiteon_mobile/state/session_controller.dart';
 import 'package:kiteon_mobile/state/workspace_diff_controller.dart';
 import 'package:kiteon_mobile/ui/composer_dual_control_pills.dart';
+import 'package:kiteon_mobile/ui/conversation_composer.dart';
+import 'package:kiteon_mobile/ui/conversation_pane.dart';
+import 'package:kiteon_mobile/ui/diff_viewer_page.dart';
 import 'package:kiteon_mobile/ui/multi_pane_cockpit.dart';
 import 'package:kiteon_mobile/ui/server_queue_section.dart';
 import 'package:kiteon_mobile/ui/task_home_list_items.dart';
@@ -761,5 +764,564 @@ void main() {
         reason: '$brightness R/C status color was ${rcRatio.toStringAsFixed(2)}:1',
       );
     }
+  });
+
+  group('Cover-screen worst-case stacking & narrow polish regressions', () {
+    testWidgets(
+        'UI-P0-01: 344.6x777.8dp and 320x568dp with multi-question + approval + ServerQueueSection(2) + AsyncQuestionCard + Plan/Ask + Composer (incl. soft keyboard) has zero overflow and keeps composer visible & editable',
+        (tester) async {
+      const dualConfig = SessionConfigSnapshot(
+        configOptions: [
+          ConfigOption(
+            id: 'interactionMode',
+            name: 'Plan',
+            category: 'plan',
+            currentValue: 'plan',
+            options: [
+              ConfigOptionValue(value: 'normal', name: 'Normal'),
+              ConfigOptionValue(value: 'plan', name: 'Plan'),
+            ],
+          ),
+          ConfigOption(
+            id: 'permission_mode',
+            name: 'Permission',
+            category: 'permission',
+            currentValue: 'ask',
+            options: [
+              ConfigOptionValue(value: 'ask', name: 'Ask'),
+              ConfigOptionValue(value: 'accept_edits', name: 'Accept edits'),
+            ],
+          ),
+        ],
+      );
+      const caps = BackendCapabilitiesSnapshot(
+        schemaVersion: 1,
+        backendId: 'orca',
+        displayName: 'Orca',
+        continuityMode: BackendContinuityMode.liveDesktop,
+        protocolSummary: 'Orca E2EE v2',
+        deleteSemantics: ThreadDeleteSemantics.archive,
+        capabilities: _allNative,
+        extensions: BackendCapabilityExtensions(
+          workspaceDiff: true,
+          resolvedByDevice: true,
+          serverQueue: true,
+          turnSteering: true,
+          asyncQuestions: true,
+        ),
+      );
+
+      final hostStore = HostStore(InMemoryKeyValueStore());
+      const host = HostProfile(
+        daemonId: 'd_ui_p0_01',
+        daemonName: 'Stack Test',
+        url: 'ws://127.0.0.1:8765/ws',
+        daemonIdentityPub: 'pub_ui_p0_01',
+        addedAt: 1000,
+      );
+      await hostStore.saveHost(host);
+
+      final ctrl = SessionController(
+        hostStore: hostStore,
+        clientFactory: (opts) =>
+            _R2DemoClient(opts, caps: caps, dualConfig: dualConfig),
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize(autoConnect: false);
+      await ctrl.connectSavedHost(host);
+
+      final tid = ctrl.threads.first.threadId;
+      await ctrl.selectThread(tid);
+      final tl = ctrl.timelineFor(tid)!;
+      tl.applyEvent(EventRecord.fromJson({
+        'seq': 9001,
+        'ts': 9001,
+        'threadId': tid,
+        'segmentId': 'seg_1',
+        'kind': 'permission_requested',
+        'payload': {
+          'requestId': 'req_multi_q',
+          'threadId': tid,
+          'segmentId': 'seg_1',
+          'interactionType': 'question',
+          'title': 'Choose rollout plan before applying edits',
+          'createdAt': 9001,
+          'questions': [
+            {
+              'id': 'q1',
+              'header': 'Scope',
+              'question': 'Which modules should be updated in this batch?',
+              'options': [
+                {'label': 'Mobile only', 'description': 'Fastest targeted fix'},
+                {'label': 'Mobile + daemon', 'description': 'End-to-end sync'},
+              ],
+            },
+            {
+              'id': 'q2',
+              'header': 'Tests',
+              'question': 'Add narrow cover-screen regression coverage?',
+              'options': [
+                {'label': 'Yes, full suite'},
+                {'label': 'Smoke only'},
+              ],
+            },
+          ],
+          'options': [
+            {'optionId': 'submit', 'name': 'Submit', 'kind': 'allow_once'},
+          ],
+        },
+      }));
+      tl.applyEvent(EventRecord.fromJson({
+        'seq': 9002,
+        'ts': 9002,
+        'threadId': tid,
+        'segmentId': 'seg_1',
+        'kind': 'permission_requested',
+        'payload': {
+          'requestId': 'req_perm_2',
+          'threadId': tid,
+          'segmentId': 'seg_1',
+          'interactionType': 'permission',
+          'title': 'Run regression checks in workspace',
+          'description': 'Execute flutter test for conversation layout',
+          'createdAt': 9002,
+          'options': [
+            {'optionId': 'allow_once', 'name': 'Allow once', 'kind': 'allow_once'},
+            {'optionId': 'deny', 'name': 'Deny', 'kind': 'reject_once'},
+          ],
+        },
+      }));
+      tl.applyEvent(EventRecord.fromJson({
+        'seq': 9003,
+        'ts': 9003,
+        'threadId': tid,
+        'segmentId': 'seg_1',
+        'kind': 'server_queue_updated',
+        'payload': {
+          'items': [
+            {
+              'messageId': 'qm_1',
+              'position': 0,
+              'text': 'First queued follow-up prompt after current turn',
+              'state': 'queued',
+              'sendActionHint': 'steer',
+              'editable': true,
+            },
+            {
+              'messageId': 'qm_2',
+              'position': 1,
+              'text': 'Second queued prompt verifying overflow safety',
+              'state': 'queued',
+              'sendActionHint': 'queue',
+              'editable': true,
+            },
+          ],
+          'nextMessageId': 'qm_1',
+          'steeringMode': 'steer',
+        },
+      }));
+      tl.applyEvent(EventRecord.fromJson({
+        'seq': 9004,
+        'ts': 9004,
+        'threadId': tid,
+        'segmentId': 'seg_1',
+        'kind': 'async_question_updated',
+        'payload': {
+          'question': {
+            'itemId': 'aq_stack',
+            'text': 'Non-blocking check: should we keep compact spacing on outer screens?',
+            'nonBlocking': true,
+          },
+        },
+      }));
+
+      final promptCtrl = TextEditingController();
+      addTearDown(promptCtrl.dispose);
+
+      final scenarios = <({String label, Size size, double bottomPad, double imeInset})>[
+        (
+          label: 'cover 344.6x777.8',
+          size: const Size(344.6, 777.8),
+          bottomPad: 24.0,
+          imeInset: 0.0,
+        ),
+        (
+          label: 'cover 344.6x777.8 + IME',
+          size: const Size(344.6, 777.8),
+          bottomPad: 0.0,
+          imeInset: 260.0,
+        ),
+        (
+          label: 'compact 320x568',
+          size: const Size(320.0, 568.0),
+          bottomPad: 16.0,
+          imeInset: 0.0,
+        ),
+        (
+          label: 'compact 320x568 + IME',
+          size: const Size(320.0, 568.0),
+          bottomPad: 0.0,
+          imeInset: 240.0,
+        ),
+      ];
+
+      for (final sc in scenarios) {
+        tester.view.physicalSize = sc.size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        promptCtrl.clear();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildKiteonTheme(Brightness.light),
+            builder: (context, inner) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                padding: EdgeInsets.only(bottom: sc.bottomPad),
+                viewPadding: EdgeInsets.only(bottom: sc.bottomPad),
+                viewInsets: EdgeInsets.only(bottom: sc.imeInset),
+              ),
+              child: inner ?? const SizedBox.shrink(),
+            ),
+            home: Scaffold(
+              resizeToAvoidBottomInset: true,
+              body: ConversationPane(
+                controller: ctrl,
+                promptController: promptCtrl,
+                strings: sEn,
+                showBackButton: true,
+                autoDrainQueue: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(tester.takeException(), isNull, reason: sc.label);
+        expect(
+          find.byKey(const Key('conversation_bottom_panels_scroll')),
+          findsOneWidget,
+          reason: sc.label,
+        );
+
+        final visibleBottom = sc.size.height - sc.imeInset;
+        final bubbleFinder = find.byKey(const Key('composer_bubble'));
+        final inputFinder = find.byKey(const Key('prompt_input_field'));
+        expect(bubbleFinder, findsOneWidget, reason: sc.label);
+        expect(inputFinder, findsOneWidget, reason: sc.label);
+
+        final bubbleRect = tester.getRect(bubbleFinder);
+        expect(bubbleRect.top, greaterThanOrEqualTo(0.0), reason: sc.label);
+        expect(
+          bubbleRect.bottom,
+          lessThanOrEqualTo(visibleBottom - sc.bottomPad + 0.5),
+          reason: sc.label,
+        );
+        expect(bubbleRect.height, greaterThanOrEqualTo(44.0), reason: sc.label);
+
+        // Composer remains interactive and accepts text input.
+        await tester.tap(inputFinder);
+        await tester.enterText(inputFinder, 'reply ok');
+        await tester.pump();
+        expect(promptCtrl.text, 'reply ok', reason: sc.label);
+        expect(tester.takeException(), isNull, reason: sc.label);
+      }
+    });
+
+    testWidgets(
+        'UI-P2-01: narrow Recent assistant card replaces verbose prefix with compact smart_toy icon',
+        (tester) async {
+      tester.view.physicalSize = const Size(344.6, 777.8);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final now = DateTime(2026, 12, 20, 12, 0);
+      final assistantThread = ThreadSummary(
+        threadId: 'th_pa',
+        title: 'Home Chat',
+        cwd: '/assistant',
+        activeSegmentId: 'seg_1',
+        activeEngineId: 'codex',
+        status: 'running',
+        latestSeq: 1,
+        workspaceCategory: 'assistant',
+        workspaceTitle: 'Personal Assistant',
+        createdAt: now.subtract(const Duration(minutes: 10)).millisecondsSinceEpoch,
+        updatedAt: now.subtract(const Duration(minutes: 2)).millisecondsSinceEpoch,
+      );
+
+      for (final strings in [sEn, sZh]) {
+        await tester.pumpWidget(_wrap(
+          SizedBox(
+            width: 344.6,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: TaskHomeThreadRowCard(
+                thread: assistantThread,
+                selected: false,
+                strings: strings,
+                showWorkspaceTag: true,
+                now: now,
+                onTap: () {},
+              ),
+            ),
+          ),
+        ));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const Key('thread_assistant_icon_th_pa')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('${strings.assistantThreadPrefix} · '),
+          findsNothing,
+        );
+        expect(find.text('Personal Assistant'), findsOneWidget);
+      }
+    });
+
+    testWidgets(
+        'UI-P2-02 & UI-P2-03: diff headers prioritize workspace name & basename; binary rows show WCAG-AA Binary/二进制 pill',
+        (tester) async {
+      // WCAG 2.1 AA contrast check for Binary pill semantic tokens.
+      for (final brightness in [Brightness.light, Brightness.dark]) {
+        final spec = brightness == Brightness.dark
+            ? AppThemeSpec.dark
+            : AppThemeSpec.light;
+        for (final surface in [spec.colors.card, spec.colors.background]) {
+          final bg = _alphaBlend(
+            spec.colors.idleTaskSurface,
+            surface,
+            spec.colors.idleTaskSurface.a,
+          );
+          final ratio = _contrastRatio(spec.colors.idleTask, bg);
+          expect(
+            ratio,
+            greaterThanOrEqualTo(4.5),
+            reason: '$brightness binary badge ratio was ${ratio.toStringAsFixed(2)}:1',
+          );
+        }
+      }
+
+      tester.view.physicalSize = const Size(344.6, 777.8);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final diffCtrl = WorkspaceDiffController(
+        fetchChanges: ({workspaceId, threadId}) async =>
+            const WorkspaceChangesSnapshot(
+          supported: true,
+          entries: [
+            WorkspaceChangeEntry(
+              path: 'apps/mobile/lib/ui/workspace_diff_sheet.dart',
+              status: 'modified',
+              area: 'unstaged',
+              additions: 5,
+              deletions: 2,
+            ),
+            WorkspaceChangeEntry(
+              path: 'assets/logo-preview.png',
+              status: 'modified',
+              area: 'staged',
+              binary: true,
+            ),
+          ],
+        ),
+        fetchFileDiff: ({
+          required path,
+          workspaceId,
+          threadId,
+          area,
+          staged,
+          oldPath,
+        }) async =>
+            WorkspaceFileDiffResult.text(
+          diff: DiffContent(
+            path: path,
+            oldText: 'old line\n',
+            newText: 'new line\n',
+          ),
+        ),
+      );
+      addTearDown(diffCtrl.dispose);
+
+      for (final strings in [sEn, sZh]) {
+        await tester.pumpWidget(_wrap(
+          Builder(
+            builder: (ctx) => ElevatedButton(
+              onPressed: () => showWorkspaceDiffSheet(
+                context: ctx,
+                controller: diffCtrl,
+                targetKey: 'ws_p2_${strings.isZh}',
+                strings: strings,
+                title: 'Alpha Main',
+              ),
+              child: const Text('open_diff'),
+            ),
+          ),
+        ));
+        await tester.tap(find.text('open_diff'));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('workspace_diff_sheet_ws_title')),
+            findsOneWidget);
+        expect(find.text('Alpha Main'), findsOneWidget);
+        expect(
+          find.byKey(const Key('workspace_diff_binary_badge_staged_assets/logo-preview.png')),
+          findsOneWidget,
+        );
+        expect(find.text(strings.workspaceDiffBinaryBadge), findsOneWidget);
+        expect(
+          find.byKey(const Key('workspace_diff_binary_badge_unstaged_apps/mobile/lib/ui/workspace_diff_sheet.dart')),
+          findsNothing,
+        );
+
+        await tester.tap(find.byKey(
+          const Key('workspace_diff_entry_unstaged_apps/mobile/lib/ui/workspace_diff_sheet.dart'),
+        ));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.widget<Text>(find.byKey(const Key('workspace_diff_sheet_file_title'))).data,
+          'workspace_diff_sheet.dart',
+        );
+        expect(
+          tester.widget<Text>(find.byKey(const Key('workspace_diff_sheet_file_dir'))).data,
+          'apps/mobile/lib/ui',
+        );
+
+        Navigator.of(tester.element(find.byKey(const Key('workspace_diff_sheet_file_title')))).pop();
+        await tester.pumpAndSettle();
+      }
+
+      // Narrow single-file DiffViewerPage AppBar prioritizes basename + dir subtitle.
+      await tester.pumpWidget(_wrap(
+        DiffViewerPage(
+          diffs: const [
+            DiffContent(
+              path: 'apps/mobile/lib/ui/workspace_diff_sheet.dart',
+              oldText: 'final a = 1;\n',
+              newText: 'final a = 2;\n',
+            ),
+          ],
+          initialPath: 'apps/mobile/lib/ui/workspace_diff_sheet.dart',
+          strings: sEn,
+          subtitle: sEn.workspaceDiffReadOnlyHint,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('diff_viewer_appbar_title'))).data,
+        'workspace_diff_sheet.dart',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const Key('diff_viewer_appbar_subtitle'))).data,
+        'apps/mobile/lib/ui',
+      );
+    });
+
+    testWidgets(
+        'UI-P2-04: 344.6dp running composer with Stop+Steer+Queue keeps model chip readable with zero overflow',
+        (tester) async {
+      final promptCtrl = TextEditingController(text: 'Follow up instruction');
+      final focusNode = FocusNode();
+      addTearDown(promptCtrl.dispose);
+      addTearDown(focusNode.dispose);
+
+      for (final width in [344.6, 320.0]) {
+        tester.view.physicalSize = Size(width, 600);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(_wrap(
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: UnifiedComposerBar(
+              controller: promptCtrl,
+              focusNode: focusNode,
+              strings: sEn,
+              connected: true,
+              running: true,
+              sending: false,
+              hasAttachments: false,
+              canQueue: true,
+              canSteer: true,
+              onSteer: () {},
+              statusColor: const Color(0xFF0F766E),
+              statusProgress: 0.42,
+              modelLabel: 'GPT-5.4',
+              thoughtSubLabel: 'High',
+              modelBrandAsset: 'assets/brands/openai.svg',
+              onModelTap: () {},
+              onAddTap: () {},
+              onSend: () {},
+              onQueue: () {},
+              onStop: () {},
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull, reason: 'width=$width');
+        expect(find.byKey(const Key('cancel_turn_btn')), findsOneWidget);
+        expect(find.byKey(const Key('steer_prompt_btn')), findsOneWidget);
+        expect(find.byKey(const Key('queue_prompt_btn')), findsOneWidget);
+
+        final modelTextFinder = find.descendant(
+          of: find.byKey(const Key('composer_model_chip')),
+          matching: find.text('GPT-5.4'),
+        );
+        expect(modelTextFinder, findsOneWidget);
+        if (width >= 344.0) {
+          expect(tester.getRect(modelTextFinder).width, greaterThan(45.0));
+        }
+      }
+    });
+
+    testWidgets(
+        'UI-P2-05: 220dp compact project group header expands + button hit target to >=44x44dp with zero overflow',
+        (tester) async {
+      final item = TaskHomeItem.projectGroup(
+        project: const ProjectDescriptor(
+          projectId: 'proj_alpha',
+          name: 'Alpha Core Engineering',
+          kind: 'git',
+          rootPath: '/repo/alpha',
+        ),
+        workspaceCount: 12,
+        running: 2,
+        waiting: 1,
+        unread: 3,
+        collapsed: false,
+      );
+
+      for (final strings in [sEn, sZh]) {
+        await tester.pumpWidget(_wrap(
+          SizedBox(
+            width: 220,
+            child: TaskHomeProjectGroupHeader(
+              item: item,
+              strings: strings,
+              compact: true,
+              canCreateWorkspace: true,
+              onToggle: () {},
+              onCreateWorkspace: () {},
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final btnSize =
+            tester.getSize(find.byKey(const Key('project_add_ws_proj_alpha')));
+        expect(btnSize.width, greaterThanOrEqualTo(44.0));
+        expect(btnSize.height, greaterThanOrEqualTo(44.0));
+      }
+    });
   });
 }

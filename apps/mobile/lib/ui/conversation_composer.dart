@@ -116,13 +116,13 @@ class ToolbarPill extends StatelessWidget {
         onTap: onTap,
         child: Container(
           constraints: BoxConstraints(minHeight: minHeight),
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          padding: EdgeInsets.symmetric(horizontal: plain ? 3 : 8),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (brandAsset != null) ...[
-                BrandLogo(asset: brandAsset!, size: 15),
-                if (label.isNotEmpty) const SizedBox(width: 5),
+                BrandLogo(asset: brandAsset!, size: plain ? 14 : 15),
+                if (label.isNotEmpty) SizedBox(width: plain ? 4 : 5),
               ],
               if (icon != null) ...[
                 Icon(icon, size: 15, color: iconColor ?? c.foreground),
@@ -130,6 +130,7 @@ class ToolbarPill extends StatelessWidget {
               ],
               if (label.isNotEmpty)
                 Flexible(
+                  flex: 3,
                   child: Text(
                     label,
                     maxLines: 1,
@@ -143,8 +144,9 @@ class ToolbarPill extends StatelessWidget {
                   ),
                 ),
               if (subLabel != null && subLabel!.isNotEmpty) ...[
-                const SizedBox(width: 4),
+                SizedBox(width: plain ? 3 : 4),
                 Flexible(
+                  flex: 2,
                   child: Text(
                     subLabel!,
                     maxLines: 1,
@@ -159,7 +161,7 @@ class ToolbarPill extends StatelessWidget {
                 ),
               ],
               if (chevron) ...[
-                const SizedBox(width: 2),
+                SizedBox(width: plain ? 0 : 2),
                 Icon(Icons.keyboard_arrow_down, size: 15, color: c.foregroundSubtle),
               ],
             ],
@@ -631,86 +633,206 @@ class UnifiedComposerBar extends StatelessWidget {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(6, 2, 8, 5),
-          child: Row(
-            children: [
-              if (onAddTap != null)
-                SizedBox(
-                  width: 36,
-                  height: 36,
-                  child: IconButton(
-                    key: const Key('composer_add_btn'),
-                    padding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
-                    tooltip: strings.addTriggerTooltip,
-                    onPressed: sending ? null : onAddTap,
-                    icon: Icon(Icons.add, size: 20, color: c.foreground),
-                  ),
-                ),
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 36,
-                        height: 36,
-                        child: IconButton(
-                          key: const Key('composer_status_ring'),
-                          padding: EdgeInsets.zero,
-                          visualDensity: VisualDensity.compact,
-                          tooltip: strings.statusRingTooltip(
-                            statusProgress == null ? null : (statusProgress! * 100).round(),
-                          ),
-                          onPressed: onStatusTap,
-                          icon: ContextUsageRing(
-                            color: statusColor,
-                            progress: statusProgress ?? 0.0,
-                          ),
-                        ),
-                      ),
-                      if (modelLabel.isNotEmpty)
-                        Flexible(
-                          child: Opacity(
-                            opacity: connected ? 1.0 : 0.55,
-                            child: ToolbarPill(
-                              key: const Key('composer_model_chip'),
-                              label: modelLabel,
-                              subLabel: thoughtSubLabel,
-                              brandAsset: modelBrandAsset,
-                              chevron: true,
-                              plain: true,
-                              minHeight: 28,
-                              onTap: connected ? onModelTap : null,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              ValueListenableBuilder<TextEditingValue>(
+          child: LayoutBuilder(
+            builder: (context, rowConstraints) {
+              return ValueListenableBuilder<TextEditingValue>(
                 valueListenable: controller,
                 builder: (context, val, _) {
-                  final hasContent = val.text.trim().isNotEmpty || hasAttachments;
+                  final hasContent =
+                      val.text.trim().isNotEmpty || hasAttachments;
+                  final compactTripleActions = connected &&
+                      running &&
+                      hasContent &&
+                      canSteer &&
+                      onSteer != null &&
+                      canQueue &&
+                      rowConstraints.maxWidth < 360;
+                  final addBtnSize = compactTripleActions ? 32.0 : 36.0;
+                  final statusBtnSize = compactTripleActions ? 28.0 : 36.0;
+                  final runActionSize = compactTripleActions ? 30.0 : 34.0;
+                  final runActionGap = compactTripleActions ? 3.0 : 4.0;
+                  final runActionIconSize = compactTripleActions ? 16.0 : 17.0;
 
-                  // Offline with queue enabled takes precedence over stale running state
-                  if (!connected && canQueue) {
+                  Widget trailingButtons() {
+                    // Offline with queue enabled takes precedence over stale running state
+                    if (!connected && canQueue) {
+                      return SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: PressScale(
+                          child: IconButton.filled(
+                            key: const Key('queue_prompt_btn'),
+                            padding: EdgeInsets.zero,
+                            tooltip: strings.queuePrompt,
+                            style: IconButton.styleFrom(
+                              backgroundColor:
+                                  hasContent ? c.brand : c.secondary,
+                              foregroundColor: hasContent
+                                  ? c.onBrand
+                                  : c.foregroundSubtlest,
+                              shape: const CircleBorder(),
+                            ),
+                            onPressed: sending
+                                ? null
+                                : () {
+                                    if (controller.text.trim().isEmpty &&
+                                        !hasAttachments) {
+                                      return;
+                                    }
+                                    unawaited(HapticFeedback.mediumImpact()
+                                        .catchError((Object _) {}));
+                                    onQueue();
+                                  },
+                            icon: const Icon(Icons.schedule_send_outlined,
+                                size: 18),
+                          ),
+                        ),
+                      );
+                    }
+
+                    // Connected & running with no draft -> single circular Stop button
+                    if (connected && running && !hasContent) {
+                      return SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: PressScale(
+                          child: IconButton.filled(
+                            key: const Key('cancel_turn_btn'),
+                            padding: EdgeInsets.zero,
+                            tooltip: strings.stopTurn,
+                            style: IconButton.styleFrom(
+                              backgroundColor:
+                                  isDark ? c.background : c.destructive,
+                              foregroundColor: isDark ? c.brand : Colors.white,
+                              side: isDark
+                                  ? BorderSide(color: c.borderHover)
+                                  : null,
+                              shape: const CircleBorder(),
+                            ),
+                            onPressed: onStop,
+                            icon: const Icon(Icons.stop, size: 18),
+                          ),
+                        ),
+                      );
+                    }
+
+                    // Connected & running with draft typed -> outlined Stop + optional Steer + Queue send
+                    if (connected && running && hasContent) {
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: runActionSize,
+                            height: runActionSize,
+                            child: IconButton.outlined(
+                              key: const Key('cancel_turn_btn'),
+                              padding: EdgeInsets.zero,
+                              visualDensity: VisualDensity.compact,
+                              tooltip: strings.stopTurn,
+                              style: IconButton.styleFrom(
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                minimumSize: Size.zero,
+                                foregroundColor: c.destructive,
+                                side: BorderSide(
+                                    color:
+                                        c.destructive.withValues(alpha: 0.55)),
+                                shape: const CircleBorder(),
+                              ),
+                              onPressed: onStop,
+                              icon: Icon(Icons.stop, size: runActionIconSize),
+                            ),
+                          ),
+                          if (canSteer && onSteer != null) ...[
+                            SizedBox(width: runActionGap),
+                            SizedBox(
+                              width: runActionSize,
+                              height: runActionSize,
+                              child: PressScale(
+                                child: IconButton.outlined(
+                                  key: const Key('steer_prompt_btn'),
+                                  padding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: strings.steerPromptTooltip,
+                                  style: IconButton.styleFrom(
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    minimumSize: Size.zero,
+                                    foregroundColor: c.brandAccent,
+                                    side: BorderSide(
+                                      color:
+                                          c.brandAccent.withValues(alpha: 0.65),
+                                    ),
+                                    shape: const CircleBorder(),
+                                  ),
+                                  onPressed: sending
+                                      ? null
+                                      : () {
+                                          unawaited(HapticFeedback.lightImpact()
+                                              .catchError((Object _) {}));
+                                          onSteer!();
+                                        },
+                                  icon: Icon(Icons.shortcut_rounded,
+                                      size: runActionIconSize),
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (canQueue) ...[
+                            SizedBox(width: runActionGap),
+                            SizedBox(
+                              width: runActionSize,
+                              height: runActionSize,
+                              child: PressScale(
+                                child: IconButton.filled(
+                                  key: const Key('queue_prompt_btn'),
+                                  padding: EdgeInsets.zero,
+                                  tooltip: strings.queuePrompt,
+                                  style: IconButton.styleFrom(
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    minimumSize: Size.zero,
+                                    backgroundColor: c.brand,
+                                    foregroundColor: c.onBrand,
+                                    shape: const CircleBorder(),
+                                  ),
+                                  onPressed: sending
+                                      ? null
+                                      : () {
+                                          unawaited(
+                                              HapticFeedback.mediumImpact()
+                                                  .catchError((Object _) {}));
+                                          onQueue();
+                                        },
+                                  icon: Icon(Icons.schedule_send_outlined,
+                                      size: runActionIconSize),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      );
+                    }
+
+                    // Idle (or offline without queue) -> circular monochrome Send button
                     return SizedBox(
                       width: 36,
                       height: 36,
                       child: PressScale(
                         child: IconButton.filled(
-                          key: const Key('queue_prompt_btn'),
+                          key: const Key('send_prompt_btn'),
                           padding: EdgeInsets.zero,
-                          tooltip: strings.queuePrompt,
+                          tooltip: strings.send,
                           style: IconButton.styleFrom(
-                            backgroundColor: hasContent ? c.brand : c.secondary,
-                            foregroundColor: hasContent ? c.onBrand : c.foregroundSubtlest,
+                            backgroundColor:
+                                hasContent || sending ? c.brand : c.secondary,
+                            foregroundColor: hasContent || sending
+                                ? c.onBrand
+                                : c.foregroundSubtlest,
+                            disabledBackgroundColor: c.secondary,
+                            disabledForegroundColor: c.foregroundSubtlest,
                             shape: const CircleBorder(),
                           ),
-                          onPressed: sending
+                          onPressed: (sending || !connected)
                               ? null
                               : () {
                                   if (controller.text.trim().isEmpty &&
@@ -719,159 +841,90 @@ class UnifiedComposerBar extends StatelessWidget {
                                   }
                                   unawaited(HapticFeedback.mediumImpact()
                                       .catchError((Object _) {}));
-                                  onQueue();
+                                  onSend();
                                 },
-                          icon: const Icon(Icons.schedule_send_outlined, size: 18),
+                          icon: sending
+                              ? SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: c.onBrand,
+                                  ),
+                                )
+                              : const Icon(Icons.arrow_upward, size: 20),
                         ),
                       ),
                     );
                   }
 
-                  // Connected & running with no draft -> single circular Stop button
-                  if (connected && running && !hasContent) {
-                    return SizedBox(
-                      width: 36,
-                      height: 36,
-                      child: PressScale(
-                        child: IconButton.filled(
-                          key: const Key('cancel_turn_btn'),
-                          padding: EdgeInsets.zero,
-                          tooltip: strings.stopTurn,
-                          style: IconButton.styleFrom(
-                            backgroundColor: isDark ? c.background : c.destructive,
-                            foregroundColor: isDark ? c.brand : Colors.white,
-                            side: isDark ? BorderSide(color: c.borderHover) : null,
-                            shape: const CircleBorder(),
-                          ),
-                          onPressed: onStop,
-                          icon: const Icon(Icons.stop, size: 18),
-                        ),
-                      ),
-                    );
-                  }
-
-                  // Connected & running with draft typed -> outlined Stop + optional Steer + Queue send
-                  if (connected && running && hasContent) {
-                    return Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
+                  return Row(
+                    children: [
+                      if (onAddTap != null)
                         SizedBox(
-                          width: 34,
-                          height: 34,
-                          child: IconButton.outlined(
-                            key: const Key('cancel_turn_btn'),
+                          width: addBtnSize,
+                          height: addBtnSize,
+                          child: IconButton(
+                            key: const Key('composer_add_btn'),
                             padding: EdgeInsets.zero,
                             visualDensity: VisualDensity.compact,
-                            tooltip: strings.stopTurn,
-                            style: IconButton.styleFrom(
-                              foregroundColor: c.destructive,
-                              side: BorderSide(color: c.destructive.withValues(alpha: 0.55)),
-                              shape: const CircleBorder(),
-                            ),
-                            onPressed: onStop,
-                            icon: const Icon(Icons.stop, size: 17),
+                            tooltip: strings.addTriggerTooltip,
+                            onPressed: sending ? null : onAddTap,
+                            icon: Icon(Icons.add, size: 20, color: c.foreground),
                           ),
                         ),
-                        if (canSteer && onSteer != null) ...[
-                          const SizedBox(width: 4),
-                          SizedBox(
-                            width: 34,
-                            height: 34,
-                            child: PressScale(
-                              child: IconButton.outlined(
-                                key: const Key('steer_prompt_btn'),
-                                padding: EdgeInsets.zero,
-                                visualDensity: VisualDensity.compact,
-                                tooltip: strings.steerPromptTooltip,
-                                style: IconButton.styleFrom(
-                                  foregroundColor: c.brandAccent,
-                                  side: BorderSide(
-                                    color: c.brandAccent.withValues(alpha: 0.65),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: statusBtnSize,
+                                height: statusBtnSize,
+                                child: IconButton(
+                                  key: const Key('composer_status_ring'),
+                                  padding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: strings.statusRingTooltip(
+                                    statusProgress == null
+                                        ? null
+                                        : (statusProgress! * 100).round(),
                                   ),
-                                  shape: const CircleBorder(),
+                                  onPressed: onStatusTap,
+                                  icon: ContextUsageRing(
+                                    color: statusColor,
+                                    progress: statusProgress ?? 0.0,
+                                  ),
                                 ),
-                                onPressed: sending
-                                    ? null
-                                    : () {
-                                        unawaited(HapticFeedback.lightImpact()
-                                            .catchError((Object _) {}));
-                                        onSteer!();
-                                      },
-                                icon: const Icon(Icons.shortcut_rounded, size: 17),
                               ),
-                            ),
-                          ),
-                        ],
-                        if (canQueue) ...[
-                          const SizedBox(width: 4),
-                          SizedBox(
-                            width: 34,
-                            height: 34,
-                            child: PressScale(
-                              child: IconButton.filled(
-                                key: const Key('queue_prompt_btn'),
-                                padding: EdgeInsets.zero,
-                                tooltip: strings.queuePrompt,
-                                style: IconButton.styleFrom(
-                                  backgroundColor: c.brand,
-                                  foregroundColor: c.onBrand,
-                                  shape: const CircleBorder(),
+                              if (modelLabel.isNotEmpty)
+                                Flexible(
+                                  child: Opacity(
+                                    opacity: connected ? 1.0 : 0.55,
+                                    child: ToolbarPill(
+                                      key: const Key('composer_model_chip'),
+                                      label: modelLabel,
+                                      subLabel: thoughtSubLabel,
+                                      brandAsset: modelBrandAsset,
+                                      chevron: true,
+                                      plain: true,
+                                      minHeight: 28,
+                                      onTap: connected ? onModelTap : null,
+                                    ),
+                                  ),
                                 ),
-                                onPressed: sending
-                                    ? null
-                                    : () {
-                                        unawaited(HapticFeedback.mediumImpact()
-                                            .catchError((Object _) {}));
-                                        onQueue();
-                                      },
-                                icon: const Icon(Icons.schedule_send_outlined, size: 17),
-                              ),
-                            ),
+                            ],
                           ),
-                        ],
-                      ],
-                    );
-                  }
-
-                  // Idle (or offline without queue) -> circular monochrome Send button
-                  return SizedBox(
-                    width: 36,
-                    height: 36,
-                    child: PressScale(
-                      child: IconButton.filled(
-                        key: const Key('send_prompt_btn'),
-                        padding: EdgeInsets.zero,
-                        tooltip: strings.send,
-                        style: IconButton.styleFrom(
-                          backgroundColor: hasContent || sending ? c.brand : c.secondary,
-                          foregroundColor: hasContent || sending ? c.onBrand : c.foregroundSubtlest,
-                          disabledBackgroundColor: c.secondary,
-                          disabledForegroundColor: c.foregroundSubtlest,
-                          shape: const CircleBorder(),
                         ),
-                        onPressed: (sending || !connected)
-                            ? null
-                            : () {
-                                if (controller.text.trim().isEmpty && !hasAttachments) return;
-                                unawaited(HapticFeedback.mediumImpact().catchError((Object _) {}));
-                                onSend();
-                              },
-                        icon: sending
-                            ? SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: c.onBrand,
-                                ),
-                              )
-                            : const Icon(Icons.arrow_upward, size: 20),
                       ),
-                    ),
+                      SizedBox(width: compactTripleActions ? 2 : 4),
+                      trailingButtons(),
+                    ],
                   );
                 },
-              ),
-            ],
+              );
+            },
           ),
         ),
       ],

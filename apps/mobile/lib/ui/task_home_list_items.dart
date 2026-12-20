@@ -86,7 +86,7 @@ class TaskHomeProjectGroupHeader extends StatelessWidget {
     final projectId = project?.projectId ?? item.groupKey ?? item.key;
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(compact ? 10 : 2, 10, compact ? 4 : 2, 4),
+      padding: EdgeInsets.fromLTRB(compact ? 10 : 2, 6, compact ? 2 : 0, 2),
       child: Row(
         children: [
           Expanded(
@@ -130,7 +130,7 @@ class TaskHomeProjectGroupHeader extends StatelessWidget {
                           flex: 0,
                           child: ConstrainedBox(
                             constraints: BoxConstraints(
-                              maxWidth: compact ? 96 : 168,
+                              maxWidth: compact ? 80 : 168,
                             ),
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
@@ -233,16 +233,17 @@ class TaskHomeProjectGroupHeader extends StatelessWidget {
               !project.projectId.startsWith('__kiteon_'))
             IconButton(
               key: Key('project_add_ws_${project.projectId}'),
-              visualDensity: VisualDensity.compact,
+              visualDensity: VisualDensity.standard,
               style: IconButton.styleFrom(
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                minimumSize: const Size(44, 44),
               ),
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
               padding: EdgeInsets.zero,
               tooltip: strings.newWorkspaceAction,
               icon: Icon(
                 Icons.add,
-                size: 17,
+                size: 18,
                 color: canCreateWorkspace
                     ? c.foregroundSubtle
                     : c.foregroundSubtlest,
@@ -1301,9 +1302,7 @@ class TaskHomeThreadRowCard extends StatelessWidget {
             ? '$rawProjName / $rawWsTitle'
             : rawWsTitle)
         : workspaceLabelForCwd(thread.cwd, fallback: strings.otherWorkspace);
-    final wsLabel = thread.isAssistantThread
-        ? '${strings.assistantThreadPrefix} · $baseWsLabel'
-        : baseWsLabel;
+    final wsLabel = baseWsLabel;
     final isWorktree = thread.workspaceKind == 'worktree';
     final title = threadDisplayTitle(thread, fallback: strings.otherWorkspace);
     final relTime = formatRelativeTime(thread.updatedAt, strings, now: now);
@@ -1383,7 +1382,20 @@ class TaskHomeThreadRowCard extends StatelessWidget {
                       Expanded(
                         child: Row(
                           children: [
-                            if (showWorkspaceTag) ...[
+                            if (thread.isAssistantThread) ...[
+                              Semantics(
+                                label: strings.assistantThreadPrefix,
+                                child: Icon(
+                                  Icons.smart_toy_outlined,
+                                  key: Key(
+                                    'thread_assistant_icon_${thread.threadId}',
+                                  ),
+                                  size: 12,
+                                  color: c.foregroundSubtlest,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                            ] else if (showWorkspaceTag) ...[
                               Icon(
                                 isWorktree
                                     ? Icons.account_tree_outlined
@@ -1392,6 +1404,8 @@ class TaskHomeThreadRowCard extends StatelessWidget {
                                 color: c.foregroundSubtlest,
                               ),
                               const SizedBox(width: 4),
+                            ],
+                            if (showWorkspaceTag) ...[
                               Flexible(
                                 child: Text(
                                   wsLabel,

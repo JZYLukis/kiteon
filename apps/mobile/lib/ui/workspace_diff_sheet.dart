@@ -142,19 +142,7 @@ class _WorkspaceDiffSheetBodyState extends State<_WorkspaceDiffSheetBody> {
                         const SizedBox(width: 8),
                       ],
                       Expanded(
-                        child: Text(
-                          activeEntry != null
-                              ? activeEntry.path
-                              : (widget.title != null && widget.title!.isNotEmpty
-                                  ? '${s.workspaceDiffTitle} · ${widget.title}'
-                                  : s.workspaceDiffTitle),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: AppType.uiBase,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+                        child: _buildSheetHeaderTitle(activeEntry, s, c),
                       ),
                       const SizedBox(width: 6),
                       Flexible(
@@ -326,6 +314,88 @@ class _WorkspaceDiffSheetBodyState extends State<_WorkspaceDiffSheetBody> {
             );
           },
         ),
+      ),
+    );
+  }
+
+  Widget _buildSheetHeaderTitle(
+    WorkspaceChangeEntry? activeEntry,
+    KiteonStrings s,
+    AppColors c,
+  ) {
+    if (activeEntry != null) {
+      final path = activeEntry.path;
+      final slash = path.lastIndexOf('/');
+      final fileName =
+          (slash >= 0 && slash < path.length - 1) ? path.substring(slash + 1) : path;
+      final dirPath = slash > 0 ? path.substring(0, slash) : (slash == 0 ? '/' : null);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            fileName,
+            key: const Key('workspace_diff_sheet_file_title'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: AppType.uiBase,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (dirPath != null)
+            Text(
+              dirPath,
+              key: const Key('workspace_diff_sheet_file_dir'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: AppType.uiXs,
+                fontFamily: 'monospace',
+                color: c.foregroundSubtle,
+              ),
+            ),
+        ],
+      );
+    }
+
+    final wsTitle = widget.title?.trim();
+    if (wsTitle != null && wsTitle.isNotEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            wsTitle,
+            key: const Key('workspace_diff_sheet_ws_title'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: AppType.uiBase,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          Text(
+            s.workspaceDiffTitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: AppType.uiXs,
+              fontWeight: FontWeight.w500,
+              color: c.foregroundSubtle,
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Text(
+      s.workspaceDiffTitle,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(
+        fontSize: AppType.uiBase,
+        fontWeight: FontWeight.w700,
       ),
     );
   }

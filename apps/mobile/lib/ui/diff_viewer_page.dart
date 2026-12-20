@@ -615,27 +615,60 @@ class _DiffViewerPageState extends State<DiffViewerPage> {
     final width = MediaQuery.sizeOf(context).width;
     final wide = isWideLayout(width);
 
+    final singlePrepared = _fileCount == 1 ? _prepared.first : null;
+    final hasExplicitInitialPath =
+        widget.initialPath != null && widget.initialPath!.trim().isNotEmpty;
+    final showSingleFileHeader =
+        !wide && singlePrepared != null && hasExplicitInitialPath;
+    final singleDir =
+        showSingleFileHeader ? _parentDir(singlePrepared.normalizedPath) : null;
+    final trimmedSubtitle = widget.subtitle?.trim() ?? '';
+    final appBarTitle = showSingleFileHeader
+        ? _fileName(singlePrepared.normalizedPath)
+        : '${s.fullDiffTitle} ($_fileCount)';
+    final appBarSubtitle = showSingleFileHeader
+        ? (singleDir != null && singleDir != '.'
+            ? singleDir
+            : (trimmedSubtitle.isNotEmpty ? trimmedSubtitle : null))
+        : (trimmedSubtitle.isNotEmpty ? trimmedSubtitle : null);
+
     return Scaffold(
       appBar: AppBar(
-        title: widget.subtitle != null && widget.subtitle!.trim().isNotEmpty
+        title: appBarSubtitle != null
             ? Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text('${s.fullDiffTitle} ($_fileCount)'),
                   Text(
-                    widget.subtitle!.trim(),
+                    appBarTitle,
+                    key: const Key('diff_viewer_appbar_title'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    appBarSubtitle,
+                    key: const Key('diff_viewer_appbar_subtitle'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: AppType.uiXs,
+                      fontFamily: showSingleFileHeader &&
+                              singleDir != null &&
+                              singleDir != '.'
+                          ? 'monospace'
+                          : null,
                       color: c.foregroundSubtle,
                       fontWeight: FontWeight.w400,
                     ),
                   ),
                 ],
               )
-            : Text('${s.fullDiffTitle} ($_fileCount)'),
+            : Text(
+                appBarTitle,
+                key: const Key('diff_viewer_appbar_title'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
         bottom: const PreferredSize(
             preferredSize: Size.fromHeight(1), child: Divider(height: 1)),
       ),
