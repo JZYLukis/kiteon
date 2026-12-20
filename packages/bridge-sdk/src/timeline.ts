@@ -200,7 +200,7 @@ export class BridgeThreadTimeline {
     ts?: number;
   }): EventRecord {
     const seq = this._latestSeq + 1;
-    const ts = input.ts ?? Date.now();
+    const ts = Math.trunc(typeof input.ts === "number" && Number.isFinite(input.ts) ? input.ts : Date.now());
     const ev: EventRecord = {
       seq,
       ts,
