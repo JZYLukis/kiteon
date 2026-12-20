@@ -112,6 +112,7 @@ class AssistantWorkspaceRow extends StatelessWidget {
     required this.compact,
     required this.selected,
     required this.onTap,
+    this.needsAttention = 0,
     this.onLongPress,
   });
 
@@ -121,6 +122,7 @@ class AssistantWorkspaceRow extends StatelessWidget {
   final int running;
   final int waiting;
   final int unread;
+  final int needsAttention;
   final bool compact;
   final bool selected;
   final VoidCallback onTap;
@@ -197,7 +199,35 @@ class AssistantWorkspaceRow extends StatelessWidget {
                   ],
                 ),
               ),
-              if (dotColor != null) ...[
+              if (needsAttention > 0) ...[
+                const SizedBox(width: 6),
+                Container(
+                  key: Key(
+                    'assistant_needs_attention_badge_${workspace.workspaceId}',
+                  ),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: c.warning.withValues(
+                      alpha: Theme.of(context).brightness == Brightness.dark
+                          ? 0.22
+                          : 0.14,
+                    ),
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                    border: Border.all(
+                      color: c.warning.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Text(
+                    '$needsAttention',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: c.warning,
+                    ),
+                  ),
+                ),
+              ] else if (dotColor != null) ...[
                 const SizedBox(width: 6),
                 Container(
                   width: 7,

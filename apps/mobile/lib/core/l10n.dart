@@ -1180,4 +1180,81 @@ class KiteonStrings {
   String multiPaneHiddenNeedsInput(int paneNumber) => isZh
       ? '窗格 $paneNumber 待审批 · 点击查看'
       : 'Pane $paneNumber needs input · View';
+
+  // Wave 1: Work Items & Needs-you decision flow
+  String get workItemsTitle => isZh ? '事项' : 'Items';
+  String get workItemsNeedsYou => isZh ? '待你确认' : 'Needs you';
+  String get workItemsNeedsYouOnly => isZh ? '仅看待你确认' : 'Needs you only';
+  String get workItemsInProgress => isZh ? '进行中' : 'In progress';
+  String get workItemsWaiting => isZh ? '等待中' : 'Waiting';
+  String get workItemsPlanned => isZh ? '计划中' : 'Planned';
+  String get workItemsDone => isZh ? '已完成' : 'Done';
+  String get workItemsCanceled => isZh ? '已取消' : 'Canceled';
+  String get workItemsClosed => isZh ? '已结束' : 'Closed';
+  String get workItemsAllItems => isZh ? '全部事项' : 'All items';
+  String get workItemsDoneMeans => isZh ? '验收标准' : 'Done means';
+  String get workItemsLinks => isZh ? '关联' : 'Links';
+  String get workItemsActivity => isZh ? '讨论与动态' : 'Activity';
+  String get workItemsLoadEarlier => isZh ? '加载更早记录' : 'Load earlier';
+  String get workItemsLoadMore => isZh ? '加载更多' : 'Load more';
+  String get workItemsShowMore => isZh ? '展开' : 'Show more';
+  String get workItemsShowLess => isZh ? '收起' : 'Show less';
+  String get workItemsEmpty => isZh ? '暂无事项' : 'No items yet';
+  String get workItemsEmptyNeedsYou =>
+      isZh ? '暂无待你确认的事项' : 'Nothing needs your attention';
+  String get workItemsErrorLoad => isZh ? '加载事项失败' : 'Failed to load items';
+  String get workItemsRetry => isZh ? '重试' : 'Retry';
+  String get workItemsRecommended => isZh ? '推荐' : 'Recommended';
+  String get workItemsOtherOption => isZh ? '其他…' : 'Other…';
+  String get workItemsOtherHint =>
+      isZh ? '输入补充说明或自定义答复…' : 'Add details or custom answer…';
+  String get workItemsFreeTextHint => isZh ? '输入答复…' : 'Write your answer…';
+  String get workItemsNotNow => isZh ? '稍后处理' : 'Not now';
+  String get workItemsExpandPrompt =>
+      isZh ? '有待你确认的提问 · 展开继续作答' : 'Pending question · Tap to answer';
+  String get workItemsBack => isZh ? '上一题' : 'Back';
+  String get workItemsSkip => isZh ? '跳过' : 'Skip';
+  String get workItemsNext => isZh ? '下一题' : 'Next';
+  String get workItemsSendAnswer => isZh ? '提交答复' : 'Send answer';
+  String get workItemsCommentHint =>
+      isZh ? '发表普通评论（不会关闭当前提问）…' : 'Add a plain comment…';
+  String get workItemsCommentHintNoPrompt =>
+      isZh ? '发表评论…' : 'Add a comment…';
+  String get workItemsSendComment => isZh ? '发送' : 'Send';
+  String get workItemsConflictReloaded => isZh
+      ? 'Agent 已更新问题，已为你加载最新提问，请重新确认。'
+      : 'The agent updated this question. Showing the latest prompt — please review.';
+  String get workItemsSnoozed => isZh ? '已延后提醒' : 'Snoozed';
+  String get workItemsCloseNote => isZh ? '结项说明' : 'Close note';
+  String get workItemsCollapseBannerTooltip => isZh ? '收起提示' : 'Collapse banner';
+  String workItemsBannerCount(int n) =>
+      isZh ? '$n 项待你确认' : '$n need attention';
+  String workItemsQuestionStep(int i, int n) =>
+      isZh ? '问题 $i/$n' : 'Question $i/$n';
+  String get workItemsPrevItem => isZh ? '上一条' : 'Previous item';
+  String get workItemsNextItem => isZh ? '下一条' : 'Next item';
+  String get workItemsAttachmentLoadMore => isZh ? '加载更多内容' : 'Load more';
+  String get workItemsAttachmentEmpty => isZh ? '附件内容为空' : 'Attachment is empty';
+  String get workItemsAttachmentTruncated =>
+      isZh ? '内容较长，已截断显示' : 'Content truncated';
+  String get workItemsLinkWorker => 'Worker';
+  String get workItemsLinkFile => isZh ? '文件' : 'File';
+  String get workItemsLinkPr => 'PR';
+  String get workItemsLinkUrl => isZh ? '链接' : 'Link';
+  String get workItemsLinkAutomation => isZh ? '自动化' : 'Automation';
+  String get workItemsUnsupported => isZh
+      ? '当前后端暂不支持事项功能'
+      : 'Work items are not supported by this backend';
+  String get workItemsEventCreated => isZh ? '创建了事项' : 'Created item';
+  String get workItemsEventEdited => isZh ? '编辑了事项' : 'Edited item';
+  String get workItemsEventStatusChanged => isZh ? '更新了状态' : 'Changed status';
+  String get workItemsEventLinked => isZh ? '添加了关联' : 'Added link';
+  String get workItemsEventReassigned => isZh ? '变更了负责人' : 'Reassigned';
+  String get workItemsEventSnoozed => isZh ? '延后了提醒' : 'Snoozed';
+  String get workItemsEventUnsnoozed => isZh ? '恢复了提醒' : 'Unsnoozed';
+  String get workItemsEventWaitEnded => isZh ? '等待结束' : 'Wait ended';
+  String get workItemsActorOwner => isZh ? '你' : 'You';
+  String get workItemsActorSystem => isZh ? '系统' : 'System';
+  String get workItemsActorAgent => 'Agent';
+  String get workItemsAnsweredLabel => isZh ? '已答复' : 'Answered';
 }

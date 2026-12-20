@@ -16,6 +16,7 @@ import 'send_queue_store.dart';
 import 'session_completion_tracker.dart';
 import 'session_types.dart';
 import 'server_queue_controller.dart';
+import 'work_item_controller.dart';
 import 'workspace_diff_controller.dart';
 
 export 'session_types.dart'
@@ -177,6 +178,150 @@ class SessionController extends ChangeNotifier
         area: area,
         staged: staged,
         oldPath: oldPath,
+      );
+    },
+  );
+  late final WorkItemController workItemController = WorkItemController(
+    listWorkItemsFn: ({
+      String? workspaceId,
+      String? threadId,
+      String? ownerId,
+      bool needsAttentionOnly = false,
+      String? closedCursor,
+      bool closedOnly = false,
+    }) async {
+      final c = _client;
+      if (c == null) return const WorkItemsListResult(supported: false);
+      if (c is WorkItemClientDelegate) {
+        return (c as WorkItemClientDelegate).listWorkItems(
+          workspaceId: workspaceId,
+          threadId: threadId,
+          ownerId: ownerId,
+          needsAttentionOnly: needsAttentionOnly,
+          closedCursor: closedCursor,
+          closedOnly: closedOnly,
+        );
+      }
+      return c.listWorkItems(
+        workspaceId: workspaceId,
+        threadId: threadId,
+        ownerId: ownerId,
+        needsAttentionOnly: needsAttentionOnly,
+        closedCursor: closedCursor,
+        closedOnly: closedOnly,
+      );
+    },
+    getWorkItemFn: ({
+      required String itemRef,
+      String? workspaceId,
+      String? threadId,
+      String? ownerId,
+      String? beforeCursor,
+    }) async {
+      final c = _client;
+      if (c == null) throw StateError('Not connected');
+      if (c is WorkItemClientDelegate) {
+        return (c as WorkItemClientDelegate).getWorkItem(
+          itemRef: itemRef,
+          workspaceId: workspaceId,
+          threadId: threadId,
+          ownerId: ownerId,
+          beforeCursor: beforeCursor,
+        );
+      }
+      return c.getWorkItem(
+        itemRef: itemRef,
+        workspaceId: workspaceId,
+        threadId: threadId,
+        ownerId: ownerId,
+        beforeCursor: beforeCursor,
+      );
+    },
+    replyWorkItemFn: ({
+      required String itemId,
+      required String text,
+      String? workspaceId,
+      String? threadId,
+      String? promptId,
+      List<int>? skippedIndices,
+      bool plainComment = false,
+      String? clientRequestId,
+    }) async {
+      final c = _client;
+      if (c == null) throw StateError('Not connected');
+      if (c is WorkItemClientDelegate) {
+        return (c as WorkItemClientDelegate).replyWorkItem(
+          itemId: itemId,
+          text: text,
+          workspaceId: workspaceId,
+          threadId: threadId,
+          promptId: promptId,
+          skippedIndices: skippedIndices,
+          plainComment: plainComment,
+          clientRequestId: clientRequestId,
+        );
+      }
+      return c.replyWorkItem(
+        itemId: itemId,
+        text: text,
+        workspaceId: workspaceId,
+        threadId: threadId,
+        promptId: promptId,
+        skippedIndices: skippedIndices,
+        plainComment: plainComment,
+        clientRequestId: clientRequestId,
+      );
+    },
+    readAttachmentFn: ({
+      required String itemId,
+      required String attachmentRef,
+      required String kind,
+      String? workspaceId,
+      String? threadId,
+      int? offset,
+      int? length,
+    }) async {
+      final c = _client;
+      if (c == null) throw StateError('Not connected');
+      if (c is WorkItemClientDelegate) {
+        return (c as WorkItemClientDelegate).readWorkItemAttachment(
+          itemId: itemId,
+          attachmentRef: attachmentRef,
+          kind: kind,
+          workspaceId: workspaceId,
+          threadId: threadId,
+          offset: offset,
+          length: length,
+        );
+      }
+      return c.readWorkItemAttachment(
+        itemId: itemId,
+        attachmentRef: attachmentRef,
+        kind: kind,
+        workspaceId: workspaceId,
+        threadId: threadId,
+        offset: offset,
+        length: length,
+      );
+    },
+    markOpenedFn: ({
+      String? workspaceId,
+      String? ownerId,
+      String? seenEventId,
+    }) async {
+      final c = _client;
+      if (c == null) return null;
+      if (c is WorkItemClientDelegate) {
+        return (c as WorkItemClientDelegate).markWorkItemsOpened(
+          workspaceId: workspaceId,
+          ownerId: ownerId,
+          seenEventId: seenEventId,
+        );
+      }
+      return c.markWorkItemsOpened(
+        workspaceId: workspaceId,
+        ownerId: ownerId,
+        seenEventId: seenEventId,
       );
     },
   );
@@ -362,6 +507,28 @@ class SessionController extends ChangeNotifier
     if (conn != null) return conn.extensions?.asyncQuestions ?? false;
     if (isMultiConnector) return false;
     return _backendCapabilities?.extensions?.asyncQuestions ?? false;
+  }
+
+  bool supportsWorkItemsFor(ThreadSummary? thread) {
+    if (thread == null) return false;
+    final conn = connectorForThread(thread);
+    if (conn != null) return conn.extensions?.workItems ?? false;
+    if (isMultiConnector) return false;
+    return _backendCapabilities?.extensions?.workItems ?? false;
+  }
+
+  bool supportsWorkItemsForWorkspace(String? workspaceId) {
+    if (workspaceId == null || workspaceId.isEmpty) return false;
+    final ws = _workspaces.where((w) => w.workspaceId == workspaceId).firstOrNull;
+    final cid = ws?.connectorId;
+    if (cid != null && cid.isNotEmpty) {
+      final conn = _backendCapabilities?.connectorById(cid);
+      if (conn != null) return conn.extensions?.workItems ?? false;
+      if (isMultiConnector) return false;
+    } else if (isMultiConnector) {
+      return false;
+    }
+    return _backendCapabilities?.extensions?.workItems ?? false;
   }
 
   bool supportsWorkspaceDiffForWorkspace(WorkspaceDescriptor? ws) {
@@ -1340,6 +1507,7 @@ class SessionController extends ChangeNotifier
     if (isReconnect) {
       workspaceDiffController.clear();
       serverQueueController.clear();
+      workItemController.clear();
     }
     final capEpoch = ++_capabilitiesEpoch;
     _capabilitiesRefreshInFlight = true;
@@ -1532,6 +1700,7 @@ class SessionController extends ChangeNotifier
     _timelineLru.clear();
     workspaceDiffController.clear();
     serverQueueController.clear();
+    workItemController.clear();
     _usageSnapshot = null;
     _loadingUsage = false;
     _usageEpoch += 1;
@@ -1846,6 +2015,11 @@ class SessionController extends ChangeNotifier
         if (_disposed || epoch != _connectEpoch) return;
         _applyWorkspaceDirectory(snapshot, notify: true);
         _scheduleCapabilitiesRefresh(client, epoch);
+      }),
+      client.workItemsUpdates.listen((ev) {
+        if (_disposed || epoch != _connectEpoch) return;
+        workItemController.applyAttentionUpdate(ev);
+        _safeNotify();
       }),
     ]);
   }
@@ -2617,6 +2791,7 @@ class SessionController extends ChangeNotifier
       _capabilitiesPendingInitialSync = false;
       workspaceDiffController.clear();
       serverQueueController.clear();
+      workItemController.clear();
     }
     _connectionState = KiteonConnectionState.disconnected;
     _safeNotify();
@@ -4221,6 +4396,7 @@ class SessionController extends ChangeNotifier
     _detachCurrentClient();
     workspaceDiffController.dispose();
     serverQueueController.dispose();
+    workItemController.dispose();
     _completions.dispose();
     super.dispose();
   }

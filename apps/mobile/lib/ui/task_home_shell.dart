@@ -12,6 +12,7 @@ import '../core/system_gestures.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
+import '../state/work_item_controller.dart';
 import 'assistant_workspace_section.dart';
 import 'backend_capability_card.dart';
 import 'companion_inspector_pane.dart';
@@ -2018,6 +2019,28 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                   ),
                 );
               },
+              onInspectWorkItem: (itemRef) {
+                final tid = ctrl.selectedThreadId;
+                final th = tid != null ? ctrl.threadById(tid) : null;
+                final wsId = th?.workspaceId;
+                if (tid == null || wsId == null || wsId.isEmpty) return;
+                if (itemRef != null && itemRef.isNotEmpty) {
+                  unawaited(ctrl.workItemController.openItem(
+                    itemRef: itemRef,
+                    workspaceId: wsId,
+                    threadId: tid,
+                    force: true,
+                  ));
+                }
+                unawaited(ctrl.workItemController.markOpened(workspaceId: wsId));
+                _openInspector(
+                  CompanionInspectorState(
+                    threadId: tid,
+                    tab: CompanionInspectorTab.items,
+                    selectedWorkItemRef: itemRef,
+                  ),
+                );
+              },
               onInPaneOverlayChanged: (active) {
                 _inPaneOverlayActive = active;
               },
@@ -2447,6 +2470,10 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                                           running: item.running,
                                           waiting: item.waiting,
                                           unread: item.unread,
+                                          needsAttention: ctrl.workItemController
+                                              .needsAttentionForWorkspace(
+                                                item.workspace!.workspaceId,
+                                              ),
                                           compact: compact,
                                           selected: item.workspace!.workspaceId ==
                                               (ctrl.selectedWorkspaceId ??
@@ -2659,6 +2686,7 @@ class _TaskHomeViewCaches {
   Map<String, int> _homeVisibleCounts = const {};
   Set<String> _homeFullyExpanded = const {};
   Set<String> _homeUnread = const {};
+  Map<String, int> _homeWorkItemAttention = const {};
   DateTime? _homeNow;
   int _homeDayStamp = -1;
   bool _homeIsZh = false;
@@ -2693,6 +2721,8 @@ class _TaskHomeViewCaches {
     final workspaces = controller.workspaces;
     final hierarchy = controller.workspaceHierarchySupported;
     final unread = controller.unreadThreadIds;
+    final workItemAtt =
+        controller.workItemController.attention?.byWorkspace ?? const {};
     final ref = (now ?? DateTime.now()).toLocal();
     final dayStamp = ref.year * 10000 + ref.month * 100 + ref.day;
 
@@ -2708,7 +2738,8 @@ class _TaskHomeViewCaches {
         setEquals(_homeCollapsed, collapsedGroups) &&
         mapEquals(_homeVisibleCounts, groupVisibleCounts) &&
         setEquals(_homeFullyExpanded, fullyExpandedGroups) &&
-        setEquals(_homeUnread, unread)) {
+        setEquals(_homeUnread, unread) &&
+        mapEquals(_homeWorkItemAttention, workItemAtt)) {
       return _homeItems;
     }
 
@@ -2729,6 +2760,7 @@ class _TaskHomeViewCaches {
       groupVisibleCounts: groupVisibleCounts,
       fullyExpandedGroups: fullyExpandedGroups,
       unreadThreadIds: unread,
+      workItemNeedsAttentionByWorkspace: workItemAtt,
       query: query,
       now: now,
     );
@@ -2742,6 +2774,7 @@ class _TaskHomeViewCaches {
     _homeVisibleCounts = Map<String, int>.of(groupVisibleCounts);
     _homeFullyExpanded = Set<String>.of(fullyExpandedGroups);
     _homeUnread = Set<String>.of(unread);
+    _homeWorkItemAttention = Map<String, int>.of(workItemAtt);
     _homeNow = now;
     _homeDayStamp = dayStamp;
     _homeIsZh = strings.isZh;

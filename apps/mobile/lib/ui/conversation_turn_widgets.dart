@@ -70,6 +70,7 @@ class TurnWorkSection extends StatefulWidget {
     this.subagentLiveListenable,
     this.subagentLiveResolver,
     this.onOpenSubagentDetail,
+    this.onOpenWorkItem,
   });
 
   final TurnWorkDisplayItem turn;
@@ -109,6 +110,7 @@ class TurnWorkSection extends StatefulWidget {
     required bool running,
     required bool failed,
   })? onOpenSubagentDetail;
+  final void Function(String itemNumber)? onOpenWorkItem;
 
   @override
   State<TurnWorkSection> createState() => _TurnWorkSectionState();
@@ -488,6 +490,7 @@ class _TurnWorkSectionState extends State<TurnWorkSection> {
                   strings: widget.strings,
                   streaming: streamingActive && reply.entry.stopReason == null,
                   codeHighlightEnabled: widget.codeHighlightEnabled,
+                  onOpenWorkItem: widget.onOpenWorkItem,
                 ),
               ),
             ),
@@ -617,6 +620,7 @@ class _TurnWorkSectionState extends State<TurnWorkSection> {
                     strings: widget.strings,
                     streaming: streamingText,
                     codeHighlightEnabled: widget.codeHighlightEnabled,
+                    onOpenWorkItem: widget.onOpenWorkItem,
                   ),
                 ),
             ],

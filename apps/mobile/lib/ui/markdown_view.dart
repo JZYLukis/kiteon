@@ -13,6 +13,7 @@ final RegExp _localLinkRe = RegExp(r'\[([^\[\]\n]+)\]\(([A-Za-z]:[\\/][^)\n]*|/[
 final RegExp _fenceOpenRe = RegExp(r'^[ \t]*(`{3,}|~{3,})(.*)$');
 final RegExp _fenceCloseRe = RegExp(r'^[ \t]*(`{3,}|~{3,})[ \t]*$');
 final RegExp _localPathCheck = RegExp(r'^[A-Za-z]:[\\/]');
+final RegExp _workItemLinkRe = RegExp(r'^item:([1-9]\d{0,9})$');
 final RegExp _controlCharsRe = RegExp(r'[\x00-\x1F\x7F]');
 final RegExp _safeAssetPathRe = RegExp(r'^assets/[A-Za-z0-9_./-]+$');
 
@@ -351,12 +352,14 @@ class KiteonMarkdownView extends StatefulWidget {
     this.streaming = false,
     this.codeHighlightEnabled = true,
     this.autoLoadRemoteImages,
+    this.onOpenWorkItem,
   });
 
   final String data;
   final KiteonStrings strings;
   final bool streaming;
   final bool codeHighlightEnabled;
+  final void Function(String itemNumber)? onOpenWorkItem;
 
   /// Optional explicit override for auto-loading remote HTTPS Markdown images.
   /// When `null`, inherits [UiPrefsController.autoLoadRemoteImages] from
@@ -409,6 +412,12 @@ class _KiteonMarkdownViewState extends State<KiteonMarkdownView> {
       decoded = Uri.decodeFull(href);
     } catch (_) {
       decoded = href;
+    }
+    final itemMatch = _workItemLinkRe.firstMatch(decoded.trim());
+    if (itemMatch != null && widget.onOpenWorkItem != null) {
+      HapticFeedback.selectionClick().catchError((Object _) {});
+      widget.onOpenWorkItem!(itemMatch.group(1)!);
+      return;
     }
     final preview = _sanitizeSnackBarPreview(decoded);
     if (_localPathCheck.hasMatch(decoded) || decoded.startsWith('/')) {
@@ -573,7 +582,7 @@ class _KiteonMarkdownViewState extends State<KiteonMarkdownView> {
         tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         a: TextStyle(
           fontSize: AppType.uiBase,
-          color: c.success,
+          color: widget.onOpenWorkItem != null ? c.brandAccentBright : c.success,
           decoration: TextDecoration.none,
           fontWeight: FontWeight.w500,
         ),

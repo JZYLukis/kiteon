@@ -8,6 +8,7 @@ import 'package:kiteon_client/kiteon_client.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
+import '../state/work_item_controller.dart';
 import '../state/workspace_diff_controller.dart';
 import 'conversation_turn_model.dart';
 import 'conversation_turn_widgets.dart';
@@ -15,10 +16,12 @@ import 'diff_viewer_page.dart';
 import 'markdown_view.dart';
 import 'motion.dart';
 import 'wide_layout_widgets.dart';
+import 'work_item_detail_body.dart';
+import 'work_item_list_view.dart';
 import 'workspace_diff_inspector_body.dart';
 
 /// Active content mode inside the docked Right Companion Inspector (ADR 0009).
-enum CompanionInspectorTab { diff, subagent, plan }
+enum CompanionInspectorTab { diff, subagent, plan, items }
 
 /// Immutable state snapshot describing what the Right Companion Inspector is
 /// currently inspecting for [threadId].
@@ -31,6 +34,7 @@ class CompanionInspectorState {
     this.selectedSubagentEntryId,
     this.planTitle,
     this.planMarkdown,
+    this.selectedWorkItemRef,
   });
 
   final String threadId;
@@ -39,6 +43,7 @@ class CompanionInspectorState {
   final String? selectedSubagentEntryId;
   final String? planTitle;
   final String? planMarkdown;
+  final String? selectedWorkItemRef;
 
   CompanionInspectorState copyWith({
     String? threadId,
@@ -47,6 +52,8 @@ class CompanionInspectorState {
     String? selectedSubagentEntryId,
     String? planTitle,
     String? planMarkdown,
+    String? selectedWorkItemRef,
+    bool clearWorkItemRef = false,
   }) {
     return CompanionInspectorState(
       threadId: threadId ?? this.threadId,
@@ -56,6 +63,9 @@ class CompanionInspectorState {
           selectedSubagentEntryId ?? this.selectedSubagentEntryId,
       planTitle: planTitle ?? this.planTitle,
       planMarkdown: planMarkdown ?? this.planMarkdown,
+      selectedWorkItemRef: clearWorkItemRef
+          ? null
+          : (selectedWorkItemRef ?? this.selectedWorkItemRef),
     );
   }
 }
@@ -371,6 +381,8 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
           },
         );
         return;
+      case CompanionInspectorTab.items:
+        return;
     }
   }
 
@@ -410,6 +422,10 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
             ? (summary.activePlanMarkdown ?? '')
             : (st.planMarkdown ?? '');
 
+        final supportsWorkItems = ctrl.supportsWorkItemsFor(thread);
+        final workItemsNeedsCount = supportsWorkItems
+            ? ctrl.workItemController.needsAttentionForWorkspace(thread?.workspaceId)
+            : 0;
         final headerLabel = switch (st.tab) {
           CompanionInspectorTab.diff => distinctDiffCount > 0
               ? '${s.fullDiffTitle} ($distinctDiffCount)'
@@ -418,6 +434,9 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
               ? '${s.inspectorTabSubagent} (${summary.subagents.length})'
               : s.inspectorTabSubagent,
           CompanionInspectorTab.plan => planTitle,
+          CompanionInspectorTab.items => workItemsNeedsCount > 0
+              ? '${s.workItemsTitle} ($workItemsNeedsCount)'
+              : s.workItemsTitle,
         };
 
         final canExpand = switch (st.tab) {
@@ -447,6 +466,7 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
             })(),
           CompanionInspectorTab.subagent => summary.hasSubagents,
           CompanionInspectorTab.plan => hasLivePlan,
+          CompanionInspectorTab.items => false,
         };
 
         Widget buildBody() {
@@ -686,6 +706,64 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
                   ),
                 ],
               );
+            case CompanionInspectorTab.items:
+              final wsId = thread?.workspaceId ?? '';
+              if (!supportsWorkItems || wsId.isEmpty) {
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Text(
+                      s.workItemsUnsupported,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: c.foregroundSubtle,
+                        fontSize: AppType.uiSm,
+                      ),
+                    ),
+                  ),
+                );
+              }
+              if (st.selectedWorkItemRef != null &&
+                  st.selectedWorkItemRef!.isNotEmpty) {
+                return WorkItemDetailBody(
+                  controller: ctrl.workItemController,
+                  strings: s,
+                  codeHighlightEnabled: widget.codeHighlightEnabled,
+                  onBackToList: () {
+                    ctrl.workItemController.clearActiveDetail();
+                    widget.onStateChanged(st.copyWith(clearWorkItemRef: true));
+                  },
+                  onOpenThread: (tid) => unawaited(ctrl.selectThread(tid)),
+                  onOpenWorkItem: (numRef) {
+                    unawaited(ctrl.workItemController.openItem(
+                      itemRef: numRef,
+                      workspaceId: wsId,
+                      threadId: st.threadId,
+                      force: true,
+                    ));
+                    widget.onStateChanged(
+                      st.copyWith(selectedWorkItemRef: numRef),
+                    );
+                  },
+                );
+              }
+              return WorkItemListView(
+                controller: ctrl.workItemController,
+                workspaceId: wsId,
+                threadId: st.threadId,
+                strings: s,
+                onSelectItem: (item) {
+                  unawaited(ctrl.workItemController.openItem(
+                    itemRef: item.itemId,
+                    workspaceId: wsId,
+                    threadId: st.threadId,
+                    force: true,
+                  ));
+                  widget.onStateChanged(
+                    st.copyWith(selectedWorkItemRef: item.itemId),
+                  );
+                },
+              );
           }
         }
 
@@ -725,6 +803,8 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
                             Icons.hub_outlined,
                           CompanionInspectorTab.plan =>
                             Icons.assignment_outlined,
+                          CompanionInspectorTab.items =>
+                            Icons.checklist_rounded,
                         },
                         size: 16,
                         color: c.brandAccentBright,
@@ -813,6 +893,31 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
                                         tab: CompanionInspectorTab.plan),
                                   ),
                                 ),
+                                if (supportsWorkItems) ...[
+                                  const SizedBox(width: 3),
+                                  _InspectorBottomTabPill(
+                                    key: const Key('inspector_tab_items'),
+                                    label: s.workItemsTitle,
+                                    count: workItemsNeedsCount > 0
+                                        ? workItemsNeedsCount
+                                        : null,
+                                    dotAccent: workItemsNeedsCount > 0,
+                                    icon: Icons.checklist_rounded,
+                                    selected:
+                                        st.tab == CompanionInspectorTab.items,
+                                    onTap: () {
+                                      final wsId = thread?.workspaceId;
+                                      if (wsId != null && wsId.isNotEmpty) {
+                                        unawaited(ctrl.workItemController
+                                            .markOpened(workspaceId: wsId));
+                                      }
+                                      widget.onStateChanged(
+                                        st.copyWith(
+                                            tab: CompanionInspectorTab.items),
+                                      );
+                                    },
+                                  ),
+                                ],
                               ],
                             ),
                           ),

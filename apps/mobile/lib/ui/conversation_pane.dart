@@ -39,6 +39,8 @@ import '../state/server_queue_controller.dart';
 import 'session_controls_sheet.dart';
 import 'slash_command_menu.dart';
 import 'task_home_model.dart';
+import 'work_item_banner.dart';
+import 'work_item_detail_sheet.dart';
 import 'workspace_diff_sheet.dart';
 import 'workspace_tab_dropdown.dart';
 
@@ -85,6 +87,7 @@ class ConversationPane extends StatefulWidget {
     this.onInspectDiff,
     this.onInspectSubagent,
     this.onInspectPlan,
+    this.onInspectWorkItem,
     this.onInPaneOverlayChanged,
     this.threadId,
     this.multiPaneCell = false,
@@ -125,6 +128,7 @@ class ConversationPane extends StatefulWidget {
       onInspectDiff;
   final void Function(TimelineEntry entry)? onInspectSubagent;
   final void Function(String title, String markdown)? onInspectPlan;
+  final void Function(String? itemRef)? onInspectWorkItem;
   final ValueChanged<bool>? onInPaneOverlayChanged;
 
   /// Optional explicit thread binding for multi-pane cockpit cells (ADR 0009).
@@ -1439,6 +1443,38 @@ class _ConversationPaneState extends State<ConversationPane> {
                       else
                         Column(
                           children: [
+                            if (thread != null &&
+                                ctrl.supportsWorkItemsFor(thread))
+                              ListenableBuilder(
+                                listenable: ctrl.workItemController,
+                                builder: (_, __) {
+                                  final wsId = thread.workspaceId ?? '';
+                                  final count = ctrl.workItemController
+                                      .needsAttentionForWorkspace(wsId);
+                                  if (count <= 0) return const SizedBox.shrink();
+                                  final cached = ctrl.workItemController
+                                      .listForWorkspace(wsId);
+                                  final firstItem = cached?.items
+                                      .where((i) => i.needsAttention)
+                                      .firstOrNull;
+                                  return WorkItemBanner(
+                                    count: count,
+                                    firstItemTitle: firstItem?.title,
+                                    strings: s,
+                                    onEnsureLoaded: cached == null
+                                        ? () => unawaited(ctrl.workItemController
+                                            .loadList(
+                                              workspaceId: wsId,
+                                              threadId: thread.threadId,
+                                            ))
+                                        : null,
+                                    onOpen: () => _openWorkItem(
+                                      firstItem?.itemId,
+                                      thread,
+                                    ),
+                                  );
+                                },
+                              ),
                             if (_searchOpen)
                               ConversationSearchBar(
                                 controller: _searchController,
@@ -1992,6 +2028,14 @@ class _ConversationPaneState extends State<ConversationPane> {
                       ),
                     ),
                   ),
+                ),
+              if (!isEmptyWorkspaceMode &&
+                  currentThread != null &&
+                  ctrl.supportsWorkItemsFor(currentThread))
+                _buildWorkItemsHeaderButton(
+                  context,
+                  currentThread: currentThread,
+                  isNarrowHeader: isNarrowHeader,
                 ),
               if (!isEmptyWorkspaceMode)
                 IconButton(
@@ -3151,8 +3195,105 @@ class _ConversationPaneState extends State<ConversationPane> {
                   widget.onInspectSubagent!(entry);
                 }
               : null,
+          onOpenWorkItem: (_effectiveThread != null &&
+                  widget.controller.supportsWorkItemsFor(_effectiveThread))
+              ? (itemNum) => _openWorkItem(itemNum, _effectiveThread)
+              : null,
         );
     }
+  }
+
+  void _openWorkItem(String? itemRef, ThreadSummary? thread) {
+    final wsId = thread?.workspaceId ?? '';
+    if (widget.onInspectWorkItem != null && thread != null) {
+      widget.onInspectWorkItem!(itemRef);
+      return;
+    }
+    if (thread == null || wsId.isEmpty) return;
+    if (itemRef != null && itemRef.isNotEmpty) {
+      unawaited(widget.controller.workItemController.openItem(
+        itemRef: itemRef,
+        workspaceId: wsId,
+        threadId: thread.threadId,
+        force: true,
+      ));
+    }
+    unawaited(showWorkItemDetailSheet(
+      context: context,
+      controller: widget.controller.workItemController,
+      workspaceId: wsId,
+      threadId: thread.threadId,
+      strings: widget.strings,
+      initialItemRef: itemRef,
+      onOpenThread: (tid) => unawaited(widget.controller.selectThread(tid)),
+      codeHighlightEnabled: widget.codeHighlightEnabled,
+    ));
+  }
+
+  Widget _buildWorkItemsHeaderButton(
+    BuildContext context, {
+    required ThreadSummary currentThread,
+    required bool isNarrowHeader,
+  }) {
+    final c = context.colors;
+    final s = widget.strings;
+    final count = widget.controller.workItemController
+        .needsAttentionForWorkspace(currentThread.workspaceId);
+    if (count > 0) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      return Padding(
+        padding: const EdgeInsets.only(right: 2),
+        child: Tooltip(
+          message: s.workItemsTitle,
+          child: Material(
+            color: c.warning.withValues(alpha: isDark ? 0.16 : 0.10),
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: InkWell(
+              key: const Key('header_work_items_btn'),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              onTap: () => _openWorkItem(null, currentThread),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  border: Border.all(
+                    color: c.warning.withValues(alpha: isDark ? 0.5 : 0.35),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.checklist_rounded, size: 14, color: c.warning),
+                    const SizedBox(width: 3),
+                    Text(
+                      '$count',
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        fontWeight: FontWeight.w700,
+                        color: c.warning,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return IconButton(
+      key: const Key('header_work_items_btn'),
+      visualDensity: VisualDensity.compact,
+      constraints: BoxConstraints(
+        minWidth: isNarrowHeader ? 32 : 36,
+        minHeight: 36,
+      ),
+      padding: EdgeInsets.zero,
+      tooltip: s.workItemsTitle,
+      icon: Icon(Icons.checklist_rounded, size: 19, color: c.foregroundSubtle),
+      onPressed: () => _openWorkItem(null, currentThread),
+    );
   }
 
   // ---------------------------------------------------------------------------

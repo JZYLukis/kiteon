@@ -420,6 +420,7 @@ List<TaskHomeItem> buildTaskHomeItems({
   Set<String> unreadThreadIds = const {},
   String query = '',
   int defaultPerWorkspace = 3,
+  Map<String, int> workItemNeedsAttentionByWorkspace = const {},
   DateTime? now,
 }) {
   final terms = taskQueryTerms(query);
@@ -444,6 +445,7 @@ List<TaskHomeItem> buildTaskHomeItems({
       terms: terms,
       searching: searching,
       defaultPerWorkspace: defaultPerWorkspace,
+      workItemNeedsAttentionByWorkspace: workItemNeedsAttentionByWorkspace,
       threadMatches: threadMatches,
     );
   }
@@ -600,6 +602,7 @@ List<TaskHomeItem> _buildProjectWorkspaceItems({
   required List<String> terms,
   required bool searching,
   required int defaultPerWorkspace,
+  required Map<String, int> workItemNeedsAttentionByWorkspace,
   required bool Function(ThreadSummary) threadMatches,
 }) {
   final seenWsIds = <String>{};
@@ -770,6 +773,20 @@ List<TaskHomeItem> _buildProjectWorkspaceItems({
       return (threadsByWs[w.workspaceId] ?? const []).any(threadMatches);
     }).toList();
     if (matchedAssistants.isNotEmpty) {
+      // Stable sort: pin assistants with pending work items to the top.
+      final indexed = [
+        for (var i = 0; i < matchedAssistants.length; i++)
+          (idx: i, ws: matchedAssistants[i]),
+      ];
+      indexed.sort((a, b) {
+        final attA = (workItemNeedsAttentionByWorkspace[a.ws.workspaceId] ?? 0) > 0 ? 1 : 0;
+        final attB = (workItemNeedsAttentionByWorkspace[b.ws.workspaceId] ?? 0) > 0 ? 1 : 0;
+        if (attA != attB) return attB.compareTo(attA);
+        return a.idx.compareTo(b.idx);
+      });
+      matchedAssistants
+        ..clear()
+        ..addAll(indexed.map((e) => e.ws));
       var aRun = 0;
       var aWait = 0;
       var aUnread = 0;
