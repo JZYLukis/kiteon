@@ -75,6 +75,18 @@ class _WorkItemDetailSheetState extends State<WorkItemDetailSheet> {
         widget.initialItemRef!.trim().isNotEmpty;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      final initRef = widget.initialItemRef?.trim();
+      if (initRef != null &&
+          initRef.isNotEmpty &&
+          widget.controller.activeItemRef != initRef &&
+          widget.controller.activeDetail?.summary.itemId != initRef) {
+        unawaited(widget.controller.openItem(
+          itemRef: initRef,
+          workspaceId: widget.workspaceId,
+          threadId: widget.threadId,
+          force: true,
+        ));
+      }
       unawaited(widget.controller.markOpened(workspaceId: widget.workspaceId));
     });
   }

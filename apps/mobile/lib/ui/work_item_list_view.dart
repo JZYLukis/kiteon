@@ -244,6 +244,9 @@ class _WorkItemListViewState extends State<WorkItemListView> {
                                             bottom: 8,
                                           ),
                                           child: WorkItemQuickReplyChips(
+                                            key: ValueKey(
+                                              'quick_reply_${item.itemId}_${item.quickPrompt?.promptId ?? ''}',
+                                            ),
                                             item: item,
                                             controller: ctrl,
                                             strings: s,
@@ -316,7 +319,23 @@ class _WorkItemListViewState extends State<WorkItemListView> {
                                               widget.onSelectItem(item),
                                         ),
                                       if (!needsOnly &&
-                                          listRes?.nextClosedCursor != null)
+                                          listRes?.nextClosedCursor != null) ...[
+                                        if (error != null)
+                                          Padding(
+                                            padding: const EdgeInsets.only(top: 6),
+                                            child: Text(
+                                              error,
+                                              key: const Key(
+                                                'work_item_load_more_error',
+                                              ),
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: AppType.uiXs,
+                                                color: c.destructive,
+                                              ),
+                                            ),
+                                          ),
                                         Padding(
                                           padding:
                                               const EdgeInsets.only(top: 6),
@@ -337,6 +356,7 @@ class _WorkItemListViewState extends State<WorkItemListView> {
                                             child: Text(s.workItemsLoadMore),
                                           ),
                                         ),
+                                      ],
                                     ],
                                   ],
                                 ),

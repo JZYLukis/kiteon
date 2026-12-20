@@ -254,9 +254,8 @@ Future<void> showModePickerSheet({
                           Builder(
                             builder: (_) {
                               final selected = currentSelection == choice.id;
-                              final lower = choice.id.toLowerCase();
                               final isYolo =
-                                  lower == 'yolo' || lower == 'full_access' || lower == 'bypasspermissions';
+                                  isDangerousPermissionMode(choice.id);
                               final desc = strings.localizeModeDescription(choice.id);
                               return Material(
                                 color: selected ? c.selected : Colors.transparent,

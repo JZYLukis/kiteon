@@ -105,6 +105,7 @@ void showActivityDetailSheet(
   List<ActivityCardMailEntry> mailEntries = const [],
   String? targetThreadId,
   ValueChanged<String>? onOpenThread,
+  ValueChanged<String>? onOpenWorkItem,
   bool codeHighlightEnabled = true,
 }) {
   showModalBottomSheet<void>(
@@ -173,6 +174,12 @@ void showActivityDetailSheet(
                                   data: m.body!,
                                   strings: strings,
                                   codeHighlightEnabled: codeHighlightEnabled,
+                                  onOpenWorkItem: onOpenWorkItem == null
+                                      ? null
+                                      : (ref) {
+                                          Navigator.of(sheetCtx).pop();
+                                          onOpenWorkItem(ref);
+                                        },
                                 ),
                               ],
                               const Divider(height: 18),
@@ -183,6 +190,12 @@ void showActivityDetailSheet(
                           data: body,
                           strings: strings,
                           codeHighlightEnabled: codeHighlightEnabled,
+                          onOpenWorkItem: onOpenWorkItem == null
+                              ? null
+                              : (ref) {
+                                  Navigator.of(sheetCtx).pop();
+                                  onOpenWorkItem(ref);
+                                },
                         ),
                 ),
               ),

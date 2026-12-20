@@ -40,6 +40,7 @@ class ActivityCardWidget extends StatelessWidget {
           card: card,
           strings: strings,
           onOpenThread: onOpenThread,
+          onOpenWorkItem: onOpenWorkItem,
           codeHighlightEnabled: codeHighlightEnabled,
         ),
       ActivityCardKind.agentDispatch => CompactActivityStrip(
@@ -70,6 +71,7 @@ class ActivityCardWidget extends StatelessWidget {
                     strings: strings,
                     targetThreadId: card.targetThreadId,
                     onOpenThread: onOpenThread,
+                    onOpenWorkItem: onOpenWorkItem,
                     codeHighlightEnabled: codeHighlightEnabled,
                   )
               : null,
@@ -302,12 +304,14 @@ class _AgentMailCard extends StatelessWidget {
     required this.card,
     required this.strings,
     this.onOpenThread,
+    this.onOpenWorkItem,
     this.codeHighlightEnabled = true,
   });
 
   final ActivityCardPayload card;
   final KiteonStrings strings;
   final ValueChanged<String>? onOpenThread;
+  final ValueChanged<String>? onOpenWorkItem;
   final bool codeHighlightEnabled;
 
   @override
@@ -332,6 +336,7 @@ class _AgentMailCard extends StatelessWidget {
         strings: strings,
         targetThreadId: card.targetThreadId,
         onOpenThread: onOpenThread,
+        onOpenWorkItem: onOpenWorkItem,
         codeHighlightEnabled: codeHighlightEnabled,
       ),
     );

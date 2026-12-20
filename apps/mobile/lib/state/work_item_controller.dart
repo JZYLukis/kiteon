@@ -273,6 +273,7 @@ class WorkItemController extends ChangeNotifier {
     final gen = _globalGeneration;
     final epoch = _listEpochs[workspaceId] ?? 0;
     _loadingMoreClosedWorkspaces.add(workspaceId);
+    _listErrorsByWorkspace.remove(workspaceId);
     notifyListeners();
     try {
       final page = await listWorkItemsFn(

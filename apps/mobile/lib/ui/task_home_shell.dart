@@ -2331,6 +2331,9 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                     threadId: tid,
                     force: true,
                   ));
+                  unawaited(
+                    ctrl.workItemController.markOpened(workspaceId: wsId),
+                  );
                   _openInspector(
                     CompanionInspectorState(
                       threadId: tid,
@@ -2342,10 +2345,17 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                 }
               }
               if (wsId.isEmpty) return;
+              unawaited(ctrl.workItemController.openItem(
+                itemRef: item.itemId,
+                workspaceId: wsId,
+                threadId: item.originThreadId,
+                force: true,
+              ));
               unawaited(showWorkItemDetailSheet(
                 context: context,
                 controller: ctrl.workItemController,
                 workspaceId: wsId,
+                threadId: item.originThreadId,
                 strings: s,
                 initialItemRef: item.itemId,
                 onOpenThread: (tid) => unawaited(ctrl.selectThread(tid)),

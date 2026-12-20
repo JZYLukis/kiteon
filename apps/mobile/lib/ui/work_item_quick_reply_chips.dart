@@ -50,8 +50,21 @@ class _WorkItemQuickReplyChipsState extends State<WorkItemQuickReplyChips> {
   String? _repliedLabel;
   String? _error;
 
+  @override
+  void didUpdateWidget(covariant WorkItemQuickReplyChips oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.itemId != widget.item.itemId ||
+        oldWidget.item.quickPrompt?.promptId !=
+            widget.item.quickPrompt?.promptId) {
+      _sendingLabel = null;
+      _repliedLabel = null;
+      _error = null;
+    }
+  }
+
   Future<void> _handleQuickTap(int optIndex, String label) async {
     final prompt = widget.item.quickPrompt;
+    final targetItemId = widget.item.itemId;
     if (_sendingLabel != null || prompt == null) return;
     setState(() {
       _sendingLabel = label;
@@ -61,14 +74,19 @@ class _WorkItemQuickReplyChipsState extends State<WorkItemQuickReplyChips> {
     final s = widget.strings;
     try {
       final fresh = await ctrl.getWorkItemFn(
-        itemRef: widget.item.itemId,
+        itemRef: targetItemId,
         workspaceId: widget.item.workspaceId,
       );
-      if (!mounted) return;
+      if (!mounted || widget.item.itemId != targetItemId) return;
       final freshPrompt = fresh.activePrompt;
-      if (fresh.summary.status != WorkItemStatus.needsAttention ||
-          freshPrompt == null ||
-          freshPrompt.promptId != prompt.promptId) {
+      final isStillValidSingleSelect =
+          fresh.summary.status == WorkItemStatus.needsAttention &&
+              freshPrompt != null &&
+              freshPrompt.promptId == prompt.promptId &&
+              freshPrompt.questions.length == 1 &&
+              !freshPrompt.questions.first.multi &&
+              freshPrompt.questions.first.options.any((o) => o.label == label);
+      if (!isStillValidSingleSelect) {
         setState(() => _sendingLabel = null);
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(
@@ -81,14 +99,14 @@ class _WorkItemQuickReplyChipsState extends State<WorkItemQuickReplyChips> {
       }
       final reqId = 'needs-you:${prompt.promptId}:$optIndex';
       await ctrl.replyWorkItemFn(
-        itemId: widget.item.itemId,
+        itemId: targetItemId,
         text: label,
         workspaceId: widget.item.workspaceId,
         promptId: prompt.promptId,
         plainComment: false,
         clientRequestId: reqId,
       );
-      if (!mounted) return;
+      if (!mounted || widget.item.itemId != targetItemId) return;
       setState(() {
         _sendingLabel = null;
         _repliedLabel = label;
@@ -98,7 +116,7 @@ class _WorkItemQuickReplyChipsState extends State<WorkItemQuickReplyChips> {
         unawaited(ctrl.loadList(workspaceId: wsId, force: true, silent: true));
       }
     } on KiteonClientException catch (e) {
-      if (!mounted) return;
+      if (!mounted || widget.item.itemId != targetItemId) return;
       setState(() => _sendingLabel = null);
       if (e.code == kWorkItemChangedErrorCode) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -112,7 +130,7 @@ class _WorkItemQuickReplyChipsState extends State<WorkItemQuickReplyChips> {
         setState(() => _error = e.message);
       }
     } catch (err) {
-      if (!mounted) return;
+      if (!mounted || widget.item.itemId != targetItemId) return;
       setState(() {
         _sendingLabel = null;
         _error = err.toString();

@@ -38,22 +38,39 @@ class HomeNeedsAttentionStrip extends StatefulWidget {
 class _HomeNeedsAttentionStripState extends State<HomeNeedsAttentionStrip> {
   bool _collapsed = false;
   bool _expandedAll = false;
-  final Set<String> _requestedWorkspaces = {};
+  int? _lastAttentionUpdatedAt;
+  final Set<String> _scheduledWorkspaces = {};
 
   void _ensureWorkItemLists() {
     final wi = widget.controller.workItemController;
-    final byWs = wi.attention?.byWorkspace ?? const <String, int>{};
+    final att = wi.attention;
+    if (att == null) {
+      _scheduledWorkspaces.clear();
+      _lastAttentionUpdatedAt = null;
+      return;
+    }
+    if (_lastAttentionUpdatedAt != att.updatedAt) {
+      _lastAttentionUpdatedAt = att.updatedAt;
+      _scheduledWorkspaces.clear();
+    }
+    final byWs = att.byWorkspace;
     for (final entry in byWs.entries) {
+      final wsId = entry.key;
       if (entry.value <= 0) continue;
-      if (_requestedWorkspaces.contains(entry.key)) continue;
-      if (wi.listForWorkspace(entry.key) != null) continue;
-      _requestedWorkspaces.add(entry.key);
+      if (wi.listForWorkspace(wsId) != null ||
+          wi.isLoadingList(wsId) ||
+          wi.listErrorFor(wsId) != null ||
+          _scheduledWorkspaces.contains(wsId)) {
+        continue;
+      }
+      _scheduledWorkspaces.add(wsId);
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        _scheduledWorkspaces.remove(wsId);
         if (!mounted) return;
-        unawaited(wi.loadList(
-          workspaceId: entry.key,
-          needsAttentionOnly: true,
-        ));
+        if (wi.listForWorkspace(wsId) != null || wi.isLoadingList(wsId)) {
+          return;
+        }
+        unawaited(wi.loadList(workspaceId: wsId));
       });
     }
   }
