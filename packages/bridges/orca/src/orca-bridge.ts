@@ -193,7 +193,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
 
   async start(): Promise<void> {
     if (!this.transport) return;
-    const status = await this.transport.connect(6_000);
+    const status = await this.transport.connect(12_000);
     if (status !== null) {
       this.hostCapabilities = status.capabilities ?? [];
     }
@@ -240,7 +240,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
     if (!this.transport) return;
     try {
       const prevThreads = snapshotThreadDigests(this.catalog.listVisibleThreads(this.includeBotHome));
-      this.catalog.statusBySessionId.clear();
+      this.catalog.clearStatusState();
       await this.catalog.refreshLightweight(this.transport, this.onLog);
       await this.attachGlobalSubscriptions();
       const toolOutputAppend = this.hostCapabilities.includes("agent-session.tool-output-append.v1");
@@ -464,6 +464,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
       const subCaps: Record<string, number> = {};
       if (this.hostCapabilities.includes("agent-session.text-append.v1")) subCaps.textAppend = 1;
       if (this.hostCapabilities.includes("agent-session.tool-output-append.v1")) { subCaps.textAppend = 1; subCaps.toolOutputAppend = 1; }
+      let handleRef: OrcaSubscriptionHandle | undefined;
       const handle = await transport.subscribe(
         "agentSession.subscribe",
         { sessionId: state.threadId, ...(isReconnect && state.lastCursor ? { cursor: state.lastCursor } : {}), ...(Object.keys(subCaps).length > 0 ? { capabilities: subCaps } : {}) },
@@ -471,13 +472,15 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
         {
           unsubscribeMethod: "agentSession.unsubscribe",
           unsubscribeParams: (subscriptionId) => ({ sessionId: state.threadId, subscriptionId }),
+          onEnded: () => { if (handleRef && state.subHandle === handleRef) state.subHandle = undefined; },
         },
       );
+      handleRef = handle;
       if (state.attachGeneration !== gen || !this.threads.has(state.threadId)) {
         await handle.unsubscribe().catch(() => undefined);
         return;
       }
-      state.subHandle = handle;
+      state.subHandle = handle.closed ? undefined : handle;
     })().finally(() => {
       if (state.attachInFlight === task) {
         state.attachInFlight = undefined;
@@ -542,6 +545,7 @@ export class OrcaBridgeBackend implements KiteonSessionBackend {
         thread: this.buildThreadSummaryForState(state), segments: this.buildSegmentsForState(state),
         afterSeq, clientSyncEpoch: syncEpoch, pendingPermissions: Array.from(state.pendingPermissions.values()), config: state.config,
       }),
+      afterSeq,
     );
     const hydrated: ThreadSyncBatchMessage = {
       ...batch,

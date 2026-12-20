@@ -24,9 +24,15 @@ export function parseStagedReplyDescriptor(data: unknown): OrcaStagedReplyDescri
   return { replyId, length };
 }
 
+export interface ReadStagedOrcaReplyOptions {
+  expectedRequestId?: string;
+  totalTimeoutMs?: number;
+}
+
 export async function readStagedOrcaReply<T>(
   errorData: unknown,
-  readChunk: (replyId: string, offset: number) => Promise<unknown>,
+  readChunk: (replyId: string, offset: number, remainingTimeoutMs?: number) => Promise<unknown>,
+  options: ReadStagedOrcaReplyOptions = {},
 ): Promise<T> {
   const desc = parseStagedReplyDescriptor(errorData);
   if (!desc) {
@@ -38,6 +44,10 @@ export async function readStagedOrcaReply<T>(
     );
   }
 
+  const deadline =
+    options.totalTimeoutMs !== undefined && Number.isFinite(options.totalTimeoutMs)
+      ? Date.now() + Math.max(1, options.totalTimeoutMs)
+      : undefined;
   let offset = 0;
   let joined = "";
   let chunks = 0;
@@ -52,7 +62,15 @@ export async function readStagedOrcaReply<T>(
         true,
       );
     }
-    const rawPart = await readChunk(desc.replyId, offset);
+    const remainingTimeoutMs = deadline !== undefined ? deadline - Date.now() : undefined;
+    if (remainingTimeoutMs !== undefined && remainingTimeoutMs <= 0) {
+      throw new OrcaTransportError(
+        "RPC_TIMEOUT",
+        `Orca staged reply '${desc.replyId}' exceeded total timeout budget (${options.totalTimeoutMs}ms)`,
+        true,
+      );
+    }
+    const rawPart = await readChunk(desc.replyId, offset, remainingTimeoutMs);
     const partText = isPlainObject(rawPart) && typeof rawPart.text === "string" ? rawPart.text : null;
     if (partText === null || partText.length === 0) {
       throw new OrcaTransportError(
@@ -83,8 +101,9 @@ export async function readStagedOrcaReply<T>(
     );
   }
 
+  let parsed: unknown;
   try {
-    return JSON.parse(joined) as T;
+    parsed = JSON.parse(joined);
   } catch (err) {
     throw new OrcaTransportError(
       "reply_staged_parse_error",
@@ -93,4 +112,39 @@ export async function readStagedOrcaReply<T>(
       true,
     );
   }
+  if (!isPlainObject(parsed)) {
+    throw new OrcaTransportError(
+      "reply_staged_invalid",
+      "Orca staged reply did not decode to an RpcResponse object envelope",
+      false,
+      true,
+    );
+  }
+  if (options.expectedRequestId !== undefined && parsed.id !== options.expectedRequestId) {
+    throw new OrcaTransportError(
+      "reply_staged_invalid",
+      `Orca staged reply id mismatch (expected '${options.expectedRequestId}', got '${String(parsed.id)}')`,
+      false,
+      true,
+    );
+  }
+  if (parsed.ok === false || isPlainObject(parsed.error)) {
+    const errObj = isPlainObject(parsed.error) ? parsed.error : {};
+    throw new OrcaTransportError(
+      typeof errObj.code === "string" ? errObj.code : "rpc_error",
+      typeof errObj.message === "string" ? errObj.message : "Orca staged RPC error",
+      false,
+      true,
+      errObj.data,
+    );
+  }
+  if (parsed.ok === true) {
+    return parsed.result as T;
+  }
+  throw new OrcaTransportError(
+    "reply_staged_invalid",
+    "Orca staged reply envelope missing boolean ok field",
+    false,
+    true,
+  );
 }

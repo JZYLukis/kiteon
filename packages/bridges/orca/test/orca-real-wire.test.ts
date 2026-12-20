@@ -9,7 +9,7 @@ import nacl from "tweetnacl";
 import { WebSocketServer } from "ws";
 import { createOrcaBridgeBackend, OrcaBridgeBackend } from "../src/orca-bridge.js";
 import { ORCA_KITEON_CLIENT_CAPABILITIES } from "../src/orca-capabilities.js";
-import { parseOrcaUsageWindows } from "../src/orca-catalog-helpers.js";
+import { extractOrcaTabSessionId, parseOrcaUsageWindows } from "../src/orca-catalog-helpers.js";
 import { OrcaCatalogCache } from "../src/orca-catalog.js";
 import {
   decryptOrcaFrame,
@@ -45,8 +45,9 @@ async function startRealOrcaHost(opts: {
   relayHostId?: string;
   capabilitiesUpdateError?: string;
   compressRepliesOverBytes?: number;
-  stagedPayloadJson?: string;
+  stagedResult?: unknown;
   historyPages?: Record<string, { items: unknown[]; oldest?: { epoch: string; sequence: number }; hasOlder: boolean }>;
+  historyRawResponses?: Record<string, unknown>;
   snapshotHasOlder?: boolean;
   snapshotOldest?: { epoch: string; sequence: number };
   endImmediatelyOnSubscribe?: boolean;
@@ -198,9 +199,11 @@ async function startRealOrcaHost(opts: {
         return;
       }
       if (method === "worktree.ps") {
-        if (opts.stagedPayloadJson) {
-          stagedStore.set("st_1", opts.stagedPayloadJson);
-          errReply("reply_staged", "Reply staged", { replyId: "st_1", length: opts.stagedPayloadJson.length });
+        if (opts.stagedResult !== undefined) {
+          // Real stablyai/orca stages the FULL RpcResponse envelope `{ id, ok: true, result }`.
+          const envelope = JSON.stringify({ id, ok: true, result: opts.stagedResult });
+          stagedStore.set("st_1", envelope);
+          errReply("reply_staged", "Reply staged", { replyId: "st_1", length: envelope.length });
           return;
         }
         okReply({ worktrees: [{ worktreeId: "wt_1", path: "/srv/demo", repoId: "r1", projectId: "p1", displayName: "Main" }] });
@@ -321,8 +324,13 @@ async function startRealOrcaHost(opts: {
         assert.deepEqual(Object.keys(cursor).sort(), ["epoch", "sequence"]);
         assert.equal(params.direction, "before");
         const key = `${String(cursor.epoch)}:${String(cursor.sequence)}`;
+        if (opts.historyRawResponses && key in opts.historyRawResponses) {
+          okReply(opts.historyRawResponses[key]);
+          return;
+        }
         const page = opts.historyPages?.[key] ?? { items: [], hasOlder: false };
         okReply({
+          ok: true,
           page: {
             epoch: "ep_real",
             items: page.items,
@@ -528,12 +536,12 @@ describe("Orca real stablyai/orca wire protocol contracts", () => {
     }
   });
 
-  it("handles unsupported capabilities update gracefully, compressed binary RPC replies, reply_staged reassembly, and immediate end stream", async () => {
-    const bigPayload = JSON.stringify({ worktrees: [{ worktreeId: "wt_big", path: "/srv/big", displayName: "B".repeat(60) }] });
+  it("handles unsupported capabilities update gracefully, compressed binary RPC replies, staged RpcResponse envelope reassembly, and immediate end stream", async () => {
+    const bigResult = { worktrees: [{ worktreeId: "wt_big", path: "/srv/big", displayName: "B".repeat(60) }] };
     const host = await startRealOrcaHost({
       capabilitiesUpdateError: "client_capabilities_update_unsupported",
       compressRepliesOverBytes: 64,
-      stagedPayloadJson: bigPayload,
+      stagedResult: bigResult,
       endImmediatelyOnSubscribe: true,
     });
     const logs: string[] = [];
@@ -548,21 +556,161 @@ describe("Orca real stablyai/orca wire protocol contracts", () => {
       });
       await transport.connect(4_000);
       assert.equal(logs.some((m) => m.includes("client_capabilities_update_unsupported")), true);
-      // Staged reply reassembly over multiple chunks (also decrypted over 6-byte compressed binary frame!)
+      // Staged reply unwraps full RpcResponse envelope over multiple chunks (and 6-byte compressed frames!)
       const wt = await transport.call<{ worktrees: Array<{ worktreeId: string }> }>("worktree.ps", {});
       assert.equal(wt.worktrees[0]!.worktreeId, "wt_big");
-      // Stream ending immediately with { type: "end" } resolves cleanly without hanging
+      // Stream ending immediately with { type: "end" } resolves cleanly with handle.closed === true
       const handle = await transport.subscribe("agentSession.subscribe", { sessionId: "s_end" }, () => undefined);
+      assert.equal(handle.closed, true);
       await handle.unsubscribe();
       transport.close();
     } finally {
       await host.close();
     }
 
-    // Invalid staged reply guards
+    // Invalid staged reply guards + envelope error/id/ok validation + total timeout budget
     await assert.rejects(() => readStagedOrcaReply({ replyId: "x", length: 0 }, async () => ({ text: "" })), /invalid/i);
     await assert.rejects(() => readStagedOrcaReply({ replyId: "x", length: 10 }, async () => ({ text: "" })), /prematurely/i);
     await assert.rejects(() => readStagedOrcaReply({ replyId: "x", length: 4 }, async () => ({ text: "abcdef" })), /exceeded declared length/i);
+    const errEnv = JSON.stringify({ id: "r_1", ok: false, error: { code: "boom_code", message: "staged boom", data: { detail: 42 } } });
+    await assert.rejects(
+      () => readStagedOrcaReply({ replyId: "e", length: errEnv.length }, async () => ({ text: errEnv }), { expectedRequestId: "r_1" }),
+      (err: unknown) => err instanceof OrcaTransportError && err.code === "boom_code" && err.message === "staged boom" && (err.data as { detail?: number })?.detail === 42,
+    );
+    const mismatchEnv = JSON.stringify({ id: "r_other", ok: true, result: { ok: 1 } });
+    await assert.rejects(
+      () => readStagedOrcaReply({ replyId: "m", length: mismatchEnv.length }, async () => ({ text: mismatchEnv }), { expectedRequestId: "r_1" }),
+      (err: unknown) => err instanceof OrcaTransportError && err.code === "reply_staged_invalid",
+    );
+    const noOkEnv = JSON.stringify({ worktrees: [] });
+    await assert.rejects(
+      () => readStagedOrcaReply({ replyId: "n", length: noOkEnv.length }, async () => ({ text: noOkEnv })),
+      (err: unknown) => err instanceof OrcaTransportError && err.code === "reply_staged_invalid",
+    );
+    // P2-2: total deadline budget stops multi-chunk staged reply
+    const slowEnv = JSON.stringify({ id: "r_slow", ok: true, result: { pad: "z".repeat(40) } });
+    await assert.rejects(
+      () => readStagedOrcaReply(
+        { replyId: "s", length: slowEnv.length },
+        async (_id, off) => {
+          await new Promise((r) => setTimeout(r, 25));
+          return { text: slowEnv.slice(off, off + 10) };
+        },
+        { expectedRequestId: "r_slow", totalTimeoutMs: 15 },
+      ),
+      (err: unknown) => err instanceof OrcaTransportError && err.code === "RPC_TIMEOUT",
+    );
+  });
+
+  it("audit regressions: P1-1 incremental hasOlder guard, P1-3 history epoch reset, P1-4 ended subHandle cleanup, P2-3 image-ref alt/url, P2-4 tab prefix & conversationNames clear", async () => {
+    // P1-1: incremental reconnect (afterSeq > 0) MUST NOT set hasOlder: true
+    const host1 = await startRealOrcaHost({
+      snapshotHasOlder: true,
+      snapshotOldest: { epoch: "ep_real", sequence: 11 },
+      historyRawResponses: {
+        // P1-3: history returning { ok: false, reset, page: { direction: "tail" } }
+        "ep_real:11": {
+          ok: false,
+          reset: "compacted",
+          page: {
+            direction: "tail",
+            epoch: "ep_new",
+            items: [{ itemId: "t_new", revision: 1, sequence: 1, observedAt: 9999, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "Tail reset" }] } }],
+          },
+        },
+      },
+    });
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-audit-"));
+    try {
+      saveOrcaPairingCredentials(tmpDir, {
+        version: 1, v: 2, endpoint: host1.url, endpointKind: "loopback",
+        hostPublicKeyB64: host1.desktopPubB64, hostKeyFingerprint: "fp_a",
+        authKind: "token", deviceToken: host1.deviceToken, hasRelay: false,
+        preferredCipher: "xsalsa20-poly1305", v2Latched: true, pairedAt: Date.now(), updatedAt: Date.now(),
+      });
+      const backend = await createOrcaBridgeBackend({ dataDir: tmpDir });
+      try {
+        const initial = await backend.subscribeThread("sess_1", 0, { clientId: "c1", send: () => undefined });
+        assert.equal(initial.hasOlder, true);
+        assert.ok(initial.historyCursor);
+
+        // Push 1 live event, then reconnect incrementally with afterSeq = initial.latestSeq
+        const subReqId = host1.requestIdsByMethod.get("agentSession.subscribe")!;
+        host1.streams.get(subReqId)!.send({
+          batch: {
+            cursor: { epoch: "ep_real", sequence: 21 },
+            items: [{ itemId: "a_21", revision: 1, sequence: 21, observedAt: 2100, body: { kind: "message", role: "assistant", blocks: [{ type: "text", text: "Live delta" }] } }],
+          },
+        });
+        await new Promise((r) => setTimeout(r, 20));
+        const inc = await backend.subscribeThread("sess_1", initial.latestSeq, { clientId: "c2", send: () => undefined }, initial.syncEpoch);
+        assert.equal(inc.events.length, 1);
+        assert.equal(inc.hasOlder, false, "Incremental batch must not carry hasOlder: true");
+        assert.equal(inc.fullReset, undefined);
+
+        // P1-3: history epoch reset throws SYNC_EPOCH_CHANGED and never prepends tail items
+        await assert.rejects(
+          () => backend.getThreadHistory("sess_1", initial.historyCursor!, initial.syncEpoch),
+          (err: unknown) => (err as { code?: string }).code === "SYNC_EPOCH_CHANGED",
+        );
+
+        // P1-4: mid-stream { type: "end" } clears subHandle so next subscribeThread re-subscribes
+        const subsBefore = host1.calls.filter((c) => c.method === "agentSession.subscribe").length;
+        host1.streams.get(subReqId)!.send({ type: "end" });
+        await new Promise((r) => setTimeout(r, 20));
+        await backend.subscribeThread("sess_1", 0, { clientId: "c3", send: () => undefined });
+        assert.equal(host1.calls.filter((c) => c.method === "agentSession.subscribe").length, subsBefore + 1);
+      } finally {
+        await backend.shutdown();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await host1.close();
+    }
+
+    // P1-4: initial { type: "end" } does NOT store zombie subHandle
+    const hostEnd = await startRealOrcaHost({ endImmediatelyOnSubscribe: true });
+    const tmpDirEnd = fs.mkdtempSync(path.join(os.tmpdir(), "kiteon-orca-end-"));
+    try {
+      saveOrcaPairingCredentials(tmpDirEnd, {
+        version: 1, v: 2, endpoint: hostEnd.url, endpointKind: "loopback",
+        hostPublicKeyB64: hostEnd.desktopPubB64, hostKeyFingerprint: "fp_e",
+        authKind: "token", deviceToken: hostEnd.deviceToken, hasRelay: false,
+        preferredCipher: "xsalsa20-poly1305", v2Latched: true, pairedAt: Date.now(), updatedAt: Date.now(),
+      });
+      const backend = await createOrcaBridgeBackend({ dataDir: tmpDirEnd });
+      try {
+        await backend.subscribeThread("sess_1", 0, { clientId: "c1", send: () => undefined });
+        await backend.subscribeThread("sess_1", 0, { clientId: "c2", send: () => undefined });
+        assert.equal(hostEnd.calls.filter((c) => c.method === "agentSession.subscribe").length, 2);
+      } finally {
+        await backend.shutdown();
+      }
+    } finally {
+      fs.rmSync(tmpDirEnd, { recursive: true, force: true });
+      await hostEnd.close();
+    }
+
+    // P2-3: image-ref reads alt and url
+    const imgAlt = translateJournalItem(
+      { itemId: "i1", revision: 1, sequence: 1, observedAt: 1, body: { kind: "message", role: "user", blocks: [{ type: "image-ref", alt: "diagram.png", url: "https://example.com/d.png" }] } },
+      "s", "seg_1", new Map(),
+    );
+    assert.equal((imgAlt.events[0]?.payload as { text?: string } | undefined)?.text, "[image: diagram.png]");
+    const imgUrl = translateJournalItem(
+      { itemId: "i2", revision: 1, sequence: 2, observedAt: 2, body: { kind: "message", role: "user", blocks: [{ type: "image-ref", url: "https://example.com/u.png" }] } },
+      "s", "seg_1", new Map(),
+    );
+    assert.equal((imgUrl.events[0]?.payload as { text?: string } | undefined)?.text, "[image: https://example.com/u.png]");
+
+    // P2-4: extractOrcaTabSessionId strips "agent-session:" prefix & clearStatusState clears conversationNames
+    assert.equal(extractOrcaTabSessionId({ id: "agent-session:sess_xyz", type: "agent-session" }), "sess_xyz");
+    const cat = new OrcaCatalogCache();
+    cat.applyTabsSnapshots([{ worktree: "id:w", activeTabId: "t", tabs: [{ id: "agent-session:s1", type: "agent-session", sessionId: "s1", title: "Orig", agent: "codex" }] }], true);
+    cat.applyStatusEvent({ type: "snapshot", sessions: [], conversationNames: [{ sessionId: "s1", conversationName: "Stale Name" }] });
+    assert.equal(cat.listVisibleThreads(true)[0]?.title, "Stale Name");
+    cat.clearStatusState();
+    assert.equal(cat.listVisibleThreads(true)[0]?.title, "Orig");
   });
 
   it("paginates older history via agentSession.history({ direction: 'before' }) with strict cursor and loop guard", async () => {

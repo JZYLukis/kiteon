@@ -41,10 +41,12 @@ export interface OrcaSubscribeOptions {
   unsubscribeMethod?: string;
   unsubscribeParams?: (subscriptionId: string) => Record<string, unknown>;
   firstFrameTimeoutMs?: number;
+  onEnded?: (err?: OrcaTransportError) => void;
 }
 
 export interface OrcaSubscriptionHandle {
   readonly subscriptionId: string;
+  readonly closed?: boolean;
   unsubscribe(): Promise<void>;
 }
 

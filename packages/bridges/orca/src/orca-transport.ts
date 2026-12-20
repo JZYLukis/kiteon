@@ -493,14 +493,19 @@ export class OrcaTransport {
       : { id, deviceToken: this.auth.deviceToken, method, params };
   }
 
-  private sendUnaryCall<T>(method: string, params: Record<string, unknown>, options: OrcaRpcCallOptions): Promise<T> {
+  private sendUnaryCall<T>(
+    method: string,
+    params: Record<string, unknown>,
+    options: OrcaRpcCallOptions,
+    requestId?: string,
+  ): Promise<T> {
     if (this.state === "auth_failed") {
       return Promise.reject(new OrcaTransportError(this.authFailureCode ?? "auth_failed", `Orca authentication failed (${this.authFailureCode ?? "auth_failed"})`));
     }
     if (this.state !== "authenticated" || !this.ws || !this.e2ee) {
       return Promise.reject(new OrcaTransportError("ORCA_RECONNECTING", "Orca transport is currently reconnecting", true));
     }
-    const id = `r_${this.rpcSeq++}_${crypto.randomBytes(4).toString("hex")}`;
+    const id = requestId ?? `r_${this.rpcSeq++}_${crypto.randomBytes(4).toString("hex")}`;
     const timeoutMs = options.timeoutMs ?? 15_000;
     const request = this.buildRpcRequest(id, method, params);
 
@@ -521,14 +526,19 @@ export class OrcaTransport {
   }
 
   async call<T = unknown>(method: string, params: Record<string, unknown> = {}, options: OrcaRpcCallOptions = {}): Promise<T> {
+    const reqId = `r_${this.rpcSeq++}_${crypto.randomBytes(4).toString("hex")}`;
+    const totalTimeoutMs = options.timeoutMs ?? 15_000;
     try {
-      return await this.sendUnaryCall<T>(method, params, options);
+      return await this.sendUnaryCall<T>(method, params, options, reqId);
     } catch (err) {
       if (method === "rpc.readStagedReply" || !(err instanceof OrcaTransportError) || err.code !== "reply_staged") {
         throw err;
       }
-      return readStagedOrcaReply<T>(err.data, (replyId, offset) =>
-        this.sendUnaryCall<unknown>("rpc.readStagedReply", { replyId, offset }, { timeoutMs: options.timeoutMs ?? 15_000 }),
+      return readStagedOrcaReply<T>(
+        err.data,
+        (replyId, offset, remainingMs) =>
+          this.sendUnaryCall<unknown>("rpc.readStagedReply", { replyId, offset }, { timeoutMs: remainingMs ?? totalTimeoutMs }),
+        { expectedRequestId: reqId, totalTimeoutMs },
       );
     }
   }

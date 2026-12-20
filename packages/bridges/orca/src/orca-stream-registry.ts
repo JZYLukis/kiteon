@@ -8,6 +8,7 @@ export interface ActiveOrcaStream {
   onEvent: (event: unknown) => void;
   unsubscribeMethod?: string;
   unsubscribeParams?: (subscriptionId: string) => Record<string, unknown>;
+  onEnded?: (err?: OrcaTransportError) => void;
   serverSubscriptionId?: string;
   settledFirstFrame: boolean;
   closed: boolean;
@@ -39,6 +40,7 @@ export class OrcaStreamRegistry {
         onEvent,
         unsubscribeMethod: options.unsubscribeMethod,
         unsubscribeParams: options.unsubscribeParams,
+        onEnded: options.onEnded,
         settledFirstFrame: false,
         closed: false,
         firstFrameTimer: null,
@@ -49,6 +51,9 @@ export class OrcaStreamRegistry {
       entry.handle = {
         get subscriptionId() {
           return entry.serverSubscriptionId ?? entry.requestId;
+        },
+        get closed() {
+          return entry.closed;
         },
         unsubscribe: async () => {
           const wasClosed = entry.closed;
@@ -116,6 +121,11 @@ export class OrcaStreamRegistry {
       } else {
         this.onLog?.("warn", `Orca stream '${entry.method}' ended with error (${code}): ${message}`);
       }
+      try {
+        entry.onEnded?.(err);
+      } catch (cbErr) {
+        this.onLog?.("warn", `Orca stream onEnded callback error for '${entry.method}': ${cbErr instanceof Error ? cbErr.message : String(cbErr)}`);
+      }
       return true;
     }
     const result = "result" in msg ? msg.result : msg;
@@ -130,6 +140,11 @@ export class OrcaStreamRegistry {
       if (!entry.settledFirstFrame) {
         entry.settledFirstFrame = true;
         entry.resolveFirst(entry.handle);
+      }
+      try {
+        entry.onEnded?.();
+      } catch (cbErr) {
+        this.onLog?.("warn", `Orca stream onEnded callback error for '${entry.method}': ${cbErr instanceof Error ? cbErr.message : String(cbErr)}`);
       }
       return true;
     }

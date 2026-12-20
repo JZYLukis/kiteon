@@ -156,8 +156,21 @@ export function emitAsyncQuestionUpdated(
 export function applyExternalOlderHint(
   state: BridgedOrcaThread,
   batch: ThreadSyncBatchMessage,
+  afterSeq = 0,
 ): ThreadSyncBatchMessage {
-  if (!batch.hasOlder && state.hasOlder && state.oldestCursor && batch.events.length > 0 && batch.events[0]!.seq > 1) {
+  // Never advertise external older history on non-reset incremental (afterSeq > 0) batches:
+  // Flutter treats `hasSyncedState && batch.hasOlder` as a full reset and clears the screen.
+  const isFullWindow = afterSeq <= 0 || batch.fullReset === true;
+  const startsAtEarliest =
+    batch.events.length > 0 && batch.events[0]!.seq === state.timeline.events[0]?.seq;
+  if (
+    isFullWindow &&
+    !batch.hasOlder &&
+    state.hasOlder &&
+    state.oldestCursor &&
+    startsAtEarliest &&
+    batch.events[0]!.seq > 1
+  ) {
     return {
       ...batch,
       hasOlder: true,

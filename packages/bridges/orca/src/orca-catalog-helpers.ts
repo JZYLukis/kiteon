@@ -70,7 +70,9 @@ export function extractOrcaTabSessionId(tab: OrcaSessionTab | Record<string, unk
   const direct = asString(rec.sessionId);
   if (direct) return direct;
   if (tabType === "agent-session") {
-    return asString(rec.tabId) ?? asString(rec.id);
+    const fallback = asString(rec.tabId) ?? asString(rec.id);
+    if (!fallback) return undefined;
+    return fallback.startsWith("agent-session:") ? fallback.slice("agent-session:".length) || undefined : fallback;
   }
   return undefined;
 }

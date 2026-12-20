@@ -1,4 +1,4 @@
-import { asRecord, createBridgeError } from "@kiteon/bridge-sdk";
+import { asRecord, asString, createBridgeError } from "@kiteon/bridge-sdk";
 import { ThreadHistoryPage } from "@kiteon/protocol";
 import { formatOrcaErrorForLog } from "./orca-rpc-helpers.js";
 import {
@@ -55,6 +55,21 @@ export async function fetchOrcaThreadHistoryPage(params: {
       }
       const resRec = asRecord(res);
       const page = asRecord(resRec?.page) ?? resRec;
+      const pageEpoch = asString(page?.epoch);
+      if (
+        resRec?.ok === false ||
+        resRec?.reset !== undefined ||
+        asString(page?.direction) === "tail" ||
+        (pageEpoch && pageEpoch !== prevCursor.epoch)
+      ) {
+        state.hasOlder = false;
+        state.oldestCursor = undefined;
+        onLog?.(
+          "warn",
+          `Orca agentSession.history epoch reset on ${state.threadId} (expected=${prevCursor.epoch}, got=${pageEpoch ?? "unknown"}); requiring resync`,
+        );
+        throw createBridgeError("SYNC_EPOCH_CHANGED", "Orca session history epoch reset; resync required");
+      }
       const rawItems = Array.isArray(page?.items) ? (page.items as OrcaJournalRenderItem[]) : [];
       const nextOldest = extractCursor(asRecord(asRecord(page?.window)?.oldest));
       const nextHasOlder = page?.hasOlder === true && Boolean(nextOldest) && !orcaCursorsEqual(prevCursor, nextOldest);

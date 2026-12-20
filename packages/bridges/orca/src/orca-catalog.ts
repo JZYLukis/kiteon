@@ -72,6 +72,11 @@ export class OrcaCatalogCache {
   private modelsFetchedAt = 0;
   private modelsRefreshInFlight = false;
 
+  clearStatusState(): void {
+    this.statusBySessionId.clear();
+    this.conversationNameBySessionId.clear();
+  }
+
   clearAll(): void {
     this.agents.clear();
     this.modelsByAgent.clear();

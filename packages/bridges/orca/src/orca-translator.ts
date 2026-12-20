@@ -180,7 +180,7 @@ function extractMessageText(blocks: unknown): string {
     if (b.type === "text" && typeof b.text === "string") {
       parts.push(b.text);
     } else if (b.type === "image-ref") {
-      parts.push(`[image: ${asString(b.name) ?? asString(b.path) ?? "attachment"}]`);
+      parts.push(`[image: ${asString(b.alt) ?? asString(b.name) ?? asString(b.path) ?? asString(b.url) ?? "attachment"}]`);
     }
   }
   return parts.join("\n");
