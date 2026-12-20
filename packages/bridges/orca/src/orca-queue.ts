@@ -600,6 +600,7 @@ export function buildOrcaCapabilitiesSnapshot(params: {
   const hasServerQueue = params.hostCapabilities.includes("agent-session.queued-messages.v2");
   const hasTurnSteering = hasServerQueue || params.hasAnySteering;
   const hasAsyncQuestions = params.hostCapabilities.includes("agent-session.skip-async-questions.v1");
+  const hasWorkItems = params.hostCapabilities.includes("bots.items.v1");
   return {
     schemaVersion: 1, backendId: "orca", displayName: params.displayName,
     continuityMode: "live_desktop", protocolSummary: params.protocolSummary,
@@ -611,6 +612,7 @@ export function buildOrcaCapabilitiesSnapshot(params: {
         ...(hasServerQueue ? { serverQueue: true } : {}),
         ...(hasTurnSteering ? { turnSteering: true } : {}),
         ...(hasAsyncQuestions ? { asyncQuestions: true } : {}),
+        ...(hasWorkItems ? { workItems: true, workItemAttachments: true } : {}),
       },
     }),
     capabilities: {

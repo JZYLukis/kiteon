@@ -25,6 +25,9 @@ export const ORCA_KITEON_CLIENT_CAPABILITIES: readonly string[] = [
   "session-tabs.authoritative-inventory.v1",
   "rpc.staged-reply.v1",
   "transport.compressed-frames.v1",
+  "bots.persistent-needs-you.v1",
+  "bots.item-waiting.v1",
+  "items.wait-ended.v1",
 ];
 
 const CAPABILITIES_UPDATE_UNSUPPORTED_CODES = new Set([

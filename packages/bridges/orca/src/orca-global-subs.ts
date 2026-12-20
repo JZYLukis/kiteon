@@ -52,16 +52,19 @@ export async function attachOrcaGlobalSubscriptions(params: {
   includeBotHome: boolean;
   onSyncDirectEndpoints: () => void;
   onStatusTouched: (threadId: string) => void;
+  onBotsChanged?: (scope: unknown) => void;
   onLog?: (level: "info" | "warn" | "error", message: string) => void;
 }): Promise<void> {
-  const { transport, globalSubs, catalog, clients, includeBotHome, onSyncDirectEndpoints, onStatusTouched, onLog } = params;
+  const { transport, globalSubs, catalog, clients, includeBotHome, onSyncDirectEndpoints, onStatusTouched, onBotsChanged, onLog } = params;
   for (const h of globalSubs.splice(0)) await h.unsubscribe().catch(() => undefined);
   const [clientEv, statusEv, tabsEv] = await Promise.allSettled([
     transport.subscribe(
       "runtime.clientEvents.subscribe",
       {},
       (ev) => {
-        if (asRecord(ev)?.type === "endpointsChanged") onSyncDirectEndpoints();
+        const rec = asRecord(ev);
+        if (rec?.type === "endpointsChanged") onSyncDirectEndpoints();
+        else if (rec?.type === "botsChanged") onBotsChanged?.(rec.scope);
       },
       {
         unsubscribeMethod: "runtime.clientEvents.unsubscribe",

@@ -1,7 +1,9 @@
 import { createBridgeError } from "@kiteon/bridge-sdk";
 import { ClientSubscriber } from "@kiteon/daemon";
-import { EngineDescriptor, ProjectDescriptor, ThreadSummary, WorkspaceDescriptor } from "@kiteon/protocol";
+import { EngineDescriptor, EngineSegment, ProjectDescriptor, ThreadSummary, WorkspaceDescriptor } from "@kiteon/protocol";
 import { OrcaCatalogCache } from "./orca-catalog.js";
+import { saveOrcaPairingCredentials } from "./orca-pairing.js";
+import { OrcaCipherSuite, OrcaPairingCredentials } from "./orca-types.js";
 
 export function broadcastThreadUpdated(
   clients: ReadonlySet<ClientSubscriber>,
@@ -147,4 +149,52 @@ export function resolveOrcaWorktreeRepoSelector(
     "INVALID_REQUEST",
     "Orca worktree.create requires a valid repository selector (projectId or path)",
   );
+}
+
+export function persistOrcaPreferredCipher(params: {
+  dataDir: string;
+  creds: OrcaPairingCredentials | null;
+  capabilities: readonly string[] | undefined;
+  activeCipher: OrcaCipherSuite;
+  onLog?: (level: "info" | "warn" | "error", message: string) => void;
+}): void {
+  if (!params.creds) return;
+  const hostSupportsGcm = params.capabilities?.includes("pairing.e2ee-v2-aes256gcm.v1") === true;
+  const nextPreferred: OrcaCipherSuite = hostSupportsGcm ? "aes-256-gcm" : params.activeCipher;
+  if (nextPreferred === params.creds.preferredCipher) return;
+  params.creds.preferredCipher = nextPreferred;
+  params.creds.updatedAt = Date.now();
+  try {
+    saveOrcaPairingCredentials(params.dataDir, params.creds);
+  } catch (err) {
+    params.onLog?.("warn", `Failed to persist updated preferredCipher: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+export function buildOrcaThreadSummary(params: {
+  catalog: OrcaCatalogCache;
+  includeBotHome: boolean;
+  threadId: string;
+  latestSeq: number;
+  defaultEngineId: string;
+  hasPendingPermissions: boolean;
+}): ThreadSummary {
+  const existing = params.catalog.listVisibleThreads(params.includeBotHome).find((t) => t.threadId === params.threadId);
+  if (existing) return { ...existing, latestSeq: params.latestSeq };
+  const now = Date.now();
+  return {
+    threadId: params.threadId,
+    title: params.threadId,
+    cwd: "",
+    activeSegmentId: "seg_1",
+    activeEngineId: params.defaultEngineId,
+    status: params.hasPendingPermissions ? "waiting_permission" : "idle",
+    latestSeq: params.latestSeq,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function buildOrcaSegments(summary: ThreadSummary): EngineSegment[] {
+  return [{ segmentId: "seg_1", engineId: summary.activeEngineId, engineSessionId: summary.threadId, cwd: summary.cwd, startedAt: summary.createdAt }];
 }

@@ -381,7 +381,7 @@ async function startRealOrcaHost(opts: {
 }
 
 describe("Orca real stablyai/orca wire protocol contracts", () => {
-  it("advertises exact 15 safe capabilities and excludes forbidden side-effect capabilities", () => {
+  it("advertises exact 18 safe capabilities and excludes forbidden side-effect capabilities", () => {
     const expected = [
       "agent-session.structured.v1",
       "agent-session.structured.claude.v1",
@@ -398,6 +398,9 @@ describe("Orca real stablyai/orca wire protocol contracts", () => {
       "session-tabs.authoritative-inventory.v1",
       "rpc.staged-reply.v1",
       "transport.compressed-frames.v1",
+      "bots.persistent-needs-you.v1",
+      "bots.item-waiting.v1",
+      "items.wait-ended.v1",
     ];
     assert.deepEqual([...ORCA_KITEON_CLIENT_CAPABILITIES], expected);
     for (const forbidden of [
