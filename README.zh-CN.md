@@ -25,7 +25,7 @@
 | 模块 / 平台 | 验证层级 | 说明 |
 | :--- | :--- | :--- |
 | **原生 ACP（`agy acp`、`zcode-acp`）与 Paseo 桥接** | **实机已验证（Live-Verified）** | 已在真实本机宿主、Wi-Fi 局域网与 4G/5G 自部署盲中继上端到端验证 |
-| **OpenCode（`opencode serve`）、Qwen Code（`qwen serve`）与 Orca 桥接** | **官方协议契约已测（Contract-Tested）** | 严格按官方开源协议实现并通过本地 Mock 服务端 + E2EE 契约测试（Orca 支持在向导/控制台一键连接本机 CLI 并直达扫码，亦保留手动 `orca://pair` 兜底） |
+| **OpenCode（`opencode serve`）、Qwen Code（`qwen serve`）与 Orca 桥接** | **官方协议契约已测（Contract-Tested）** | 严格按官方开源协议实现并通过本地 Mock 服务端 + E2EE 契约测试（Orca 支持在向导/控制台一键连接本机 CLI 并保留手动 `orca://pair` 兜底，已支持 Wave 1 工作项 / `待你确认` 与只读附件预览，以及 Wave 2 动态卡片 `"N 条更新"` 折叠分组、列表内联快捷回复与首页统一 `待你确认` 栏） |
 | **10 个内置 ACP CLI 预设** | **开放协议标准** | 基于标准 stdio ACP 自动发现与拉起（支持 Windows `.cmd` 无 Shell 安全解包与工作区沙箱 `fs`） |
 | **桌面端发行包** | **Windows 零环境独立版 + 跨平台便携包** | Windows x64 独立包（内置 OpenJS 签名 Node 22）已实测；macOS / Linux 便携包需本机 Node 22+ |
 | **Android 移动端** | **已签名 GitHub Release APK** | 提供分 ABI 侧载安装包（`arm64-v8a` / `armeabi-v7a` / `x86_64`），暂未上架 Google Play / F-Droid |

@@ -2,7 +2,7 @@
 
 Optional, zero-core-coupling **Orca desktop bridge backend** implementing `KiteonSessionBackend` over Orca's official **E2EE v2 paired WebSocket** (`agentSession.*` structured RPC, zero PTY scraping, zero private file reads, zero port scans).
 
-Enables **Kiteon Mobile** to connect over `kiteon-e2ee-v1` (direct Wi-Fi LAN or self-hosted blind relay) to a local **Orca** desktop host with live structured conversations, tool outputs, diffs, approvals, structured questions, dual-axis `plan` / `permission` controls, read-only workspace Git diffs, server-side pending queue, and non-blocking async questions — without modifying any Kiteon core packages.
+Enables **Kiteon Mobile** to connect over `kiteon-e2ee-v1` (direct Wi-Fi LAN or self-hosted blind relay) to a local **Orca** desktop host with live structured conversations, tool outputs, diffs, approvals, structured questions, dual-axis `plan` / `permission` controls, read-only workspace Git diffs, server-side pending queue, non-blocking async questions, **Wave 1 Work Items / `Needs you` decisions & read-only item attachment previews**, and **Wave 2 In-Chat Activity Cards (`"N updates"` grouping), list inline quick-reply chips, and unified Home `Needs you` attention strip** — without modifying any Kiteon core packages.
 
 See [docs/backend-capability-matrix.md](../../../docs/backend-capability-matrix.md) for the honest capability breakdown (`contract_verified`) and [docs/adr/0008-single-daemon-multi-backend-aggregation.md](../../../docs/adr/0008-single-daemon-multi-backend-aggregation.md) for multi-connector hosting.
 
@@ -56,8 +56,8 @@ node packages/daemon/dist/src/cli.js \
 
 ## Capabilities & Read-Only / Zero-PTY Red Lines
 
-- **Structured RPC only (zero PTY)**: Talks exclusively to Orca's structured `agentSession.*`, `project.*`, `worktree.*`, `session.tabs.*`, `agentSessionAttachment.*`, and read-only `git.*` endpoints over E2EE v2.
-- **Strictly read-only workspace diffs**: Exposes `git.status` and `git.diff` inspection only — zero `stage`, `commit`, `push`, or `discard` write operations are ever exposed on mobile.
+- **Structured RPC only (zero PTY)**: Talks exclusively to Orca's structured `agentSession.*`, `project.*`, `worktree.*`, `session.tabs.*`, `agentSessionAttachment.*` (`upload*`, `readTextChunk`, `read`), `bots.list`, `bots.items.owner.*` (`list`, `show`, `comment`, `opened`), `botsChanged` on `runtime.clientEvents.subscribe`, and read-only `git.*` / `files.readChunk` / `files.readPreview` endpoints over E2EE v2.
+- **Strictly read-only workspace diffs & attachments**: Exposes `git.status`, `git.diff`, `git.show`, `files.readChunk`, and `files.readPreview` inspection only — zero `stage`, `commit`, `push`, `discard`, or file-write operations are ever exposed on mobile.
 - **Reversible archive semantics**: Deleting a thread from Kiteon Mobile calls Orca's reversible `agentSession.close` (`deleteSemantics: "archive"`).
 - **Loopback enforcement**: Plaintext `ws://` endpoints are restricted to loopback addresses (`127.0.0.1`, `::1`, `localhost`) unless you explicitly enable `--allow-insecure-remote-orca` (or check the confirmation box in the console). Orca's E2EE v2 encryption and pinned host public key remain enforced either way.
 - **Cross-engine switching**: Not supported inside Orca structured sessions (`UNSUPPORTED_IN_BRIDGE`).

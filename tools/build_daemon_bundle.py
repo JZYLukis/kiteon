@@ -4,7 +4,7 @@
 Builds a self-contained, zero-clone portable bundle (`.zip` and `.tar.gz`,
 requiring only Node.js 22+) containing `@kiteon/daemon`, `@kiteon/protocol`,
 `@kiteon/adapter-sdk`, `@kiteon/bridge-sdk`, `@kiteon/adapter-zcode`, `@kiteon/bridge-paseo`,
-`@kiteon/bridge-opencode`, `@kiteon/bridge-qwen`, production-only runtime `node_modules/`, self-hosted
+`@kiteon/bridge-opencode`, `@kiteon/bridge-qwen`, `@kiteon/bridge-orca`, production-only runtime `node_modules/`, self-hosted
 `@kiteon/relay` deploy files, and double-click / CLI launchers for Windows,
 macOS, and Linux.
 

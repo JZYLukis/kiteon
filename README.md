@@ -25,7 +25,7 @@ Kiteon `v1.0` is an active early-adopter release. Please review what has been li
 | Surface | Status | Details |
 | :--- | :--- | :--- |
 | **Native ACP (`agy acp`, `zcode-acp`) & Paseo Bridge** | **Live-Verified** | Verified end-to-end against real local hosts, E2EE LAN, and cellular Blind Relay |
-| **OpenCode (`opencode serve`), Qwen Code (`qwen serve`) & Orca Bridges** | **Official-Spec & Contract-Tested** | Built strictly from official open-source specs; verified via mock-server & E2EE contract suites (Orca supports one-click local CLI pairing in the wizard/console with manual `orca://pair` fallback) |
+| **OpenCode (`opencode serve`), Qwen Code (`qwen serve`) & Orca Bridges** | **Official-Spec & Contract-Tested** | Built strictly from official open-source specs; verified via mock-server & E2EE contract suites (Orca supports one-click local CLI pairing with manual `orca://pair` fallback, Wave 1 Work Items / `Needs you` & read-only item attachments, and Wave 2 Activity Cards with `"N updates"` grouping, inline quick-reply chips, and unified Home `Needs you` strip) |
 | **10 Built-in ACP CLI Presets** | **Protocol-Standard** | Auto-discovered and launched over standard stdio ACP (`Windows .cmd` zero-shell spawn + workspace-jailed `fs`) |
 | **Desktop Distribution** | **Windows Standalone + Cross-Platform Portable** | Zero-prerequisite Windows x64 bundle (embedded OpenJS Node 22) live-tested; macOS/Linux portable bundles require Node 22+ |
 | **Android Mobile Client** | **Signed GitHub Release APKs** | Sideloaded split APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`); not yet listed on Google Play / F-Droid |
