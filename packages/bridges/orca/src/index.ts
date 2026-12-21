@@ -128,3 +128,57 @@ export {
   EditPatchPayload,
   parseUnifiedPatchToDiffContents,
 } from "./unified-patch-to-diff.js";
+export {
+  buildAgentMailCard,
+  clipChars,
+  clipUtf8Bytes,
+  extractMailEntriesFromSource,
+  isPersistentWebhookAutomationSaved,
+  isUrgentOrcaCardBody,
+  normalizeOrcaSessionId,
+  translateOrcaCardItem,
+} from "./orca-activity-cards.js";
+export {
+  BACKGROUND_WAKE_SENDERS,
+  BOT_ITEM_MAIL_SENDER,
+  BOT_QUIET_MARKER,
+  classifyOrcaJournalMessage,
+  cleanOrcaPromptTitle,
+  codexHeartbeatDisplayText,
+  hasToConversationSender,
+  isBotItemMailSource,
+  isHumanUserMessageBody,
+  isInternalOrcaStatusBody,
+  isNonHumanTurnOpener,
+  isQuietBotResult,
+  OrcaMessageClassification,
+  stripAntigravityOrcaContextPrefix,
+  stripDispatchTaskPreamble,
+  stripOrchestrationMailEnvelope,
+  stripQuietBotMarker,
+  unwrapAntigravityAssistantEchoText,
+} from "./orca-orchestration-filter.js";
+export {
+  filterQuietOrcaJournalItems,
+  OrcaQuietStreamBuffer,
+} from "./orca-quiet-turns.js";
+export { readOrcaWorkItemAttachment } from "./orca-work-item-attachments.js";
+export {
+  buildWorkItemCapabilities,
+  extractCommentAttachments,
+  isChatAttachmentStorePath,
+  mapBotItemDecisionsToQuestions,
+  mapOrcaBotItemAsk,
+  mapOrcaBotItemDetail,
+  mapOrcaBotItemEvent,
+  mapOrcaBotItemLink,
+  mapOrcaBotItemStatus,
+  mapOrcaBotItemSummary,
+  mapOrcaWorkItemError,
+  toIntTimestamp,
+} from "./orca-work-item-mapper.js";
+export {
+  OrcaBotRecord,
+  OrcaWorkItemsDeps,
+  OrcaWorkItemsManager,
+} from "./orca-work-items.js";

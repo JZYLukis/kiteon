@@ -314,3 +314,82 @@ test("P0-4/P2-2: files.readChunk uses id:folder:<id>, bot-folder images use file
   assert.equal(oversizedImg.truncated, true);
   assert.equal(oversizedImg.base64, undefined);
 });
+
+test("readWorkItemAttachment preserves multi-byte CJK UTF-8 characters split across 64 KiB chunk boundaries", async () => {
+  // Craft a buffer where a 3-byte CJK char ('明' = e6 98 8e) straddles byte 65536 (e6 98 | 8e).
+  const prefix = Buffer.alloc(65_534, 0x61); // 'a' * 65534
+  const cjk = Buffer.from("中文说明 🚀 结束\n", "utf8");
+  const fullBuf = Buffer.concat([prefix, cjk]);
+  assert.equal(fullBuf[65_534], 0xe4); // '中' starts at 65534 (e4 b8 | ad)
+  const expected = fullBuf.toString("utf8");
+
+  const catalog = new OrcaCatalogCache();
+  catalog.worktrees.set("folder:fw_1", { id: "folder:fw_1", path: "/bot", botHome: true });
+
+  const serveChunk = (params: Record<string, unknown>) => {
+    const off = Number(params.offset ?? 0);
+    const len = Number(params.length ?? 65_536);
+    const slice = fullBuf.subarray(off, off + len);
+    return {
+      contentBase64: slice.toString("base64"),
+      bytesRead: slice.length,
+      eof: off + slice.length >= fullBuf.length,
+      size: fullBuf.length,
+    };
+  };
+
+  const mgr = new OrcaWorkItemsManager({
+    catalog,
+    clients: new Set(),
+    getHostCapabilities: () => ["bots.items.v1"],
+    isUnpaired: () => false,
+    callRpc: async (method, params) => {
+      if (method === "agentSessionAttachment.readTextChunk" || method === "files.readChunk") {
+        return serveChunk(params) as never;
+      }
+      throw new Error(`Unexpected RPC: ${method}`);
+    },
+  });
+
+  // 1) agentSessionAttachment.readTextChunk round-trip
+  const s1 = await mgr.readWorkItemAttachment({ itemId: "itm_1", attachmentRef: MD_STORE_PATH, kind: "text", offset: 0, length: 65_536 });
+  assert.equal(s1.hasMore, true);
+  assert.equal(s1.text?.includes("\uFFFD"), false);
+  assert.equal(s1.nextOffset, 65_534);
+  const s2 = await mgr.readWorkItemAttachment({ itemId: "itm_1", attachmentRef: MD_STORE_PATH, kind: "text", offset: s1.nextOffset, length: 65_536 });
+  assert.equal(s2.hasMore, false);
+  assert.equal(s2.text?.includes("\uFFFD"), false);
+  assert.equal((s1.text ?? "") + (s2.text ?? ""), expected);
+
+  // 2) files.readChunk round-trip with 3-byte '明' split 2+1 and 4-byte emoji split 2+2
+  const emojiPrefix = Buffer.alloc(65_534, 0x62);
+  const emojiTail = Buffer.from("🚀ok", "utf8");
+  const emojiBuf = Buffer.concat([emojiPrefix, emojiTail]);
+  const emojiMgr = new OrcaWorkItemsManager({
+    catalog,
+    clients: new Set(),
+    getHostCapabilities: () => ["bots.items.v1"],
+    isUnpaired: () => false,
+    callRpc: async (method, params) => {
+      assert.equal(method, "files.readChunk");
+      const off = Number(params.offset ?? 0);
+      const len = Number(params.length ?? 65_536);
+      const slice = emojiBuf.subarray(off, off + len);
+      return {
+        contentBase64: slice.toString("base64"),
+        bytesRead: slice.length,
+        eof: off + slice.length >= emojiBuf.length,
+        size: emojiBuf.length,
+      } as never;
+    },
+  });
+
+  const f1 = await emojiMgr.readWorkItemAttachment({ itemId: "itm_1", workspaceId: "folder:fw_1", attachmentRef: "docs/cjk.md", kind: "text", offset: 0, length: 65_536 });
+  assert.equal(f1.hasMore, true);
+  assert.equal(f1.text?.includes("\uFFFD"), false);
+  assert.equal(f1.nextOffset, 65_534);
+  const f2 = await emojiMgr.readWorkItemAttachment({ itemId: "itm_1", workspaceId: "folder:fw_1", attachmentRef: "docs/cjk.md", kind: "text", offset: f1.nextOffset, length: 65_536 });
+  assert.equal(f2.hasMore, false);
+  assert.equal(f2.text?.includes("\uFFFD"), false);
+  assert.equal((f1.text ?? "") + (f2.text ?? ""), emojiBuf.toString("utf8"));
+});
