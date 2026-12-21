@@ -196,83 +196,23 @@ class _HomeNeedsAttentionStripState extends State<HomeNeedsAttentionStrip> {
               ),
               if (!_collapsed) ...[
                 Divider(height: 1, color: border.withValues(alpha: 0.5)),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 260),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final row in visible)
-                          InkWell(
-                            key: Key(row.rowKey),
-                            onTap: () {
-                              if (row.thread != null) {
-                                widget.onOpenThread(row.thread!);
-                              } else if (row.item != null) {
-                                widget.onOpenWorkItem(row.item!);
-                              }
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 7,
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    row.thread != null
-                                        ? Icons.verified_user_outlined
-                                        : Icons.checklist_rounded,
-                                    size: 14,
-                                    color: c.warning,
-                                  ),
-                                  const SizedBox(width: 7),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          row.title,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: AppType.uiSm,
-                                            fontWeight: FontWeight.w600,
-                                            color: c.foreground,
-                                          ),
-                                        ),
-                                        Text(
-                                          row.subtitle != null &&
-                                                  row.subtitle!
-                                                      .trim()
-                                                      .isNotEmpty
-                                              ? '${row.source} · ${row.subtitle!.trim()}'
-                                              : row.source,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: AppType.uiXs,
-                                            color: c.foregroundSubtle,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Icon(
-                                    Icons.chevron_right_rounded,
-                                    size: 16,
-                                    color: c.warning,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
+                if (_expandedAll && visible.length > 3)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 260),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final row in visible)
+                            _buildAttentionRow(context, row, c),
+                        ],
+                      ),
                     ),
-                  ),
-                ),
+                  )
+                else
+                  for (final row in visible)
+                    _buildAttentionRow(context, row, c),
                 if (remaining > 0)
                   InkWell(
                     key: const Key('home_needs_attention_expand_more'),
@@ -301,6 +241,67 @@ class _HomeNeedsAttentionStripState extends State<HomeNeedsAttentionStrip> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildAttentionRow(
+    BuildContext context,
+    _AttentionRowData row,
+    AppColors c,
+  ) {
+    return InkWell(
+      key: Key(row.rowKey),
+      onTap: () {
+        if (row.thread != null) {
+          widget.onOpenThread(row.thread!);
+        } else if (row.item != null) {
+          widget.onOpenWorkItem(row.item!);
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        child: Row(
+          children: [
+            Icon(
+              row.thread != null
+                  ? Icons.verified_user_outlined
+                  : Icons.checklist_rounded,
+              size: 14,
+              color: c.warning,
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    row.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppType.uiSm,
+                      fontWeight: FontWeight.w600,
+                      color: c.foreground,
+                    ),
+                  ),
+                  Text(
+                    row.subtitle != null && row.subtitle!.trim().isNotEmpty
+                        ? '${row.source} · ${row.subtitle!.trim()}'
+                        : row.source,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppType.uiXs,
+                      color: c.foregroundSubtle,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, size: 16, color: c.warning),
+          ],
+        ),
+      ),
     );
   }
 }
