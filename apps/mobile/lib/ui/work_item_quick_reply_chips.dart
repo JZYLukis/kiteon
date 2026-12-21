@@ -6,6 +6,7 @@ import 'package:kiteon_client/kiteon_client.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/work_item_controller.dart';
+import 'work_item_status_widgets.dart';
 
 /// Inline 1-tap quick-reply chips mounted under `Needs you` rows in
 /// [WorkItemListView]. Strictly limited to single-question, single-select
@@ -141,6 +142,7 @@ class _WorkItemQuickReplyChipsState extends State<WorkItemQuickReplyChips> {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final s = widget.strings;
     final item = widget.item;
     if (!item.needsAttention) return const SizedBox.shrink();
@@ -153,7 +155,7 @@ class _WorkItemQuickReplyChipsState extends State<WorkItemQuickReplyChips> {
           style: TextStyle(
             fontSize: AppType.uiXs,
             fontWeight: FontWeight.w600,
-            color: c.success,
+            color: workItemSuccessTextColor(c, isDark),
           ),
         ),
       );
@@ -209,11 +211,11 @@ class _WorkItemQuickReplyChipsState extends State<WorkItemQuickReplyChips> {
                 style: TextStyle(
                   fontSize: AppType.uiXs,
                   fontWeight: FontWeight.w600,
-                  color: c.brandAccentBright,
+                  color: isDark ? c.brandAccentBright : c.brandAccent,
                 ),
               ),
               side: BorderSide(color: c.brandAccent.withValues(alpha: 0.45)),
-              backgroundColor: c.surface,
+              backgroundColor: isDark ? c.surface : c.card,
               onPressed: () => widget.onOpenDetail(item),
             ),
           ],

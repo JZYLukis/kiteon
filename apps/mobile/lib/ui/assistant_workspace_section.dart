@@ -208,11 +208,16 @@ class AssistantWorkspaceRow extends StatelessWidget {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
-                    color: c.warning.withValues(
-                      alpha: Theme.of(context).brightness == Brightness.dark
-                          ? 0.22
-                          : 0.14,
-                    ),
+                    color: selected
+                        ? (Theme.of(context).brightness == Brightness.dark
+                            ? c.background
+                            : c.card)
+                        : c.warning.withValues(
+                            alpha: Theme.of(context).brightness ==
+                                    Brightness.dark
+                                ? 0.22
+                                : 0.14,
+                          ),
                     borderRadius: BorderRadius.circular(AppRadius.pill),
                     border: Border.all(
                       color: c.warning.withValues(alpha: 0.45),

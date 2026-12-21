@@ -14,6 +14,9 @@ String workItemStatusLabel(WorkItemStatus status, KiteonStrings s) =>
       WorkItemStatus.canceled => s.workItemsCanceled,
     };
 
+Color workItemSuccessTextColor(AppColors c, bool isDark) =>
+    isDark ? c.success : const Color(0xFF116B32);
+
 Color workItemStatusColor(WorkItemStatus status, AppColors c) =>
     switch (status) {
       WorkItemStatus.needsAttention => c.warning,
@@ -22,6 +25,18 @@ Color workItemStatusColor(WorkItemStatus status, AppColors c) =>
       WorkItemStatus.planned => c.foregroundSubtle,
       WorkItemStatus.done => c.success,
       WorkItemStatus.canceled => c.foregroundSubtlest,
+    };
+
+Color workItemStatusPillForeground(
+  WorkItemStatus status,
+  AppColors c,
+  bool isDark,
+) =>
+    switch (status) {
+      WorkItemStatus.done => workItemSuccessTextColor(c, isDark),
+      WorkItemStatus.canceled =>
+        isDark ? c.foreground.withValues(alpha: 0.88) : c.foregroundSubtle,
+      _ => workItemStatusColor(status, c),
     };
 
 String formatWorkItemTimestamp(int epochMs) {
@@ -50,11 +65,16 @@ class WorkItemStatusPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final fg = workItemStatusColor(status, c);
+    final fg = workItemStatusPillForeground(status, c, isDark);
+    final tintAlpha = switch (status) {
+      WorkItemStatus.done => isDark ? 0.16 : 0.08,
+      WorkItemStatus.canceled => isDark ? 0.12 : 0.08,
+      _ => isDark ? 0.16 : 0.10,
+    };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
-        color: fg.withValues(alpha: isDark ? 0.16 : 0.10),
+        color: fg.withValues(alpha: tintAlpha),
         borderRadius: BorderRadius.circular(AppRadius.pill),
         border: Border.all(color: fg.withValues(alpha: isDark ? 0.35 : 0.25)),
       ),
@@ -119,7 +139,7 @@ class WorkItemGroupLabel extends StatelessWidget {
             '$count',
             style: TextStyle(
               fontSize: AppType.uiXs,
-              color: color.withValues(alpha: 0.75),
+              color: color,
               fontFamily: 'monospace',
             ),
           ),

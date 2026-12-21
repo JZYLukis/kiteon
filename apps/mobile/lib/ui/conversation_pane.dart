@@ -1314,6 +1314,7 @@ class _ConversationPaneState extends State<ConversationPane> {
             ? paneConstraints.maxHeight
             : MediaQuery.sizeOf(context).height;
         final isNarrowHeader = paneWidth < 440;
+        final isCompactHeader = paneWidth < 380;
         final useInlineWorkspaceTabs = activeWorkspace != null &&
             workspaceTabs.isNotEmpty &&
             paneWidth >= kiteonInlineTabStripMinWidth;
@@ -1383,6 +1384,7 @@ class _ConversationPaneState extends State<ConversationPane> {
               _buildHeaderBar(
                 context,
                 isNarrowHeader: isNarrowHeader,
+                isCompactHeader: isCompactHeader,
                 headerTitle: headerTitle,
                 headerSubtitle: headerSubtitle,
                 cleanHostLabel: cleanHostLabel,
@@ -1841,6 +1843,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   Widget _buildHeaderBar(
     BuildContext context, {
     required bool isNarrowHeader,
+    required bool isCompactHeader,
     required String headerTitle,
     required String headerSubtitle,
     required String cleanHostLabel,
@@ -1874,6 +1877,21 @@ class _ConversationPaneState extends State<ConversationPane> {
       });
     }
 
+    void toggleSearch() {
+      setState(() {
+        _searchOpen = !_searchOpen;
+        _searchDismissedKeys.clear();
+        if (_searchOpen) {
+          _setTabDropdownOpen(false);
+        } else {
+          _searchRefineTimer?.cancel();
+          _searchQuery = '';
+          _searchController.clear();
+          _activeMatchPos = 0;
+        }
+      });
+    }
+
     return DecoratedBox(
       decoration: BoxDecoration(
         color: c.header,
@@ -1884,7 +1902,21 @@ class _ConversationPaneState extends State<ConversationPane> {
         child: Padding(
           padding: EdgeInsets.symmetric(
               horizontal: isNarrowHeader ? 6 : 10, vertical: 6),
-          child: Row(
+          child: ListenableBuilder(
+            listenable: ctrl.workItemController,
+            builder: (context, _) {
+              final showItemsBtn = !isEmptyWorkspaceMode &&
+                  currentThread != null &&
+                  ctrl.showsWorkItemsPanelFor(currentThread);
+              final isCompactBotHeader = isCompactHeader && showItemsBtn;
+              final engineSuffix = ' · $displayThreadEngineId';
+              final effectiveTitle = (isCompactBotHeader &&
+                      displayThreadEngineId.isNotEmpty &&
+                      headerTitle.endsWith(engineSuffix))
+                  ? headerTitle.substring(
+                      0, headerTitle.length - engineSuffix.length)
+                  : headerTitle;
+              return Row(
             children: [
               if (widget.showBackButton)
                 IconButton(
@@ -1925,7 +1957,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                   : null,
                             )
                           : WorkspaceHeaderTrigger(
-                              title: headerTitle,
+                              title: effectiveTitle,
                               workspace: ws,
                               tabs: workspaceTabs,
                               activeThreadId: currentThread?.threadId,
@@ -1941,6 +1973,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                   ? displayThreadEngineId
                                   : null,
                               unreadThreadIds: ctrl.unreadThreadIds,
+                              compactEngine: isCompactBotHeader,
                               strings: s,
                               onTap: toggleTabDropdown,
                             ))
@@ -1949,7 +1982,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              headerTitle,
+                              effectiveTitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -2032,21 +2065,13 @@ class _ConversationPaneState extends State<ConversationPane> {
                     ),
                   ),
                 ),
-              if (!isEmptyWorkspaceMode && currentThread != null)
-                ListenableBuilder(
-                  listenable: ctrl.workItemController,
-                  builder: (context, _) {
-                    if (!ctrl.showsWorkItemsPanelFor(currentThread)) {
-                      return const SizedBox.shrink();
-                    }
-                    return _buildWorkItemsHeaderButton(
-                      context,
-                      currentThread: currentThread,
-                      isNarrowHeader: isNarrowHeader,
-                    );
-                  },
+              if (showItemsBtn)
+                _buildWorkItemsHeaderButton(
+                  context,
+                  currentThread: currentThread,
+                  isNarrowHeader: isNarrowHeader,
                 ),
-              if (!isEmptyWorkspaceMode)
+              if (!isEmptyWorkspaceMode && !isCompactBotHeader)
                 IconButton(
                   key: const Key('toggle_search_btn'),
                   visualDensity: VisualDensity.compact,
@@ -2062,20 +2087,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                     color:
                         _searchOpen ? c.brandAccentBright : c.foregroundSubtle,
                   ),
-                  onPressed: () {
-                    setState(() {
-                      _searchOpen = !_searchOpen;
-                      _searchDismissedKeys.clear();
-                      if (_searchOpen) {
-                        _setTabDropdownOpen(false);
-                      } else {
-                        _searchRefineTimer?.cancel();
-                        _searchQuery = '';
-                        _searchController.clear();
-                        _activeMatchPos = 0;
-                      }
-                    });
-                  },
+                  onPressed: toggleSearch,
                 ),
               if (!isEmptyWorkspaceMode && allDiffs.isNotEmpty)
                 IconButton(
@@ -2130,14 +2142,19 @@ class _ConversationPaneState extends State<ConversationPane> {
                         },
                 ),
               if (currentThread != null)
-                PopupMenuButton<String>(
+                SizedBox(
+                  width: isNarrowHeader ? 34 : 36,
+                  height: 36,
+                  child: PopupMenuButton<String>(
                   key: const Key('conversation_more_menu'),
                   tooltip: s.moreActionsTooltip,
                   padding: EdgeInsets.zero,
                   icon: Icon(Icons.more_vert,
                       size: 19, color: c.foregroundSubtle),
                   onSelected: (action) {
-                    if (action == 'workspace_diff') {
+                    if (action == 'search') {
+                      toggleSearch();
+                    } else if (action == 'workspace_diff') {
                       unawaited(showWorkspaceDiffSheet(
                         context: context,
                         controller: ctrl.workspaceDiffController,
@@ -2167,6 +2184,17 @@ class _ConversationPaneState extends State<ConversationPane> {
                     final mc = menuCtx.colors;
                     final canMutate = ctrl.isConnected && !ctrl.isBusy;
                     return [
+                      if (isCompactBotHeader)
+                        PopupMenuItem<String>(
+                          value: 'search',
+                          child: Row(
+                            children: [
+                              const Icon(Icons.search, size: 17),
+                              const SizedBox(width: 10),
+                              Text(s.searchInThread),
+                            ],
+                          ),
+                        ),
                       if (ctrl.supportsWorkspaceDiffFor(currentThread))
                         PopupMenuItem<String>(
                           value: 'workspace_diff',
@@ -2235,6 +2263,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                         ),
                     ];
                   },
+                ),
                 )
               else if (isEmptyWorkspaceMode && ws != null)
                 PopupMenuButton<String>(
@@ -2324,6 +2353,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                   },
                 ),
             ],
+          );
+            },
           ),
         ),
       ),
@@ -3309,29 +3340,36 @@ class _ConversationPaneState extends State<ConversationPane> {
               key: const Key('header_work_items_btn'),
               borderRadius: BorderRadius.circular(AppRadius.pill),
               onTap: () => _openWorkItem(null, currentThread),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                  border: Border.all(
-                    color: c.warning.withValues(alpha: isDark ? 0.5 : 0.35),
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.checklist_rounded, size: 14, color: c.warning),
-                    const SizedBox(width: 3),
-                    Text(
-                      '$count',
-                      style: TextStyle(
-                        fontSize: AppType.uiXs,
-                        fontWeight: FontWeight.w700,
-                        color: c.warning,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 36),
+                child: Center(
+                  widthFactor: 1.0,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                      border: Border.all(
+                        color: c.warning.withValues(alpha: isDark ? 0.5 : 0.35),
                       ),
                     ),
-                  ],
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.checklist_rounded,
+                            size: 14, color: c.warning),
+                        const SizedBox(width: 3),
+                        Text(
+                          '$count',
+                          style: TextStyle(
+                            fontSize: AppType.uiXs,
+                            fontWeight: FontWeight.w700,
+                            color: c.warning,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),

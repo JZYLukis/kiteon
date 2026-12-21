@@ -267,57 +267,77 @@ class _WorkItemDecisionCardState extends State<WorkItemDecisionCard> {
               ],
             ),
           ),
-          if (widget.conflictNotice != null)
-            Container(
-              key: const Key('work_item_conflict_banner'),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              color: amberBg,
-              child: Row(
-                children: [
-                  Icon(Icons.sync_problem_outlined, size: 15, color: c.warning),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      widget.conflictNotice!,
-                      style: TextStyle(
-                        fontSize: AppType.uiXs,
-                        fontWeight: FontWeight.w600,
-                        color: c.warning,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          if (widget.submitError != null)
-            Container(
-              key: const Key('work_item_submit_error_banner'),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              color: c.destructive.withValues(alpha: isDark ? 0.16 : 0.08),
-              child: Row(
-                children: [
-                  Icon(Icons.error_outline, size: 15, color: c.destructive),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      widget.submitError!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: AppType.uiXs,
-                        color: c.destructive,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
           Flexible(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (widget.conflictNotice != null)
+                    Container(
+                      key: const Key('work_item_conflict_banner'),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: amberBg,
+                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.sync_problem_outlined,
+                              size: 15, color: c.warning),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              widget.conflictNotice!,
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                fontWeight: FontWeight.w600,
+                                color: c.warning,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (widget.submitError != null)
+                    Container(
+                      key: const Key('work_item_submit_error_banner'),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: c.destructive
+                            .withValues(alpha: isDark ? 0.10 : 0.08),
+                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.error_outline,
+                            size: 15,
+                            color: isDark
+                                ? const Color(0xFFFF9A9A)
+                                : c.destructive,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              widget.submitError!,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                color: isDark
+                                    ? const Color(0xFFFF9A9A)
+                                    : c.destructive,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   if (widget.prompt.context != null &&
                       widget.prompt.context!.trim().isNotEmpty) ...[
                     KiteonMarkdownView(

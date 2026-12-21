@@ -387,12 +387,15 @@ class _WorkItemDetailBodyState extends State<WorkItemDetailBody> {
               Container(
                 key: const Key('work_item_comment_error_banner'),
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                color: c.destructive.withValues(alpha: isDark ? 0.16 : 0.08),
+                color: c.destructive.withValues(alpha: isDark ? 0.10 : 0.08),
                 child: Text(
                   ctrl.submitError!,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: AppType.uiXs, color: c.destructive),
+                  style: TextStyle(
+                    fontSize: AppType.uiXs,
+                    color: isDark ? const Color(0xFFFF9A9A) : c.destructive,
+                  ),
                 ),
               ),
             if (showCommentComposer)

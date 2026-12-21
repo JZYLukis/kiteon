@@ -37,7 +37,7 @@ class CompactActivityStrip extends StatelessWidget {
     final bg =
         isErr ? c.destructive.withValues(alpha: 0.08) : c.surface;
     final border = isErr
-        ? c.destructive.withValues(alpha: 0.35)
+        ? c.destructive.withValues(alpha: 0.50)
         : c.borderFaint;
     final ts = formatWorkItemTimestamp(timestamp);
 

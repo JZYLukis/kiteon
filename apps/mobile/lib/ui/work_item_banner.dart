@@ -65,7 +65,7 @@ class _WorkItemBannerState extends State<WorkItemBanner> {
     final c = context.colors;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bg = c.warning.withValues(alpha: isDark ? 0.14 : 0.08);
-    final border = c.warning.withValues(alpha: isDark ? 0.42 : 0.28);
+    final border = c.warning.withValues(alpha: isDark ? 0.55 : 0.45);
     final s = widget.strings;
     final headline = widget.firstItemTitle != null &&
             widget.firstItemTitle!.trim().isNotEmpty
@@ -82,28 +82,31 @@ class _WorkItemBannerState extends State<WorkItemBanner> {
           ? InkWell(
               key: const Key('work_item_banner_expand'),
               onTap: () => setState(() => _collapsed = false),
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                child: Row(
-                  children: [
-                    Icon(Icons.priority_high_rounded,
-                        size: 13, color: c.warning),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Text(
-                        s.workItemsBannerCount(widget.count),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: AppType.uiXs,
-                          fontWeight: FontWeight.w600,
-                          color: c.warning,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 36),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                  child: Row(
+                    children: [
+                      Icon(Icons.priority_high_rounded,
+                          size: 13, color: c.warning),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          s.workItemsBannerCount(widget.count),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: AppType.uiXs,
+                            fontWeight: FontWeight.w600,
+                            color: c.warning,
+                          ),
                         ),
                       ),
-                    ),
-                    Icon(Icons.expand_more_rounded, size: 16, color: c.warning),
-                  ],
+                      Icon(Icons.expand_more_rounded, size: 16, color: c.warning),
+                    ],
+                  ),
                 ),
               ),
             )
@@ -144,7 +147,7 @@ class _WorkItemBannerState extends State<WorkItemBanner> {
                   key: const Key('work_item_banner_collapse'),
                   visualDensity: VisualDensity.compact,
                   constraints:
-                      const BoxConstraints(minWidth: 32, minHeight: 32),
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
                   padding: EdgeInsets.zero,
                   tooltip: s.workItemsCollapseBannerTooltip,
                   icon: Icon(Icons.expand_less_rounded,

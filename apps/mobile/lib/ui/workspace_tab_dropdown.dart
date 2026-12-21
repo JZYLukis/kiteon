@@ -30,6 +30,7 @@ class WorkspaceHeaderTrigger extends StatelessWidget {
     required this.strings,
     required this.onTap,
     this.unreadThreadIds = const {},
+    this.compactEngine = false,
   });
 
   final String title;
@@ -44,6 +45,7 @@ class WorkspaceHeaderTrigger extends StatelessWidget {
   final KiteonStrings strings;
   final VoidCallback onTap;
   final Set<String> unreadThreadIds;
+  final bool compactEngine;
 
   @override
   Widget build(BuildContext context) {
@@ -77,7 +79,8 @@ class WorkspaceHeaderTrigger extends StatelessWidget {
         : <String>[
             workspace.title,
             if (showBranch) branch,
-            if (engineId != null && engineId!.isNotEmpty) engineId!,
+            if (!compactEngine && engineId != null && engineId!.isNotEmpty)
+              engineId!,
           ];
     final subtitleText = isCachedPreview
         ? strings.cachedPreviewBadge

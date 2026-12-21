@@ -161,113 +161,137 @@ class _HomeNeedsAttentionStripState extends State<HomeNeedsAttentionStrip> {
                 key: const Key('home_needs_attention_toggle'),
                 borderRadius: BorderRadius.circular(AppRadius.block),
                 onTap: () => setState(() => _collapsed = !_collapsed),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  child: Row(
-                    children: [
-                      Icon(Icons.diamond_outlined, size: 14, color: c.warning),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          '${s.workItemsNeedsYou} ($totalCount)',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: AppType.uiSm,
-                            fontWeight: FontWeight.w700,
-                            color: c.warning,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 36),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    child: Row(
+                      children: [
+                        Icon(Icons.diamond_outlined, size: 14, color: c.warning),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '${s.workItemsNeedsYou} ($totalCount)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: AppType.uiSm,
+                              fontWeight: FontWeight.w700,
+                              color: c.warning,
+                            ),
                           ),
                         ),
-                      ),
-                      Icon(
-                        _collapsed
-                            ? Icons.expand_more_rounded
-                            : Icons.expand_less_rounded,
-                        size: 16,
-                        color: c.warning,
-                      ),
-                    ],
+                        Icon(
+                          _collapsed
+                              ? Icons.expand_more_rounded
+                              : Icons.expand_less_rounded,
+                          size: 16,
+                          color: c.warning,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
               if (!_collapsed) ...[
                 Divider(height: 1, color: border.withValues(alpha: 0.5)),
-                for (final row in visible)
-                  InkWell(
-                    key: Key(row.rowKey),
-                    onTap: () {
-                      if (row.thread != null) {
-                        widget.onOpenThread(row.thread!);
-                      } else if (row.item != null) {
-                        widget.onOpenWorkItem(row.item!);
-                      }
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 7,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            row.thread != null
-                                ? Icons.verified_user_outlined
-                                : Icons.checklist_rounded,
-                            size: 14,
-                            color: c.warning,
-                          ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  row.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: AppType.uiSm,
-                                    fontWeight: FontWeight.w600,
-                                    color: c.foreground,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 260),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final row in visible)
+                          InkWell(
+                            key: Key(row.rowKey),
+                            onTap: () {
+                              if (row.thread != null) {
+                                widget.onOpenThread(row.thread!);
+                              } else if (row.item != null) {
+                                widget.onOpenWorkItem(row.item!);
+                              }
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 7,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    row.thread != null
+                                        ? Icons.verified_user_outlined
+                                        : Icons.checklist_rounded,
+                                    size: 14,
+                                    color: c.warning,
                                   ),
-                                ),
-                                Text(
-                                  row.subtitle != null &&
-                                          row.subtitle!.trim().isNotEmpty
-                                      ? '${row.source} · ${row.subtitle!.trim()}'
-                                      : row.source,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: AppType.uiXs,
-                                    color: c.foregroundSubtle,
+                                  const SizedBox(width: 7),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          row.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: AppType.uiSm,
+                                            fontWeight: FontWeight.w600,
+                                            color: c.foreground,
+                                          ),
+                                        ),
+                                        Text(
+                                          row.subtitle != null &&
+                                                  row.subtitle!
+                                                      .trim()
+                                                      .isNotEmpty
+                                              ? '${row.source} · ${row.subtitle!.trim()}'
+                                              : row.source,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: AppType.uiXs,
+                                            color: c.foregroundSubtle,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                ),
-                              ],
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 16,
+                                    color: c.warning,
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 16,
-                            color: c.warning,
-                          ),
-                        ],
-                      ),
+                      ],
                     ),
                   ),
+                ),
                 if (remaining > 0)
                   InkWell(
                     key: const Key('home_needs_attention_expand_more'),
                     onTap: () => setState(() => _expandedAll = true),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
-                      child: Text(
-                        s.homeNeedsAttentionMore(remaining),
-                        style: TextStyle(
-                          fontSize: AppType.uiXs,
-                          fontWeight: FontWeight.w700,
-                          color: c.warning,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 36),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            s.homeNeedsAttentionMore(remaining),
+                            style: TextStyle(
+                              fontSize: AppType.uiXs,
+                              fontWeight: FontWeight.w700,
+                              color: c.warning,
+                            ),
+                          ),
                         ),
                       ),
                     ),
