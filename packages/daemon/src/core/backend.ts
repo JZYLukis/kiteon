@@ -1,18 +1,99 @@
 import {
+  AsyncQuestionNotice,
   BackendCapabilitiesSnapshot,
   DaemonMessage,
   EngineDescriptor,
   EngineSegment,
   PromptImageAttachment,
+  QueueActionType,
+  SendPromptDelivery,
+  ServerQueueSnapshot,
   SessionConfigSnapshot,
   ThreadSummary,
   ThreadHistoryPage,
   UsageReportSnapshot,
+  WorkspaceChangeArea,
+  WorkspaceChangesSnapshot,
   WorkspaceDescriptor,
   WorkspaceDirectorySnapshot,
+  WorkspaceFileDiffResult,
   WorkspaceKind,
+  WorkItemAttachmentContent,
+  WorkItemAttachmentKind,
+  WorkItemDetail,
+  WorkItemReplyResult,
+  WorkItemsAttentionSnapshot,
+  WorkItemsListResult,
 } from "@kiteon/protocol";
 import { KiteonDaemonIdentityHost } from "./identity-host.js";
+
+export interface BackendConnectionHealth {
+  ok: boolean;
+  authRequired?: boolean;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface WorkspaceChangesOptions {
+  workspaceId?: string;
+  threadId?: string;
+  includeBranchCompare?: boolean;
+  baseRef?: string;
+}
+
+export interface WorkspaceFileDiffOptions {
+  workspaceId?: string;
+  threadId?: string;
+  path: string;
+  area?: WorkspaceChangeArea;
+  staged?: boolean;
+  oldPath?: string;
+  baseRef?: string;
+}
+
+export interface ListWorkItemsOptions {
+  workspaceId?: string;
+  threadId?: string;
+  ownerId?: string;
+  needsAttentionOnly?: boolean;
+  closedCursor?: string;
+  closedOnly?: boolean;
+}
+
+export interface GetWorkItemOptions {
+  itemRef: string;
+  workspaceId?: string;
+  threadId?: string;
+  ownerId?: string;
+  beforeCursor?: string;
+}
+
+export interface ReplyWorkItemOptions {
+  itemId: string;
+  workspaceId?: string;
+  threadId?: string;
+  text: string;
+  promptId?: string;
+  skippedIndices?: number[];
+  plainComment?: boolean;
+  clientRequestId?: string;
+}
+
+export interface ReadWorkItemAttachmentOptions {
+  itemId: string;
+  workspaceId?: string;
+  threadId?: string;
+  attachmentRef: string;
+  kind: WorkItemAttachmentKind;
+  offset?: number;
+  length?: number;
+}
+
+export interface MarkWorkItemsOpenedOptions {
+  workspaceId?: string;
+  ownerId?: string;
+  seenEventId?: string;
+}
 
 export interface CreateWorkspaceOptions {
   kind: WorkspaceKind;
@@ -51,6 +132,28 @@ export interface SwitchEngineResult {
  * (e.g. `@kiteon/bridge-paseo`, `--backend paseo`) while sharing the exact same
  * `kiteon-e2ee-v1` transport, Ed25519 host identity, pairing store, and blind relay.
  */
+export interface SendPromptOptions {
+  delivery?: SendPromptDelivery;
+}
+
+export interface QueueActionOptions {
+  action: QueueActionType;
+  messageId?: string;
+  text?: string;
+  beforeMessageId?: string | null;
+  afterMessageId?: string;
+}
+
+export interface QueueActionResult {
+  ok: true;
+  serverQueue?: ServerQueueSnapshot;
+}
+
+export interface SkipAsyncQuestionResult {
+  skipped: true;
+  asyncQuestion?: AsyncQuestionNotice | null;
+}
+
 export interface PermissionReplyExtra {
   answers?: Record<string, string | string[]>;
   updatedInput?: Record<string, unknown>;
@@ -108,7 +211,10 @@ export interface KiteonSessionBackend extends KiteonDaemonIdentityHost {
     text: string,
     clientMessageId?: string,
     attachments?: PromptImageAttachment[],
+    options?: SendPromptOptions,
   ): Promise<{ accepted: true }>;
+  performQueueAction?(threadId: string, options: QueueActionOptions): Promise<QueueActionResult>;
+  skipAsyncQuestion?(threadId: string, itemId: string): Promise<SkipAsyncQuestionResult>;
   cancelTurn(threadId: string): Promise<{ cancelled: boolean }> | { cancelled: boolean };
   replyPermission(
     threadId: string,
@@ -124,6 +230,15 @@ export interface KiteonSessionBackend extends KiteonDaemonIdentityHost {
 
   getUsage?(options?: { forceRefresh?: boolean }): Promise<UsageReportSnapshot> | UsageReportSnapshot;
   getCapabilities?(): Promise<BackendCapabilitiesSnapshot> | BackendCapabilitiesSnapshot;
+  getConnectionHealth?(): Promise<BackendConnectionHealth> | BackendConnectionHealth;
+  getWorkspaceChanges?(options: WorkspaceChangesOptions): Promise<WorkspaceChangesSnapshot> | WorkspaceChangesSnapshot;
+  getWorkspaceFileDiff?(options: WorkspaceFileDiffOptions): Promise<WorkspaceFileDiffResult> | WorkspaceFileDiffResult;
+  listWorkItems?(options: ListWorkItemsOptions): Promise<WorkItemsListResult> | WorkItemsListResult;
+  getWorkItem?(options: GetWorkItemOptions): Promise<WorkItemDetail> | WorkItemDetail;
+  replyWorkItem?(options: ReplyWorkItemOptions): Promise<WorkItemReplyResult> | WorkItemReplyResult;
+  readWorkItemAttachment?(options: ReadWorkItemAttachmentOptions): Promise<WorkItemAttachmentContent> | WorkItemAttachmentContent;
+  markWorkItemsOpened?(options: MarkWorkItemsOpenedOptions): Promise<{ seenEventId?: string }> | { seenEventId?: string };
+  getWorkItemsAttention?(): WorkItemsAttentionSnapshot | null;
 
   shutdown(): Promise<void>;
 }

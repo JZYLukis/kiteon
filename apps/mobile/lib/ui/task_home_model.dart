@@ -2,10 +2,19 @@ import 'package:flutter/foundation.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
 import '../core/l10n.dart';
+import 'workspace_tree_ordering.dart';
 
 enum TaskHomeMode { recent, workspaces }
 
-enum TaskHomeItemKind { section, group, project, workspace, thread, more }
+enum TaskHomeItemKind {
+  section,
+  group,
+  project,
+  assistantsHeader,
+  workspace,
+  thread,
+  more,
+}
 
 /// Calendar time buckets used in the `Recent` Task Home view.
 /// Order: `today` -> `yesterday` -> `thisWeek` (ISO Mon..Sun) -> `earlier`.
@@ -107,6 +116,7 @@ class TaskHomeItem {
     this.workspace,
     this.workspaceThreads = const [],
     this.latestActivityAt = 0,
+    this.lineageDepth = 0,
   });
 
   final TaskHomeItemKind kind;
@@ -126,6 +136,7 @@ class TaskHomeItem {
   final WorkspaceDescriptor? workspace;
   final List<ThreadSummary> workspaceThreads;
   final int latestActivityAt;
+  final int lineageDepth;
 
   factory TaskHomeItem.section(String key, String title, int count) => TaskHomeItem._(
         kind: TaskHomeItemKind.section,
@@ -203,6 +214,25 @@ class TaskHomeItem {
         project: project,
       );
 
+  factory TaskHomeItem.assistantsSectionHeader({
+    required int count,
+    required int running,
+    required int waiting,
+    required int unread,
+    required bool collapsed,
+  }) =>
+      TaskHomeItem._(
+        kind: TaskHomeItemKind.assistantsHeader,
+        key: 'section:assistants',
+        title: '',
+        count: count,
+        running: running,
+        waiting: waiting,
+        unread: unread,
+        collapsed: collapsed,
+        groupKey: kAssistantsSectionGroupKey,
+      );
+
   factory TaskHomeItem.workspaceCard({
     required WorkspaceDescriptor workspace,
     required List<ThreadSummary> threads,
@@ -210,6 +240,7 @@ class TaskHomeItem {
     required int waiting,
     int unread = 0,
     required int latestActivityAt,
+    int lineageDepth = 0,
   }) =>
       TaskHomeItem._(
         kind: TaskHomeItemKind.workspace,
@@ -223,6 +254,7 @@ class TaskHomeItem {
         workspace: workspace,
         workspaceThreads: List.unmodifiable(threads),
         latestActivityAt: latestActivityAt,
+        lineageDepth: lineageDepth,
       );
 
   factory TaskHomeItem.thread(ThreadSummary thread) => TaskHomeItem._(
@@ -388,6 +420,7 @@ List<TaskHomeItem> buildTaskHomeItems({
   Set<String> unreadThreadIds = const {},
   String query = '',
   int defaultPerWorkspace = 3,
+  Map<String, int> workItemNeedsAttentionByWorkspace = const {},
   DateTime? now,
 }) {
   final terms = taskQueryTerms(query);
@@ -412,6 +445,7 @@ List<TaskHomeItem> buildTaskHomeItems({
       terms: terms,
       searching: searching,
       defaultPerWorkspace: defaultPerWorkspace,
+      workItemNeedsAttentionByWorkspace: workItemNeedsAttentionByWorkspace,
       threadMatches: threadMatches,
     );
   }
@@ -426,7 +460,12 @@ List<TaskHomeItem> buildTaskHomeItems({
       for (final b in TaskHomeTimeBucket.values) b: <ThreadSummary>[],
     };
     for (final t in filtered) {
-      buckets[taskHomeTimeBucket(t.updatedAt, now: refNow)]!.add(t);
+      final isActive =
+          t.status == 'waiting_permission' || t.status == 'running';
+      final bucket = isActive
+          ? TaskHomeTimeBucket.today
+          : taskHomeTimeBucket(t.updatedAt, now: refNow);
+      buckets[bucket]!.add(t);
     }
 
     String labelFor(TaskHomeTimeBucket b) => switch (b) {
@@ -548,6 +587,7 @@ List<TaskHomeItem> buildTaskHomeItems({
 
 const String _kFallbackProjectId = '__kiteon_other_project__';
 const String _kStandaloneGroupKey = '__kiteon_standalone__';
+const String kAssistantsSectionGroupKey = 'assistants_section';
 
 List<TaskHomeItem> _buildProjectWorkspaceItems({
   required List<ThreadSummary> threads,
@@ -562,6 +602,7 @@ List<TaskHomeItem> _buildProjectWorkspaceItems({
   required List<String> terms,
   required bool searching,
   required int defaultPerWorkspace,
+  required Map<String, int> workItemNeedsAttentionByWorkspace,
   required bool Function(ThreadSummary) threadMatches,
 }) {
   final seenWsIds = <String>{};
@@ -592,7 +633,17 @@ List<TaskHomeItem> _buildProjectWorkspaceItems({
     for (final p in projects) p.projectId: <WorkspaceDescriptor>[],
   };
 
+  final assistantWorkspaces = <WorkspaceDescriptor>[];
+  final projectWorkspaces = <WorkspaceDescriptor>[];
   for (final ws in uniqueWorkspaces) {
+    if (ws.isAssistant) {
+      assistantWorkspaces.add(ws);
+    } else {
+      projectWorkspaces.add(ws);
+    }
+  }
+
+  for (final ws in projectWorkspaces) {
     final rawPid = ws.projectId?.trim();
     final pid = (rawPid != null && rawPid.isNotEmpty) ? rawPid : _kFallbackProjectId;
     if (!projectMap.containsKey(pid)) {
@@ -715,6 +766,66 @@ List<TaskHomeItem> _buildProjectWorkspaceItems({
   });
 
   final out = <TaskHomeItem>[];
+  if (assistantWorkspaces.isNotEmpty) {
+    final matchedAssistants = assistantWorkspaces.where((w) {
+      if (!searching) return true;
+      if (taskTextMatchesAllTerms('${w.title} ${w.cwd}', terms)) return true;
+      return (threadsByWs[w.workspaceId] ?? const []).any(threadMatches);
+    }).toList();
+    if (matchedAssistants.isNotEmpty) {
+      // Stable sort: pin assistants with pending work items to the top.
+      final indexed = [
+        for (var i = 0; i < matchedAssistants.length; i++)
+          (idx: i, ws: matchedAssistants[i]),
+      ];
+      indexed.sort((a, b) {
+        final attA = (workItemNeedsAttentionByWorkspace[a.ws.workspaceId] ?? 0) > 0 ? 1 : 0;
+        final attB = (workItemNeedsAttentionByWorkspace[b.ws.workspaceId] ?? 0) > 0 ? 1 : 0;
+        if (attA != attB) return attB.compareTo(attA);
+        return a.idx.compareTo(b.idx);
+      });
+      matchedAssistants
+        ..clear()
+        ..addAll(indexed.map((e) => e.ws));
+      var aRun = 0;
+      var aWait = 0;
+      var aUnread = 0;
+      for (final ws in matchedAssistants) {
+        final tabs = threadsByWs[ws.workspaceId] ?? const <ThreadSummary>[];
+        aRun += tabs.where((t) => t.status == 'running').length;
+        aWait += tabs.where((t) => t.status == 'waiting_permission').length;
+        aUnread += tabs
+            .where((t) =>
+                t.status == 'idle' && unreadThreadIds.contains(t.threadId))
+            .length;
+      }
+      final aCollapsed =
+          !searching && collapsedGroups.contains(kAssistantsSectionGroupKey);
+      out.add(TaskHomeItem.assistantsSectionHeader(
+        count: matchedAssistants.length,
+        running: aRun,
+        waiting: aWait,
+        unread: aUnread,
+        collapsed: aCollapsed,
+      ));
+      if (!aCollapsed) {
+        for (final ws in matchedAssistants) {
+          final tabs = threadsByWs[ws.workspaceId] ?? const <ThreadSummary>[];
+          out.add(TaskHomeItem.workspaceCard(
+            workspace: ws,
+            threads: tabs,
+            running: tabs.where((t) => t.status == 'running').length,
+            waiting: tabs.where((t) => t.status == 'waiting_permission').length,
+            unread: tabs
+                .where((t) =>
+                    t.status == 'idle' && unreadThreadIds.contains(t.threadId))
+                .length,
+            latestActivityAt: latestActivityForWorkspace(ws),
+          ));
+        }
+      }
+    }
+  }
   for (final bucket in projectBuckets) {
     final gKey = projectGroupKey(bucket.project.projectId);
     final isCollapsed = !searching && collapsedGroups.contains(gKey);
@@ -729,7 +840,9 @@ List<TaskHomeItem> _buildProjectWorkspaceItems({
       ),
     );
     if (!isCollapsed) {
-      for (final ws in bucket.matchedWorkspaces) {
+      final ordered = orderWorkspacesWithLineage(bucket.matchedWorkspaces);
+      for (final entry in ordered) {
+        final ws = entry.workspace;
         final tabs = threadsByWs[ws.workspaceId] ?? const <ThreadSummary>[];
         out.add(
           TaskHomeItem.workspaceCard(
@@ -742,6 +855,7 @@ List<TaskHomeItem> _buildProjectWorkspaceItems({
                     t.status == 'idle' && unreadThreadIds.contains(t.threadId))
                 .length,
             latestActivityAt: latestActivityForWorkspace(ws),
+            lineageDepth: entry.lineageDepth,
           ),
         );
       }

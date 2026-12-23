@@ -8,15 +8,20 @@ import 'package:kiteon_client/kiteon_client.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
+import '../state/work_item_controller.dart';
+import '../state/workspace_diff_controller.dart';
 import 'conversation_turn_model.dart';
 import 'conversation_turn_widgets.dart';
 import 'diff_viewer_page.dart';
 import 'markdown_view.dart';
 import 'motion.dart';
 import 'wide_layout_widgets.dart';
+import 'work_item_detail_body.dart';
+import 'work_item_list_view.dart';
+import 'workspace_diff_inspector_body.dart';
 
 /// Active content mode inside the docked Right Companion Inspector (ADR 0009).
-enum CompanionInspectorTab { diff, subagent, plan }
+enum CompanionInspectorTab { diff, subagent, plan, items }
 
 /// Immutable state snapshot describing what the Right Companion Inspector is
 /// currently inspecting for [threadId].
@@ -29,6 +34,7 @@ class CompanionInspectorState {
     this.selectedSubagentEntryId,
     this.planTitle,
     this.planMarkdown,
+    this.selectedWorkItemRef,
   });
 
   final String threadId;
@@ -37,6 +43,7 @@ class CompanionInspectorState {
   final String? selectedSubagentEntryId;
   final String? planTitle;
   final String? planMarkdown;
+  final String? selectedWorkItemRef;
 
   CompanionInspectorState copyWith({
     String? threadId,
@@ -45,6 +52,8 @@ class CompanionInspectorState {
     String? selectedSubagentEntryId,
     String? planTitle,
     String? planMarkdown,
+    String? selectedWorkItemRef,
+    bool clearWorkItemRef = false,
   }) {
     return CompanionInspectorState(
       threadId: threadId ?? this.threadId,
@@ -54,6 +63,9 @@ class CompanionInspectorState {
           selectedSubagentEntryId ?? this.selectedSubagentEntryId,
       planTitle: planTitle ?? this.planTitle,
       planMarkdown: planMarkdown ?? this.planMarkdown,
+      selectedWorkItemRef: clearWorkItemRef
+          ? null
+          : (selectedWorkItemRef ?? this.selectedWorkItemRef),
     );
   }
 }
@@ -211,6 +223,53 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
     final st = widget.state;
     switch (st.tab) {
       case CompanionInspectorTab.diff:
+        final wsDiffSupported = widget.controller.supportsWorkspaceDiffFor(thread);
+        final targetKey = WorkspaceDiffController.targetKey(
+          hostKey: widget.controller.activeHostKey,
+          workspaceId: thread?.workspaceId,
+          threadId: st.threadId,
+        );
+        if (wsDiffSupported &&
+            widget.controller.workspaceDiffController.resolveEffectiveSource(
+                  key: targetKey,
+                  workspaceDiffSupported: true,
+                ) ==
+                WorkspaceDiffSource.workspace) {
+          final selEntry =
+              widget.controller.workspaceDiffController.selectedEntryFor(targetKey);
+          final snap =
+              widget.controller.workspaceDiffController.snapshotFor(targetKey);
+          final entry = selEntry != null
+              ? snap?.entries
+                  .where((e) =>
+                      e.path == selEntry.path && e.area == selEntry.area)
+                  .firstOrNull
+              : null;
+          if (entry != null) {
+            final fKey = WorkspaceDiffController.fileCacheKey(
+              targetKey: targetKey,
+              path: entry.path,
+              area: entry.area,
+            );
+            final fRes =
+                widget.controller.workspaceDiffController.fileDiffFor(fKey);
+            if (fRes != null && fRes.isText && fRes.diff != null) {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => DiffViewerPage(
+                    diffs: [fRes.diff!],
+                    strings: s,
+                    initialPath: fRes.diff!.path,
+                    subtitle: s.workspaceDiffReadOnlyHint,
+                    codeHighlightEnabled: widget.codeHighlightEnabled,
+                  ),
+                ),
+              );
+              return;
+            }
+          }
+          return;
+        }
         if (!summary.hasDiffs) return;
         Navigator.of(context).push(
           MaterialPageRoute<void>(
@@ -322,6 +381,8 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
           },
         );
         return;
+      case CompanionInspectorTab.items:
+        return;
     }
   }
 
@@ -333,7 +394,7 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
     final st = widget.state;
 
     return ListenableBuilder(
-      listenable: ctrl,
+      listenable: Listenable.merge([ctrl, ctrl.workItemController]),
       builder: (context, _) {
         final timeline = ctrl.timelineFor(st.threadId);
         final thread = ctrl.threadById(st.threadId);
@@ -361,6 +422,12 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
             ? (summary.activePlanMarkdown ?? '')
             : (st.planMarkdown ?? '');
 
+        final supportsWorkItems = ctrl.supportsWorkItemsFor(thread);
+        final showItemsTab = ctrl.showsWorkItemsPanelFor(thread) ||
+            st.tab == CompanionInspectorTab.items;
+        final workItemsNeedsCount = supportsWorkItems
+            ? ctrl.workItemController.needsAttentionForWorkspace(thread?.workspaceId)
+            : 0;
         final headerLabel = switch (st.tab) {
           CompanionInspectorTab.diff => distinctDiffCount > 0
               ? '${s.fullDiffTitle} ($distinctDiffCount)'
@@ -369,17 +436,68 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
               ? '${s.inspectorTabSubagent} (${summary.subagents.length})'
               : s.inspectorTabSubagent,
           CompanionInspectorTab.plan => planTitle,
+          CompanionInspectorTab.items => workItemsNeedsCount > 0
+              ? '${s.workItemsTitle} ($workItemsNeedsCount)'
+              : s.workItemsTitle,
         };
 
         final canExpand = switch (st.tab) {
-          CompanionInspectorTab.diff => summary.hasDiffs,
+          CompanionInspectorTab.diff => (() {
+              if (!ctrl.supportsWorkspaceDiffFor(thread)) {
+                return summary.hasDiffs;
+              }
+              final tk = WorkspaceDiffController.targetKey(
+                hostKey: ctrl.activeHostKey,
+                workspaceId: thread?.workspaceId,
+                threadId: st.threadId,
+              );
+              final src = ctrl.workspaceDiffController.resolveEffectiveSource(
+                key: tk,
+                workspaceDiffSupported: true,
+              );
+              if (src == WorkspaceDiffSource.session) return summary.hasDiffs;
+              final sel = ctrl.workspaceDiffController.selectedEntryFor(tk);
+              if (sel == null) return false;
+              final fk = WorkspaceDiffController.fileCacheKey(
+                targetKey: tk,
+                path: sel.path,
+                area: sel.area,
+              );
+              final fr = ctrl.workspaceDiffController.fileDiffFor(fk);
+              return fr != null && fr.isText && fr.diff != null;
+            })(),
           CompanionInspectorTab.subagent => summary.hasSubagents,
           CompanionInspectorTab.plan => hasLivePlan,
+          CompanionInspectorTab.items => false,
         };
 
         Widget buildBody() {
           switch (st.tab) {
             case CompanionInspectorTab.diff:
+              final wsDiffSupported = ctrl.supportsWorkspaceDiffFor(thread);
+              if (wsDiffSupported) {
+                return WorkspaceDiffInspectorBody(
+                  controller: ctrl.workspaceDiffController,
+                  targetKey: WorkspaceDiffController.targetKey(
+                    hostKey: ctrl.activeHostKey,
+                    workspaceId: thread?.workspaceId,
+                    threadId: st.threadId,
+                  ),
+                  workspaceDiffSupported: true,
+                  sessionDiffs: summary.diffs,
+                  strings: s,
+                  workspaceId: thread?.workspaceId,
+                  threadId: st.threadId,
+                  initialSessionPath: st.selectedDiffPath,
+                  codeHighlightEnabled: widget.codeHighlightEnabled,
+                  onSelectedSessionPathChanged: (nextPath) {
+                    if (nextPath != st.selectedDiffPath) {
+                      widget.onStateChanged(
+                          st.copyWith(selectedDiffPath: nextPath));
+                    }
+                  },
+                );
+              }
               return CompactDiffInspectorView(
                 diffs: summary.diffs,
                 strings: s,
@@ -590,6 +708,64 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
                   ),
                 ],
               );
+            case CompanionInspectorTab.items:
+              final wsId = thread?.workspaceId ?? '';
+              if (!supportsWorkItems || wsId.isEmpty) {
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Text(
+                      s.workItemsUnsupported,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: c.foregroundSubtle,
+                        fontSize: AppType.uiSm,
+                      ),
+                    ),
+                  ),
+                );
+              }
+              if (st.selectedWorkItemRef != null &&
+                  st.selectedWorkItemRef!.isNotEmpty) {
+                return WorkItemDetailBody(
+                  controller: ctrl.workItemController,
+                  strings: s,
+                  codeHighlightEnabled: widget.codeHighlightEnabled,
+                  onBackToList: () {
+                    ctrl.workItemController.clearActiveDetail();
+                    widget.onStateChanged(st.copyWith(clearWorkItemRef: true));
+                  },
+                  onOpenThread: (tid) => unawaited(ctrl.selectThread(tid)),
+                  onOpenWorkItem: (numRef) {
+                    unawaited(ctrl.workItemController.openItem(
+                      itemRef: numRef,
+                      workspaceId: wsId,
+                      threadId: st.threadId,
+                      force: true,
+                    ));
+                    widget.onStateChanged(
+                      st.copyWith(selectedWorkItemRef: numRef),
+                    );
+                  },
+                );
+              }
+              return WorkItemListView(
+                controller: ctrl.workItemController,
+                workspaceId: wsId,
+                threadId: st.threadId,
+                strings: s,
+                onSelectItem: (item) {
+                  unawaited(ctrl.workItemController.openItem(
+                    itemRef: item.itemId,
+                    workspaceId: wsId,
+                    threadId: st.threadId,
+                    force: true,
+                  ));
+                  widget.onStateChanged(
+                    st.copyWith(selectedWorkItemRef: item.itemId),
+                  );
+                },
+              );
           }
         }
 
@@ -629,6 +805,8 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
                             Icons.hub_outlined,
                           CompanionInspectorTab.plan =>
                             Icons.assignment_outlined,
+                          CompanionInspectorTab.items =>
+                            Icons.checklist_rounded,
                         },
                         size: 16,
                         color: c.brandAccentBright,
@@ -717,6 +895,31 @@ class _CompanionInspectorPaneState extends State<CompanionInspectorPane> {
                                         tab: CompanionInspectorTab.plan),
                                   ),
                                 ),
+                                if (showItemsTab) ...[
+                                  const SizedBox(width: 3),
+                                  _InspectorBottomTabPill(
+                                    key: const Key('inspector_tab_items'),
+                                    label: s.workItemsTitle,
+                                    count: workItemsNeedsCount > 0
+                                        ? workItemsNeedsCount
+                                        : null,
+                                    dotAccent: workItemsNeedsCount > 0,
+                                    icon: Icons.checklist_rounded,
+                                    selected:
+                                        st.tab == CompanionInspectorTab.items,
+                                    onTap: () {
+                                      final wsId = thread?.workspaceId;
+                                      if (wsId != null && wsId.isNotEmpty) {
+                                        unawaited(ctrl.workItemController
+                                            .markOpened(workspaceId: wsId));
+                                      }
+                                      widget.onStateChanged(
+                                        st.copyWith(
+                                            tab: CompanionInspectorTab.items),
+                                      );
+                                    },
+                                  ),
+                                ],
                               ],
                             ),
                           ),

@@ -165,6 +165,9 @@ List<ThreadSummary> sortThreadsForWorkspace(
       };
   final sorted = List<ThreadSummary>.of(matching)
     ..sort((a, b) {
+      if (a.isHomeThread != b.isHomeThread) {
+        return a.isHomeThread ? -1 : 1;
+      }
       final rA = statusRank(a);
       final rB = statusRank(b);
       if (rA != rB) return rA.compareTo(rB);

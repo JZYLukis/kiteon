@@ -18,6 +18,7 @@ export * from "./runtime/connector-registry.js";
 export * from "./runtime/discovery.js";
 export * from "./runtime/backend-factory.js";
 export * from "./runtime/daemon-hub.js";
+export * from "./runtime/orca-local-cli-pair.js";
 export * from "./runtime/instance-lock.js";
 export * from "./runtime/desktop-shortcuts.js";
 export * from "./runtime/system-tray.js";

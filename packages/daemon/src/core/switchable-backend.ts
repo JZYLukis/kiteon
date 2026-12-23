@@ -6,18 +6,37 @@ import {
   ThreadHistoryPage,
   ThreadSummary,
   UsageReportSnapshot,
+  WorkspaceChangesSnapshot,
   WorkspaceDescriptor,
   WorkspaceDirectorySnapshot,
+  WorkspaceFileDiffResult,
+  WorkItemAttachmentContent,
+  WorkItemDetail,
+  WorkItemReplyResult,
+  WorkItemsAttentionSnapshot,
+  WorkItemsListResult,
 } from "@kiteon/protocol";
 import {
+  BackendConnectionHealth,
   ClientSubscriber,
   createDaemonError,
   CreateWorkspaceOptions,
   EngineListResult,
+  GetWorkItemOptions,
   KiteonSessionBackend,
+  ListWorkItemsOptions,
+  MarkWorkItemsOpenedOptions,
   PermissionReplyExtra,
+  QueueActionOptions,
+  QueueActionResult,
+  ReadWorkItemAttachmentOptions,
+  ReplyWorkItemOptions,
+  SendPromptOptions,
+  SkipAsyncQuestionResult,
   SwitchEngineResult,
   ThreadSyncBatchMessage,
+  WorkspaceChangesOptions,
+  WorkspaceFileDiffOptions,
 } from "./backend.js";
 import { IssuedPairingToken, KiteonDaemonIdentityHost } from "./identity-host.js";
 import { IdentityAndTrustStore } from "../store/event-journal.js";
@@ -179,8 +198,27 @@ export class SwitchableSessionBackend implements KiteonSessionBackend {
     text: string,
     clientMessageId?: string,
     attachments?: PromptImageAttachment[],
+    options?: SendPromptOptions,
   ): Promise<{ accepted: true }> {
-    return this.activeBackend.sendPrompt(threadId, text, clientMessageId, attachments);
+    return this.activeBackend.sendPrompt(threadId, text, clientMessageId, attachments, options);
+  }
+
+  performQueueAction(threadId: string, options: QueueActionOptions): Promise<QueueActionResult> {
+    if (!this.activeBackend.performQueueAction) {
+      return Promise.reject(
+        createDaemonError("UNSUPPORTED_BY_BACKEND", "Server queue actions are not supported by this backend"),
+      );
+    }
+    return this.activeBackend.performQueueAction(threadId, options);
+  }
+
+  skipAsyncQuestion(threadId: string, itemId: string): Promise<SkipAsyncQuestionResult> {
+    if (!this.activeBackend.skipAsyncQuestion) {
+      return Promise.reject(
+        createDaemonError("UNSUPPORTED_BY_BACKEND", "Async questions are not supported by this backend"),
+      );
+    }
+    return this.activeBackend.skipAsyncQuestion(threadId, itemId);
   }
 
   cancelTurn(threadId: string): Promise<{ cancelled: boolean }> | { cancelled: boolean } {
@@ -265,6 +303,72 @@ export class SwitchableSessionBackend implements KiteonSessionBackend {
         providerUsage: { level: this.activeBackend.getUsage ? "partial" : "unsupported" },
       },
     };
+  }
+
+  getConnectionHealth(): Promise<BackendConnectionHealth> | BackendConnectionHealth {
+    if (this.activeBackend.getConnectionHealth) {
+      return this.activeBackend.getConnectionHealth();
+    }
+    return { ok: true };
+  }
+
+  getWorkspaceChanges(options: WorkspaceChangesOptions): Promise<WorkspaceChangesSnapshot> | WorkspaceChangesSnapshot {
+    if (this.activeBackend.getWorkspaceChanges) {
+      return this.activeBackend.getWorkspaceChanges(options);
+    }
+    return { supported: false, entries: [] };
+  }
+
+  getWorkspaceFileDiff(options: WorkspaceFileDiffOptions): Promise<WorkspaceFileDiffResult> | WorkspaceFileDiffResult {
+    if (!this.activeBackend.getWorkspaceFileDiff) {
+      return Promise.reject(
+        createDaemonError("UNSUPPORTED_BY_BACKEND", "Workspace diff is not supported by this backend"),
+      );
+    }
+    return this.activeBackend.getWorkspaceFileDiff(options);
+  }
+
+  listWorkItems(options: ListWorkItemsOptions): Promise<WorkItemsListResult> | WorkItemsListResult {
+    if (this.activeBackend.listWorkItems) {
+      return this.activeBackend.listWorkItems(options);
+    }
+    return { supported: false, items: [], counts: {} };
+  }
+
+  getWorkItem(options: GetWorkItemOptions): Promise<WorkItemDetail> | WorkItemDetail {
+    if (!this.activeBackend.getWorkItem) {
+      return Promise.reject(createDaemonError("UNSUPPORTED_BY_BACKEND", "Work items are not supported by this backend"));
+    }
+    return this.activeBackend.getWorkItem(options);
+  }
+
+  replyWorkItem(options: ReplyWorkItemOptions): Promise<WorkItemReplyResult> | WorkItemReplyResult {
+    if (!this.activeBackend.replyWorkItem) {
+      return Promise.reject(createDaemonError("UNSUPPORTED_BY_BACKEND", "Work items are not supported by this backend"));
+    }
+    return this.activeBackend.replyWorkItem(options);
+  }
+
+  readWorkItemAttachment(
+    options: ReadWorkItemAttachmentOptions,
+  ): Promise<WorkItemAttachmentContent> | WorkItemAttachmentContent {
+    if (!this.activeBackend.readWorkItemAttachment) {
+      return Promise.reject(
+        createDaemonError("UNSUPPORTED_BY_BACKEND", "Work item attachments are not supported by this backend"),
+      );
+    }
+    return this.activeBackend.readWorkItemAttachment(options);
+  }
+
+  markWorkItemsOpened(options: MarkWorkItemsOpenedOptions): Promise<{ seenEventId?: string }> | { seenEventId?: string } {
+    if (!this.activeBackend.markWorkItemsOpened) {
+      return Promise.reject(createDaemonError("UNSUPPORTED_BY_BACKEND", "Work items are not supported by this backend"));
+    }
+    return this.activeBackend.markWorkItemsOpened(options);
+  }
+
+  getWorkItemsAttention(): WorkItemsAttentionSnapshot | null {
+    return this.activeBackend.getWorkItemsAttention?.() ?? null;
   }
 
   shutdown(): Promise<void> {

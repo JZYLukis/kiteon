@@ -8,8 +8,11 @@ import 'package:kiteon_client/kiteon_client.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
+import '../state/workspace_diff_controller.dart';
 import 'task_home_model.dart';
 import 'wide_layout_widgets.dart';
+import 'workspace_diff_sheet.dart';
+import 'workspace_meta_badges.dart';
 
 final RegExp _controlCharsRe = RegExp(r'[\x00-\x1f\x7f]');
 final RegExp _invalidGitRefCharsRe = RegExp(r'[\x00-\x1f\x7f\s~^:?*\[\\]');
@@ -238,6 +241,22 @@ Future<String?> showWorkspaceActionsSheet(
                       title: Text(strings.renameWorkspaceAction),
                       onTap: canModify ? () => Navigator.of(sheetCtx).pop('rename') : null,
                     ),
+                    if (controller.supportsWorkspaceDiffForWorkspace(workspace))
+                      ListTile(
+                        key: const Key('workspace_action_diff'),
+                        dense: true,
+                        leading: const Icon(Icons.difference_outlined, size: 19),
+                        title: Text(strings.workspaceDiffAction),
+                        onTap: () => Navigator.of(sheetCtx).pop('workspace_diff'),
+                      ),
+                    if (sanitizeWorkspaceReviewUrl(workspace.reviewBadge?.url) != null)
+                      ListTile(
+                        key: const Key('workspace_action_copy_review'),
+                        dense: true,
+                        leading: const Icon(Icons.link_outlined, size: 19),
+                        title: Text(strings.copyReviewLinkAction),
+                        onTap: () => Navigator.of(sheetCtx).pop('copy_review'),
+                      ),
                     ListTile(
                       key: const Key('workspace_action_copy_path'),
                       dense: true,
@@ -245,21 +264,22 @@ Future<String?> showWorkspaceActionsSheet(
                       title: Text(strings.copyWorkspacePathAction),
                       onTap: () => Navigator.of(sheetCtx).pop('copy_path'),
                     ),
-                    ListTile(
-                      key: const Key('workspace_action_archive'),
-                      dense: true,
-                      enabled: canModify,
-                      leading: Icon(
-                        Icons.archive_outlined,
-                        size: 19,
-                        color: canModify ? c.destructive : null,
+                    if (!workspace.isAssistant)
+                      ListTile(
+                        key: const Key('workspace_action_archive'),
+                        dense: true,
+                        enabled: canModify,
+                        leading: Icon(
+                          Icons.archive_outlined,
+                          size: 19,
+                          color: canModify ? c.destructive : null,
+                        ),
+                        title: Text(
+                          strings.archiveWorkspaceAction,
+                          style: TextStyle(color: canModify ? c.destructive : null),
+                        ),
+                        onTap: canModify ? () => Navigator.of(sheetCtx).pop('archive') : null,
                       ),
-                      title: Text(
-                        strings.archiveWorkspaceAction,
-                        style: TextStyle(color: canModify ? c.destructive : null),
-                      ),
-                      onTap: canModify ? () => Navigator.of(sheetCtx).pop('archive') : null,
-                    ),
                     const SizedBox(height: 6),
                   ],
                 ),
@@ -351,6 +371,7 @@ Future<void> runWorkspaceActionsFlow(
   required ValueChanged<String> onNotice,
   required Future<void> Function(WorkspaceDescriptor workspace)
       onCreateTabInWorkspace,
+  bool codeHighlightEnabled = true,
 }) async {
   final action = await showWorkspaceActionsSheet(
     context,
@@ -363,6 +384,25 @@ Future<void> runWorkspaceActionsFlow(
           .where((w) => w.workspaceId == workspace.workspaceId)
           .firstOrNull ??
       workspace;
+  if (action == 'workspace_diff') {
+    await showWorkspaceDiffSheet(
+      context: context,
+      controller: controller.workspaceDiffController,
+      targetKey: WorkspaceDiffController.targetKey(
+        hostKey: controller.activeHostKey,
+        workspaceId: liveWorkspace.workspaceId,
+      ),
+      strings: strings,
+      workspaceId: liveWorkspace.workspaceId,
+      title: liveWorkspace.title,
+      codeHighlightEnabled: codeHighlightEnabled,
+    );
+    return;
+  }
+  if (action == 'copy_review') {
+    await copySafeReviewUrl(context, liveWorkspace.reviewBadge?.url, strings);
+    return;
+  }
   if (action == 'copy_path') {
     unawaited(
       Clipboard.setData(ClipboardData(text: liveWorkspace.cwd))
@@ -381,7 +421,7 @@ Future<void> runWorkspaceActionsFlow(
       strings: strings,
       onNotice: onNotice,
     );
-  } else if (action == 'archive') {
+  } else if (action == 'archive' && !liveWorkspace.isAssistant) {
     await runArchiveWorkspaceFlow(
       context,
       controller: controller,

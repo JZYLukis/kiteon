@@ -472,8 +472,8 @@ class DraggableJumpOrb extends StatefulWidget {
 }
 
 class _DraggableJumpOrbState extends State<DraggableJumpOrb> {
-  static const double _orbSize = 40.0;
-  static const double _orbMargin = 12.0;
+  static const double _orbSize = 34.0;
+  static const double _orbMargin = 6.0;
 
   Offset? _fabDragging;
   int? _fabPointer;
@@ -531,21 +531,21 @@ class _DraggableJumpOrbState extends State<DraggableJumpOrb> {
               children: [
                 Center(
                   child:
-                      Icon(Icons.arrow_downward, size: 18, color: c.foreground),
+                      Icon(Icons.arrow_downward, size: 16, color: c.foreground),
                 ),
                 Positioned(
-                  right: 1,
-                  bottom: 1,
+                  right: 0,
+                  bottom: 0,
                   child: Container(
-                    width: 14,
-                    height: 14,
+                    width: 12,
+                    height: 12,
                     decoration: BoxDecoration(
                       color: c.sidebar,
                       shape: BoxShape.circle,
                       border: Border.all(color: c.card, width: 1),
                     ),
                     child: Icon(Icons.more_horiz,
-                        size: 10, color: c.foregroundSubtle),
+                        size: 8.5, color: c.foregroundSubtle),
                   ),
                 ),
               ],

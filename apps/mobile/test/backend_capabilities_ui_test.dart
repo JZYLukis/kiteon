@@ -273,6 +273,7 @@ class _CapFakeClient extends KiteonClient {
     String text, {
     String? clientMessageId,
     List<PromptImageAttachment> attachments = const [],
+    String? delivery,
   }) async {
     sentPrompts.add((text: text, attachments: attachments));
   }

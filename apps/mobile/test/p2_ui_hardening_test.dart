@@ -169,6 +169,7 @@ class _HardeningFakeClient extends KiteonClient {
     String text, {
     List<PromptImageAttachment> attachments = const [],
     String? clientMessageId,
+    String? delivery,
   }) async {
     if (failSendPrompt) {
       throw KiteonClientException('Send rejected by backend', code: 'SEND_ERR');

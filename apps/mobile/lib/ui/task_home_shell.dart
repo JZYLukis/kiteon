@@ -12,9 +12,12 @@ import '../core/system_gestures.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
+import '../state/work_item_controller.dart';
+import 'assistant_workspace_section.dart';
 import 'backend_capability_card.dart';
 import 'companion_inspector_pane.dart';
 import 'conversation_pane.dart';
+import 'home_needs_attention_strip.dart';
 import 'host_switcher_sheet.dart';
 import 'multi_pane_cockpit.dart';
 import 'qr_scan_page.dart';
@@ -23,6 +26,7 @@ import 'task_home_dialogs.dart';
 import 'task_home_list_items.dart';
 import 'task_home_model.dart';
 import 'usage_quick_sheet.dart';
+import 'work_item_detail_sheet.dart';
 import 'workspace_dialogs.dart';
 
 /// Primary Task Home shell supporting collapsible time-bucket grouping
@@ -1117,6 +1121,7 @@ class _TaskHomeShellState extends State<TaskHomeShell>
         onNotice: _showNotice,
         onCreateTabInWorkspace: (ws) =>
             _showCreateThreadDialog(lockedWorkspace: ws),
+        codeHighlightEnabled: widget.codeHighlightEnabled,
       );
 
   void _acknowledgeCapabilityBanner(
@@ -2016,6 +2021,28 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                   ),
                 );
               },
+              onInspectWorkItem: (itemRef) {
+                final tid = ctrl.selectedThreadId;
+                final th = tid != null ? ctrl.threadById(tid) : null;
+                final wsId = th?.workspaceId;
+                if (tid == null || wsId == null || wsId.isEmpty) return;
+                if (itemRef != null && itemRef.isNotEmpty) {
+                  unawaited(ctrl.workItemController.openItem(
+                    itemRef: itemRef,
+                    workspaceId: wsId,
+                    threadId: tid,
+                    force: true,
+                  ));
+                }
+                unawaited(ctrl.workItemController.markOpened(workspaceId: wsId));
+                _openInspector(
+                  CompanionInspectorState(
+                    threadId: tid,
+                    tab: CompanionInspectorTab.items,
+                    selectedWorkItemRef: itemRef,
+                  ),
+                );
+              },
               onInPaneOverlayChanged: (active) {
                 _inPaneOverlayActive = active;
               },
@@ -2278,6 +2305,64 @@ class _TaskHomeShellState extends State<TaskHomeShell>
               ],
             ),
           ),
+          HomeNeedsAttentionStrip(
+            controller: ctrl,
+            strings: s,
+            now: widget.homeNow,
+            onOpenThread: (t) {
+              _closeSearch();
+              unawaited(ctrl.selectThread(t.threadId));
+            },
+            onOpenWorkItem: (item) {
+              _closeSearch();
+              final wsId = item.workspaceId ?? '';
+              final isWide = MediaQuery.sizeOf(context).width >= 600;
+              if (isWide && !_isMultiPane && wsId.isNotEmpty) {
+                unawaited(ctrl.selectWorkspace(wsId));
+                final tid = ctrl.selectedThreadId ??
+                    ctrl.threads
+                        .where((t) => t.workspaceId == wsId)
+                        .firstOrNull
+                        ?.threadId;
+                if (tid != null) {
+                  unawaited(ctrl.workItemController.openItem(
+                    itemRef: item.itemId,
+                    workspaceId: wsId,
+                    threadId: tid,
+                    force: true,
+                  ));
+                  unawaited(
+                    ctrl.workItemController.markOpened(workspaceId: wsId),
+                  );
+                  _openInspector(
+                    CompanionInspectorState(
+                      threadId: tid,
+                      tab: CompanionInspectorTab.items,
+                      selectedWorkItemRef: item.itemId,
+                    ),
+                  );
+                  return;
+                }
+              }
+              if (wsId.isEmpty) return;
+              unawaited(ctrl.workItemController.openItem(
+                itemRef: item.itemId,
+                workspaceId: wsId,
+                threadId: item.originThreadId,
+                force: true,
+              ));
+              unawaited(showWorkItemDetailSheet(
+                context: context,
+                controller: ctrl.workItemController,
+                workspaceId: wsId,
+                threadId: item.originThreadId,
+                strings: s,
+                initialItemRef: item.itemId,
+                onOpenThread: (tid) => unawaited(ctrl.selectThread(tid)),
+                codeHighlightEnabled: widget.codeHighlightEnabled,
+              ));
+            },
+          ),
           Expanded(
             child: RefreshIndicator.adaptive(
               key: const Key('thread_list_refresh'),
@@ -2425,7 +2510,45 @@ class _TaskHomeShellState extends State<TaskHomeShell>
                                             )
                                         : null,
                                   ),
-                                TaskHomeItemKind.workspace => compact
+                                TaskHomeItemKind.assistantsHeader =>
+                                  AssistantSectionHeader(
+                                    strings: s,
+                                    count: item.count,
+                                    running: item.running,
+                                    waiting: item.waiting,
+                                    collapsed: item.collapsed,
+                                    compact: compact,
+                                    onToggle: () => _toggleGroupCollapsed(
+                                        kAssistantsSectionGroupKey),
+                                  ),
+                                TaskHomeItemKind.workspace =>
+                                  item.workspace!.isAssistant
+                                      ? AssistantWorkspaceRow(
+                                          workspace: item.workspace!,
+                                          threads: item.workspaceThreads,
+                                          strings: s,
+                                          running: item.running,
+                                          waiting: item.waiting,
+                                          unread: item.unread,
+                                          needsAttention: ctrl.workItemController
+                                              .needsAttentionForWorkspace(
+                                                item.workspace!.workspaceId,
+                                              ),
+                                          compact: compact,
+                                          selected: item.workspace!.workspaceId ==
+                                              (ctrl.selectedWorkspaceId ??
+                                                  ctrl.activeWorkspace
+                                                      ?.workspaceId),
+                                          onTap: () {
+                                            _closeSearch();
+                                            unawaited(ctrl.selectWorkspace(
+                                                item.workspace!.workspaceId));
+                                          },
+                                          onLongPress: () => unawaited(
+                                              _showWorkspaceActionsSheet(
+                                                  ctrl, item.workspace!, s)),
+                                        )
+                                      : compact
                                     ? TaskHomeCompactWorkspaceRow(
                                         item: item,
                                         selected: item.workspace!.workspaceId ==
@@ -2623,6 +2746,7 @@ class _TaskHomeViewCaches {
   Map<String, int> _homeVisibleCounts = const {};
   Set<String> _homeFullyExpanded = const {};
   Set<String> _homeUnread = const {};
+  Map<String, int> _homeWorkItemAttention = const {};
   DateTime? _homeNow;
   int _homeDayStamp = -1;
   bool _homeIsZh = false;
@@ -2657,6 +2781,8 @@ class _TaskHomeViewCaches {
     final workspaces = controller.workspaces;
     final hierarchy = controller.workspaceHierarchySupported;
     final unread = controller.unreadThreadIds;
+    final workItemAtt =
+        controller.workItemController.attention?.byWorkspace ?? const {};
     final ref = (now ?? DateTime.now()).toLocal();
     final dayStamp = ref.year * 10000 + ref.month * 100 + ref.day;
 
@@ -2672,7 +2798,8 @@ class _TaskHomeViewCaches {
         setEquals(_homeCollapsed, collapsedGroups) &&
         mapEquals(_homeVisibleCounts, groupVisibleCounts) &&
         setEquals(_homeFullyExpanded, fullyExpandedGroups) &&
-        setEquals(_homeUnread, unread)) {
+        setEquals(_homeUnread, unread) &&
+        mapEquals(_homeWorkItemAttention, workItemAtt)) {
       return _homeItems;
     }
 
@@ -2693,6 +2820,7 @@ class _TaskHomeViewCaches {
       groupVisibleCounts: groupVisibleCounts,
       fullyExpandedGroups: fullyExpandedGroups,
       unreadThreadIds: unread,
+      workItemNeedsAttentionByWorkspace: workItemAtt,
       query: query,
       now: now,
     );
@@ -2706,6 +2834,7 @@ class _TaskHomeViewCaches {
     _homeVisibleCounts = Map<String, int>.of(groupVisibleCounts);
     _homeFullyExpanded = Set<String>.of(fullyExpandedGroups);
     _homeUnread = Set<String>.of(unread);
+    _homeWorkItemAttention = Map<String, int>.of(workItemAtt);
     _homeNow = now;
     _homeDayStamp = dayStamp;
     _homeIsZh = strings.isZh;

@@ -810,6 +810,7 @@ class DemoKiteonClient extends KiteonClient {
     String text, {
     List<PromptImageAttachment> attachments = const [],
     String? clientMessageId,
+    String? delivery,
   }) async {
     _requireConnected();
     final thread = _threads[threadId];

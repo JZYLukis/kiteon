@@ -83,7 +83,15 @@ function wrapWebSocketTransport(ws: WebSocket): KiteonTransportSocket {
       });
     },
     onClose(handler: () => void): void {
-      ws.on("close", handler);
+      ws.on("close", (code: number, reason: Buffer) => {
+        if (code !== 1000 && code !== 1001 && code !== 1005) {
+          const safeReason = reason.length > 0 ? reason.toString("utf8").slice(0, 120) : "";
+          console.warn(
+            `[kiteon-daemon] WS closed abnormally (code=${code}${safeReason ? `, reason=${safeReason}` : ""})`,
+          );
+        }
+        handler();
+      });
     },
     onError(handler: () => void): void {
       ws.on("error", handler);

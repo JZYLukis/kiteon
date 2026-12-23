@@ -893,3 +893,45 @@ test("adversarial review regressions: built-in modules, 204 emptyReturnsObject, 
   assert.equal(c2.commit(), true);
   assert.equal(med.has("t1", "p1"), false);
 });
+
+test("timeline: prependEvents enforces maxRetainedBytes and stays strictly above evictedUpToSeq", () => {
+  // 1) maxRetainedBytes cap
+  const byteTl = new BridgeThreadTimeline({
+    syncEpochPrefix: "b",
+    initialSeq: 100,
+    maxRetainedEvents: 50,
+    maxRetainedBytes: 420,
+  });
+  byteTl.append({ threadId: "t1", segmentId: "s1", kind: "message_chunk", payload: { text: "tail-".padEnd(100, "x") } });
+  const initialBytes = byteTl.retainedBytes;
+  const prepended = byteTl.prependEvents([
+    { ts: 1, threadId: "t1", segmentId: "s1", kind: "message_chunk", payload: { text: "old-1-".padEnd(100, "a") } },
+    { ts: 2, threadId: "t1", segmentId: "s1", kind: "message_chunk", payload: { text: "old-2-".padEnd(100, "b") } },
+    { ts: 3, threadId: "t1", segmentId: "s1", kind: "message_chunk", payload: { text: "old-3-".padEnd(100, "c") } },
+  ]);
+  assert.equal(prepended.length, 1, "Must keep only newest older item that fits in maxRetainedBytes");
+  assert.equal(byteTl.retainedBytes <= 420, true, `retainedBytes ${byteTl.retainedBytes} must not exceed 420`);
+  assert.equal(byteTl.retainedBytes > initialBytes, true);
+  assert.equal(byteTl.events[0]!.seq, 100);
+  assert.equal(byteTl.events[1]!.seq, 101);
+  // Subsequent append must NOT immediately evict the prepended item due to budget overshoot
+  assert.equal(byteTl.evictedUpToSeq, 0);
+
+  // 2) _evictedUpToSeq lower bound
+  const evTl = new BridgeThreadTimeline({
+    syncEpochPrefix: "e",
+    maxRetainedEvents: 2,
+    maxRetainedBytes: 64 * 1024,
+  });
+  evTl.append({ threadId: "t1", segmentId: "s1", kind: "message_chunk", payload: { text: "1" } });
+  evTl.append({ threadId: "t1", segmentId: "s1", kind: "message_chunk", payload: { text: "2" } });
+  evTl.append({ threadId: "t1", segmentId: "s1", kind: "message_chunk", payload: { text: "3" } });
+  evTl.append({ threadId: "t1", segmentId: "s1", kind: "message_chunk", payload: { text: "4" } });
+  assert.equal(evTl.evictedUpToSeq, 2);
+  assert.equal(evTl.events[0]!.seq, 3);
+  const blocked = evTl.prependEvents([
+    { ts: 0, threadId: "t1", segmentId: "s1", kind: "message_chunk", payload: { text: "stale" } },
+  ]);
+  assert.equal(blocked.length, 0, "Must never prepend at or below evictedUpToSeq");
+  assert.equal(evTl.events[0]!.seq > evTl.evictedUpToSeq, true);
+});

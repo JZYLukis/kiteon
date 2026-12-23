@@ -15,7 +15,7 @@
 
 **Kiteon** 是一个开源（**Apache-2.0**）、本地优先的**端到端加密移动端 AI 编码遥控舱**——既照顾直板手机的单栏专注体验，也面向平板与折叠屏展开态提供多窗格并发指挥；就像攥在手里的加密风筝线，AI 编码代理继续在你电脑上运行，你离开工位后随时在手机上掌控。
 
-- **Kiteon Daemon（电脑端多连接器中枢）**：运行在你本机电脑上，共享一套 Ed25519 主机身份与同一个配对二维码，可单开或同时挂载官方桌面桥接（`--backend paseo`、`--backend opencode`、`--backend qwen`）与标准 ACP CLI/适配器（`agy acp`、`zcode-acp` 及 10 个开箱即用的国际/国产预设）。
+- **Kiteon Daemon（电脑端多连接器中枢）**：运行在你本机电脑上，共享一套 Ed25519 主机身份与同一个配对二维码，可单开或同时挂载官方桌面桥接（`--backend paseo`、`--backend opencode`、`--backend qwen`、`--backend orca`）与标准 ACP CLI/适配器（`agy acp`、`zcode-acp` 及 10 个开箱即用的国际/国产预设）。
 - **Kiteon Mobile（Flutter 原生客户端）**：所有代理会话、代码 Diff 与权限审批均经强制 **`kiteon-e2ee-v1`** 走你的 Kiteon Daemon（局域网直连或个人自部署零知识盲中继；零遥测、无静默后台外连，用户主动配置或触发的外部辅助能力完全可控，详见 [SECURITY.md](SECURITY.md)），并根据实时 `BackendCapabilitiesSnapshot` 自动适配界面控件。
 
 ### 当前验证边界
@@ -25,12 +25,12 @@
 | 模块 / 平台 | 验证层级 | 说明 |
 | :--- | :--- | :--- |
 | **原生 ACP（`agy acp`、`zcode-acp`）与 Paseo 桥接** | **实机已验证（Live-Verified）** | 已在真实本机宿主、Wi-Fi 局域网与 4G/5G 自部署盲中继上端到端验证 |
-| **OpenCode（`opencode serve`）与 Qwen Code（`qwen serve`）桥接** | **官方协议契约已测（Contract-Tested）** | 严格按官方开源协议实现并通过本地 Mock 服务端 + E2EE 契约测试（真实上游 nightly 集成计划在 `v1.1` 补齐） |
+| **OpenCode（`opencode serve`）、Qwen Code（`qwen serve`）与 Orca 桥接** | **官方协议契约已测（Contract-Tested）** | 严格按官方开源协议实现并通过本地 Mock 服务端 + E2EE 契约测试（Orca 支持在向导/控制台一键连接本机 CLI 并保留手动 `orca://pair` 兜底，已支持 Wave 1 工作项 / `待你确认` 与只读附件预览，以及 Wave 2 动态卡片 `"N 条更新"` 折叠分组、列表内联快捷回复与首页统一 `待你确认` 栏） |
 | **10 个内置 ACP CLI 预设** | **开放协议标准** | 基于标准 stdio ACP 自动发现与拉起（支持 Windows `.cmd` 无 Shell 安全解包与工作区沙箱 `fs`） |
 | **桌面端发行包** | **Windows 零环境独立版 + 跨平台便携包** | Windows x64 独立包（内置 OpenJS 签名 Node 22）已实测；macOS / Linux 便携包需本机 Node 22+ |
 | **Android 移动端** | **已签名 GitHub Release APK** | 提供分 ABI 侧载安装包（`arm64-v8a` / `armeabi-v7a` / `x86_64`），暂未上架 Google Play / F-Droid |
 | **iOS 移动端** | **实验性源码树** | 源码位于 `apps/mobile/ios/`，暂不提供预编译 `.ipa` 或 App Store 签名分发 |
-| **安全与依赖合规** | **自动化门禁（尚无第三方外部审计）** | 跨语言 E2EE 黄金向量测试、`174` 项依赖许可审计（零传染性 GPL/AGPL，含 2 项已审计非传染例外见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)）、官方 Apache-2.0 `LICENSE` 原文校验；尚未委托独立第三方安全审计 |
+| **安全与依赖合规** | **自动化门禁（尚无第三方外部审计）** | 跨语言 E2EE 黄金向量测试、`185` 项依赖许可审计（零传染性 GPL/AGPL，含 2 项已审计非传染例外见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)）、官方 Apache-2.0 `LICENSE` 原文校验；尚未委托独立第三方安全审计 |
 
 > 各连接器的详细支持/不支持项请参阅 [标准后端接入能力矩阵（docs/backend-capability-matrix.md）](docs/backend-capability-matrix.md)。
 
@@ -54,6 +54,7 @@ flowchart LR
     Paseo["Paseo 桥接 (--backend paseo)<br/>仅本机回环 ws://127.0.0.1:6767/ws"]
     OpenCode["OpenCode 桥接 (--backend opencode)<br/>官方 HTTP REST + SSE (http://127.0.0.1:4096)"]
     Qwen["Qwen Code 桥接 (--backend qwen)<br/>阿里官方 qwen serve HTTP/SSE (http://127.0.0.1:4170)"]
+    Orca["Orca 桥接 (--backend orca)<br/>配对式 E2EE v2 WS 结构化 RPC"]
   end
 
   Mobile -- "在家 Wi-Fi 优先直连" --> LAN --> Daemon
@@ -62,6 +63,7 @@ flowchart LR
   Daemon --> Paseo
   Daemon --> OpenCode
   Daemon --> Qwen
+  Daemon --> Orca
 ```
 
 ---
@@ -92,8 +94,8 @@ flowchart LR
 
 ## 核心特性
 
-- **开放标准、合规可审计**：仅对接官方 CLI / ACP 标准入口（`agy acp`、`zcode-acp`、覆盖 Claude / Codex / OpenCode / Qwen / Kimi / Qoder / CodeBuddy / iFlow / Trae / DeepSeek Harness `dsh` 的 10 个官方标准 ACP 预设，以及与核心零耦合的桌面桥接 `@kiteon/bridge-paseo`、`@kiteon/bridge-opencode` 与 `@kiteon/bridge-qwen`，并按连接器如实标注验证层级）；绝不逆向私有协议，不打包闭源二进制，零遥测埋点。
-- **单 Daemon 多后端聚合（[ADR 0008](docs/adr/0008-single-daemon-multi-backend-aggregation.md)）**：同一套 Ed25519 主机身份与同一个配对二维码即可同时挂载多个连接器（如 `--backends paseo,opencode,qwen,acp` 或在 `127.0.0.1` 控制台多选启用），支持单连接器故障隔离与后台自动恢复。
+- **开放标准、合规可审计**：仅对接官方 CLI / ACP 标准入口（`agy acp`、`zcode-acp`、覆盖 Claude / Codex / OpenCode / Qwen / Kimi / Qoder / CodeBuddy / iFlow / Trae / DeepSeek Harness `dsh` 的 10 个官方标准 ACP 预设，以及与核心零耦合的桌面桥接 `@kiteon/bridge-paseo`、`@kiteon/bridge-opencode`、`@kiteon/bridge-qwen` 与 `@kiteon/bridge-orca`，并按连接器如实标注验证层级）；绝不逆向私有协议，不打包闭源二进制，零遥测埋点。
+- **单 Daemon 多后端聚合（[ADR 0008](docs/adr/0008-single-daemon-multi-backend-aggregation.md)）**：同一套 Ed25519 主机身份与同一个配对二维码即可同时挂载多个连接器（如 `--backends paseo,opencode,qwen,orca,acp` 或在 `127.0.0.1` 控制台多选启用），支持单连接器故障隔离与后台自动恢复。
 - **按能力自适应的透明移动端体验**：移动端经 E2EE 实时读取 `BackendCapabilitiesSnapshot`——日常界面默认静默隐藏当前后端不支持的控件（如图片附件、跨引擎交接或工作区标签页），同时在连接详情中提供一键可查的**实时后端能力卡片**与一次性透明摘要横幅。
 - **强制应用层端到端加密（`kiteon-e2ee-v1`）**：固定 Ed25519 主机身份公钥 + 临时 X25519 密钥协商 + HKDF-SHA256 + AES-256-GCM 递增 nonce 认证加密。配对令牌仅通过握手摘要 HMAC 证明，绝不明文上行。
 - **零开发者服务器的远程连接（`@kiteon/relay`）**：支持按引导自部署到个人 **Cloudflare Workers Durable Objects**（免费/付费版通用）或自建 **Docker** 容器。移动端采用局域网 `150 ms` 抢跑 + 盲中继竞速，在家秒走局域网、出门自动切至零知识中继，中继链路零明文泄露。
@@ -131,7 +133,8 @@ flowchart LR
 | **Paseo 桌面桥接（`--backend paseo`）** | **实机已验证** — 通过官方 Apache-2.0 `@getpaseo/client` 连接本机回环 `ws://127.0.0.1:6767/ws` |
 | **OpenCode 服务桥接（`--backend opencode`）** | **官方协议契约已测** — 通过官方 MIT HTTP REST + SSE 接口连接本机 `opencode serve`（`http://127.0.0.1:4096` 或 `https://`，零第三方运行时依赖） |
 | **Qwen Code 服务桥接（`--backend qwen`）** | **官方协议契约已测** — 通过阿里官方 Apache-2.0 HTTP REST + 按会话 SSE EventBus（`Last-Event-ID`）连接本机 `qwen serve`（`http://127.0.0.1:4170` 或 `https://`，零第三方运行时依赖） |
-| **多后端聚合（`--backends ...`）** | 单台 `Kiteon Daemon` 可同时挂载多个连接器（如 `--backends paseo,opencode,qwen,acp`），手机扫码一次即可统一掌控 |
+| **Orca 桌面桥接（`--backend orca`）** | **官方协议契约已测** — 通过配对式 E2EE v2 WebSocket（`ws://127.0.0.1:6768`，向导/控制台一键连接本机 CLI 直达扫码或手动 `orca://pair` 兜底，零 PTY、零私有文件读取、只读工作区 Git Diff）接入本机 Orca 结构化 `agentSession.*` RPC |
+| **多后端聚合（`--backends ...`）** | 单台 `Kiteon Daemon` 可同时挂载多个连接器（如 `--backends paseo,opencode,qwen,orca,acp`），手机扫码一次即可统一掌控 |
 | **自部署盲中继（`@kiteon/relay`）** | Cloudflare Workers Durable Objects（免费/付费版通用）或挂载 TLS（`wss://`）的 Docker / Node 22+ |
 | **移动端 — Android（`apps/mobile`）** | Flutter 3.x / Android（`arm64-v8a` / `armeabi-v7a` / `x86_64`）；支持 `< 600dp` 单栏与 `>= 600dp` 双栏 |
 | **移动端 — iOS（`apps/mobile/ios`）** | 实验性源码树，暂不提供预编译安装包或 App Store 签名分发 |
@@ -149,6 +152,7 @@ flowchart LR
 | [`packages/bridges/paseo`](packages/bridges/paseo/README.md) | 可选、与核心零耦合的 Paseo 桌面桥接后端（`--backend paseo`，实机已验证）。 |
 | [`packages/bridges/opencode`](packages/bridges/opencode) | 可选、与核心零耦合、零第三方依赖的 OpenCode Server 桥接后端（`--backend opencode`，官方协议契约已测）。 |
 | [`packages/bridges/qwen`](packages/bridges/qwen) | 可选、与核心零耦合、零第三方依赖的 Qwen Code Server 桥接后端（`--backend qwen`，官方协议契约已测）。 |
+| [`packages/bridges/orca`](packages/bridges/orca/README.md) | 可选、与核心零耦合的 Orca 桌面桥接后端，走两步配对式 E2EE v2 结构化 RPC（`--backend orca`，官方协议契约已测）。 |
 | [`packages/relay`](packages/relay/README.zh-CN.md) | 无状态零知识 E2EE 盲中继，支持 Cloudflare Workers Durable Objects 与 Docker 自部署。 |
 | [`apps/mobile/packages/kiteon_client`](apps/mobile/packages/kiteon_client) | 与 UI 彻底解耦的纯 Dart 客户端包，封装 `kiteon-e2ee-v1`、配对 URI、LAN/中继竞速与递增 `seq` 同步。 |
 | [`apps/mobile`](apps/mobile) | Flutter 原生移动端（窄屏单栏 / 宽屏双栏、中英双语、纯 Apache-2.0 CameraX + ZXing 本地扫码配对）。 |

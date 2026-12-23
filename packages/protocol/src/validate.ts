@@ -30,9 +30,97 @@ import {
   VERIFICATION_TIERS,
   VerificationTier,
 } from "./types.js";
+import {
+  MAX_ASYNC_QUESTION_ITEM_ID_CHARS,
+  MAX_QUEUE_EDIT_TEXT_BYTES,
+  MAX_QUEUE_MESSAGE_ID_CHARS,
+  QUEUE_ACTION_TYPES,
+  QueueActionType,
+  SEND_PROMPT_DELIVERIES,
+  SendPromptDelivery,
+} from "./queue-types.js";
+import {
+  BACKEND_EXTENSION_KEYS,
+  BackendCapabilityExtensions,
+  MAX_CAPABILITY_EXTENSION_KEYS,
+  MAX_WORKSPACE_DIFF_PATH_CHARS,
+  MAX_WORKSPACE_REVIEW_URL_CHARS,
+  WORKSPACE_CHANGE_AREAS,
+  WorkspaceChangeArea,
+} from "./workspace-diff-types.js";
+import { parseWorkItemClientMessage } from "./work-item-validate.js";
 
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+const WINDOWS_DRIVE_PREFIX_RE = /^[a-zA-Z]:/;
+const HTTP_SCHEME_WITH_SLASHES_RE = /^https?:\/\//i;
+const LEADING_WS_DASH_RE = /^\s*-/;
+const GIT_PATHSPEC_PREFIX_RE = /^:\(/;
 const INVALID_GIT_REF_CHARS_RE = /[\s~^:?*\[\\]/;
+
+function parseOptionalEntityId(raw: unknown, fieldName: string): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || raw.length > MAX_ENTITY_ID_CHARS || CONTROL_CHARS_RE.test(raw)) {
+    throw new Error(`${fieldName} must be a valid string <= ${MAX_ENTITY_ID_CHARS} chars`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    throw new Error(`${fieldName} must be a non-empty string <= ${MAX_ENTITY_ID_CHARS} chars`);
+  }
+  return trimmed;
+}
+
+export function parseWorkspaceRelativeFilePath(raw: unknown, fieldName: string): string {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_WORKSPACE_DIFF_PATH_CHARS) {
+    throw new Error(`${fieldName} must be a non-empty relative path <= ${MAX_WORKSPACE_DIFF_PATH_CHARS} chars`);
+  }
+  if (CONTROL_CHARS_RE.test(raw) || raw.trim().length === 0) {
+    throw new Error(`${fieldName} contains invalid characters`);
+  }
+  if (
+    LEADING_WS_DASH_RE.test(raw) ||
+    GIT_PATHSPEC_PREFIX_RE.test(raw) ||
+    raw.startsWith("/") ||
+    raw.startsWith("\\") ||
+    WINDOWS_DRIVE_PREFIX_RE.test(raw)
+  ) {
+    throw new Error(`${fieldName} must be a safe relative path`);
+  }
+  const segments = raw.split(/[\\/]/);
+  for (const seg of segments) {
+    if (
+      seg.length === 0 ||
+      seg === "." ||
+      seg === ".." ||
+      seg.endsWith(".") ||
+      seg.endsWith(" ")
+    ) {
+      throw new Error(`${fieldName} must not contain empty, trailing-dot/space, or traversal path segments`);
+    }
+  }
+  return segments.join("/");
+}
+
+export function sanitizeWorkspaceReviewUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_WORKSPACE_REVIEW_URL_CHARS ||
+    CONTROL_CHARS_RE.test(trimmed) ||
+    !HTTP_SCHEME_WITH_SLASHES_RE.test(trimmed)
+  ) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || !parsed.hostname) {
+      return undefined;
+    }
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
 
 function parseOptionalGitRef(raw: unknown, fieldName: string): string | undefined {
   if (raw === undefined) return undefined;
@@ -752,6 +840,16 @@ export function parseClientMessage(raw: unknown): ClientMessage {
       if (raw.text.trim().length === 0 && (!attachments || attachments.length === 0)) {
         throw new Error("send_prompt requires non-empty text or at least one attachment");
       }
+      let delivery: SendPromptDelivery | undefined;
+      if (raw.delivery !== undefined) {
+        if (
+          typeof raw.delivery !== "string" ||
+          !(SEND_PROMPT_DELIVERIES as readonly string[]).includes(raw.delivery)
+        ) {
+          throw new Error(`send_prompt invalid delivery: ${String(raw.delivery)}`);
+        }
+        delivery = raw.delivery as SendPromptDelivery;
+      }
       return {
         type: "send_prompt",
         reqId: raw.reqId,
@@ -759,6 +857,159 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         text: raw.text,
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
         ...(isNonEmptyString(raw.clientMessageId, 128) ? { clientMessageId: raw.clientMessageId } : {}),
+        ...(delivery !== undefined ? { delivery } : {}),
+      };
+    }
+    case "queue_action": {
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        raw.reqId.trim() !== raw.reqId ||
+        CONTROL_CHARS_RE.test(raw.reqId) ||
+        !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS) ||
+        raw.threadId.trim().length === 0 ||
+        raw.threadId.trim() !== raw.threadId ||
+        CONTROL_CHARS_RE.test(raw.threadId)
+      ) {
+        throw new Error("queue_action requires valid reqId and threadId");
+      }
+      if (
+        typeof raw.action !== "string" ||
+        !(QUEUE_ACTION_TYPES as readonly string[]).includes(raw.action)
+      ) {
+        throw new Error(`queue_action invalid action: ${String(raw.action)}`);
+      }
+      const action = raw.action as QueueActionType;
+      const isValidQueueMsgId = (val: unknown): val is string =>
+        typeof val === "string" &&
+        val.length > 0 &&
+        val.length <= MAX_QUEUE_MESSAGE_ID_CHARS &&
+        val.trim() === val &&
+        !CONTROL_CHARS_RE.test(val);
+
+      if (action === "resume") {
+        if (
+          raw.messageId !== undefined ||
+          raw.text !== undefined ||
+          raw.beforeMessageId !== undefined ||
+          raw.afterMessageId !== undefined
+        ) {
+          throw new Error("queue_action resume must not include messageId, text, beforeMessageId, or afterMessageId");
+        }
+        return {
+          type: "queue_action",
+          reqId: raw.reqId,
+          threadId: raw.threadId,
+          action,
+        };
+      }
+
+      if (!isValidQueueMsgId(raw.messageId)) {
+        throw new Error(
+          `queue_action ${action} requires a non-empty messageId <= ${MAX_QUEUE_MESSAGE_ID_CHARS} chars without control characters`,
+        );
+      }
+
+      if (action === "edit") {
+        if (
+          typeof raw.text !== "string" ||
+          raw.text.trim().length === 0 ||
+          /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(raw.text) ||
+          Buffer.byteLength(raw.text, "utf8") > MAX_QUEUE_EDIT_TEXT_BYTES
+        ) {
+          throw new Error("queue_action edit requires non-empty text within 256 KiB UTF-8 without control characters");
+        }
+        if (raw.beforeMessageId !== undefined || raw.afterMessageId !== undefined) {
+          throw new Error("queue_action edit must not include beforeMessageId or afterMessageId");
+        }
+        return {
+          type: "queue_action",
+          reqId: raw.reqId,
+          threadId: raw.threadId,
+          action,
+          messageId: raw.messageId,
+          text: raw.text,
+        };
+      }
+
+      if (raw.text !== undefined) {
+        throw new Error(`queue_action ${action} must not include text`);
+      }
+
+      if (action === "move") {
+        const hasBefore = raw.beforeMessageId !== undefined;
+        const hasAfter = raw.afterMessageId !== undefined;
+        if (hasBefore === hasAfter) {
+          throw new Error("queue_action move requires strictly one of beforeMessageId or afterMessageId");
+        }
+        if (hasBefore) {
+          if (raw.beforeMessageId !== null && !isValidQueueMsgId(raw.beforeMessageId)) {
+            throw new Error(
+              `queue_action move beforeMessageId must be null or a valid messageId <= ${MAX_QUEUE_MESSAGE_ID_CHARS} chars`,
+            );
+          }
+          return {
+            type: "queue_action",
+            reqId: raw.reqId,
+            threadId: raw.threadId,
+            action,
+            messageId: raw.messageId,
+            beforeMessageId: raw.beforeMessageId,
+          };
+        }
+        if (!isValidQueueMsgId(raw.afterMessageId)) {
+          throw new Error(
+            `queue_action move afterMessageId must be a valid messageId <= ${MAX_QUEUE_MESSAGE_ID_CHARS} chars`,
+          );
+        }
+        return {
+          type: "queue_action",
+          reqId: raw.reqId,
+          threadId: raw.threadId,
+          action,
+          messageId: raw.messageId,
+          afterMessageId: raw.afterMessageId,
+        };
+      }
+
+      if (raw.beforeMessageId !== undefined || raw.afterMessageId !== undefined) {
+        throw new Error(`queue_action ${action} must not include beforeMessageId or afterMessageId`);
+      }
+      return {
+        type: "queue_action",
+        reqId: raw.reqId,
+        threadId: raw.threadId,
+        action,
+        messageId: raw.messageId,
+      };
+    }
+    case "skip_async_question": {
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        raw.reqId.trim() !== raw.reqId ||
+        CONTROL_CHARS_RE.test(raw.reqId) ||
+        !isNonEmptyString(raw.threadId, MAX_ENTITY_ID_CHARS) ||
+        raw.threadId.trim().length === 0 ||
+        raw.threadId.trim() !== raw.threadId ||
+        CONTROL_CHARS_RE.test(raw.threadId)
+      ) {
+        throw new Error("skip_async_question requires valid reqId and threadId");
+      }
+      if (
+        typeof raw.itemId !== "string" ||
+        raw.itemId.length === 0 ||
+        raw.itemId.length > MAX_ASYNC_QUESTION_ITEM_ID_CHARS ||
+        raw.itemId.trim() !== raw.itemId ||
+        CONTROL_CHARS_RE.test(raw.itemId)
+      ) {
+        throw new Error(
+          `skip_async_question requires a non-empty itemId <= ${MAX_ASYNC_QUESTION_ITEM_ID_CHARS} chars without control characters`,
+        );
+      }
+      return {
+        type: "skip_async_question",
+        reqId: raw.reqId,
+        threadId: raw.threadId,
+        itemId: raw.itemId,
       };
     }
     case "cancel_turn":
@@ -865,8 +1116,78 @@ export function parseClientMessage(raw: unknown): ClientMessage {
         type: "get_capabilities",
         reqId: raw.reqId,
       };
-    default:
+    case "get_workspace_changes": {
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        raw.reqId.trim() !== raw.reqId ||
+        CONTROL_CHARS_RE.test(raw.reqId)
+      ) {
+        throw new Error("get_workspace_changes requires a valid reqId");
+      }
+      const workspaceId = parseOptionalEntityId(raw.workspaceId, "get_workspace_changes workspaceId");
+      const threadId = parseOptionalEntityId(raw.threadId, "get_workspace_changes threadId");
+      if (!workspaceId && !threadId) {
+        throw new Error("get_workspace_changes requires workspaceId or threadId");
+      }
+      if (raw.includeBranchCompare !== undefined && typeof raw.includeBranchCompare !== "boolean") {
+        throw new Error("get_workspace_changes includeBranchCompare must be a boolean");
+      }
+      const baseRef = parseOptionalGitRef(raw.baseRef, "get_workspace_changes baseRef");
+      return {
+        type: "get_workspace_changes",
+        reqId: raw.reqId,
+        ...(workspaceId !== undefined ? { workspaceId } : {}),
+        ...(threadId !== undefined ? { threadId } : {}),
+        ...(raw.includeBranchCompare !== undefined ? { includeBranchCompare: raw.includeBranchCompare } : {}),
+        ...(baseRef !== undefined ? { baseRef } : {}),
+      };
+    }
+    case "get_workspace_file_diff": {
+      if (
+        !isNonEmptyString(raw.reqId, 128) ||
+        raw.reqId.trim() !== raw.reqId ||
+        CONTROL_CHARS_RE.test(raw.reqId)
+      ) {
+        throw new Error("get_workspace_file_diff requires a valid reqId");
+      }
+      const workspaceId = parseOptionalEntityId(raw.workspaceId, "get_workspace_file_diff workspaceId");
+      const threadId = parseOptionalEntityId(raw.threadId, "get_workspace_file_diff threadId");
+      if (!workspaceId && !threadId) {
+        throw new Error("get_workspace_file_diff requires workspaceId or threadId");
+      }
+      const filePath = parseWorkspaceRelativeFilePath(raw.path, "get_workspace_file_diff path");
+      const oldPath =
+        raw.oldPath !== undefined
+          ? parseWorkspaceRelativeFilePath(raw.oldPath, "get_workspace_file_diff oldPath")
+          : undefined;
+      let area: WorkspaceChangeArea | undefined;
+      if (raw.area !== undefined) {
+        if (typeof raw.area !== "string" || !(WORKSPACE_CHANGE_AREAS as readonly string[]).includes(raw.area)) {
+          throw new Error(`get_workspace_file_diff invalid area: ${String(raw.area)}`);
+        }
+        area = raw.area as WorkspaceChangeArea;
+      }
+      if (raw.staged !== undefined && typeof raw.staged !== "boolean") {
+        throw new Error("get_workspace_file_diff staged must be a boolean");
+      }
+      const baseRef = parseOptionalGitRef(raw.baseRef, "get_workspace_file_diff baseRef");
+      return {
+        type: "get_workspace_file_diff",
+        reqId: raw.reqId,
+        ...(workspaceId !== undefined ? { workspaceId } : {}),
+        ...(threadId !== undefined ? { threadId } : {}),
+        path: filePath,
+        ...(area !== undefined ? { area } : {}),
+        ...(raw.staged !== undefined ? { staged: raw.staged } : {}),
+        ...(oldPath !== undefined ? { oldPath } : {}),
+        ...(baseRef !== undefined ? { baseRef } : {}),
+      };
+    }
+    default: {
+      const workItemMsg = parseWorkItemClientMessage(raw);
+      if (workItemMsg !== null) return workItemMsg;
       throw new Error(`Unknown client message type: ${raw.type}`);
+    }
   }
 }
 
@@ -888,6 +1209,32 @@ function isConnectorHealthStatus(v: unknown): v is ConnectorHealthStatus {
 
 function isVerificationTier(v: unknown): v is VerificationTier {
   return typeof v === "string" && (VERIFICATION_TIERS as readonly string[]).includes(v);
+}
+
+const KNOWN_EXTENSION_KEY_SET = new Set<string>(BACKEND_EXTENSION_KEYS);
+
+export function parseCapabilityExtensions(raw: unknown): BackendCapabilityExtensions | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    throw new Error("Capability extensions must be an object");
+  }
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_CAPABILITY_EXTENSION_KEYS) {
+    throw new Error(`Capability extensions allows at most ${MAX_CAPABILITY_EXTENSION_KEYS} keys`);
+  }
+  const out: BackendCapabilityExtensions = {};
+  let hasKnown = false;
+  for (const [key, val] of entries) {
+    if (FORBIDDEN_RECORD_KEYS.has(key)) continue;
+    if (typeof val !== "boolean") {
+      throw new Error(`Capability extension "${key}" must be a boolean`);
+    }
+    if (KNOWN_EXTENSION_KEY_SET.has(key)) {
+      out[key as keyof BackendCapabilityExtensions] = val;
+      hasKnown = true;
+    }
+  }
+  return hasKnown ? out : undefined;
 }
 
 function parseCapabilitiesMap(rawMap: unknown): BackendCapabilitiesMap {
@@ -971,6 +1318,7 @@ function parseConnectorSummary(raw: unknown): ConnectorCapabilitySummary {
     verificationTier = raw.verificationTier;
   }
   const capabilities = parseCapabilitiesMap(raw.capabilities);
+  const extensions = parseCapabilityExtensions(raw.extensions);
   return {
     connectorId: raw.connectorId.trim(),
     displayName: raw.displayName.trim(),
@@ -981,6 +1329,7 @@ function parseConnectorSummary(raw: unknown): ConnectorCapabilitySummary {
     deleteSemantics: raw.deleteSemantics,
     ...(verificationTier !== undefined ? { verificationTier } : {}),
     capabilities,
+    ...(extensions !== undefined ? { extensions } : {}),
   };
 }
 
@@ -1027,6 +1376,7 @@ export function parseBackendCapabilitiesSnapshot(raw: unknown): BackendCapabilit
   }
 
   const capabilities = parseCapabilitiesMap(raw.capabilities);
+  const extensions = parseCapabilityExtensions(raw.extensions);
   let connectors: ConnectorCapabilitySummary[] | undefined;
   if (raw.connectors !== undefined) {
     if (!Array.isArray(raw.connectors) || raw.connectors.length > 32) {
@@ -1044,6 +1394,7 @@ export function parseBackendCapabilitiesSnapshot(raw: unknown): BackendCapabilit
     deleteSemantics: raw.deleteSemantics,
     ...(verificationTier !== undefined ? { verificationTier } : {}),
     capabilities,
+    ...(extensions !== undefined ? { extensions } : {}),
     ...(connectors !== undefined ? { connectors } : {}),
   };
 }

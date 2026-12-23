@@ -512,6 +512,11 @@ void main() {
       // Open thread with context bar + mode pill + details card at 320x568 @ 2.0x.
       // Scroll into view first so midnight day-boundary group headers cannot push the row off 568dp.
       final uiRow = find.byKey(const Key('thread_row_demo_thr_ui'));
+      await tester.scrollUntilVisible(
+        uiRow,
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.ensureVisible(uiRow);
       await tester.pumpAndSettle();
       await tester.tap(uiRow);
@@ -624,7 +629,11 @@ void main() {
       await injected.disconnect();
       await tester.pumpAndSettle();
       expect(dropCtrl.isConnected, isFalse);
-      // Disconnected running thread now shows offline Queue instead of failing Stop!
+      // Disconnected running thread hides Stop; offline Queue shows only once user types a draft (LIVE-P2-01).
+      expect(find.byKey(const Key('cancel_turn_btn')), findsNothing);
+      expect(find.byKey(const Key('queue_prompt_btn')), findsNothing);
+      await tester.enterText(find.byKey(const Key('prompt_input_field')), 'Queued offline');
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('queue_prompt_btn')), findsOneWidget);
       expect(find.byKey(const Key('cancel_turn_btn')), findsNothing);
 

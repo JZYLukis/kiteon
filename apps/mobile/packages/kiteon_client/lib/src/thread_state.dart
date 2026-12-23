@@ -2,13 +2,18 @@ import 'dart:convert';
 
 import 'package:meta/meta.dart';
 
+import 'activity_card_types.dart';
 import 'protocol_types.dart';
+import 'queue_and_async_types.dart';
+import 'workspace_diff_types.dart';
 
 enum TimelineEntryKind {
   segmentDivider,
   userMessage,
   assistantTurn,
   toolCall,
+  interactionReceipt,
+  activityCard,
   error,
 }
 
@@ -335,6 +340,10 @@ class TimelineEntry {
     this.ts,
     this.thoughtEndedAt,
     this.completedAt,
+    this.receiptDevice,
+    this.receiptState,
+    this.receiptInteractionType,
+    this.activityCard,
   });
 
   final String id;
@@ -362,6 +371,10 @@ class TimelineEntry {
   final int? ts;
   final int? thoughtEndedAt;
   final int? completedAt;
+  final PermissionResolvedDevice? receiptDevice;
+  final String? receiptState; // resolved | cancelled
+  final String? receiptInteractionType; // permission | question | plan | mode
+  final ActivityCardPayload? activityCard;
 
   TimelineEntry copyWith({
     String? id,
@@ -382,6 +395,7 @@ class TimelineEntry {
     int? ts,
     int? thoughtEndedAt,
     int? completedAt,
+    ActivityCardPayload? activityCard,
   }) {
     return TimelineEntry(
       id: id ?? this.id,
@@ -409,6 +423,10 @@ class TimelineEntry {
       ts: ts ?? this.ts,
       thoughtEndedAt: thoughtEndedAt ?? this.thoughtEndedAt,
       completedAt: completedAt ?? this.completedAt,
+      receiptDevice: receiptDevice,
+      receiptState: receiptState,
+      receiptInteractionType: receiptInteractionType,
+      activityCard: activityCard ?? this.activityCard,
     );
   }
 
@@ -441,6 +459,11 @@ class TimelineEntry {
         if (ts != null) 'ts': ts,
         if (thoughtEndedAt != null) 'thoughtEndedAt': thoughtEndedAt,
         if (completedAt != null) 'completedAt': completedAt,
+        if (receiptDevice != null) 'receiptDevice': receiptDevice!.toJson(),
+        if (receiptState != null) 'receiptState': receiptState,
+        if (receiptInteractionType != null)
+          'receiptInteractionType': receiptInteractionType,
+        if (activityCard != null) 'activityCard': activityCard!.toJson(),
       };
 
   static TimelineEntry? tryFromJson(Map<String, Object?> json) {
@@ -515,6 +538,14 @@ class TimelineEntry {
           json['thoughtEndedAt'] is int ? json['thoughtEndedAt']! as int : null,
       completedAt:
           json['completedAt'] is int ? json['completedAt']! as int : null,
+      receiptDevice: PermissionResolvedDevice.tryFromJson(json['receiptDevice']),
+      receiptState: json['receiptState'] is String
+          ? json['receiptState']! as String
+          : null,
+      receiptInteractionType: json['receiptInteractionType'] is String
+          ? json['receiptInteractionType']! as String
+          : null,
+      activityCard: ActivityCardPayload.tryFromJson(json['activityCard']),
     );
   }
 }
@@ -536,6 +567,8 @@ class ThreadTimelineState {
   String _status = 'idle';
   String _title = '';
   SessionConfigSnapshot _config = const SessionConfigSnapshot();
+  ServerQueueSnapshot? _serverQueue;
+  AsyncQuestionNotice? _asyncQuestion;
   final List<TimelineEntry> _entries = [];
   final Map<String, PendingPermission> _pendingPermissions = {};
   final Map<String, int> _toolIndexById = {};
@@ -559,6 +592,8 @@ class ThreadTimelineState {
   String get status => _status;
   String get title => _title;
   SessionConfigSnapshot get config => _config;
+  ServerQueueSnapshot? get serverQueue => _serverQueue;
+  AsyncQuestionNotice? get asyncQuestion => _asyncQuestion;
   bool get isCachedPreview => _isCachedPreview;
   bool get canResumeIncremental => _canResumeIncremental;
   int get entryCount => _entries.length;
@@ -632,6 +667,8 @@ class ThreadTimelineState {
       ..clear()
       ..addAll(entries);
     _pendingPermissions.clear();
+    _serverQueue = null;
+    _asyncQuestion = null;
     _toolIndexById.clear();
     _subagentIndexById.clear();
     _activeAssistantIndex = null;
@@ -716,6 +753,8 @@ class ThreadTimelineState {
       _toolIndexById.clear();
       _subagentIndexById.clear();
       _activeAssistantIndex = null;
+      _serverQueue = null;
+      _asyncQuestion = null;
     }
     if (hasBatchEpoch) {
       _syncEpoch = batchEpoch;
@@ -749,6 +788,12 @@ class ThreadTimelineState {
       ..clear()
       ..addEntries(
           batch.pendingPermissions.map((p) => MapEntry(p.requestId, p)));
+    if (batch.hasServerQueue || shouldReset) {
+      _serverQueue = batch.serverQueue;
+    }
+    if (batch.hasAsyncQuestion || shouldReset) {
+      _asyncQuestion = batch.asyncQuestion;
+    }
     _revision += 1;
   }
 
@@ -1105,6 +1150,8 @@ class ThreadTimelineState {
         final recovered = p['recovered'] == true;
         if (isHandoff) {
           _pendingPermissions.clear();
+          _serverQueue = null;
+          _asyncQuestion = null;
           _config = const SessionConfigSnapshot();
           _status = 'idle';
         } else if (recovered && _status == 'error') {
@@ -1356,8 +1403,37 @@ class ThreadTimelineState {
       case 'permission_resolved':
         _lastSeq = event.seq;
         final reqId = p['requestId'];
+        PendingPermission? removed;
         if (reqId is String) {
-          _pendingPermissions.remove(reqId);
+          removed = _pendingPermissions.remove(reqId);
+        }
+        final receiptDevice =
+            PermissionResolvedDevice.tryFromJson(p['resolvedByDevice']);
+        final summaryLabel = p['summaryLabel'] is String
+            ? (p['summaryLabel']! as String).trim()
+            : null;
+        if (receiptDevice != null ||
+            (summaryLabel != null && summaryLabel.isNotEmpty)) {
+          final outcomeStr = p['outcome'] is String
+              ? p['outcome']! as String
+              : 'selected';
+          final stateStr = p['resolutionState'] is String
+              ? p['resolutionState']! as String
+              : (outcomeStr == 'cancelled' ? 'cancelled' : 'resolved');
+          final interactionType = p['interactionType'] is String
+              ? p['interactionType']! as String
+              : removed?.interactionType;
+          _entries.add(TimelineEntry(
+            id: 'receipt_${event.seq}_${reqId is String ? reqId : ''}',
+            seq: event.seq,
+            kind: TimelineEntryKind.interactionReceipt,
+            text: summaryLabel ?? '',
+            title: removed?.title,
+            ts: event.ts,
+            receiptDevice: receiptDevice,
+            receiptState: stateStr,
+            receiptInteractionType: interactionType,
+          ));
         }
         if (_pendingPermissions.isEmpty && _status == 'waiting_permission') {
           _status = 'running';
@@ -1471,6 +1547,26 @@ class ThreadTimelineState {
         _status = 'idle';
         return true;
 
+      case 'server_queue_updated':
+        final hasQueueKey = p.containsKey('items') ||
+            p.containsKey('pausedReason') ||
+            p.containsKey('nextMessageId') ||
+            p.containsKey('steeringMode');
+        final nextQueue = ServerQueueSnapshot.tryFromJson(p);
+        if (!hasQueueKey || nextQueue == null) return false;
+        _lastSeq = event.seq;
+        _serverQueue = nextQueue;
+        return true;
+
+      case 'async_question_updated':
+        if (!p.containsKey('question')) return false;
+        final rawQ = p['question'];
+        final nextQ = rawQ == null ? null : AsyncQuestionNotice.tryFromJson(rawQ);
+        if (rawQ != null && nextQ == null) return false;
+        _lastSeq = event.seq;
+        _asyncQuestion = nextQ;
+        return true;
+
       case 'error':
         _lastSeq = event.seq;
         // Finalize any open assistant blocks in the interrupted turn so measured
@@ -1504,6 +1600,34 @@ class ThreadTimelineState {
           ts: event.ts,
           completedAt: event.ts,
         ));
+        return true;
+
+      case 'activity_card':
+        final card = ActivityCardPayload.tryFromJson(p);
+        if (card == null) {
+          _lastSeq = event.seq;
+          return true;
+        }
+        final existingIdx = _entries.indexWhere(
+          (e) =>
+              e.kind == TimelineEntryKind.activityCard &&
+              e.activityCard?.cardId == card.cardId,
+        );
+        final nextEntry = TimelineEntry(
+          id: 'card_${card.cardId}',
+          seq: event.seq,
+          kind: TimelineEntryKind.activityCard,
+          title: card.title,
+          text: card.subtitle ?? card.body ?? '',
+          ts: card.timestamp > 0 ? card.timestamp : event.ts,
+          activityCard: card,
+        );
+        if (existingIdx >= 0) {
+          _entries[existingIdx] = nextEntry;
+        } else {
+          _entries.add(nextEntry);
+        }
+        _lastSeq = event.seq;
         return true;
 
       default:

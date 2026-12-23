@@ -4,7 +4,7 @@ import path from "node:path";
 import { assertStrictWebSocketUrl } from "@kiteon/protocol";
 import { DEFAULT_AGY_ENGINE } from "./core/daemon-core.js";
 
-export const SUPPORTED_DAEMON_BACKENDS = ["acp", "paseo", "opencode", "qwen"] as const;
+export const SUPPORTED_DAEMON_BACKENDS = ["acp", "paseo", "opencode", "qwen", "orca"] as const;
 export type DaemonBackendKind = (typeof SUPPORTED_DAEMON_BACKENDS)[number];
 
 export interface DaemonCliOptions {
@@ -20,6 +20,8 @@ export interface DaemonCliOptions {
   qwenUrl: string;
   qwenToken?: string;
   allowInsecureRemoteQwen: boolean;
+  orcaUrl?: string;
+  allowInsecureRemoteOrca: boolean;
   host: string;
   port: number;
   dataDir: string;
@@ -48,6 +50,7 @@ export const DEFAULT_PASEO_DAEMON_URL = "ws://127.0.0.1:6767/ws";
 export const DEFAULT_OPENCODE_URL = "http://127.0.0.1:4096";
 export const DEFAULT_OPENCODE_USERNAME = "opencode";
 export const DEFAULT_QWEN_SERVER_URL = "http://127.0.0.1:4170";
+export const DEFAULT_ORCA_WS_URL = "ws://127.0.0.1:6768";
 
 export function assertStrictHttpUrl(rawUrl: string, label: string): URL {
   let parsed: URL;
@@ -140,6 +143,8 @@ export function parseDaemonCliArgs(
     qwenUrl: env.KITEON_QWEN_URL?.trim() || DEFAULT_QWEN_SERVER_URL,
     qwenToken: env.QWEN_SERVER_TOKEN?.trim() || undefined,
     allowInsecureRemoteQwen: false,
+    orcaUrl: env.KITEON_ORCA_URL?.trim() || undefined,
+    allowInsecureRemoteOrca: false,
     host: env.KITEON_LOCAL_ONLY === "1" ? "127.0.0.1" : "0.0.0.0",
     port: 8765,
     dataDir: path.join(os.homedir(), ".kiteon", "daemon"),
@@ -170,6 +175,7 @@ export function parseDaemonCliArgs(
   if (env.KITEON_OPENCODE_URL?.trim()) args.explicitFlags.add("env:opencodeUrl");
   if (env.OPENCODE_SERVER_USERNAME?.trim()) args.explicitFlags.add("env:opencodeUsername");
   if (env.KITEON_QWEN_URL?.trim()) args.explicitFlags.add("env:qwenUrl");
+  if (env.KITEON_ORCA_URL?.trim()) args.explicitFlags.add("env:orcaUrl");
   if (env.KITEON_RELAY_URL?.trim()) args.explicitFlags.add("env:relayUrl");
   if (env.KITEON_LOCAL_ONLY === "1") args.explicitFlags.add("env:localOnly");
 
@@ -235,6 +241,14 @@ export function parseDaemonCliArgs(
     } else if (flag === "--allow-insecure-remote-qwen") {
       args.allowInsecureRemoteQwen = true;
       args.explicitFlags.add("--allow-insecure-remote-qwen");
+    } else if (flag === "--orca-url") {
+      const rawUrl = requireFlagValue(argv, i, flag).trim();
+      args.orcaUrl = assertStrictWebSocketUrl(rawUrl, "--orca-url").toString();
+      args.explicitFlags.add("--orca-url");
+      i += 1;
+    } else if (flag === "--allow-insecure-remote-orca") {
+      args.allowInsecureRemoteOrca = true;
+      args.explicitFlags.add("--allow-insecure-remote-orca");
     } else if (flag === "--host") {
       args.host = requireFlagValue(argv, i, flag);
       args.explicitFlags.add("--host");
@@ -368,6 +382,9 @@ export function parseDaemonCliArgs(
     args.qwenUrl = assertStrictHttpUrl(args.qwenUrl, "KITEON_QWEN_URL")
       .toString()
       .replace(/\/+$/, "");
+  }
+  if (args.orcaUrl) {
+    args.orcaUrl = assertStrictWebSocketUrl(args.orcaUrl, "KITEON_ORCA_URL").toString();
   }
 
   return args;

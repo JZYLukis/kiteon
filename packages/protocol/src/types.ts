@@ -1,3 +1,31 @@
+import type {
+  AsyncQuestionNotice,
+  QueueActionType,
+  SendPromptDelivery,
+  ServerQueueSnapshot,
+} from "./queue-types.js";
+import type {
+  BackendCapabilityExtensions,
+  WorkspaceCategory,
+  WorkspaceChangeArea,
+  WorkspaceReviewBadge,
+} from "./workspace-diff-types.js";
+import type {
+  WorkItemAttachmentKind,
+  WorkItemsAttentionSnapshot,
+} from "./work-item-types.js";
+
+export type {
+  AsyncQuestionNotice,
+  QueueActionType,
+  SendPromptDelivery,
+  ServerQueueItemState,
+  ServerQueuePauseReason,
+  ServerQueueSendMode,
+  ServerQueueSnapshot,
+  ServerQueuedMessageItem,
+} from "./queue-types.js";
+
 export const PROTOCOL_VERSION = 1 as const;
 
 export const ALLOWED_IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
@@ -160,6 +188,11 @@ export interface WorkspaceDescriptor {
   updatedAt?: number;
   connectorId?: string;
   connectorName?: string;
+  category?: WorkspaceCategory;
+  parentWorkspaceId?: string;
+  reviewBadge?: WorkspaceReviewBadge;
+  dirtyCount?: number;
+  unread?: boolean;
 }
 
 export interface WorkspaceDirectorySnapshot {
@@ -189,6 +222,8 @@ export interface ThreadSummary {
   // Optional multi-connector origin metadata (ADR 0008). Omitted in single-backend mode.
   connectorId?: string;
   connectorName?: string;
+  isHomeThread?: boolean;
+  workspaceCategory?: WorkspaceCategory;
 }
 
 export interface DiffContent {
@@ -347,6 +382,7 @@ export interface ConnectorCapabilitySummary {
   deleteSemantics: ThreadDeleteSemantics;
   verificationTier?: VerificationTier;
   capabilities: BackendCapabilitiesMap;
+  extensions?: BackendCapabilityExtensions;
 }
 
 export interface BackendCapabilitiesSnapshot {
@@ -358,6 +394,7 @@ export interface BackendCapabilitiesSnapshot {
   deleteSemantics: ThreadDeleteSemantics;
   verificationTier?: VerificationTier;
   capabilities: BackendCapabilitiesMap;
+  extensions?: BackendCapabilityExtensions;
   // Populated in Single-Daemon Multi-Backend Aggregation mode (ADR 0008); omitted in single-backend mode.
   connectors?: ConnectorCapabilitySummary[];
 }
@@ -385,6 +422,9 @@ export type ThreadEventKind =
   | "config_update"
   | "session_info"
   | "turn_completed"
+  | "server_queue_updated"
+  | "async_question_updated"
+  | "activity_card"
   | "error";
 
 export interface EventRecord {
@@ -455,6 +495,23 @@ export type ClientMessage =
       text: string;
       attachments?: PromptImageAttachment[];
       clientMessageId?: string;
+      delivery?: SendPromptDelivery;
+    }
+  | {
+      type: "queue_action";
+      reqId: string;
+      threadId: string;
+      action: QueueActionType;
+      messageId?: string;
+      text?: string;
+      beforeMessageId?: string | null;
+      afterMessageId?: string;
+    }
+  | {
+      type: "skip_async_question";
+      reqId: string;
+      threadId: string;
+      itemId: string;
     }
   | { type: "cancel_turn"; reqId: string; threadId: string }
   | {
@@ -471,7 +528,75 @@ export type ClientMessage =
   | { type: "set_mode"; reqId: string; threadId: string; modeId: string }
   | { type: "set_config_option"; reqId: string; threadId: string; configId: string; value: string }
   | { type: "get_usage"; reqId: string; forceRefresh?: boolean }
-  | { type: "get_capabilities"; reqId: string };
+  | { type: "get_capabilities"; reqId: string }
+  | {
+      type: "get_workspace_changes";
+      reqId: string;
+      workspaceId?: string;
+      threadId?: string;
+      includeBranchCompare?: boolean;
+      baseRef?: string;
+    }
+  | {
+      type: "get_workspace_file_diff";
+      reqId: string;
+      workspaceId?: string;
+      threadId?: string;
+      path: string;
+      area?: WorkspaceChangeArea;
+      staged?: boolean;
+      oldPath?: string;
+      baseRef?: string;
+    }
+  | {
+      type: "list_work_items";
+      reqId: string;
+      workspaceId?: string;
+      threadId?: string;
+      ownerId?: string;
+      needsAttentionOnly?: boolean;
+      closedCursor?: string;
+      closedOnly?: boolean;
+    }
+  | {
+      type: "get_work_item";
+      reqId: string;
+      itemRef: string;
+      workspaceId?: string;
+      threadId?: string;
+      ownerId?: string;
+      beforeCursor?: string;
+    }
+  | {
+      type: "reply_work_item";
+      reqId: string;
+      itemId: string;
+      workspaceId?: string;
+      threadId?: string;
+      text: string;
+      promptId?: string;
+      skippedIndices?: number[];
+      plainComment?: boolean;
+      clientRequestId?: string;
+    }
+  | {
+      type: "read_work_item_attachment";
+      reqId: string;
+      itemId: string;
+      workspaceId?: string;
+      threadId?: string;
+      attachmentRef: string;
+      kind: WorkItemAttachmentKind;
+      offset?: number;
+      length?: number;
+    }
+  | {
+      type: "mark_work_items_opened";
+      reqId: string;
+      workspaceId?: string;
+      ownerId?: string;
+      seenEventId?: string;
+    };
 
 export interface ThreadHistoryPage {
   threadId: string;
@@ -503,12 +628,20 @@ export type DaemonMessage =
       fullReset?: boolean;
       hasOlder?: boolean;
       historyCursor?: string;
+      serverQueue?: ServerQueueSnapshot;
+      asyncQuestion?: AsyncQuestionNotice | null;
     }
   | { type: "event"; event: EventRecord }
   | { type: "thread_updated"; thread: ThreadSummary }
   | { type: "thread_deleted"; threadId: string }
   | { type: "engines_updated"; engines: EngineDescriptor[]; defaultEngineId: string }
-  | { type: "workspaces_updated"; projects: ProjectDescriptor[]; workspaces: WorkspaceDescriptor[] };
+  | { type: "workspaces_updated"; projects: ProjectDescriptor[]; workspaces: WorkspaceDescriptor[] }
+  | {
+      type: "work_items_updated";
+      attention: WorkItemsAttentionSnapshot;
+      changedWorkspaceIds?: string[];
+      changedItemIds?: string[];
+    };
 
 // ---------------------------------------------------------------------------
 // Pairing URI Payload

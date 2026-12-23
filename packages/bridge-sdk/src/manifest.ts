@@ -277,7 +277,7 @@ export function parseConnectorManifest(
 
 export function validateExternalBridgePackageConfig(
   raw: unknown,
-  reservedConnectorIds: ReadonlySet<string> = new Set(["acp", "paseo", "opencode", "qwen"]),
+  reservedConnectorIds: ReadonlySet<string> = new Set(["acp", "paseo", "opencode", "qwen", "orca"]),
 ): ExternalBridgePackageConfig {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("Each externalBridge entry must be an object");

@@ -790,46 +790,55 @@ class _CreateThreadDialogState extends State<CreateThreadDialog> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: engines.map((eng) {
-                        final selected = activeEng?.id == eng.id;
-                        return ChoiceChip(
-                          key: Key('new_thread_engine_${eng.id}'),
-                          label: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 210),
-                            child: Text(
-                              isMultiConnector &&
-                                      (eng.connectorName?.isNotEmpty == true ||
-                                          eng.connectorId?.isNotEmpty == true)
-                                  ? '${eng.name} · ${eng.connectorName ?? eng.connectorId}'
-                                  : (eng.isDefault
-                                      ? '${eng.id} (${s.defaultEngineTag})'
-                                      : eng.id),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: AppType.uiXs,
-                                fontFamily: 'monospace',
-                                fontWeight: selected
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
+                    LayoutBuilder(
+                      builder: (context, chipConstraints) {
+                        final chipMaxW = chipConstraints.maxWidth.isFinite
+                            ? math.max(120.0, chipConstraints.maxWidth - 60.0)
+                            : 320.0;
+                        return Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: engines.map((eng) {
+                            final selected = activeEng?.id == eng.id;
+                            return ChoiceChip(
+                              key: Key('new_thread_engine_${eng.id}'),
+                              label: ConstrainedBox(
+                                constraints: BoxConstraints(maxWidth: chipMaxW),
+                                child: Text(
+                                  isMultiConnector &&
+                                          (eng.connectorName?.isNotEmpty ==
+                                                  true ||
+                                              eng.connectorId?.isNotEmpty ==
+                                                  true)
+                                      ? '${eng.name} · ${eng.connectorName ?? eng.connectorId}'
+                                      : (eng.isDefault
+                                          ? '${eng.id} (${s.defaultEngineTag})'
+                                          : eng.id),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    fontFamily: 'monospace',
+                                    fontWeight: selected
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                  ),
+                                ),
                               ),
-                            ),
-                          ),
-                          selected: selected,
-                          onSelected: (_) {
-                            _modelFilterController.clear();
-                            setState(() {
-                              _selectedEngineId = eng.id;
-                              _modelFilter = '';
-                              _selectedModelByEngine.putIfAbsent(
-                                  eng.id, () => eng.preferredModelId);
-                            });
-                          },
+                              selected: selected,
+                              onSelected: (_) {
+                                _modelFilterController.clear();
+                                setState(() {
+                                  _selectedEngineId = eng.id;
+                                  _modelFilter = '';
+                                  _selectedModelByEngine.putIfAbsent(
+                                      eng.id, () => eng.preferredModelId);
+                                });
+                              },
+                            );
+                          }).toList(growable: false),
                         );
-                      }).toList(growable: false),
+                      },
                     ),
                   ],
                   if (activeEng != null &&

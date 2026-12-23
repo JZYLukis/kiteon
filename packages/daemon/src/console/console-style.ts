@@ -452,6 +452,12 @@ body {
   margin: 10px 0 14px;
 }
 
+@media (min-width: 960px) {
+  .backend-choice {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 640px) {
   .backend-choice {
     grid-template-columns: 1fr;
@@ -538,6 +544,23 @@ body {
 .log-warn { color: #fcd34d; }
 .log-error { color: #fca5a5; }
 .log-meta { color: #94a3b8; margin-right: 6px; }
+
+.orca-panel-wrap { margin-top: 12px; }
+.orca-panel-header { display: flex; justify-content: space-between; align-items: center; }
+.orca-local-box { border: 1px solid var(--accent-border); background: var(--accent-soft); border-radius: var(--radius-sm); padding: 12px; margin-top: 10px; }
+.orca-manual-summary { cursor: pointer; font-size: 13px; font-weight: 500; color: var(--text-secondary); }
+.orca-disc-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.orca-preview-box { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-top: 8px; }
+.orca-warn { color: var(--danger-text); font-weight: 600; margin-top: 6px; }
+.orca-fingerprint { letter-spacing: 0.06em; }
+.orca-row { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+.orca-row .input { flex: 1; min-width: 0; }
+.orca-row .btn { flex-shrink: 0; white-space: nowrap; }
+.orca-hint { margin-top: 4px; color: var(--text-muted, #64748b); }
+.orca-feedback-ok { color: var(--ok-text, #15803d); font-weight: 500; }
+.orca-feedback-err { color: var(--danger-text); font-weight: 500; }
+.orca-mt-4 { margin-top: 4px; }
+.orca-mt-6 { margin-top: 6px; }
 
 .toast {
   position: fixed;
@@ -1295,6 +1318,13 @@ export const CONSOLE_APP_HTML = `<!doctype html>
             </div>
             <div class="small" id="t-choice-qwen-desc">Bridges your local qwen serve HTTP/SSE server (Apache-2.0) for shared Web Shell &harr; mobile sessions.</div>
           </button>
+          <button class="choice-card" id="choice-orca" type="button" aria-pressed="false">
+            <div class="row-between">
+              <strong id="t-choice-orca-title">Orca Desktop Bridge</strong>
+              <span class="pill pill-ok" id="t-choice-orca-tag">Live Desktop Continuity</span>
+            </div>
+            <div class="small" id="t-choice-orca-desc">Bridges structured Orca sessions over paired E2EE v2 WebSocket with zero private files.</div>
+          </button>
         </div>
 
         <div id="paseo-settings" class="hidden">
@@ -1364,6 +1394,10 @@ export const CONSOLE_APP_HTML = `<!doctype html>
             <input type="checkbox" id="qwen-insecure-check" />
             <span id="t-qwen-insecure">Allow non-loopback http:// Qwen Server URL (not recommended)</span>
           </label>
+        </div>
+
+        <div id="orca-settings" class="hidden">
+          <div id="orca-pairing-panel"></div>
         </div>
 
         <div id="acp-settings">
@@ -1529,6 +1563,7 @@ RELAY_ACCESS_TOKEN="replace-with-strong-secret" docker compose up -d --build</di
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/console-orca.js"></script>
   <script src="/console.js"></script>
 </body>
 </html>

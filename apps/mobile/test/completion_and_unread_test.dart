@@ -152,6 +152,7 @@ class _ControllableClient extends KiteonClient {
     String text, {
     String? clientMessageId,
     List<PromptImageAttachment> attachments = const [],
+    String? delivery,
   }) async {}
 
   @override

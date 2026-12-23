@@ -4,7 +4,7 @@
 Builds a self-contained, zero-clone portable bundle (`.zip` and `.tar.gz`,
 requiring only Node.js 22+) containing `@kiteon/daemon`, `@kiteon/protocol`,
 `@kiteon/adapter-sdk`, `@kiteon/bridge-sdk`, `@kiteon/adapter-zcode`, `@kiteon/bridge-paseo`,
-`@kiteon/bridge-opencode`, `@kiteon/bridge-qwen`, production-only runtime `node_modules/`, self-hosted
+`@kiteon/bridge-opencode`, `@kiteon/bridge-qwen`, `@kiteon/bridge-orca`, production-only runtime `node_modules/`, self-hosted
 `@kiteon/relay` deploy files, and double-click / CLI launchers for Windows,
 macOS, and Linux.
 
@@ -49,6 +49,7 @@ BUNDLED_WORKSPACES: Tuple[Tuple[str, str], ...] = (
     ("@kiteon/bridge-paseo", "packages/bridges/paseo"),
     ("@kiteon/bridge-opencode", "packages/bridges/opencode"),
     ("@kiteon/bridge-qwen", "packages/bridges/qwen"),
+    ("@kiteon/bridge-orca", "packages/bridges/orca"),
 )
 
 # Forbidden path fragments that must never ship inside a public portable bundle
@@ -446,6 +447,8 @@ What happens on launch:
 3. Use the browser console to scan the pairing QR code, auto-discover local hosts
    (Paseo Desktop Bridge, OpenCode Server Bridge, Qwen Code Server Bridge, agy,
    zcode-acp, or standard ACP CLIs such as Qwen, Kimi, Qoder, CodeBuddy, iFlow, Trae),
+   pair Orca Desktop Bridge (click "One-Click Connect Local Orca" in the wizard or console
+   -> scan QR directly; or expand manual `orca://pair` paste for remote/no-CLI hosts),
    mount one or multiple connectors simultaneously (`--backends ...`),
    configure your personal Blind Relay (`relay/` is bundled here for Cloudflare Workers
    or Docker), and inspect the live Backend Capability Card.
@@ -1165,9 +1168,11 @@ def smoke_test_extracted_bundle(zip_path: Path, semver: str) -> None:
                     "import * as p from '@kiteon/bridge-paseo';"
                     "import * as o from '@kiteon/bridge-opencode';"
                     "import * as q from '@kiteon/bridge-qwen';"
+                    "import * as r from '@kiteon/bridge-orca';"
                     "if (typeof p.createPaseoBridgeBackend !== 'function' || "
                     "typeof o.createOpenCodeBridgeBackend !== 'function' || "
-                    "typeof q.createQwenBridgeBackend !== 'function') process.exit(2);"
+                    "typeof q.createQwenBridgeBackend !== 'function' || "
+                    "typeof r.createOrcaBridgeBackend !== 'function') process.exit(2);"
                 ),
             ],
             cwd=str(root),

@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+import '../core/config_option_l10n.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/session_controller.dart';
 import 'brand_logo.dart';
+import 'composer_dual_control_pills.dart';
 import 'task_home_model.dart';
 import 'wide_layout_widgets.dart';
 
@@ -169,8 +171,13 @@ Future<void> showModePickerSheet({
           final config = timeline?.config ?? const SessionConfigSnapshot();
           final canMutate = controller.isConnected && stillSameThread;
 
-          final modeOpt =
-              config.configOptions.where((o) => o.category == 'mode' || o.id == 'mode').firstOrNull;
+          final dualControls = hasDualPlanPermissionControls(config);
+          final modeOpt = dualControls
+              ? findPermissionConfigOption(config)
+              : config.configOptions.where((o) => o.category == 'mode' || o.id == 'mode').firstOrNull;
+          final currentSelection = dualControls
+              ? (modeOpt?.currentValue ?? '')
+              : (config.currentModeId ?? '');
           final modeChoices = modeOpt != null && modeOpt.options.isNotEmpty
               ? modeOpt.options.map((o) => (id: o.value, label: strings.localizeModeName(o.value, o.name))).toList(growable: false)
               : [
@@ -190,8 +197,52 @@ Future<void> showModePickerSheet({
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (dualControls) ...[
+                      Builder(
+                        builder: (_) {
+                          final planOpt = findPlanConfigOption(config);
+                          final isPlan =
+                              planOpt?.currentValue.toLowerCase() == 'plan';
+                          if (planOpt == null) return const SizedBox.shrink();
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                strings.dualControlPlanHeading,
+                                style: const TextStyle(
+                                  fontSize: AppType.uiLg,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              SwitchListTile(
+                                key: const Key('mode_sheet_plan_switch'),
+                                contentPadding: EdgeInsets.zero,
+                                value: isPlan,
+                                title: Text(strings.dualControlPlanLabel),
+                                onChanged: !canMutate
+                                    ? null
+                                    : (next) {
+                                        controller.setConfigOption(
+                                          planOpt.id,
+                                          next
+                                              ? 'plan'
+                                              : nextPlanToggleValue(planOpt),
+                                          threadId: origThreadId,
+                                        );
+                                      },
+                              ),
+                              const SizedBox(height: 10),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
                     Text(
-                      strings.modeLabel,
+                      dualControls
+                          ? strings.dualControlPermissionHeading
+                          : strings.modeLabel,
                       style: const TextStyle(fontSize: AppType.uiLg, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 8),
@@ -202,10 +253,9 @@ Future<void> showModePickerSheet({
                         for (final choice in modeChoices)
                           Builder(
                             builder: (_) {
-                              final selected = config.currentModeId == choice.id;
-                              final lower = choice.id.toLowerCase();
+                              final selected = currentSelection == choice.id;
                               final isYolo =
-                                  lower == 'yolo' || lower == 'full_access' || lower == 'bypasspermissions';
+                                  isDangerousPermissionMode(choice.id);
                               final desc = strings.localizeModeDescription(choice.id);
                               return Material(
                                 color: selected ? c.selected : Colors.transparent,
@@ -217,10 +267,18 @@ Future<void> showModePickerSheet({
                                       ? null
                                       : () {
                                           Navigator.of(sheetCtx).pop();
-                                          controller.setMode(
-                                            choice.id,
-                                            threadId: origThreadId,
-                                          );
+                                          if (dualControls && modeOpt != null) {
+                                            controller.setConfigOption(
+                                              modeOpt.id,
+                                              choice.id,
+                                              threadId: origThreadId,
+                                            );
+                                          } else {
+                                            controller.setMode(
+                                              choice.id,
+                                              threadId: origThreadId,
+                                            );
+                                          }
                                         },
                                   child: Padding(
                                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -454,7 +512,7 @@ Future<void> showSessionControlsSheet({
                       ],
                       for (final opt in otherOptions) ...[
                         const SizedBox(height: 14),
-                        _GroupHeader(opt.name),
+                        _GroupHeader(localizeConfigOptionName(opt, strings)),
                         const SizedBox(height: 6),
                         Wrap(
                           spacing: 8,
@@ -466,7 +524,11 @@ Future<void> showSessionControlsSheet({
                                 label: ConstrainedBox(
                                   constraints: const BoxConstraints(maxWidth: 240),
                                   child: Text(
-                                    val.name,
+                                    localizeConfigOptionValue(
+                                      opt,
+                                      val,
+                                      strings,
+                                    ),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(

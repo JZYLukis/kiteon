@@ -1,6 +1,6 @@
 # ADR 0010: Official Entry Points & Data-Source Neutrality
 
-- **Status**: Proposed (awaiting maintainer approval)
+- **Status**: Accepted
 - **Date**: 2026-12-05
 - **Deciders**: Maintainer
 - **Related**:

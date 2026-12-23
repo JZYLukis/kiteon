@@ -64,6 +64,31 @@ export function loadQwenBridgeModule(): Promise<QwenBridgeModuleLike> {
   return loadBuiltinBridgeModule<QwenBridgeModuleLike>("qwen");
 }
 
+export interface OrcaBridgeModuleLike {
+  createOrcaBridgeBackend(options: {
+    dataDir: string;
+    daemonName?: string;
+    identityHost?: KiteonDaemonIdentityHost;
+    orcaUrl?: string;
+    allowInsecureRemote?: boolean;
+    allowUnpaired?: boolean;
+    defaultEngineId?: string;
+    onLog?: (level: "info" | "warn" | "error", message: string) => void;
+  }): Promise<KiteonSessionBackend>;
+  parseOrcaPairingInput(rawInput: string, options?: { allowInsecureRemote?: boolean }): unknown;
+  runOrcaPairingHandshake(parsed: unknown, options?: { allowInsecureRemote?: boolean; timeoutMs?: number }): Promise<unknown>;
+  readOrcaPairingCredentials(dataDir: string): unknown;
+  saveOrcaPairingCredentials(dataDir: string, creds: unknown): unknown;
+  deleteOrcaPairingCredentials(dataDir: string): boolean;
+  readOrcaPairingFileHash(dataDir: string): string;
+  toPublicOrcaPairingStatus(creds: unknown): Record<string, unknown>;
+  extractOrcaSecrets(creds: unknown): string[];
+}
+
+export function loadOrcaBridgeModule(): Promise<OrcaBridgeModuleLike> {
+  return loadBuiltinBridgeModule<OrcaBridgeModuleLike>("orca");
+}
+
 export interface BuiltAcpEngineMetadata {
   config: AcpEngineConfig;
   verification: "gate0_verified" | "unverified_custom";
@@ -198,6 +223,25 @@ export async function createSingleBackendForKind(
       ...(secrets.qwenToken ? { qwenToken: secrets.qwenToken } : {}),
       allowInsecureRemote: config.qwen.allowInsecureRemote,
       ...(config.acp.defaultEngineId ? { defaultEngineId: config.acp.defaultEngineId } : {}),
+    });
+  }
+
+  if (kind === "orca") {
+    const bridgeMod = await loadOrcaBridgeModule();
+    // Keep allowUnpaired aligned with DaemonHub.unpairOrcaSerialized: when "orca" is the only
+    // built-in backend (even alongside enabled externalBridges, since enabledBackends cannot be []),
+    // allow booting cleanly in unpaired state instead of throwing ORCA_UNPAIRED.
+    const allowUnpaired =
+      config.enabledBackends.length === 1 && config.enabledBackends[0] === "orca";
+    return bridgeMod.createOrcaBridgeBackend({
+      dataDir,
+      daemonName: config.daemonName,
+      identityHost,
+      ...(config.orca.url ? { orcaUrl: config.orca.url } : {}),
+      allowInsecureRemote: config.orca.allowInsecureRemote,
+      allowUnpaired,
+      ...(config.acp.defaultEngineId ? { defaultEngineId: config.acp.defaultEngineId } : {}),
+      ...(params.onLog ? { onLog: params.onLog } : {}),
     });
   }
 

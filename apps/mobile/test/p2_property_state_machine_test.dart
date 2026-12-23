@@ -398,6 +398,7 @@ class _PropFakeClient extends KiteonClient {
     String text, {
     List<PromptImageAttachment> attachments = const [],
     String? clientMessageId,
+    String? delivery,
   }) async {}
 
   @override

@@ -1,5 +1,8 @@
 import 'package:meta/meta.dart';
 
+import 'queue_and_async_types.dart';
+import 'workspace_diff_types.dart';
+
 const int kiteonProtocolVersion = 1;
 
 const List<String> allowedImageMimeTypes = [
@@ -603,6 +606,11 @@ class WorkspaceDescriptor {
     this.updatedAt,
     this.connectorId,
     this.connectorName,
+    this.category,
+    this.parentWorkspaceId,
+    this.reviewBadge,
+    this.dirtyCount,
+    this.unread = false,
   });
 
   final String workspaceId;
@@ -617,8 +625,14 @@ class WorkspaceDescriptor {
   final int? updatedAt;
   final String? connectorId;
   final String? connectorName;
+  final String? category; // project | assistant
+  final String? parentWorkspaceId;
+  final WorkspaceReviewBadge? reviewBadge;
+  final int? dirtyCount;
+  final bool unread;
 
   bool get isWorktree => kind == 'worktree';
+  bool get isAssistant => category == 'assistant';
 
   WorkspaceDescriptor copyWith({
     String? title,
@@ -628,6 +642,11 @@ class WorkspaceDescriptor {
     int? updatedAt,
     String? connectorId,
     String? connectorName,
+    String? category,
+    String? parentWorkspaceId,
+    WorkspaceReviewBadge? reviewBadge,
+    int? dirtyCount,
+    bool? unread,
   }) =>
       WorkspaceDescriptor(
         workspaceId: workspaceId,
@@ -642,6 +661,11 @@ class WorkspaceDescriptor {
         updatedAt: updatedAt ?? this.updatedAt,
         connectorId: connectorId ?? this.connectorId,
         connectorName: connectorName ?? this.connectorName,
+        category: category ?? this.category,
+        parentWorkspaceId: parentWorkspaceId ?? this.parentWorkspaceId,
+        reviewBadge: reviewBadge ?? this.reviewBadge,
+        dirtyCount: dirtyCount ?? this.dirtyCount,
+        unread: unread ?? this.unread,
       );
 
   Map<String, Object?> toJson() => {
@@ -660,6 +684,12 @@ class WorkspaceDescriptor {
           'connectorId': connectorId,
         if (connectorName != null && connectorName!.isNotEmpty)
           'connectorName': connectorName,
+        if (category != null && category!.isNotEmpty) 'category': category,
+        if (parentWorkspaceId != null && parentWorkspaceId!.isNotEmpty)
+          'parentWorkspaceId': parentWorkspaceId,
+        if (reviewBadge != null) 'reviewBadge': reviewBadge!.toJson(),
+        if (dirtyCount != null) 'dirtyCount': dirtyCount,
+        if (unread) 'unread': true,
       };
 
   factory WorkspaceDescriptor.fromJson(Map<String, Object?> json) {
@@ -669,6 +699,12 @@ class WorkspaceDescriptor {
     final kind = rawKind == 'worktree' ? 'worktree' : 'directory';
     final cwd = _optString(json, 'cwd') ?? '.';
     final title = _optString(json, 'title')?.trim();
+    final rawCategory = _optString(json, 'category');
+    final category =
+        (rawCategory == 'assistant' || rawCategory == 'project')
+            ? rawCategory
+            : null;
+    final rawDirty = _optInt(json, 'dirtyCount');
     return WorkspaceDescriptor(
       workspaceId: id,
       title: (title != null && title.isNotEmpty) ? title : id,
@@ -682,6 +718,11 @@ class WorkspaceDescriptor {
       updatedAt: _optInt(json, 'updatedAt'),
       connectorId: _optTrimmedString(json, 'connectorId'),
       connectorName: _optTrimmedString(json, 'connectorName'),
+      category: category,
+      parentWorkspaceId: _optTrimmedString(json, 'parentWorkspaceId'),
+      reviewBadge: WorkspaceReviewBadge.tryFromJson(json['reviewBadge']),
+      dirtyCount: rawDirty != null && rawDirty >= 0 ? rawDirty : null,
+      unread: json['unread'] == true,
     );
   }
 }
@@ -757,6 +798,8 @@ class ThreadSummary {
     this.branch,
     this.connectorId,
     this.connectorName,
+    this.isHomeThread = false,
+    this.workspaceCategory,
   });
 
   final String threadId;
@@ -776,6 +819,10 @@ class ThreadSummary {
   final String? branch;
   final String? connectorId;
   final String? connectorName;
+  final bool isHomeThread;
+  final String? workspaceCategory; // project | assistant
+
+  bool get isAssistantThread => workspaceCategory == 'assistant';
 
   ThreadSummary copyWith({
     String? title,
@@ -790,6 +837,8 @@ class ThreadSummary {
     String? branch,
     String? connectorId,
     String? connectorName,
+    bool? isHomeThread,
+    String? workspaceCategory,
   }) =>
       ThreadSummary(
         threadId: threadId,
@@ -809,6 +858,8 @@ class ThreadSummary {
         branch: branch ?? this.branch,
         connectorId: connectorId ?? this.connectorId,
         connectorName: connectorName ?? this.connectorName,
+        isHomeThread: isHomeThread ?? this.isHomeThread,
+        workspaceCategory: workspaceCategory ?? this.workspaceCategory,
       );
 
   Map<String, Object?> toJson() => {
@@ -835,12 +886,19 @@ class ThreadSummary {
           'connectorId': connectorId,
         if (connectorName != null && connectorName!.isNotEmpty)
           'connectorName': connectorName,
+        if (isHomeThread) 'isHomeThread': true,
+        if (workspaceCategory != null && workspaceCategory!.isNotEmpty)
+          'workspaceCategory': workspaceCategory,
       };
 
   factory ThreadSummary.fromJson(Map<String, Object?> json) {
     final rawWsKind = _optString(json, 'workspaceKind');
     final wsKind = (rawWsKind == 'directory' || rawWsKind == 'worktree')
         ? rawWsKind
+        : null;
+    final rawWsCat = _optString(json, 'workspaceCategory');
+    final wsCat = (rawWsCat == 'assistant' || rawWsCat == 'project')
+        ? rawWsCat
         : null;
     return ThreadSummary(
       threadId: _reqString(json, 'threadId'),
@@ -860,6 +918,8 @@ class ThreadSummary {
       branch: _optTrimmedString(json, 'branch'),
       connectorId: _optTrimmedString(json, 'connectorId'),
       connectorName: _optTrimmedString(json, 'connectorName'),
+      isHomeThread: json['isHomeThread'] == true,
+      workspaceCategory: wsCat,
     );
   }
 }
@@ -1200,17 +1260,22 @@ class ConfigOption {
 
   factory ConfigOption.fromJson(Map<String, Object?> json) {
     final rawOpts = json['options'];
+    final parsedOpts = <ConfigOptionValue>[];
+    if (rawOpts is List) {
+      for (final m in rawOpts.whereType<Map<Object?, Object?>>()) {
+        try {
+          parsedOpts.add(ConfigOptionValue.fromJson(_castMap(m)));
+        } on FormatException {
+          // Skip malformed optional option value rather than tearing down the session.
+        }
+      }
+    }
     return ConfigOption(
       id: _reqString(json, 'id'),
       name: _reqString(json, 'name'),
       category: _optString(json, 'category'),
       currentValue: _optString(json, 'currentValue') ?? '',
-      options: rawOpts is List
-          ? rawOpts
-              .whereType<Map<Object?, Object?>>()
-              .map((m) => ConfigOptionValue.fromJson(_castMap(m)))
-              .toList(growable: false)
-          : const [],
+      options: parsedOpts,
     );
   }
 }
@@ -1674,6 +1739,7 @@ class ConnectorCapabilitySummary {
     required this.deleteSemantics,
     required this.capabilities,
     this.verificationTier,
+    this.extensions,
     this.error,
   });
 
@@ -1686,6 +1752,7 @@ class ConnectorCapabilitySummary {
   final ThreadDeleteSemantics deleteSemantics;
   final VerificationTier? verificationTier;
   final BackendCapabilitiesMap capabilities;
+  final BackendCapabilityExtensions? extensions;
 
   bool get isOnline => status == ConnectorHealthStatus.online;
   bool get isLiveDesktop => continuityMode == BackendContinuityMode.liveDesktop;
@@ -1701,6 +1768,7 @@ class ConnectorCapabilitySummary {
         if (verificationTier != null)
           'verificationTier': verificationTier!.wireValue,
         'capabilities': capabilities.toJson(),
+        if (extensions != null) 'extensions': extensions!.toJson(),
       };
 
   factory ConnectorCapabilitySummary.fromJson(Map<String, Object?> json) {
@@ -1731,6 +1799,7 @@ class ConnectorCapabilitySummary {
           ThreadDeleteSemantics.parse(_optString(json, 'deleteSemantics')),
       verificationTier: VerificationTier.parseOptionalStrict(json),
       capabilities: BackendCapabilitiesMap.fromJson(rawCaps),
+      extensions: BackendCapabilityExtensions.tryFromJson(json['extensions']),
     );
   }
 
@@ -1746,7 +1815,8 @@ class ConnectorCapabilitySummary {
           protocolSummary == other.protocolSummary &&
           deleteSemantics == other.deleteSemantics &&
           verificationTier == other.verificationTier &&
-          capabilities == other.capabilities;
+          capabilities == other.capabilities &&
+          extensions == other.extensions;
 
   @override
   int get hashCode => Object.hash(
@@ -1759,6 +1829,7 @@ class ConnectorCapabilitySummary {
         deleteSemantics,
         verificationTier,
         capabilities,
+        extensions,
       );
 }
 
@@ -1773,6 +1844,7 @@ class BackendCapabilitiesSnapshot {
     required this.deleteSemantics,
     required this.capabilities,
     this.verificationTier,
+    this.extensions,
     this.connectors,
   });
 
@@ -1784,6 +1856,7 @@ class BackendCapabilitiesSnapshot {
   final ThreadDeleteSemantics deleteSemantics;
   final VerificationTier? verificationTier;
   final BackendCapabilitiesMap capabilities;
+  final BackendCapabilityExtensions? extensions;
   final List<ConnectorCapabilitySummary>? connectors;
 
   bool get isLiveDesktop => continuityMode == BackendContinuityMode.liveDesktop;
@@ -1808,6 +1881,7 @@ class BackendCapabilitiesSnapshot {
         if (verificationTier != null)
           'verificationTier': verificationTier!.wireValue,
         'capabilities': capabilities.toJson(),
+        if (extensions != null) 'extensions': extensions!.toJson(),
         if (connectors != null)
           'connectors':
               connectors!.map((c) => c.toJson()).toList(growable: false),
@@ -1853,6 +1927,7 @@ class BackendCapabilitiesSnapshot {
           ThreadDeleteSemantics.parse(_optString(json, 'deleteSemantics')),
       verificationTier: VerificationTier.parseOptionalStrict(json),
       capabilities: BackendCapabilitiesMap.fromJson(rawCaps),
+      extensions: BackendCapabilityExtensions.tryFromJson(json['extensions']),
       connectors: connectors,
     );
   }
@@ -1881,6 +1956,7 @@ class BackendCapabilitiesSnapshot {
           deleteSemantics == other.deleteSemantics &&
           verificationTier == other.verificationTier &&
           capabilities == other.capabilities &&
+          extensions == other.extensions &&
           _connectorsEqual(connectors, other.connectors);
 
   @override
@@ -1893,6 +1969,7 @@ class BackendCapabilitiesSnapshot {
         deleteSemantics,
         verificationTier,
         capabilities,
+        extensions,
         connectors == null ? null : Object.hashAll(connectors!),
       );
 }
@@ -1929,21 +2006,31 @@ class SessionConfigSnapshot {
   factory SessionConfigSnapshot.fromJson(Map<String, Object?> json) {
     final rawConfig = json['configOptions'];
     final rawCmds = json['availableCommands'];
+    final parsedConfig = <ConfigOption>[];
+    if (rawConfig is List) {
+      for (final m in rawConfig.whereType<Map<Object?, Object?>>()) {
+        try {
+          parsedConfig.add(ConfigOption.fromJson(_castMap(m)));
+        } on FormatException {
+          // Skip malformed optional config entry rather than tearing down the session.
+        }
+      }
+    }
+    final parsedCmds = <SlashCommandInfo>[];
+    if (rawCmds is List) {
+      for (final m in rawCmds.whereType<Map<Object?, Object?>>()) {
+        try {
+          parsedCmds.add(SlashCommandInfo.fromJson(_castMap(m)));
+        } on FormatException {
+          // Skip malformed slash command entry (e.g. `{}`) rather than tearing down the session.
+        }
+      }
+    }
     return SessionConfigSnapshot(
       currentModelId: _optString(json, 'currentModelId'),
       currentModeId: _optString(json, 'currentModeId'),
-      configOptions: rawConfig is List
-          ? rawConfig
-              .whereType<Map<Object?, Object?>>()
-              .map((m) => ConfigOption.fromJson(_castMap(m)))
-              .toList(growable: false)
-          : const [],
-      availableCommands: rawCmds is List
-          ? rawCmds
-              .whereType<Map<Object?, Object?>>()
-              .map((m) => SlashCommandInfo.fromJson(_castMap(m)))
-              .toList(growable: false)
-          : const [],
+      configOptions: parsedConfig,
+      availableCommands: parsedCmds,
       contextUsed: _optInt(json, 'contextUsed'),
       contextSize: _optInt(json, 'contextSize'),
     );
@@ -1995,6 +2082,10 @@ class SyncBatch {
     this.hasOlder = false,
     this.historyCursor,
     this.historyError,
+    this.hasServerQueue = false,
+    this.serverQueue,
+    this.hasAsyncQuestion = false,
+    this.asyncQuestion,
   });
 
   final String threadId;
@@ -2009,6 +2100,10 @@ class SyncBatch {
   final bool hasOlder;
   final String? historyCursor;
   final String? historyError;
+  final bool hasServerQueue;
+  final ServerQueueSnapshot? serverQueue;
+  final bool hasAsyncQuestion;
+  final AsyncQuestionNotice? asyncQuestion;
 
   factory SyncBatch.fromJson(Map<String, Object?> json) {
     final rawThreadVal = json['thread'];
@@ -2049,6 +2144,10 @@ class SyncBatch {
       fullReset: json['fullReset'] == true,
       hasOlder: json['hasOlder'] == true,
       historyCursor: _optString(json, 'historyCursor'),
+      hasServerQueue: json.containsKey('serverQueue'),
+      serverQueue: ServerQueueSnapshot.tryFromJson(json['serverQueue']),
+      hasAsyncQuestion: json.containsKey('asyncQuestion'),
+      asyncQuestion: AsyncQuestionNotice.tryFromJson(json['asyncQuestion']),
     );
   }
 
@@ -2064,6 +2163,10 @@ class SyncBatch {
       config: config,
       syncEpoch: syncEpoch,
       fullReset: true,
+      hasServerQueue: hasServerQueue,
+      serverQueue: serverQueue,
+      hasAsyncQuestion: hasAsyncQuestion,
+      asyncQuestion: asyncQuestion,
     );
   }
 
@@ -2085,6 +2188,10 @@ class SyncBatch {
       hasOlder: hasOlder,
       historyCursor: historyCursor,
       historyError: historyError,
+      hasServerQueue: hasServerQueue,
+      serverQueue: serverQueue,
+      hasAsyncQuestion: hasAsyncQuestion,
+      asyncQuestion: asyncQuestion,
     );
   }
 
@@ -2102,6 +2209,10 @@ class SyncBatch {
       hasOlder: true,
       historyCursor: historyCursor,
       historyError: message,
+      hasServerQueue: hasServerQueue,
+      serverQueue: serverQueue,
+      hasAsyncQuestion: hasAsyncQuestion,
+      asyncQuestion: asyncQuestion,
     );
   }
 }

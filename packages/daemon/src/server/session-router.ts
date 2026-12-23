@@ -607,7 +607,9 @@ export class KiteonSessionRouter {
                 const env = activeChannel.encryptJson(msg);
                 const isControl = msg.type === "response" || msg.type === "pong";
                 this.sendJsonSafe(sock, env, isControl);
-              } catch {
+              } catch (err) {
+                const detail = err instanceof Error ? `${err.name}: ${err.message}` : "unknown error";
+                console.warn(`[kiteon-daemon] encryptJson failed; closing client socket (1011): ${detail.slice(0, 200)}`);
                 cleanupState();
                 this.closeWithTerminateFallback(sock, 1011, "Encryption error", 250);
               }
@@ -623,6 +625,10 @@ export class KiteonSessionRouter {
             paired: true,
           };
           this.sendJsonSafe(sock, ready);
+          const initialAttention = this.core.getWorkItemsAttention?.() ?? null;
+          if (initialAttention && subscriber) {
+            subscriber.send({ type: "work_items_updated", attention: initialAttention });
+          }
         } catch (err) {
           failAndClose("INVALID_FRAME", err instanceof Error ? err.message : "Invalid client_auth");
         }
@@ -634,7 +640,9 @@ export class KiteonSessionRouter {
         try {
           const envelope = parseEncryptedEnvelope(parsed);
           decrypted = channel.decryptJson(envelope);
-        } catch {
+        } catch (err) {
+          const detail = err instanceof Error ? `${err.name}: ${err.message}` : "unknown error";
+          console.warn(`[kiteon-daemon] decryptJson failed; closing client socket (1008): ${detail.slice(0, 200)}`);
           cleanupState();
           this.closeWithTerminateFallback(sock, 1008, "Encrypted envelope validation failed", 250);
           return;
@@ -650,6 +658,7 @@ export class KiteonSessionRouter {
           msgType === "subscribe_thread" ||
           msgType === "unsubscribe_thread" ||
           msgType === "send_prompt" ||
+          msgType === "queue_action" ||
           msgType === "rename_thread" ||
           msgType === "delete_thread" ||
           msgType === "switch_engine" ||
@@ -960,8 +969,37 @@ export class KiteonSessionRouter {
             msg.text,
             msg.clientMessageId,
             msg.attachments,
+            msg.delivery !== undefined ? { delivery: msg.delivery } : undefined,
           );
           sub.send({ type: "response", reqId: msg.reqId, ok: true, result });
+          return;
+        }
+        case "queue_action": {
+          if (!this.core.performQueueAction) {
+            throw createDaemonError(
+              "UNSUPPORTED_BY_BACKEND",
+              "Server queue actions are not supported by this backend",
+            );
+          }
+          const result = await this.core.performQueueAction(msg.threadId, {
+            action: msg.action,
+            ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
+            ...(msg.text !== undefined ? { text: msg.text } : {}),
+            ...(msg.beforeMessageId !== undefined ? { beforeMessageId: msg.beforeMessageId } : {}),
+            ...(msg.afterMessageId !== undefined ? { afterMessageId: msg.afterMessageId } : {}),
+          });
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...result } });
+          return;
+        }
+        case "skip_async_question": {
+          if (!this.core.skipAsyncQuestion) {
+            throw createDaemonError(
+              "UNSUPPORTED_BY_BACKEND",
+              "Async questions are not supported by this backend",
+            );
+          }
+          const result = await this.core.skipAsyncQuestion(msg.threadId, msg.itemId);
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...result } });
           return;
         }
         case "cancel_turn": {
@@ -1077,6 +1115,115 @@ export class KiteonSessionRouter {
                 },
               };
           sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { capabilities } });
+          return;
+        }
+        case "get_workspace_changes": {
+          const snapshot = this.core.getWorkspaceChanges
+            ? await this.core.getWorkspaceChanges({
+                ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+                ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+                ...(msg.includeBranchCompare !== undefined
+                  ? { includeBranchCompare: msg.includeBranchCompare }
+                  : {}),
+                ...(msg.baseRef !== undefined ? { baseRef: msg.baseRef } : {}),
+              })
+            : { supported: false, entries: [] };
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...snapshot } });
+          return;
+        }
+        case "get_workspace_file_diff": {
+          if (!this.core.getWorkspaceFileDiff) {
+            throw createDaemonError(
+              "UNSUPPORTED_BY_BACKEND",
+              "Workspace diff is not supported by this backend",
+            );
+          }
+          const diffResult = await this.core.getWorkspaceFileDiff({
+            ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+            ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+            path: msg.path,
+            ...(msg.area !== undefined ? { area: msg.area } : {}),
+            ...(msg.staged !== undefined ? { staged: msg.staged } : {}),
+            ...(msg.oldPath !== undefined ? { oldPath: msg.oldPath } : {}),
+            ...(msg.baseRef !== undefined ? { baseRef: msg.baseRef } : {}),
+          });
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...diffResult } });
+          return;
+        }
+        case "list_work_items": {
+          const result = this.core.listWorkItems
+            ? await this.core.listWorkItems({
+                ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+                ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+                ...(msg.ownerId !== undefined ? { ownerId: msg.ownerId } : {}),
+                ...(msg.needsAttentionOnly !== undefined ? { needsAttentionOnly: msg.needsAttentionOnly } : {}),
+                ...(msg.closedCursor !== undefined ? { closedCursor: msg.closedCursor } : {}),
+                ...(msg.closedOnly !== undefined ? { closedOnly: msg.closedOnly } : {}),
+              })
+            : { supported: false, items: [], counts: {} };
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...result } });
+          return;
+        }
+        case "get_work_item": {
+          if (!this.core.getWorkItem) {
+            throw createDaemonError("UNSUPPORTED_BY_BACKEND", "Work items are not supported by this backend");
+          }
+          const detail = await this.core.getWorkItem({
+            itemRef: msg.itemRef,
+            ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+            ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+            ...(msg.ownerId !== undefined ? { ownerId: msg.ownerId } : {}),
+            ...(msg.beforeCursor !== undefined ? { beforeCursor: msg.beforeCursor } : {}),
+          });
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { detail } });
+          return;
+        }
+        case "reply_work_item": {
+          if (!this.core.replyWorkItem) {
+            throw createDaemonError("UNSUPPORTED_BY_BACKEND", "Work items are not supported by this backend");
+          }
+          const result = await this.core.replyWorkItem({
+            itemId: msg.itemId,
+            ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+            ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+            text: msg.text,
+            ...(msg.promptId !== undefined ? { promptId: msg.promptId } : {}),
+            ...(msg.skippedIndices !== undefined ? { skippedIndices: msg.skippedIndices } : {}),
+            ...(msg.plainComment !== undefined ? { plainComment: msg.plainComment } : {}),
+            ...(msg.clientRequestId !== undefined ? { clientRequestId: msg.clientRequestId } : {}),
+          });
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...result } });
+          return;
+        }
+        case "read_work_item_attachment": {
+          if (!this.core.readWorkItemAttachment) {
+            throw createDaemonError(
+              "UNSUPPORTED_BY_BACKEND",
+              "Work item attachments are not supported by this backend",
+            );
+          }
+          const content = await this.core.readWorkItemAttachment({
+            itemId: msg.itemId,
+            ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+            ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
+            attachmentRef: msg.attachmentRef,
+            kind: msg.kind,
+            ...(msg.offset !== undefined ? { offset: msg.offset } : {}),
+            ...(msg.length !== undefined ? { length: msg.length } : {}),
+          });
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { content } });
+          return;
+        }
+        case "mark_work_items_opened": {
+          if (!this.core.markWorkItemsOpened) {
+            throw createDaemonError("UNSUPPORTED_BY_BACKEND", "Work items are not supported by this backend");
+          }
+          const result = await this.core.markWorkItemsOpened({
+            ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
+            ...(msg.ownerId !== undefined ? { ownerId: msg.ownerId } : {}),
+            ...(msg.seenEventId !== undefined ? { seenEventId: msg.seenEventId } : {}),
+          });
+          sub.send({ type: "response", reqId: msg.reqId, ok: true, result: { ...result } });
           return;
         }
       }

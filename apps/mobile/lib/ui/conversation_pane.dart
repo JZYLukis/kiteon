@@ -15,7 +15,10 @@ import '../core/theme.dart';
 import '../state/send_queue_store.dart';
 import '../state/session_controller.dart';
 import '../state/ui_prefs.dart';
+import '../state/workspace_diff_controller.dart';
 import 'brand_logo.dart';
+import 'companion_inspector_pane.dart';
+import 'composer_dual_control_pills.dart';
 import 'conversation_composer.dart';
 import 'conversation_handoff_sheet.dart';
 import 'conversation_helpers.dart';
@@ -27,11 +30,20 @@ import 'conversation_widgets.dart';
 import 'diff_viewer_page.dart';
 import 'image_annotator_page.dart';
 import 'interaction_cards.dart';
+import 'interaction_receipt_row.dart';
 import 'motion.dart';
+import 'async_question_card.dart';
 import 'queue_strip.dart';
+import 'server_queue_section.dart';
+import '../state/server_queue_controller.dart';
 import 'session_controls_sheet.dart';
 import 'slash_command_menu.dart';
+import 'activity_card_widgets.dart';
+import 'activity_update_group_row.dart';
 import 'task_home_model.dart';
+import 'work_item_banner.dart';
+import 'work_item_detail_sheet.dart';
+import 'workspace_diff_sheet.dart';
 import 'workspace_tab_dropdown.dart';
 
 export 'conversation_helpers.dart'
@@ -77,6 +89,7 @@ class ConversationPane extends StatefulWidget {
     this.onInspectDiff,
     this.onInspectSubagent,
     this.onInspectPlan,
+    this.onInspectWorkItem,
     this.onInPaneOverlayChanged,
     this.threadId,
     this.multiPaneCell = false,
@@ -89,6 +102,7 @@ class ConversationPane extends StatefulWidget {
     this.onEditQueuedPrompt,
     this.onInsertStarterCommand,
     this.onReuseUserPrompt,
+    this.onReplyAsyncQuestion,
     this.now,
   });
 
@@ -116,6 +130,7 @@ class ConversationPane extends StatefulWidget {
       onInspectDiff;
   final void Function(TimelineEntry entry)? onInspectSubagent;
   final void Function(String title, String markdown)? onInspectPlan;
+  final void Function(String? itemRef)? onInspectWorkItem;
   final ValueChanged<bool>? onInPaneOverlayChanged;
 
   /// Optional explicit thread binding for multi-pane cockpit cells (ADR 0009).
@@ -134,6 +149,7 @@ class ConversationPane extends StatefulWidget {
   final ValueChanged<QueuedPrompt>? onEditQueuedPrompt;
   final ValueChanged<String>? onInsertStarterCommand;
   final ValueChanged<String>? onReuseUserPrompt;
+  final VoidCallback? onReplyAsyncQuestion;
   final DateTime? now;
 
   @override
@@ -146,6 +162,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   final GlobalKey _listViewportKey = GlobalKey();
   final ConversationTimelineCaches _caches = ConversationTimelineCaches();
   final ScrollController _scrollController = ScrollController();
+  final ScrollController _bottomPanelsScrollController = ScrollController();
 
   bool _pinnedToBottom = true;
   bool _animatingToBottom = false;
@@ -194,6 +211,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   final Map<String, bool> _toolGroupOpenMap = {};
   final Map<String, bool> _reasoningOpenMap = {};
   final Set<String> _searchDismissedKeys = {};
+  final Set<String> _openUpdateGroupKeys = {};
 
   bool _searchOpen = false;
   bool _localTabDropdownOpen = false;
@@ -296,6 +314,7 @@ class _ConversationPaneState extends State<ConversationPane> {
     widget.promptController.removeListener(_onPromptChanged);
     widget.controller.removeListener(_onControllerChanged);
     _disposeScrollState();
+    _bottomPanelsScrollController.dispose();
     _searchController.dispose();
     _promptFocusNode.dispose();
     super.dispose();
@@ -823,10 +842,28 @@ class _ConversationPaneState extends State<ConversationPane> {
 
     setState(() => _sending = true);
     try {
+      final activeThread =
+          threadId != null ? widget.controller.threadById(threadId) : null;
+      final activeTimeline =
+          threadId != null ? widget.controller.timelineFor(threadId) : null;
+      final effectiveStatus =
+          (activeTimeline != null && !activeTimeline.isCachedPreview)
+              ? activeTimeline.status
+              : activeThread?.status;
+      final delivery = resolvePromptDelivery(
+        isConnected: widget.controller.isConnected,
+        effectiveStatus: effectiveStatus,
+        supportsServerQueue:
+            widget.controller.supportsServerQueueFor(activeThread),
+        supportsTurnSteering:
+            widget.controller.supportsTurnSteeringFor(activeThread),
+        preferQueue: false,
+      );
       final ok = await widget.controller.sendPrompt(
         text,
         attachments: protocolAtts,
         threadId: threadId,
+        delivery: delivery,
       );
       if (ok) {
         // Always clear persisted draft and matching promptController even if the
@@ -880,6 +917,52 @@ class _ConversationPaneState extends State<ConversationPane> {
 
     setState(() => _queueing = true);
     try {
+      final activeThread =
+          threadId != null ? widget.controller.threadById(threadId) : null;
+      final activeTimeline =
+          threadId != null ? widget.controller.timelineFor(threadId) : null;
+      final effectiveStatus =
+          (activeTimeline != null && !activeTimeline.isCachedPreview)
+              ? activeTimeline.status
+              : activeThread?.status;
+      final queueDelivery = resolvePromptDelivery(
+        isConnected: widget.controller.isConnected,
+        effectiveStatus: effectiveStatus,
+        supportsServerQueue:
+            widget.controller.supportsServerQueueFor(activeThread),
+        supportsTurnSteering:
+            widget.controller.supportsTurnSteeringFor(activeThread),
+        preferQueue: true,
+      );
+      if (queueDelivery == 'queue') {
+        final ok = await widget.controller.sendPrompt(
+          text,
+          attachments: protocolAtts,
+          threadId: threadId,
+          delivery: 'queue',
+        );
+        if (!ok) {
+          if (mounted) {
+            final rawErr = widget.controller.lastError;
+            _showNotice(
+              rawErr != null && rawErr.trim().isNotEmpty
+                  ? formatUserFriendlyError(rawErr, widget.strings)
+                  : widget.strings.sendPromptFailedError,
+            );
+          }
+          return;
+        }
+        if (hostKey != null && threadId != null) {
+          widget.controller.draftStore?.clearDraft(hostKey, threadId);
+        }
+        final same = widget.controller.activeHostKey == hostKey &&
+            _effectiveThreadId == threadId;
+        if (!widget.multiPaneCell && same && widget.promptController.text == text) {
+          widget.promptController.clear();
+        }
+        if (mounted && same) setState(() => _pendingAttachments.clear());
+        return;
+      }
       final queued = await widget.controller.enqueuePrompt(
         text,
         attachments: protocolAtts,
@@ -1231,6 +1314,7 @@ class _ConversationPaneState extends State<ConversationPane> {
             ? paneConstraints.maxHeight
             : MediaQuery.sizeOf(context).height;
         final isNarrowHeader = paneWidth < 440;
+        final isCompactHeader = paneWidth < 380;
         final useInlineWorkspaceTabs = activeWorkspace != null &&
             workspaceTabs.isNotEmpty &&
             paneWidth >= kiteonInlineTabStripMinWidth;
@@ -1257,37 +1341,31 @@ class _ConversationPaneState extends State<ConversationPane> {
             ? ctrl.sendQueueStore!.itemsFor(ctrl.activeHostKey!, effectiveTid)
             : const <QueuedPrompt>[];
         final hasQueue = queuedNow.isNotEmpty;
-
-        // Vertical height allocation dividing remaining space across queue,
-        // interaction banners, and composer so tight viewports + IME + 2.0x
-        // text never overflow.
-        final availableBottom =
-            math.max(0.0, paneHeight - headerReserve - 20.0);
-        final prefQueue = hasQueue
-            ? math.min(148.0, math.max(56.0, availableBottom * 0.28))
+        final hasServerQueue = effectiveTid != null &&
+            thread != null &&
+            timeline != null &&
+            ctrl.supportsServerQueueFor(thread) &&
+            timeline.serverQueue != null &&
+            !timeline.serverQueue!.isEmpty;
+        final hasAsyncQuestion = effectiveTid != null &&
+            thread != null &&
+            timeline != null &&
+            ctrl.supportsAsyncQuestionsFor(thread) &&
+            timeline.asyncQuestion != null;
+        final hasLocalQueueStore = ctrl.sendQueueStore != null &&
+            ctrl.activeHostKey != null &&
+            effectiveTid != null;
+        final hasAnyBottomPanel = hasInteractionBanner ||
+            hasServerQueue ||
+            hasAsyncQuestion ||
+            hasQueue;
+        final renderBottomPanelArea = hasAnyBottomPanel || hasLocalQueueStore;
+        final searchReserve = _searchOpen
+            ? (52.0 + (searchResult.errorCode != null ? 24.0 : 0.0)) *
+                headerScale
             : 0.0;
-        final permCap = paneHeight >= 560 ? 404.0 : 292.0;
-        final minPermFloor =
-            widget.multiPaneCell ? math.min(availableBottom, 116.0) : 64.0;
-        final prefPerm = hasInteractionBanner
-            ? math.min(
-                permCap,
-                math.max(minPermFloor,
-                    (availableBottom - prefQueue) * (hasQueue ? 0.46 : 0.60)))
-            : 0.0;
-        final prefComposerOuter = widget.multiPaneCell
-            ? 0.0
-            : math.min(
-                360.0, math.max(96.0, availableBottom - prefQueue - prefPerm));
-        final totalPref = prefQueue + prefPerm + prefComposerOuter;
-        final budgetScale = (totalPref > availableBottom && totalPref > 0)
-            ? (availableBottom / totalPref)
-            : 1.0;
-        final maxQueueHeight = prefQueue * budgetScale;
-        final maxPermHeight = prefPerm * budgetScale;
-        final composerOuterBudget = prefComposerOuter * budgetScale;
-        final maxSlashHeight =
-            math.min(180.0, math.max(48.0, composerOuterBudget - 128.0));
+        final syncingReserve =
+            (isThreadLoading && entries.isNotEmpty) ? 2.0 : 0.0;
 
         return Column(
           children: [
@@ -1306,6 +1384,7 @@ class _ConversationPaneState extends State<ConversationPane> {
               _buildHeaderBar(
                 context,
                 isNarrowHeader: isNarrowHeader,
+                isCompactHeader: isCompactHeader,
                 headerTitle: headerTitle,
                 headerSubtitle: headerSubtitle,
                 cleanHostLabel: cleanHostLabel,
@@ -1327,6 +1406,25 @@ class _ConversationPaneState extends State<ConversationPane> {
                   final availH = stackBox.maxHeight.isFinite
                       ? stackBox.maxHeight
                       : math.max(0.0, paneHeight - headerReserve);
+                  // Allocate from actual rendered stackBox height so the
+                  // composer never overflows even at 2.0x text scale or IME.
+                  final bodyOuterBudget = math.max(
+                    0.0,
+                    availH - searchReserve - syncingReserve,
+                  );
+                  final composerOuterBudget = widget.multiPaneCell
+                      ? 0.0
+                      : math.min(
+                          360.0,
+                          math.max(
+                            0.0,
+                            bodyOuterBudget - (hasAnyBottomPanel ? 48.0 : 0.0),
+                          ),
+                        );
+                  final maxSlashHeight = math.min(
+                    180.0,
+                    math.max(48.0, composerOuterBudget - 128.0),
+                  );
                   final dropdownMaxHeight = math.min(
                       360.0, math.min(availH, math.max(120.0, availH * 0.72)));
                   return Stack(
@@ -1350,6 +1448,38 @@ class _ConversationPaneState extends State<ConversationPane> {
                       else
                         Column(
                           children: [
+                            if (thread != null &&
+                                ctrl.supportsWorkItemsFor(thread))
+                              ListenableBuilder(
+                                listenable: ctrl.workItemController,
+                                builder: (_, __) {
+                                  final wsId = thread.workspaceId ?? '';
+                                  final count = ctrl.workItemController
+                                      .needsAttentionForWorkspace(wsId);
+                                  if (count <= 0) return const SizedBox.shrink();
+                                  final cached = ctrl.workItemController
+                                      .listForWorkspace(wsId);
+                                  final firstItem = cached?.items
+                                      .where((i) => i.needsAttention)
+                                      .firstOrNull;
+                                  return WorkItemBanner(
+                                    count: count,
+                                    firstItemTitle: firstItem?.title,
+                                    strings: s,
+                                    onEnsureLoaded: cached == null
+                                        ? () => unawaited(ctrl.workItemController
+                                            .loadList(
+                                              workspaceId: wsId,
+                                              threadId: thread.threadId,
+                                            ))
+                                        : null,
+                                    onOpen: () => _openWorkItem(
+                                      firstItem?.itemId,
+                                      thread,
+                                    ),
+                                  );
+                                },
+                              ),
                             if (_searchOpen)
                               ConversationSearchBar(
                                 controller: _searchController,
@@ -1423,45 +1553,220 @@ class _ConversationPaneState extends State<ConversationPane> {
                                 ),
                               ),
                             Expanded(
-                              child: _buildTimelineViewport(
-                                thread: thread,
-                                timeline: timeline,
-                                entries: entries,
-                                displayItems: displayItems,
-                                showLoadingSkeleton: showLoadingSkeleton,
-                                showOlderHistoryHeader: showOlderHistoryHeader,
-                                isLoadingOlder: isLoadingOlder,
-                                olderHeaderCount: olderHeaderCount,
-                                showStarterCard: showStarterCard,
-                                showWorkingRow: showWorkingRow,
-                                listItemCount: listItemCount,
-                                horizontalListPad: horizontalListPad,
-                                ultraWide: ultraWide,
-                                textScale: textScale,
-                                matchIndexSet: matchIndexSet,
-                                activeEntryIdx: activeEntryIdx,
-                                activeMatchInThought: activeMatchInThought,
-                                allDiffs: allDiffs,
+                              child: LayoutBuilder(
+                                builder: (context, bodyBox) {
+                                  final bodyH = bodyBox.maxHeight.isFinite
+                                      ? bodyBox.maxHeight
+                                      : math.max(
+                                          0.0,
+                                          availH -
+                                              searchReserve -
+                                              syncingReserve -
+                                              composerOuterBudget,
+                                        );
+                                  final minTimeline = bodyH >= 280.0
+                                      ? 84.0
+                                      : math.max(0.0, bodyH * 0.22);
+                                  final sharedAccessoryBudget =
+                                      math.max(0.0, bodyH - minTimeline);
+                                  final permCap =
+                                      paneHeight >= 560 ? 404.0 : 292.0;
+                                  final hasOtherBottomPanels = hasServerQueue ||
+                                      hasAsyncQuestion ||
+                                      hasQueue;
+                                  final maxPermHeight = math.min(
+                                    sharedAccessoryBudget,
+                                    widget.multiPaneCell
+                                        ? math.max(
+                                            math.min(
+                                                sharedAccessoryBudget, 116.0),
+                                            sharedAccessoryBudget *
+                                                (hasOtherBottomPanels
+                                                    ? 0.56
+                                                    : 0.72),
+                                          )
+                                        : (hasOtherBottomPanels
+                                            ? math.min(
+                                                permCap,
+                                                math.max(
+                                                  96.0,
+                                                  sharedAccessoryBudget * 0.58,
+                                                ),
+                                              )
+                                            : permCap),
+                                  );
+                                  final maxQueueHeight = hasQueue
+                                      ? math.min(
+                                          148.0,
+                                          math.min(
+                                            sharedAccessoryBudget,
+                                            math.max(
+                                              56.0,
+                                              sharedAccessoryBudget * 0.28,
+                                            ),
+                                          ),
+                                        )
+                                      : 0.0;
+                                  final maxServerQueueListH = math.max(
+                                    48.0,
+                                    math.min(
+                                      140.0,
+                                      sharedAccessoryBudget * 0.35,
+                                    ),
+                                  );
+                                  return Column(
+                                    children: [
+                                      Expanded(
+                                        child: _buildTimelineViewport(
+                                          thread: thread,
+                                          timeline: timeline,
+                                          entries: entries,
+                                          displayItems: displayItems,
+                                          showLoadingSkeleton:
+                                              showLoadingSkeleton,
+                                          showOlderHistoryHeader:
+                                              showOlderHistoryHeader,
+                                          isLoadingOlder: isLoadingOlder,
+                                          olderHeaderCount: olderHeaderCount,
+                                          showStarterCard: showStarterCard,
+                                          showWorkingRow: showWorkingRow,
+                                          listItemCount: listItemCount,
+                                          horizontalListPad: horizontalListPad,
+                                          ultraWide: ultraWide,
+                                          textScale: textScale,
+                                          matchIndexSet: matchIndexSet,
+                                          activeEntryIdx: activeEntryIdx,
+                                          activeMatchInThought:
+                                              activeMatchInThought,
+                                          allDiffs: allDiffs,
+                                        ),
+                                      ),
+                                      if (renderBottomPanelArea)
+                                        ConstrainedBox(
+                                          key: const Key(
+                                            'conversation_bottom_panels_scroll',
+                                          ),
+                                          constraints: BoxConstraints(
+                                            maxHeight: sharedAccessoryBudget,
+                                          ),
+                                          child: Scrollbar(
+                                            key: const Key(
+                                              'conversation_bottom_panels_scrollbar',
+                                            ),
+                                            controller:
+                                                _bottomPanelsScrollController,
+                                            thumbVisibility: true,
+                                            thickness: 3.0,
+                                            radius: const Radius.circular(2),
+                                            child: SingleChildScrollView(
+                                              key: const Key(
+                                                'conversation_bottom_panels_scroll_view',
+                                              ),
+                                              controller:
+                                                  _bottomPanelsScrollController,
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  if (hasInteractionBanner)
+                                                    _buildInteractionBanners(
+                                                      thread: thread,
+                                                      pendingPermissions:
+                                                          pendingPermissions,
+                                                      unansweredTimelineQuestion:
+                                                          unansweredTimelineQuestion,
+                                                      maxPermHeight:
+                                                          maxPermHeight,
+                                                      allDiffs: allDiffs,
+                                                    ),
+                                                  if (hasServerQueue)
+                                                    ServerQueueSection(
+                                                      threadId: effectiveTid,
+                                                      snapshot:
+                                                          timeline.serverQueue!,
+                                                      controller: ctrl
+                                                          .serverQueueController,
+                                                      strings: widget.strings,
+                                                      activeHostKey:
+                                                          ctrl.activeHostKey,
+                                                      getCurrentHostKey: () =>
+                                                          ctrl.activeHostKey,
+                                                      maxListHeight:
+                                                          maxServerQueueListH,
+                                                      embedInOuterScroll: true,
+                                                    ),
+                                                  if (hasAsyncQuestion)
+                                                    ListenableBuilder(
+                                                      listenable: ctrl
+                                                          .serverQueueController,
+                                                      builder: (context, _) {
+                                                        final aq = timeline
+                                                            .asyncQuestion!;
+                                                        final aqErr = ctrl
+                                                            .serverQueueController
+                                                            .asyncErrorFor(
+                                                          effectiveTid,
+                                                        );
+                                                        return AsyncQuestionCard(
+                                                          question: aq,
+                                                          strings:
+                                                              widget.strings,
+                                                          skipBusy: ctrl
+                                                              .serverQueueController
+                                                              .isAsyncSkipBusy(
+                                                            effectiveTid,
+                                                            aq.itemId,
+                                                          ),
+                                                          errorText: aqErr !=
+                                                                  null
+                                                              ? formatUserFriendlyError(
+                                                                  aqErr,
+                                                                  widget
+                                                                      .strings,
+                                                                )
+                                                              : null,
+                                                          onDismissError: () =>
+                                                              ctrl.serverQueueController
+                                                                  .clearAsyncError(
+                                                            effectiveTid,
+                                                          ),
+                                                          onReply: () => widget
+                                                                      .onReplyAsyncQuestion !=
+                                                                  null
+                                                              ? widget
+                                                                  .onReplyAsyncQuestion!()
+                                                              : _promptFocusNode
+                                                                  .requestFocus(),
+                                                          onSkip: () =>
+                                                              unawaited(
+                                                            ctrl.serverQueueController
+                                                                .skipAsyncQuestion(
+                                                              effectiveTid,
+                                                              aq.itemId,
+                                                            ),
+                                                          ),
+                                                        );
+                                                      },
+                                                    ),
+                                                  if (hasLocalQueueStore)
+                                                    _buildQueueSection(
+                                                      effectiveThreadId:
+                                                          effectiveTid,
+                                                      hasQueue: hasQueue,
+                                                      maxQueueHeight:
+                                                          maxQueueHeight,
+                                                      nonTimelineBudget:
+                                                          sharedAccessoryBudget,
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  );
+                                },
                               ),
                             ),
-                            if (hasInteractionBanner)
-                              _buildInteractionBanners(
-                                thread: thread,
-                                pendingPermissions: pendingPermissions,
-                                unansweredTimelineQuestion:
-                                    unansweredTimelineQuestion,
-                                maxPermHeight: maxPermHeight,
-                                allDiffs: allDiffs,
-                              ),
-                            if (ctrl.sendQueueStore != null &&
-                                ctrl.activeHostKey != null &&
-                                effectiveTid != null)
-                              _buildQueueSection(
-                                effectiveThreadId: effectiveTid,
-                                hasQueue: hasQueue,
-                                maxQueueHeight: maxQueueHeight,
-                                nonTimelineBudget: availableBottom,
-                              ),
                             if (!widget.multiPaneCell)
                               _buildComposerDock(
                                 context,
@@ -1538,6 +1843,7 @@ class _ConversationPaneState extends State<ConversationPane> {
   Widget _buildHeaderBar(
     BuildContext context, {
     required bool isNarrowHeader,
+    required bool isCompactHeader,
     required String headerTitle,
     required String headerSubtitle,
     required String cleanHostLabel,
@@ -1571,6 +1877,21 @@ class _ConversationPaneState extends State<ConversationPane> {
       });
     }
 
+    void toggleSearch() {
+      setState(() {
+        _searchOpen = !_searchOpen;
+        _searchDismissedKeys.clear();
+        if (_searchOpen) {
+          _setTabDropdownOpen(false);
+        } else {
+          _searchRefineTimer?.cancel();
+          _searchQuery = '';
+          _searchController.clear();
+          _activeMatchPos = 0;
+        }
+      });
+    }
+
     return DecoratedBox(
       decoration: BoxDecoration(
         color: c.header,
@@ -1581,7 +1902,21 @@ class _ConversationPaneState extends State<ConversationPane> {
         child: Padding(
           padding: EdgeInsets.symmetric(
               horizontal: isNarrowHeader ? 6 : 10, vertical: 6),
-          child: Row(
+          child: ListenableBuilder(
+            listenable: ctrl.workItemController,
+            builder: (context, _) {
+              final showItemsBtn = !isEmptyWorkspaceMode &&
+                  currentThread != null &&
+                  ctrl.showsWorkItemsPanelFor(currentThread);
+              final isCompactBotHeader = isCompactHeader && showItemsBtn;
+              final engineSuffix = ' · $displayThreadEngineId';
+              final effectiveTitle = (isCompactBotHeader &&
+                      displayThreadEngineId.isNotEmpty &&
+                      headerTitle.endsWith(engineSuffix))
+                  ? headerTitle.substring(
+                      0, headerTitle.length - engineSuffix.length)
+                  : headerTitle;
+              return Row(
             children: [
               if (widget.showBackButton)
                 IconButton(
@@ -1622,7 +1957,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                   : null,
                             )
                           : WorkspaceHeaderTrigger(
-                              title: headerTitle,
+                              title: effectiveTitle,
                               workspace: ws,
                               tabs: workspaceTabs,
                               activeThreadId: currentThread?.threadId,
@@ -1638,6 +1973,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                                   ? displayThreadEngineId
                                   : null,
                               unreadThreadIds: ctrl.unreadThreadIds,
+                              compactEngine: isCompactBotHeader,
                               strings: s,
                               onTap: toggleTabDropdown,
                             ))
@@ -1646,7 +1982,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              headerTitle,
+                              effectiveTitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -1729,7 +2065,13 @@ class _ConversationPaneState extends State<ConversationPane> {
                     ),
                   ),
                 ),
-              if (!isEmptyWorkspaceMode)
+              if (showItemsBtn)
+                _buildWorkItemsHeaderButton(
+                  context,
+                  currentThread: currentThread,
+                  isNarrowHeader: isNarrowHeader,
+                ),
+              if (!isEmptyWorkspaceMode && !isCompactBotHeader)
                 IconButton(
                   key: const Key('toggle_search_btn'),
                   visualDensity: VisualDensity.compact,
@@ -1745,20 +2087,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                     color:
                         _searchOpen ? c.brandAccentBright : c.foregroundSubtle,
                   ),
-                  onPressed: () {
-                    setState(() {
-                      _searchOpen = !_searchOpen;
-                      _searchDismissedKeys.clear();
-                      if (_searchOpen) {
-                        _setTabDropdownOpen(false);
-                      } else {
-                        _searchRefineTimer?.cancel();
-                        _searchQuery = '';
-                        _searchController.clear();
-                        _activeMatchPos = 0;
-                      }
-                    });
-                  },
+                  onPressed: toggleSearch,
                 ),
               if (!isEmptyWorkspaceMode && allDiffs.isNotEmpty)
                 IconButton(
@@ -1813,14 +2142,34 @@ class _ConversationPaneState extends State<ConversationPane> {
                         },
                 ),
               if (currentThread != null)
-                PopupMenuButton<String>(
+                SizedBox(
+                  width: isNarrowHeader ? 34 : 36,
+                  height: 36,
+                  child: PopupMenuButton<String>(
                   key: const Key('conversation_more_menu'),
                   tooltip: s.moreActionsTooltip,
                   padding: EdgeInsets.zero,
                   icon: Icon(Icons.more_vert,
                       size: 19, color: c.foregroundSubtle),
                   onSelected: (action) {
-                    if (action == 'rename') {
+                    if (action == 'search') {
+                      toggleSearch();
+                    } else if (action == 'workspace_diff') {
+                      unawaited(showWorkspaceDiffSheet(
+                        context: context,
+                        controller: ctrl.workspaceDiffController,
+                        targetKey: WorkspaceDiffController.targetKey(
+                          hostKey: ctrl.activeHostKey,
+                          workspaceId: currentThread.workspaceId,
+                          threadId: currentThread.threadId,
+                        ),
+                        strings: s,
+                        workspaceId: currentThread.workspaceId,
+                        threadId: currentThread.threadId,
+                        title: currentThread.workspaceTitle ?? currentThread.title,
+                        codeHighlightEnabled: widget.codeHighlightEnabled,
+                      ));
+                    } else if (action == 'rename') {
                       widget.onRenameThread?.call(currentThread);
                     } else if (action == 'copy_id') {
                       unawaited(Clipboard.setData(
@@ -1835,6 +2184,28 @@ class _ConversationPaneState extends State<ConversationPane> {
                     final mc = menuCtx.colors;
                     final canMutate = ctrl.isConnected && !ctrl.isBusy;
                     return [
+                      if (isCompactBotHeader)
+                        PopupMenuItem<String>(
+                          value: 'search',
+                          child: Row(
+                            children: [
+                              const Icon(Icons.search, size: 17),
+                              const SizedBox(width: 10),
+                              Text(s.searchInThread),
+                            ],
+                          ),
+                        ),
+                      if (ctrl.supportsWorkspaceDiffFor(currentThread))
+                        PopupMenuItem<String>(
+                          value: 'workspace_diff',
+                          child: Row(
+                            children: [
+                              const Icon(Icons.difference_outlined, size: 17),
+                              const SizedBox(width: 10),
+                              Text(s.workspaceDiffAction),
+                            ],
+                          ),
+                        ),
                       if (widget.onRenameThread != null)
                         PopupMenuItem<String>(
                           value: 'rename',
@@ -1892,6 +2263,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                         ),
                     ];
                   },
+                ),
                 )
               else if (isEmptyWorkspaceMode && ws != null)
                 PopupMenuButton<String>(
@@ -1981,6 +2353,8 @@ class _ConversationPaneState extends State<ConversationPane> {
                   },
                 ),
             ],
+          );
+            },
           ),
         ),
       ),
@@ -2049,6 +2423,7 @@ class _ConversationPaneState extends State<ConversationPane> {
                 const SizedBox(width: 4),
               ],
               Expanded(
+                flex: 2,
                 child: InkWell(
                   borderRadius: BorderRadius.circular(4),
                   onTap: focused ? widget.onSwapThread : null,
@@ -2070,6 +2445,31 @@ class _ConversationPaneState extends State<ConversationPane> {
                   ),
                 ),
               ),
+              if (isWaitingPerm) ...[
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Container(
+                    key: Key('multi_pane_needs_input_$idx'),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: c.interactionAskForeground,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                    ),
+                    child: Text(
+                      s.multiPaneNeedsInputBadge,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textScaler: MediaQuery.textScalerOf(context)
+                          .clamp(maxScaleFactor: 1.35),
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: c.onBrand,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
               if (widget.onSwapThread != null)
                 IconButton(
                   key: Key('pane_swap_btn_$idx'),
@@ -2596,6 +2996,35 @@ class _ConversationPaneState extends State<ConversationPane> {
                             ctrl.supportsRuntimeControlsFor(currentThread)
                                 ? () => _openModePicker(currentThread)
                                 : null,
+                        planOption:
+                            ctrl.supportsRuntimeControlsFor(currentThread) &&
+                                    hasDualPlanPermissionControls(
+                                        currentTimeline.config)
+                                ? findPlanConfigOption(currentTimeline.config)
+                                : null,
+                        permissionOption:
+                            ctrl.supportsRuntimeControlsFor(currentThread) &&
+                                    hasDualPlanPermissionControls(
+                                        currentTimeline.config)
+                                ? findPermissionConfigOption(
+                                    currentTimeline.config)
+                                : null,
+                        onTogglePlan:
+                            ctrl.supportsRuntimeControlsFor(currentThread) &&
+                                    hasDualPlanPermissionControls(
+                                        currentTimeline.config)
+                                ? () {
+                                    final planOpt = findPlanConfigOption(
+                                        currentTimeline.config);
+                                    if (planOpt == null) return;
+                                    final next = nextPlanToggleValue(planOpt);
+                                    unawaited(ctrl.setConfigOption(
+                                      planOpt.id,
+                                      next,
+                                      threadId: currentThread.threadId,
+                                    ));
+                                  }
+                                : null,
                       ),
                     UnifiedComposerBar(
                       controller: widget.promptController,
@@ -2607,7 +3036,14 @@ class _ConversationPaneState extends State<ConversationPane> {
                       hasAttachments:
                           ctrl.supportsImageAttachmentsFor(currentThread) &&
                               _pendingAttachments.isNotEmpty,
-                      canQueue: ctrl.sendQueueStore != null,
+                      canQueue: currentThread != null &&
+                          (ctrl.sendQueueStore != null ||
+                              (ctrl.isConnected &&
+                                  ctrl.supportsServerQueueFor(currentThread))),
+                      canSteer: ctrl.isConnected &&
+                          ctrl.supportsTurnSteeringFor(currentThread),
+                      onSteer: () => unawaited(
+                          _submitPrompt(widget.promptController.text)),
                       statusColor: _composerStatusColor(ctrl, c),
                       statusProgress:
                           ctrl.supportsCommandsAndContextFor(currentThread)
@@ -2679,6 +3115,34 @@ class _ConversationPaneState extends State<ConversationPane> {
           child: InlineSegmentDivider(entry: item.entry, strings: s),
         );
 
+      case InteractionReceiptDisplayItem(:final item):
+        final trackedTid = _trackedThreadId;
+        final inspectables =
+            item.entry.receiptInteractionType == 'plan' && trackedTid != null
+                ? summarizeThreadInspectables(
+                    widget.controller.timelineFor(trackedTid),
+                  )
+                : null;
+        final activePlanMd = inspectables?.activePlanMarkdown?.trim();
+        final activePlanTitle = inspectables?.activePlanTitle;
+        final canOpenPlan =
+            widget.onInspectPlan != null &&
+            activePlanMd != null &&
+            activePlanMd.isNotEmpty;
+        return KeyedSubtree(
+          key: _caches.resolveEntryKey(item.entry, item.index),
+          child: InteractionReceiptRow(
+            entry: item.entry,
+            strings: s,
+            onViewPlan: canOpenPlan
+                ? () => widget.onInspectPlan!(
+                      activePlanTitle ?? item.entry.title ?? s.inspectorTabPlan,
+                      activePlanMd,
+                    )
+                : null,
+          ),
+        );
+
       case UserMessageDisplayItem(:final item):
         return KeyedSubtree(
           key: _caches.resolveEntryKey(item.entry, item.index),
@@ -2691,6 +3155,53 @@ class _ConversationPaneState extends State<ConversationPane> {
                 ? () => _showUserMessageActions(item.entry.text)
                 : null,
           ),
+        );
+
+      case ActivityCardDisplayItem(:final item):
+        final card = item.entry.activityCard;
+        if (card == null) return const SizedBox.shrink();
+        return KeyedSubtree(
+          key: _caches.resolveEntryKey(item.entry, item.index),
+          child: ActivityCardWidget(
+            card: card,
+            strings: s,
+            codeHighlightEnabled: widget.codeHighlightEnabled,
+            onOpenWorkItem: (_effectiveThread != null &&
+                    widget.controller.supportsWorkItemsFor(_effectiveThread))
+                ? (ref) => _openWorkItem(ref, _effectiveThread)
+                : null,
+            onOpenThread: (tid) => unawaited(widget.controller.selectThread(tid)),
+          ),
+        );
+
+      case CollapsedUpdatesDisplayItem(:final groupKey, :final entries):
+        final expanded = _openUpdateGroupKeys.contains(groupKey);
+        return ActivityUpdateGroupRow(
+          key: ValueKey('group_$groupKey'),
+          groupKey: groupKey,
+          entries: entries.map((e) => e.entry).toList(growable: false),
+          expanded: expanded,
+          strings: s,
+          onToggle: () => setState(() {
+            if (!_openUpdateGroupKeys.remove(groupKey)) {
+              _openUpdateGroupKeys.add(groupKey);
+            }
+          }),
+          itemBuilder: (_, entry) {
+            final card = entry.activityCard;
+            if (card == null) return const SizedBox.shrink();
+            return ActivityCardWidget(
+              card: card,
+              strings: s,
+              codeHighlightEnabled: widget.codeHighlightEnabled,
+              onOpenWorkItem: (_effectiveThread != null &&
+                      widget.controller.supportsWorkItemsFor(_effectiveThread))
+                  ? (ref) => _openWorkItem(ref, _effectiveThread)
+                  : null,
+              onOpenThread: (tid) =>
+                  unawaited(widget.controller.selectThread(tid)),
+            );
+          },
         );
 
       case TurnWorkDisplayItem():
@@ -2772,8 +3283,112 @@ class _ConversationPaneState extends State<ConversationPane> {
                   widget.onInspectSubagent!(entry);
                 }
               : null,
+          onOpenWorkItem: (_effectiveThread != null &&
+                  widget.controller.supportsWorkItemsFor(_effectiveThread))
+              ? (itemNum) => _openWorkItem(itemNum, _effectiveThread)
+              : null,
         );
     }
+  }
+
+  void _openWorkItem(String? itemRef, ThreadSummary? thread) {
+    final wsId = thread?.workspaceId ?? '';
+    if (widget.onInspectWorkItem != null && thread != null) {
+      widget.onInspectWorkItem!(itemRef);
+      return;
+    }
+    if (thread == null || wsId.isEmpty) return;
+    if (itemRef != null && itemRef.isNotEmpty) {
+      unawaited(widget.controller.workItemController.openItem(
+        itemRef: itemRef,
+        workspaceId: wsId,
+        threadId: thread.threadId,
+        force: true,
+      ));
+    }
+    unawaited(showWorkItemDetailSheet(
+      context: context,
+      controller: widget.controller.workItemController,
+      workspaceId: wsId,
+      threadId: thread.threadId,
+      strings: widget.strings,
+      initialItemRef: itemRef,
+      onOpenThread: (tid) => unawaited(widget.controller.selectThread(tid)),
+      codeHighlightEnabled: widget.codeHighlightEnabled,
+    ));
+  }
+
+  Widget _buildWorkItemsHeaderButton(
+    BuildContext context, {
+    required ThreadSummary currentThread,
+    required bool isNarrowHeader,
+  }) {
+    final c = context.colors;
+    final s = widget.strings;
+    final count = widget.controller.workItemController
+        .needsAttentionForWorkspace(currentThread.workspaceId);
+    if (count > 0) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      return Padding(
+        padding: const EdgeInsets.only(right: 2),
+        child: Tooltip(
+          message: s.workItemsTitle,
+          child: Material(
+            color: c.warning.withValues(alpha: isDark ? 0.16 : 0.10),
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: InkWell(
+              key: const Key('header_work_items_btn'),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              onTap: () => _openWorkItem(null, currentThread),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 36),
+                child: Center(
+                  widthFactor: 1.0,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                      border: Border.all(
+                        color: c.warning.withValues(alpha: isDark ? 0.5 : 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.checklist_rounded,
+                            size: 14, color: c.warning),
+                        const SizedBox(width: 3),
+                        Text(
+                          '$count',
+                          style: TextStyle(
+                            fontSize: AppType.uiXs,
+                            fontWeight: FontWeight.w700,
+                            color: c.warning,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return IconButton(
+      key: const Key('header_work_items_btn'),
+      visualDensity: VisualDensity.compact,
+      constraints: BoxConstraints(
+        minWidth: isNarrowHeader ? 32 : 36,
+        minHeight: 36,
+      ),
+      padding: EdgeInsets.zero,
+      tooltip: s.workItemsTitle,
+      icon: Icon(Icons.checklist_rounded, size: 19, color: c.foregroundSubtle),
+      onPressed: () => _openWorkItem(null, currentThread),
+    );
   }
 
   // ---------------------------------------------------------------------------

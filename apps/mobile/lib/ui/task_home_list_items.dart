@@ -7,6 +7,7 @@ import '../core/l10n.dart';
 import '../core/theme.dart';
 import 'status_badge.dart';
 import 'task_home_model.dart';
+import 'workspace_meta_badges.dart';
 
 /// Builds highlighted [TextSpan]s when [query] terms match substrings in [text].
 List<InlineSpan>? buildTaskQueryHighlightSpans(
@@ -85,7 +86,7 @@ class TaskHomeProjectGroupHeader extends StatelessWidget {
     final projectId = project?.projectId ?? item.groupKey ?? item.key;
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(compact ? 10 : 2, 10, compact ? 4 : 2, 4),
+      padding: EdgeInsets.fromLTRB(compact ? 10 : 2, 6, compact ? 2 : 0, 2),
       child: Row(
         children: [
           Expanded(
@@ -129,7 +130,7 @@ class TaskHomeProjectGroupHeader extends StatelessWidget {
                           flex: 0,
                           child: ConstrainedBox(
                             constraints: BoxConstraints(
-                              maxWidth: compact ? 96 : 168,
+                              maxWidth: compact ? 80 : 168,
                             ),
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
@@ -232,16 +233,17 @@ class TaskHomeProjectGroupHeader extends StatelessWidget {
               !project.projectId.startsWith('__kiteon_'))
             IconButton(
               key: Key('project_add_ws_${project.projectId}'),
-              visualDensity: VisualDensity.compact,
+              visualDensity: VisualDensity.standard,
               style: IconButton.styleFrom(
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                minimumSize: const Size(44, 44),
               ),
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
               padding: EdgeInsets.zero,
               tooltip: strings.newWorkspaceAction,
               icon: Icon(
                 Icons.add,
-                size: 17,
+                size: 18,
                 color: canCreateWorkspace
                     ? c.foregroundSubtle
                     : c.foregroundSubtlest,
@@ -296,7 +298,7 @@ class TaskHomeCompactWorkspaceRow extends StatelessWidget {
       button: true,
       label: ws.title,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        padding: EdgeInsets.fromLTRB(6.0 + item.lineageDepth * 10.0, 1, 6, 1),
         child: Material(
           color: selected ? c.selected : Colors.transparent,
           borderRadius: BorderRadius.circular(AppRadius.sm),
@@ -390,6 +392,11 @@ class TaskHomeCompactWorkspaceRow extends StatelessWidget {
                             style: TextStyle(
                                 fontSize: 10, color: c.foregroundSubtlest),
                           ),
+                          WorkspaceMetaBadges(
+                            workspace: ws,
+                            strings: strings,
+                            compact: true,
+                          ),
                         ],
                       ),
                     ),
@@ -467,7 +474,7 @@ class TaskHomeWorkspaceRowCard extends StatelessWidget {
       button: true,
       label: ws.title,
       child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
+        margin: EdgeInsets.fromLTRB(item.lineageDepth * 12.0, 0, 0, 8),
         decoration: BoxDecoration(
           color: selected ? c.selected : c.card,
           borderRadius: BorderRadius.circular(AppRadius.sm),
@@ -650,8 +657,16 @@ class TaskHomeWorkspaceRowCard extends StatelessWidget {
                       ],
                     ],
                   ),
-                  if (hasDraft || queuedCount > 0) ...[
+                  if (hasDraft ||
+                      queuedCount > 0 ||
+                      ws.reviewBadge != null ||
+                      (ws.dirtyCount != null && ws.dirtyCount! > 0) ||
+                      ws.unread) ...[
                     const SizedBox(height: 6),
+                    WorkspaceMetaBadges(workspace: ws, strings: strings),
+                  ],
+                  if (hasDraft || queuedCount > 0) ...[
+                    const SizedBox(height: 4),
                     Wrap(
                       spacing: 6,
                       runSpacing: 4,
@@ -1055,6 +1070,63 @@ class TaskHomeCompactThreadRow extends StatelessWidget {
     final spans =
         buildTaskQueryHighlightSpans(context, title, searchQuery, baseStyle);
 
+    final hasConnectorTag = showConnectorTag &&
+        (thread.connectorId?.isNotEmpty == true ||
+            thread.connectorName?.isNotEmpty == true);
+    final paneBadgeWidget = paneBadgeNumber != null
+        ? Container(
+            key: Key('compact_thread_pane_badge_${thread.threadId}'),
+            width: 16,
+            height: 16,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: selected ? c.brandAccent : c.surface,
+              borderRadius: BorderRadius.circular(4),
+              border: selected ? null : Border.all(color: c.border),
+            ),
+            child: Text(
+              '$paneBadgeNumber',
+              textScaler: const TextScaler.linear(1.0),
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                color: selected ? c.onBrandAccent : c.foregroundSubtle,
+              ),
+            ),
+          )
+        : null;
+    final titleTextWidget = spans != null
+        ? Text.rich(
+            TextSpan(children: spans),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          )
+        : Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: baseStyle,
+          );
+    final relTimeWidget = relTime.isNotEmpty
+        ? Flexible(
+            flex: 0,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 88),
+              child: Text(
+                relTime,
+                key: Key('thread_time_${thread.threadId}'),
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                textScaler: MediaQuery.textScalerOf(context)
+                    .clamp(maxScaleFactor: 1.3),
+                style: TextStyle(
+                    fontSize: AppType.uiXs, color: c.foregroundSubtlest),
+              ),
+            ),
+          )
+        : null;
+
     return Semantics(
       selected: selected,
       button: true,
@@ -1126,98 +1198,96 @@ class TaskHomeCompactThreadRow extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 4),
-                    Expanded(
-                      child: spans != null
-                          ? Text.rich(
-                              TextSpan(children: spans),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            )
-                          : Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: baseStyle,
+                    if (hasConnectorTag)
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                if (thread.isAssistantThread) ...[
+                                  Icon(
+                                    Icons.smart_toy_outlined,
+                                    key: Key(
+                                        'compact_thread_assistant_icon_${thread.threadId}'),
+                                    size: 12,
+                                    color: c.foregroundSubtle,
+                                  ),
+                                  const SizedBox(width: 4),
+                                ],
+                                Expanded(child: titleTextWidget),
+                                if (paneBadgeWidget != null) ...[
+                                  const SizedBox(width: 5),
+                                  paneBadgeWidget,
+                                ],
+                              ],
                             ),
-                    ),
-                    if (showConnectorTag &&
-                        (thread.connectorId?.isNotEmpty == true ||
-                            thread.connectorName?.isNotEmpty == true)) ...[
-                      const SizedBox(width: 6),
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: paneBadgeNumber != null ? 44 : 68,
+                            const SizedBox(height: 2),
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 112),
+                                    child: Container(
+                                      key: Key(
+                                          'compact_thread_connector_tag_${thread.threadId}'),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 5, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: c.surface,
+                                        borderRadius: BorderRadius.circular(
+                                            AppRadius.pill),
+                                        border:
+                                            Border.all(color: c.borderFaint),
+                                      ),
+                                      child: Text(
+                                        thread.connectorId ??
+                                            thread.connectorName!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        textScaler:
+                                            MediaQuery.textScalerOf(context)
+                                                .clamp(maxScaleFactor: 1.3),
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontFamily: 'monospace',
+                                          color: c.foregroundSubtle,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                if (relTimeWidget != null) ...[
+                                  const SizedBox(width: 6),
+                                  relTimeWidget,
+                                ],
+                              ],
+                            ),
+                          ],
                         ),
-                        child: Container(
+                      )
+                    else ...[
+                      if (thread.isAssistantThread) ...[
+                        Icon(
+                          Icons.smart_toy_outlined,
                           key: Key(
-                              'compact_thread_connector_tag_${thread.threadId}'),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 5, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: c.surface,
-                            borderRadius: BorderRadius.circular(AppRadius.pill),
-                            border: Border.all(color: c.borderFaint),
-                          ),
-                          child: Text(
-                            thread.connectorId ?? thread.connectorName!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textScaler: MediaQuery.textScalerOf(context)
-                                .clamp(maxScaleFactor: 1.3),
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontFamily: 'monospace',
-                              color: c.foregroundSubtle,
-                            ),
-                          ),
+                              'compact_thread_assistant_icon_${thread.threadId}'),
+                          size: 12,
+                          color: c.foregroundSubtle,
                         ),
-                      ),
-                    ],
-                    if (paneBadgeNumber != null) ...[
-                      const SizedBox(width: 5),
-                      Container(
-                        key:
-                            Key('compact_thread_pane_badge_${thread.threadId}'),
-                        width: 16,
-                        height: 16,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: selected ? c.brandAccent : c.surface,
-                          borderRadius: BorderRadius.circular(4),
-                          border: selected ? null : Border.all(color: c.border),
-                        ),
-                        child: Text(
-                          '$paneBadgeNumber',
-                          textScaler: const TextScaler.linear(1.0),
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            color:
-                                selected ? c.onBrandAccent : c.foregroundSubtle,
-                          ),
-                        ),
-                      ),
-                    ],
-                    if (relTime.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      Flexible(
-                        flex: 0,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 88),
-                          child: Text(
-                            relTime,
-                            key: Key('thread_time_${thread.threadId}'),
-                            maxLines: 1,
-                            softWrap: false,
-                            overflow: TextOverflow.ellipsis,
-                            textScaler: MediaQuery.textScalerOf(context)
-                                .clamp(maxScaleFactor: 1.3),
-                            style: TextStyle(
-                                fontSize: AppType.uiXs,
-                                color: c.foregroundSubtlest),
-                          ),
-                        ),
-                      ),
+                        const SizedBox(width: 4),
+                      ],
+                      Expanded(child: titleTextWidget),
+                      if (paneBadgeWidget != null) ...[
+                        const SizedBox(width: 5),
+                        paneBadgeWidget,
+                      ],
+                      if (relTimeWidget != null) ...[
+                        const SizedBox(width: 8),
+                        relTimeWidget,
+                      ],
                     ],
                   ],
                 ),
@@ -1271,13 +1341,14 @@ class TaskHomeThreadRowCard extends StatelessWidget {
     final c = context.colors;
     final rawWsTitle = thread.workspaceTitle?.trim();
     final rawProjName = thread.projectName?.trim();
-    final wsLabel = (rawWsTitle != null && rawWsTitle.isNotEmpty)
+    final baseWsLabel = (rawWsTitle != null && rawWsTitle.isNotEmpty)
         ? ((rawProjName != null &&
                 rawProjName.isNotEmpty &&
                 rawProjName != rawWsTitle)
             ? '$rawProjName / $rawWsTitle'
             : rawWsTitle)
         : workspaceLabelForCwd(thread.cwd, fallback: strings.otherWorkspace);
+    final wsLabel = baseWsLabel;
     final isWorktree = thread.workspaceKind == 'worktree';
     final title = threadDisplayTitle(thread, fallback: strings.otherWorkspace);
     final relTime = formatRelativeTime(thread.updatedAt, strings, now: now);
@@ -1357,7 +1428,20 @@ class TaskHomeThreadRowCard extends StatelessWidget {
                       Expanded(
                         child: Row(
                           children: [
-                            if (showWorkspaceTag) ...[
+                            if (thread.isAssistantThread) ...[
+                              Semantics(
+                                label: strings.assistantThreadPrefix,
+                                child: Icon(
+                                  Icons.smart_toy_outlined,
+                                  key: Key(
+                                    'thread_assistant_icon_${thread.threadId}',
+                                  ),
+                                  size: 12,
+                                  color: c.foregroundSubtlest,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                            ] else if (showWorkspaceTag) ...[
                               Icon(
                                 isWorktree
                                     ? Icons.account_tree_outlined
@@ -1366,6 +1450,8 @@ class TaskHomeThreadRowCard extends StatelessWidget {
                                 color: c.foregroundSubtlest,
                               ),
                               const SizedBox(width: 4),
+                            ],
+                            if (showWorkspaceTag) ...[
                               Flexible(
                                 child: Text(
                                   wsLabel,

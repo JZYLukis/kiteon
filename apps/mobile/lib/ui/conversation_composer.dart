@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:kiteon_client/kiteon_client.dart';
 
+import '../core/config_option_l10n.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import 'brand_logo.dart';
+import 'composer_dual_control_pills.dart';
 import 'motion.dart';
 import 'session_controls_sheet.dart';
 
@@ -115,13 +117,13 @@ class ToolbarPill extends StatelessWidget {
         onTap: onTap,
         child: Container(
           constraints: BoxConstraints(minHeight: minHeight),
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          padding: EdgeInsets.symmetric(horizontal: plain ? 3 : 8),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (brandAsset != null) ...[
-                BrandLogo(asset: brandAsset!, size: 15),
-                if (label.isNotEmpty) const SizedBox(width: 5),
+                BrandLogo(asset: brandAsset!, size: plain ? 14 : 15),
+                if (label.isNotEmpty) SizedBox(width: plain ? 4 : 5),
               ],
               if (icon != null) ...[
                 Icon(icon, size: 15, color: iconColor ?? c.foreground),
@@ -129,6 +131,7 @@ class ToolbarPill extends StatelessWidget {
               ],
               if (label.isNotEmpty)
                 Flexible(
+                  flex: 3,
                   child: Text(
                     label,
                     maxLines: 1,
@@ -142,8 +145,9 @@ class ToolbarPill extends StatelessWidget {
                   ),
                 ),
               if (subLabel != null && subLabel!.isNotEmpty) ...[
-                const SizedBox(width: 4),
+                SizedBox(width: plain ? 3 : 4),
                 Flexible(
+                  flex: 2,
                   child: Text(
                     subLabel!,
                     maxLines: 1,
@@ -158,7 +162,7 @@ class ToolbarPill extends StatelessWidget {
                 ),
               ],
               if (chevron) ...[
-                const SizedBox(width: 2),
+                SizedBox(width: plain ? 0 : 2),
                 Icon(Icons.keyboard_arrow_down, size: 15, color: c.foregroundSubtle),
               ],
             ],
@@ -181,6 +185,9 @@ class ComposerInfoRow extends StatelessWidget {
     this.modeId,
     this.modeLabel,
     this.onModeTap,
+    this.planOption,
+    this.permissionOption,
+    this.onTogglePlan,
   });
 
   final KiteonStrings strings;
@@ -190,22 +197,25 @@ class ComposerInfoRow extends StatelessWidget {
   final String? modeId;
   final String? modeLabel;
   final VoidCallback? onModeTap;
+  final ConfigOption? planOption;
+  final ConfigOption? permissionOption;
+  final VoidCallback? onTogglePlan;
 
-  static IconData _iconForMode(String? raw) => switch (raw?.trim().toLowerCase()) {
-        'yolo' || 'full_access' || 'bypasspermissions' => Icons.gpp_maybe_outlined,
-        'edit' || 'guarded' || 'auto' => Icons.verified_user_outlined,
+  static IconData _iconForMode(String? raw) =>
+      switch (raw == null ? null : normalizeModeKey(raw)) {
+        'yolo' || 'full_access' || 'bypasspermissions' =>
+          Icons.gpp_maybe_outlined,
+        'edit' || 'accept_edits' || 'own' || 'guarded' || 'auto' =>
+          Icons.verified_user_outlined,
         'plan' || 'architect' => Icons.lightbulb_outline,
-        'ask' || 'read-only' || 'readonly' => Icons.chat_bubble_outline,
+        'ask' || 'read_only' || 'readonly' => Icons.chat_bubble_outline,
         _ => Icons.front_hand_outlined,
       };
 
-  static bool _isWarningMode(String? raw) {
-    final lower = raw?.trim().toLowerCase();
-    return lower == 'yolo' || lower == 'full_access' || lower == 'bypasspermissions';
-  }
+  static bool _isWarningMode(String? raw) => isDangerousPermissionMode(raw);
 
   static bool _isAccentMode(String? raw) {
-    final lower = raw?.trim().toLowerCase();
+    final lower = raw == null ? null : normalizeModeKey(raw);
     return lower == 'guarded' || lower == 'auto';
   }
 
@@ -229,7 +239,8 @@ class ComposerInfoRow extends StatelessWidget {
     final isAccented = _isAccentMode(modeId);
     final modeColor = isYolo ? c.warning : (isAccented ? c.brandAccentBright : c.foreground);
 
-    if (!hasUsage && effectiveModeLabel.isEmpty) {
+    final hasDualControls = planOption != null && permissionOption != null;
+    if (!hasUsage && effectiveModeLabel.isEmpty && !hasDualControls) {
       return const SizedBox.shrink();
     }
 
@@ -278,7 +289,23 @@ class ComposerInfoRow extends StatelessWidget {
                 ),
               ] else
                 const Spacer(),
-              if (effectiveModeLabel.isNotEmpty) ...[
+              if (hasDualControls) ...[
+                if (hasUsage) const SizedBox(width: 8),
+                Flexible(
+                  flex: 0,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: math.max(120.0, maxRowWidth * 0.62)),
+                    child: DualPlanPermissionPills(
+                      planOption: planOption!,
+                      permissionOption: permissionOption!,
+                      strings: strings,
+                      connected: connected,
+                      onTogglePlan: onTogglePlan,
+                      onPermissionTap: onModeTap,
+                    ),
+                  ),
+                ),
+              ] else if (effectiveModeLabel.isNotEmpty) ...[
                 if (hasUsage) const SizedBox(width: 8),
                 ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: modeMaxWidth),
@@ -502,6 +529,8 @@ class UnifiedComposerBar extends StatelessWidget {
     required this.onQueue,
     required this.onStop,
     required this.onAddTap,
+    this.canSteer = false,
+    this.onSteer,
     this.statusProgress,
     this.onStatusTap,
     this.modelLabel = '',
@@ -533,6 +562,8 @@ class UnifiedComposerBar extends StatelessWidget {
   final VoidCallback onQueue;
   final VoidCallback onStop;
   final VoidCallback? onAddTap;
+  final bool canSteer;
+  final VoidCallback? onSteer;
   final double? maxHeight;
   final double? maxContentWidth;
 
@@ -603,86 +634,206 @@ class UnifiedComposerBar extends StatelessWidget {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(6, 2, 8, 5),
-          child: Row(
-            children: [
-              if (onAddTap != null)
-                SizedBox(
-                  width: 36,
-                  height: 36,
-                  child: IconButton(
-                    key: const Key('composer_add_btn'),
-                    padding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
-                    tooltip: strings.addTriggerTooltip,
-                    onPressed: sending ? null : onAddTap,
-                    icon: Icon(Icons.add, size: 20, color: c.foreground),
-                  ),
-                ),
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 36,
-                        height: 36,
-                        child: IconButton(
-                          key: const Key('composer_status_ring'),
-                          padding: EdgeInsets.zero,
-                          visualDensity: VisualDensity.compact,
-                          tooltip: strings.statusRingTooltip(
-                            statusProgress == null ? null : (statusProgress! * 100).round(),
-                          ),
-                          onPressed: onStatusTap,
-                          icon: ContextUsageRing(
-                            color: statusColor,
-                            progress: statusProgress ?? 0.0,
-                          ),
-                        ),
-                      ),
-                      if (modelLabel.isNotEmpty)
-                        Flexible(
-                          child: Opacity(
-                            opacity: connected ? 1.0 : 0.55,
-                            child: ToolbarPill(
-                              key: const Key('composer_model_chip'),
-                              label: modelLabel,
-                              subLabel: thoughtSubLabel,
-                              brandAsset: modelBrandAsset,
-                              chevron: true,
-                              plain: true,
-                              minHeight: 28,
-                              onTap: connected ? onModelTap : null,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              ValueListenableBuilder<TextEditingValue>(
+          child: LayoutBuilder(
+            builder: (context, rowConstraints) {
+              return ValueListenableBuilder<TextEditingValue>(
                 valueListenable: controller,
                 builder: (context, val, _) {
-                  final hasContent = val.text.trim().isNotEmpty || hasAttachments;
+                  final hasContent =
+                      val.text.trim().isNotEmpty || hasAttachments;
+                  final compactTripleActions = connected &&
+                      running &&
+                      hasContent &&
+                      canSteer &&
+                      onSteer != null &&
+                      canQueue &&
+                      rowConstraints.maxWidth < 360;
+                  final addBtnSize = compactTripleActions ? 32.0 : 36.0;
+                  final statusBtnSize = compactTripleActions ? 28.0 : 36.0;
+                  final runActionSize = compactTripleActions ? 30.0 : 34.0;
+                  final runActionGap = compactTripleActions ? 3.0 : 4.0;
+                  final runActionIconSize = compactTripleActions ? 16.0 : 17.0;
 
-                  // Offline with queue enabled takes precedence over stale running state
-                  if (!connected && canQueue) {
+                  Widget trailingButtons() {
+                    // Offline with queue enabled and draft content present
+                    if (!connected && canQueue && hasContent) {
+                      return SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: PressScale(
+                          child: IconButton.filled(
+                            key: const Key('queue_prompt_btn'),
+                            padding: EdgeInsets.zero,
+                            tooltip: strings.queuePrompt,
+                            style: IconButton.styleFrom(
+                              backgroundColor:
+                                  hasContent ? c.brand : c.secondary,
+                              foregroundColor: hasContent
+                                  ? c.onBrand
+                                  : c.foregroundSubtlest,
+                              shape: const CircleBorder(),
+                            ),
+                            onPressed: sending
+                                ? null
+                                : () {
+                                    if (controller.text.trim().isEmpty &&
+                                        !hasAttachments) {
+                                      return;
+                                    }
+                                    unawaited(HapticFeedback.mediumImpact()
+                                        .catchError((Object _) {}));
+                                    onQueue();
+                                  },
+                            icon: const Icon(Icons.schedule_send_outlined,
+                                size: 18),
+                          ),
+                        ),
+                      );
+                    }
+
+                    // Connected & running with no draft -> single circular Stop button
+                    if (connected && running && !hasContent) {
+                      return SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: PressScale(
+                          child: IconButton.filled(
+                            key: const Key('cancel_turn_btn'),
+                            padding: EdgeInsets.zero,
+                            tooltip: strings.stopTurn,
+                            style: IconButton.styleFrom(
+                              backgroundColor:
+                                  isDark ? c.background : c.destructive,
+                              foregroundColor: isDark ? c.brand : Colors.white,
+                              side: isDark
+                                  ? BorderSide(color: c.borderHover)
+                                  : null,
+                              shape: const CircleBorder(),
+                            ),
+                            onPressed: onStop,
+                            icon: const Icon(Icons.stop, size: 18),
+                          ),
+                        ),
+                      );
+                    }
+
+                    // Connected & running with draft typed -> outlined Stop + optional Steer + Queue send
+                    if (connected && running && hasContent) {
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: runActionSize,
+                            height: runActionSize,
+                            child: IconButton.outlined(
+                              key: const Key('cancel_turn_btn'),
+                              padding: EdgeInsets.zero,
+                              visualDensity: VisualDensity.compact,
+                              tooltip: strings.stopTurn,
+                              style: IconButton.styleFrom(
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                minimumSize: Size.zero,
+                                foregroundColor: c.destructive,
+                                side: BorderSide(
+                                    color:
+                                        c.destructive.withValues(alpha: 0.55)),
+                                shape: const CircleBorder(),
+                              ),
+                              onPressed: onStop,
+                              icon: Icon(Icons.stop, size: runActionIconSize),
+                            ),
+                          ),
+                          if (canSteer && onSteer != null) ...[
+                            SizedBox(width: runActionGap),
+                            SizedBox(
+                              width: runActionSize,
+                              height: runActionSize,
+                              child: PressScale(
+                                child: IconButton.outlined(
+                                  key: const Key('steer_prompt_btn'),
+                                  padding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: strings.steerPromptTooltip,
+                                  style: IconButton.styleFrom(
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    minimumSize: Size.zero,
+                                    foregroundColor: c.brandAccent,
+                                    side: BorderSide(
+                                      color:
+                                          c.brandAccent.withValues(alpha: 0.65),
+                                    ),
+                                    shape: const CircleBorder(),
+                                  ),
+                                  onPressed: sending
+                                      ? null
+                                      : () {
+                                          unawaited(HapticFeedback.lightImpact()
+                                              .catchError((Object _) {}));
+                                          onSteer!();
+                                        },
+                                  icon: Icon(Icons.shortcut_rounded,
+                                      size: runActionIconSize),
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (canQueue) ...[
+                            SizedBox(width: runActionGap),
+                            SizedBox(
+                              width: runActionSize,
+                              height: runActionSize,
+                              child: PressScale(
+                                child: IconButton.filled(
+                                  key: const Key('queue_prompt_btn'),
+                                  padding: EdgeInsets.zero,
+                                  tooltip: strings.queuePrompt,
+                                  style: IconButton.styleFrom(
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    minimumSize: Size.zero,
+                                    backgroundColor: c.brand,
+                                    foregroundColor: c.onBrand,
+                                    shape: const CircleBorder(),
+                                  ),
+                                  onPressed: sending
+                                      ? null
+                                      : () {
+                                          unawaited(
+                                              HapticFeedback.mediumImpact()
+                                                  .catchError((Object _) {}));
+                                          onQueue();
+                                        },
+                                  icon: Icon(Icons.schedule_send_outlined,
+                                      size: runActionIconSize),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      );
+                    }
+
+                    // Idle (or offline without queue) -> circular monochrome Send button
                     return SizedBox(
                       width: 36,
                       height: 36,
                       child: PressScale(
                         child: IconButton.filled(
-                          key: const Key('queue_prompt_btn'),
+                          key: const Key('send_prompt_btn'),
                           padding: EdgeInsets.zero,
-                          tooltip: strings.queuePrompt,
+                          tooltip: strings.send,
                           style: IconButton.styleFrom(
-                            backgroundColor: hasContent ? c.brand : c.secondary,
-                            foregroundColor: hasContent ? c.onBrand : c.foregroundSubtlest,
+                            backgroundColor:
+                                hasContent || sending ? c.brand : c.secondary,
+                            foregroundColor: hasContent || sending
+                                ? c.onBrand
+                                : c.foregroundSubtlest,
+                            disabledBackgroundColor: c.secondary,
+                            disabledForegroundColor: c.foregroundSubtlest,
                             shape: const CircleBorder(),
                           ),
-                          onPressed: sending
+                          onPressed: (sending || !connected)
                               ? null
                               : () {
                                   if (controller.text.trim().isEmpty &&
@@ -691,129 +842,90 @@ class UnifiedComposerBar extends StatelessWidget {
                                   }
                                   unawaited(HapticFeedback.mediumImpact()
                                       .catchError((Object _) {}));
-                                  onQueue();
+                                  onSend();
                                 },
-                          icon: const Icon(Icons.schedule_send_outlined, size: 18),
+                          icon: sending
+                              ? SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: c.onBrand,
+                                  ),
+                                )
+                              : const Icon(Icons.arrow_upward, size: 20),
                         ),
                       ),
                     );
                   }
 
-                  // Connected & running with no draft -> single circular Stop button
-                  if (connected && running && !hasContent) {
-                    return SizedBox(
-                      width: 36,
-                      height: 36,
-                      child: PressScale(
-                        child: IconButton.filled(
-                          key: const Key('cancel_turn_btn'),
-                          padding: EdgeInsets.zero,
-                          tooltip: strings.stopTurn,
-                          style: IconButton.styleFrom(
-                            backgroundColor: isDark ? c.background : c.destructive,
-                            foregroundColor: isDark ? c.brand : Colors.white,
-                            side: isDark ? BorderSide(color: c.borderHover) : null,
-                            shape: const CircleBorder(),
-                          ),
-                          onPressed: onStop,
-                          icon: const Icon(Icons.stop, size: 18),
-                        ),
-                      ),
-                    );
-                  }
-
-                  // Connected & running with draft typed -> outlined Stop + circular Queue send
-                  if (connected && running && hasContent) {
-                    return Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
+                  return Row(
+                    children: [
+                      if (onAddTap != null)
                         SizedBox(
-                          width: 36,
-                          height: 36,
-                          child: IconButton.outlined(
-                            key: const Key('cancel_turn_btn'),
+                          width: addBtnSize,
+                          height: addBtnSize,
+                          child: IconButton(
+                            key: const Key('composer_add_btn'),
                             padding: EdgeInsets.zero,
                             visualDensity: VisualDensity.compact,
-                            tooltip: strings.stopTurn,
-                            style: IconButton.styleFrom(
-                              foregroundColor: c.destructive,
-                              side: BorderSide(color: c.destructive.withValues(alpha: 0.55)),
-                              shape: const CircleBorder(),
-                            ),
-                            onPressed: onStop,
-                            icon: const Icon(Icons.stop, size: 18),
+                            tooltip: strings.addTriggerTooltip,
+                            onPressed: sending ? null : onAddTap,
+                            icon: Icon(Icons.add, size: 20, color: c.foreground),
                           ),
                         ),
-                        if (canQueue) ...[
-                          const SizedBox(width: 6),
-                          SizedBox(
-                            width: 36,
-                            height: 36,
-                            child: PressScale(
-                              child: IconButton.filled(
-                                key: const Key('queue_prompt_btn'),
-                                padding: EdgeInsets.zero,
-                                tooltip: strings.queuePrompt,
-                                style: IconButton.styleFrom(
-                                  backgroundColor: c.brand,
-                                  foregroundColor: c.onBrand,
-                                  shape: const CircleBorder(),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: statusBtnSize,
+                                height: statusBtnSize,
+                                child: IconButton(
+                                  key: const Key('composer_status_ring'),
+                                  padding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: strings.statusRingTooltip(
+                                    statusProgress == null
+                                        ? null
+                                        : (statusProgress! * 100).round(),
+                                  ),
+                                  onPressed: onStatusTap,
+                                  icon: ContextUsageRing(
+                                    color: statusColor,
+                                    progress: statusProgress ?? 0.0,
+                                  ),
                                 ),
-                                onPressed: sending
-                                    ? null
-                                    : () {
-                                        unawaited(HapticFeedback.mediumImpact()
-                                            .catchError((Object _) {}));
-                                        onQueue();
-                                      },
-                                icon: const Icon(Icons.arrow_upward, size: 20),
                               ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    );
-                  }
-
-                  // Idle (or offline without queue) -> circular monochrome Send button
-                  return SizedBox(
-                    width: 36,
-                    height: 36,
-                    child: PressScale(
-                      child: IconButton.filled(
-                        key: const Key('send_prompt_btn'),
-                        padding: EdgeInsets.zero,
-                        tooltip: strings.send,
-                        style: IconButton.styleFrom(
-                          backgroundColor: hasContent || sending ? c.brand : c.secondary,
-                          foregroundColor: hasContent || sending ? c.onBrand : c.foregroundSubtlest,
-                          disabledBackgroundColor: c.secondary,
-                          disabledForegroundColor: c.foregroundSubtlest,
-                          shape: const CircleBorder(),
-                        ),
-                        onPressed: (sending || !connected)
-                            ? null
-                            : () {
-                                if (controller.text.trim().isEmpty && !hasAttachments) return;
-                                unawaited(HapticFeedback.mediumImpact().catchError((Object _) {}));
-                                onSend();
-                              },
-                        icon: sending
-                            ? SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: c.onBrand,
+                              if (modelLabel.isNotEmpty)
+                                Flexible(
+                                  child: Opacity(
+                                    opacity: connected ? 1.0 : 0.55,
+                                    child: ToolbarPill(
+                                      key: const Key('composer_model_chip'),
+                                      label: modelLabel,
+                                      subLabel: thoughtSubLabel,
+                                      brandAsset: modelBrandAsset,
+                                      chevron: true,
+                                      plain: true,
+                                      minHeight: 28,
+                                      onTap: connected ? onModelTap : null,
+                                    ),
+                                  ),
                                 ),
-                              )
-                            : const Icon(Icons.arrow_upward, size: 20),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
+                      SizedBox(width: compactTripleActions ? 2 : 4),
+                      trailingButtons(),
+                    ],
                   );
                 },
-              ),
-            ],
+              );
+            },
           ),
         ),
       ],

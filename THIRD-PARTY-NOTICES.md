@@ -21,9 +21,9 @@ Every dependency is continuously audited by [`tools/license-audit.py`](tools/lic
 | `@noble/hashes` | `2.4.0` | MIT | Transitive via `@getpaseo/relay` |
 | `base64-js` | `1.5.1` | MIT | Transitive via `@getpaseo/relay` |
 | `semver` | `7.8.6` | ISC | Transitive via `@getpaseo/client` |
-| `tweetnacl` | `1.0.3` | Unlicense | Transitive via `@getpaseo/relay` |
+| `tweetnacl` | `1.0.3` | Unlicense | `@kiteon/bridge-orca`; transitive via `@getpaseo/relay` |
 | `uqr` | `0.1.3` | MIT | `@kiteon/daemon` (terminal pairing QR rendering) |
-| `ws` | `8.23.0` | MIT | `@kiteon/daemon`, `@kiteon/relay`, `@kiteon/bridge-paseo` |
+| `ws` | `8.23.0` | MIT | `@kiteon/daemon`, `@kiteon/relay`, `@kiteon/bridge-paseo`, `@kiteon/bridge-orca` |
 | `zod` | `4.6.7` | MIT | Transitive via `@getpaseo/protocol` |
 
 *(Note: `@kiteon/protocol`, `@kiteon/adapter-sdk`, `@kiteon/adapter-zcode`, `@kiteon/bridge-opencode`, and `@kiteon/bridge-qwen` have zero third-party runtime dependencies.)*

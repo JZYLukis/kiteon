@@ -130,6 +130,7 @@ export function boundTailEvents(events: EventRecord[], maxBytes: number): EventR
 export interface BridgeTimelineOptions {
   syncEpochPrefix?: string;
   initialSyncEpoch?: string;
+  initialSeq?: number;
   maxRetainedEvents?: number;
   maxRetainedBytes?: number;
   maxInitialSyncBatchEvents?: number;
@@ -161,6 +162,9 @@ export class BridgeThreadTimeline {
   constructor(options: BridgeTimelineOptions = {}) {
     this.syncEpochPrefix = options.syncEpochPrefix ?? "bridge";
     this._syncEpoch = options.initialSyncEpoch ?? makeSyncEpoch(this.syncEpochPrefix);
+    this._latestSeq = options.initialSeq !== undefined && Number.isSafeInteger(options.initialSeq) && options.initialSeq >= 0
+      ? options.initialSeq
+      : 0;
     this.maxRetainedEvents = options.maxRetainedEvents ?? DEFAULT_MAX_RETAINED_EVENTS_PER_THREAD;
     this.maxRetainedBytes = options.maxRetainedBytes ?? DEFAULT_MAX_RETAINED_BYTES_PER_THREAD;
     this.maxInitialSyncBatchEvents = options.maxInitialSyncBatchEvents ?? DEFAULT_MAX_INITIAL_SYNC_BATCH_EVENTS;
@@ -196,7 +200,7 @@ export class BridgeThreadTimeline {
     ts?: number;
   }): EventRecord {
     const seq = this._latestSeq + 1;
-    const ts = input.ts ?? Date.now();
+    const ts = Math.trunc(typeof input.ts === "number" && Number.isFinite(input.ts) ? input.ts : Date.now());
     const ev: EventRecord = {
       seq,
       ts,
@@ -222,14 +226,74 @@ export class BridgeThreadTimeline {
     return ev;
   }
 
-  reset(newSyncEpoch?: string): string {
+  reset(newSyncEpoch?: string, initialSeq = 0): string {
     this._events = [];
     this._eventByteSizes = [];
     this._retainedBytes = 0;
     this._evictedUpToSeq = 0;
-    this._latestSeq = 0;
+    this._latestSeq = Number.isSafeInteger(initialSeq) && initialSeq >= 0 ? initialSeq : 0;
     this._syncEpoch = newSyncEpoch ?? makeSyncEpoch(this.syncEpochPrefix);
     return this._syncEpoch;
+  }
+
+  /**
+   * Prepends older historical events strictly below the current earliest `seq`
+   * (and strictly above `_evictedUpToSeq`) while enforcing both `maxRetainedEvents`
+   * and `maxRetainedBytes`. Never mutates `_latestSeq` or `_syncEpoch`.
+   */
+  prependEvents(items: Array<Omit<EventRecord, "seq">>): EventRecord[] {
+    if (items.length === 0) return [];
+    const anchorSeq = this._events.length > 0 ? this._events[0]!.seq : this._latestSeq + 1;
+    const minAllowedSeq = Math.max(1, this._evictedUpToSeq + 1);
+    const availableSlots = Math.min(
+      anchorSeq - minAllowedSeq,
+      Math.max(0, this.maxRetainedEvents - this._events.length),
+    );
+    const byteBudget = Math.max(0, this.maxRetainedBytes - this._retainedBytes);
+    if (availableSlots <= 0 || byteBudget <= 0) return [];
+    const candidate = items.length > availableSlots ? items.slice(items.length - availableSlots) : items;
+    const acceptedRev: Array<Omit<EventRecord, "seq">> = [];
+    const sizesRev: number[] = [];
+    let addedBytes = 0;
+    for (let i = candidate.length - 1; i >= 0; i -= 1) {
+      const item = candidate[i]!;
+      const tentativeSeq = anchorSeq - 1 - acceptedRev.length;
+      const evBytes = Buffer.byteLength(
+        JSON.stringify({
+          seq: tentativeSeq,
+          ts: item.ts,
+          threadId: item.threadId,
+          segmentId: item.segmentId,
+          kind: item.kind,
+          payload: item.payload,
+        }),
+        "utf8",
+      );
+      if (addedBytes + evBytes > byteBudget) break;
+      acceptedRev.push(item);
+      sizesRev.push(evBytes);
+      addedBytes += evBytes;
+    }
+    if (acceptedRev.length === 0) return [];
+    const slice = acceptedRev.reverse();
+    const sizes = sizesRev.reverse();
+    const startSeq = anchorSeq - slice.length;
+    const records: EventRecord[] = [];
+    for (let i = 0; i < slice.length; i += 1) {
+      const item = slice[i]!;
+      records.push({
+        seq: startSeq + i,
+        ts: item.ts,
+        threadId: item.threadId,
+        segmentId: item.segmentId,
+        kind: item.kind,
+        payload: item.payload,
+      });
+    }
+    this._events.unshift(...records);
+    this._eventByteSizes.unshift(...sizes);
+    this._retainedBytes += addedBytes;
+    return records;
   }
 
   buildSyncBatch(input: {

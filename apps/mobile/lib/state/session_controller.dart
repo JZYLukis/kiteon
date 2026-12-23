@@ -15,6 +15,9 @@ import 'read_state_store.dart';
 import 'send_queue_store.dart';
 import 'session_completion_tracker.dart';
 import 'session_types.dart';
+import 'server_queue_controller.dart';
+import 'work_item_controller.dart';
+import 'workspace_diff_controller.dart';
 
 export 'session_types.dart'
     show KiteonClientFactory, ActiveTransportKind, ThreadCompletionAlert;
@@ -36,6 +39,7 @@ class SessionController extends ChangeNotifier
     Duration networkProbeTimeout = const Duration(seconds: 2),
     Duration streamNotifyThrottle = Duration.zero,
     Duration storageLoadTimeout = const Duration(seconds: 6),
+    Duration stableConnectionResetDelay = const Duration(seconds: 5),
   })  : _hostStore = hostStore,
         _clientFactory = clientFactory ?? KiteonClient.new,
         _localCache = localCache,
@@ -47,6 +51,7 @@ class SessionController extends ChangeNotifier
         _networkProbeTimeout = networkProbeTimeout,
         _streamNotifyThrottle = streamNotifyThrottle,
         _storageLoadTimeout = storageLoadTimeout,
+        _stableConnectionResetDelay = stableConnectionResetDelay,
         _autoReconnectDelays = autoReconnectDelays ??
             const [
               Duration(seconds: 2),
@@ -75,6 +80,7 @@ class SessionController extends ChangeNotifier
   final Duration _networkProbeTimeout;
   final Duration _streamNotifyThrottle;
   final Duration _storageLoadTimeout;
+  final Duration _stableConnectionResetDelay;
   final List<Duration> _autoReconnectDelays;
   final Map<String, ActiveTransportKind> _lastWinningTransportByHost = {};
   NetworkTransportType _lastKnownNetworkTransport =
@@ -109,6 +115,7 @@ class SessionController extends ChangeNotifier
   })? _inFlightConnectParams;
   VoidCallback? _cancelActiveRace;
   Timer? _autoReconnectTimer;
+  Timer? _stableConnectionTimer;
   int _autoReconnectAttempt = 0;
   bool _allowAutoReconnect = false;
   bool _explicitlyDisconnected = false;
@@ -150,6 +157,210 @@ class SessionController extends ChangeNotifier
   bool _loadingUsage = false;
   int _usageEpoch = 0;
   BackendCapabilitiesSnapshot? _backendCapabilities;
+  late final WorkspaceDiffController workspaceDiffController =
+      WorkspaceDiffController(
+    fetchChanges: ({String? workspaceId, String? threadId}) async {
+      final c = _client;
+      if (c == null) return const WorkspaceChangesSnapshot(supported: false);
+      return c.getWorkspaceChanges(
+          workspaceId: workspaceId, threadId: threadId);
+    },
+    fetchFileDiff: ({
+      required String path,
+      String? workspaceId,
+      String? threadId,
+      String? area,
+      bool? staged,
+      String? oldPath,
+    }) async {
+      final c = _client;
+      if (c == null) throw StateError('Not connected');
+      return c.getWorkspaceFileDiff(
+        path: path,
+        workspaceId: workspaceId,
+        threadId: threadId,
+        area: area,
+        staged: staged,
+        oldPath: oldPath,
+      );
+    },
+  );
+  late final WorkItemController workItemController = WorkItemController(
+    listWorkItemsFn: ({
+      String? workspaceId,
+      String? threadId,
+      String? ownerId,
+      bool needsAttentionOnly = false,
+      String? closedCursor,
+      bool closedOnly = false,
+    }) async {
+      final c = _client;
+      if (c == null) return const WorkItemsListResult(supported: false);
+      if (c is WorkItemClientDelegate) {
+        return (c as WorkItemClientDelegate).listWorkItems(
+          workspaceId: workspaceId,
+          threadId: threadId,
+          ownerId: ownerId,
+          needsAttentionOnly: needsAttentionOnly,
+          closedCursor: closedCursor,
+          closedOnly: closedOnly,
+        );
+      }
+      return c.listWorkItems(
+        workspaceId: workspaceId,
+        threadId: threadId,
+        ownerId: ownerId,
+        needsAttentionOnly: needsAttentionOnly,
+        closedCursor: closedCursor,
+        closedOnly: closedOnly,
+      );
+    },
+    getWorkItemFn: ({
+      required String itemRef,
+      String? workspaceId,
+      String? threadId,
+      String? ownerId,
+      String? beforeCursor,
+    }) async {
+      final c = _client;
+      if (c == null) throw StateError('Not connected');
+      if (c is WorkItemClientDelegate) {
+        return (c as WorkItemClientDelegate).getWorkItem(
+          itemRef: itemRef,
+          workspaceId: workspaceId,
+          threadId: threadId,
+          ownerId: ownerId,
+          beforeCursor: beforeCursor,
+        );
+      }
+      return c.getWorkItem(
+        itemRef: itemRef,
+        workspaceId: workspaceId,
+        threadId: threadId,
+        ownerId: ownerId,
+        beforeCursor: beforeCursor,
+      );
+    },
+    replyWorkItemFn: ({
+      required String itemId,
+      required String text,
+      String? workspaceId,
+      String? threadId,
+      String? promptId,
+      List<int>? skippedIndices,
+      bool plainComment = false,
+      String? clientRequestId,
+    }) async {
+      final c = _client;
+      if (c == null) throw StateError('Not connected');
+      if (c is WorkItemClientDelegate) {
+        return (c as WorkItemClientDelegate).replyWorkItem(
+          itemId: itemId,
+          text: text,
+          workspaceId: workspaceId,
+          threadId: threadId,
+          promptId: promptId,
+          skippedIndices: skippedIndices,
+          plainComment: plainComment,
+          clientRequestId: clientRequestId,
+        );
+      }
+      return c.replyWorkItem(
+        itemId: itemId,
+        text: text,
+        workspaceId: workspaceId,
+        threadId: threadId,
+        promptId: promptId,
+        skippedIndices: skippedIndices,
+        plainComment: plainComment,
+        clientRequestId: clientRequestId,
+      );
+    },
+    readAttachmentFn: ({
+      required String itemId,
+      required String attachmentRef,
+      required String kind,
+      String? workspaceId,
+      String? threadId,
+      int? offset,
+      int? length,
+    }) async {
+      final c = _client;
+      if (c == null) throw StateError('Not connected');
+      if (c is WorkItemClientDelegate) {
+        return (c as WorkItemClientDelegate).readWorkItemAttachment(
+          itemId: itemId,
+          attachmentRef: attachmentRef,
+          kind: kind,
+          workspaceId: workspaceId,
+          threadId: threadId,
+          offset: offset,
+          length: length,
+        );
+      }
+      return c.readWorkItemAttachment(
+        itemId: itemId,
+        attachmentRef: attachmentRef,
+        kind: kind,
+        workspaceId: workspaceId,
+        threadId: threadId,
+        offset: offset,
+        length: length,
+      );
+    },
+    markOpenedFn: ({
+      String? workspaceId,
+      String? ownerId,
+      String? seenEventId,
+    }) async {
+      final c = _client;
+      if (c == null) return null;
+      if (c is WorkItemClientDelegate) {
+        return (c as WorkItemClientDelegate).markWorkItemsOpened(
+          workspaceId: workspaceId,
+          ownerId: ownerId,
+          seenEventId: seenEventId,
+        );
+      }
+      return c.markWorkItemsOpened(
+        workspaceId: workspaceId,
+        ownerId: ownerId,
+        seenEventId: seenEventId,
+      );
+    },
+  );
+  late final ServerQueueController serverQueueController =
+      ServerQueueController(
+    performQueueAction: ({
+      required String threadId,
+      required String action,
+      String? messageId,
+      String? text,
+      bool includeBeforeMessageId = false,
+      String? beforeMessageId,
+      String? afterMessageId,
+    }) async {
+      final c = _client;
+      if (c == null) throw StateError('Not connected');
+      return c.queueAction(
+        threadId: threadId,
+        action: action,
+        messageId: messageId,
+        text: text,
+        includeBeforeMessageId: includeBeforeMessageId,
+        beforeMessageId: beforeMessageId,
+        afterMessageId: afterMessageId,
+      );
+    },
+    skipAsyncQuestionAction: ({
+      required String threadId,
+      required String itemId,
+    }) async {
+      final c = _client;
+      if (c == null) throw StateError('Not connected');
+      return c.skipAsyncQuestion(threadId: threadId, itemId: itemId);
+    },
+  );
   int _capabilitiesEpoch = 0;
   bool _capabilitiesRefreshInFlight = false;
   bool _capabilitiesRefreshPending = false;
@@ -269,6 +480,96 @@ class SessionController extends ChangeNotifier
 
   bool supportsHistoryPaginationFor(ThreadSummary? thread) =>
       _capabilitiesMapForThread(thread)?.historyPagination.isSupported ?? true;
+
+  bool supportsWorkspaceDiffFor(ThreadSummary? thread) {
+    if (thread == null || thread.isAssistantThread) return false;
+    final conn = connectorForThread(thread);
+    if (conn != null) return conn.extensions?.workspaceDiff ?? false;
+    if (isMultiConnector) return false;
+    return _backendCapabilities?.extensions?.workspaceDiff ?? false;
+  }
+
+  bool supportsServerQueueFor(ThreadSummary? thread) {
+    if (thread == null) return false;
+    final conn = connectorForThread(thread);
+    if (conn != null) return conn.extensions?.serverQueue ?? false;
+    if (isMultiConnector) return false;
+    return _backendCapabilities?.extensions?.serverQueue ?? false;
+  }
+
+  bool supportsTurnSteeringFor(ThreadSummary? thread) {
+    if (thread == null) return false;
+    final conn = connectorForThread(thread);
+    if (conn != null) return conn.extensions?.turnSteering ?? false;
+    if (isMultiConnector) return false;
+    return _backendCapabilities?.extensions?.turnSteering ?? false;
+  }
+
+  bool supportsAsyncQuestionsFor(ThreadSummary? thread) {
+    if (thread == null) return false;
+    final conn = connectorForThread(thread);
+    if (conn != null) return conn.extensions?.asyncQuestions ?? false;
+    if (isMultiConnector) return false;
+    return _backendCapabilities?.extensions?.asyncQuestions ?? false;
+  }
+
+  bool supportsWorkItemsFor(ThreadSummary? thread) {
+    if (thread == null) return false;
+    final conn = connectorForThread(thread);
+    if (conn != null) return conn.extensions?.workItems ?? false;
+    if (isMultiConnector) return false;
+    return _backendCapabilities?.extensions?.workItems ?? false;
+  }
+
+  bool supportsActivityCardsFor(ThreadSummary? thread) {
+    if (thread == null) return false;
+    final conn = connectorForThread(thread);
+    if (conn != null) return conn.extensions?.activityCards ?? false;
+    if (isMultiConnector) return false;
+    return _backendCapabilities?.extensions?.activityCards ?? false;
+  }
+
+  /// Whether the Items header button & 4th Inspector tab should be shown.
+  /// Keeps `item:<n>` markdown links clickable on ALL Orca threads via
+  /// [supportsWorkItemsFor], while hiding empty panels on non-assistant repos.
+  bool showsWorkItemsPanelFor(ThreadSummary? thread) {
+    if (!supportsWorkItemsFor(thread) || thread == null) return false;
+    if (thread.isAssistantThread) return true;
+    final wsId = thread.workspaceId;
+    if (wsId != null && wsId.isNotEmpty) {
+      final ws = _workspaces.where((w) => w.workspaceId == wsId).firstOrNull;
+      if (ws?.isAssistant == true) return true;
+      if (workItemController.needsAttentionForWorkspace(wsId) > 0) return true;
+    }
+    return false;
+  }
+
+  bool supportsWorkItemsForWorkspace(String? workspaceId) {
+    if (workspaceId == null || workspaceId.isEmpty) return false;
+    final ws = _workspaces.where((w) => w.workspaceId == workspaceId).firstOrNull;
+    final cid = ws?.connectorId;
+    if (cid != null && cid.isNotEmpty) {
+      final conn = _backendCapabilities?.connectorById(cid);
+      if (conn != null) return conn.extensions?.workItems ?? false;
+      if (isMultiConnector) return false;
+    } else if (isMultiConnector) {
+      return false;
+    }
+    return _backendCapabilities?.extensions?.workItems ?? false;
+  }
+
+  bool supportsWorkspaceDiffForWorkspace(WorkspaceDescriptor? ws) {
+    if (ws == null || ws.isAssistant) return false;
+    final cid = ws.connectorId;
+    if (cid != null && cid.isNotEmpty) {
+      final conn = _backendCapabilities?.connectorById(cid);
+      if (conn != null) return conn.extensions?.workspaceDiff ?? false;
+      if (isMultiConnector) return false;
+    } else if (isMultiConnector) {
+      return false;
+    }
+    return _backendCapabilities?.extensions?.workspaceDiff ?? false;
+  }
 
   bool usesArchiveDeleteSemanticsFor(ThreadSummary? thread) {
     final conn = connectorForThread(thread);
@@ -447,10 +748,34 @@ class SessionController extends ChangeNotifier
     );
   }
 
+  static bool _isPassiveDisconnectError(Object err) {
+    if (err is KiteonClientException &&
+        (err.code == 'DISCONNECTED' || err.code == 'NOT_CONNECTED')) {
+      return true;
+    }
+    final msg = err.toString().toLowerCase();
+    return msg.contains('not_connected') ||
+        msg.contains('client is not connected') ||
+        msg.contains('disconnected');
+  }
+
+  void _armStableConnectionReset(int epoch) {
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = null;
+    if (_autoReconnectAttempt <= 0) return;
+    _stableConnectionTimer = Timer(_stableConnectionResetDelay, () {
+      _stableConnectionTimer = null;
+      if (_disposed || epoch != _connectEpoch || !isConnected) return;
+      _autoReconnectAttempt = 0;
+    });
+  }
+
   void _cancelAutoReconnect({bool resetAttempts = true}) {
     final hadTimer = _autoReconnectTimer != null;
     _autoReconnectTimer?.cancel();
     _autoReconnectTimer = null;
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = null;
     if (resetAttempts) {
       _autoReconnectAttempt = 0;
     }
@@ -1230,6 +1555,11 @@ class SessionController extends ChangeNotifier
     bool notify = false,
     bool isReconnect = false,
   }) async {
+    if (isReconnect) {
+      workspaceDiffController.clear();
+      serverQueueController.clear();
+      workItemController.clear();
+    }
     final capEpoch = ++_capabilitiesEpoch;
     _capabilitiesRefreshInFlight = true;
     try {
@@ -1419,6 +1749,9 @@ class SessionController extends ChangeNotifier
     _completions.resetWorkspaceTracking();
     _timelines.clear();
     _timelineLru.clear();
+    workspaceDiffController.clear();
+    serverQueueController.clear();
+    workItemController.clear();
     _usageSnapshot = null;
     _loadingUsage = false;
     _usageEpoch += 1;
@@ -1692,8 +2025,13 @@ class SessionController extends ChangeNotifier
         _connectionState = state;
         if (state == KiteonConnectionState.disconnected ||
             state == KiteonConnectionState.error) {
+          _stableConnectionTimer?.cancel();
+          _stableConnectionTimer = null;
           if (!_isDemoMode) {
             _activeTransport = ActiveTransportKind.none;
+            if (_lastError != null && _isPassiveDisconnectError(_lastError!)) {
+              _lastError = null;
+            }
           }
         }
         _safeNotify();
@@ -1733,6 +2071,11 @@ class SessionController extends ChangeNotifier
         if (_disposed || epoch != _connectEpoch) return;
         _applyWorkspaceDirectory(snapshot, notify: true);
         _scheduleCapabilitiesRefresh(client, epoch);
+      }),
+      client.workItemsUpdates.listen((ev) {
+        if (_disposed || epoch != _connectEpoch) return;
+        workItemController.applyAttentionUpdate(ev);
+        _safeNotify();
       }),
     ]);
   }
@@ -1909,7 +2252,7 @@ class SessionController extends ChangeNotifier
       // Arm auto-reconnect as soon as E2EE handshake succeeds so a mid-sync
       // socket drop during listThreads/subscribeThread still recovers cleanly.
       _allowAutoReconnect = true;
-      _autoReconnectAttempt = 0;
+      _armStableConnectionReset(epoch);
       _haltedByAuthError = false;
       // Notify immediately so UI transitions out of "Establishing E2EE..." before RPCs finish.
       _safeNotify();
@@ -2080,10 +2423,14 @@ class SessionController extends ChangeNotifier
       if (_disposed || epoch != _connectEpoch) return false;
       final actualErr = err is RaceConnectException ? err.cause : err;
       final errTransport = err is RaceConnectException ? err.transport : null;
-      _lastError = actualErr.toString();
-      _busy = false;
       final nonRecoverable =
           isNonRecoverableConnectError(actualErr, transport: errTransport);
+      if (!(isAutoReconnect &&
+          !nonRecoverable &&
+          _isPassiveDisconnectError(actualErr))) {
+        _lastError = actualErr.toString();
+      }
+      _busy = false;
       if (nonRecoverable) {
         _haltedByAuthError = true;
         _allowAutoReconnect = false;
@@ -2456,6 +2803,7 @@ class SessionController extends ChangeNotifier
     _busy = false;
     _activeTransport = ActiveTransportKind.none;
     _detachCurrentClient();
+    serverQueueController.clear();
     _connectionState = KiteonConnectionState.disconnected;
     await _localCache?.flushAll();
     await _draftStore?.flush();
@@ -2501,6 +2849,9 @@ class SessionController extends ChangeNotifier
       _capabilitiesRefreshInFlight = false;
       _capabilitiesRefreshPending = false;
       _capabilitiesPendingInitialSync = false;
+      workspaceDiffController.clear();
+      serverQueueController.clear();
+      workItemController.clear();
     }
     _connectionState = KiteonConnectionState.disconnected;
     _safeNotify();
@@ -2961,7 +3312,9 @@ class SessionController extends ChangeNotifier
         if (_disposed || !identical(_client, client) || epoch != _selectEpoch) {
           return;
         }
-        _lastError = err.toString();
+        if (!_isPassiveDisconnectError(err) && client.isConnected) {
+          _lastError = err.toString();
+        }
         _safeNotify();
       }
     }
@@ -3525,6 +3878,7 @@ class SessionController extends ChangeNotifier
     String text, {
     List<PromptImageAttachment> attachments = const [],
     String? threadId,
+    String? delivery,
   }) async {
     final client = _client;
     final targetThreadId = threadId ?? _selectedThreadId;
@@ -3553,8 +3907,12 @@ class SessionController extends ChangeNotifier
         clearCancel: true);
     _safeNotify();
     try {
-      await client.sendPrompt(targetThreadId, trimmed,
-          attachments: attachments);
+      await client.sendPrompt(
+        targetThreadId,
+        trimmed,
+        attachments: attachments,
+        delivery: delivery,
+      );
       return true;
     } catch (err) {
       if (_disposed || !identical(_client, client)) return false;
@@ -4065,6 +4423,8 @@ class SessionController extends ChangeNotifier
   /// Synchronously detaches active stream subscriptions and schedules disposal
   /// of the previous client so reconnect/disconnect never stalls on a dead socket.
   void _detachCurrentClient() {
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = null;
     _probingNetwork = false;
     _switchingEngine = false;
     _switchEngineEpoch += 1;
@@ -4093,11 +4453,16 @@ class SessionController extends ChangeNotifier
     _allowAutoReconnect = false;
     _autoReconnectTimer?.cancel();
     _autoReconnectTimer = null;
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = null;
     _streamNotifyTimer?.cancel();
     _streamNotifyTimer = null;
     _streamNotifyPending = false;
     _activeTransport = ActiveTransportKind.none;
     _detachCurrentClient();
+    workspaceDiffController.dispose();
+    serverQueueController.dispose();
+    workItemController.dispose();
     _completions.dispose();
     super.dispose();
   }

@@ -11,6 +11,7 @@ import {
 import {
   DaemonBackendKind,
   DEFAULT_OPENCODE_URL,
+  DEFAULT_ORCA_WS_URL,
   DEFAULT_PASEO_DAEMON_URL,
   DEFAULT_QWEN_SERVER_URL,
   SUPPORTED_DAEMON_BACKENDS,
@@ -124,6 +125,24 @@ export const BUILTIN_CONNECTOR_MANIFESTS: Readonly<Record<DaemonBackendKind, Con
         exportName: "createQwenBridgeBackend",
         defaultUrl: DEFAULT_QWEN_SERVER_URL,
         envSecretVars: ["QWEN_SERVER_TOKEN"],
+      },
+      { enforceSource: "builtin", clampExternalVerificationTier: false },
+    ),
+  ),
+  orca: freezeManifest(
+    parseConnectorManifest(
+      {
+        schemaVersion: 1,
+        connectorId: "orca",
+        displayName: "Orca Desktop Bridge",
+        continuityMode: "live_desktop",
+        protocolSummary: "MIT Orca E2EE v2 structured agentSession RPC over paired WebSocket",
+        deleteSemantics: "archive",
+        verificationTier: "contract_verified",
+        source: "builtin",
+        packageName: "@kiteon/bridge-orca",
+        exportName: "createOrcaBridgeBackend",
+        defaultUrl: DEFAULT_ORCA_WS_URL,
       },
       { enforceSource: "builtin", clampExternalVerificationTier: false },
     ),

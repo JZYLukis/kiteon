@@ -67,6 +67,7 @@ jobs:
               "packages/bridges/paseo/package.json",
               "packages/bridges/opencode/package.json",
               "packages/bridges/qwen/package.json",
+              "packages/bridges/orca/package.json",
           ]
           for mf in manifests:
               raw = subprocess.check_output(["git", "show", f"{target_sha}:{mf}"], text=True, encoding="utf-8")

@@ -59,7 +59,8 @@ kiteon/
 │   ├── bridges/
 │   │   ├── paseo/                  # Optional standalone Paseo bridge backend (`--backend paseo`, Live-Verified)
 │   │   ├── opencode/               # Optional standalone OpenCode Server bridge (`--backend opencode`, zero external deps)
-│   │   └── qwen/                   # Optional standalone Qwen Code Server bridge (`--backend qwen`, zero external deps)
+│   │   ├── qwen/                   # Optional standalone Qwen Code Server bridge (`--backend qwen`, zero external deps)
+│   │   └── orca/                   # Optional standalone Orca desktop bridge (`--backend orca`, paired E2EE v2 WS)
 │   ├── daemon/                     # Desktop multi-connector hub (AggregateSessionBackend, ACP, seq log, E2EE, console & tray)
 │   └── relay/                      # Stateless E2EE blind relay (Cloudflare Workers + Docker)
 ├── docs/
@@ -136,7 +137,7 @@ kiteon/
 ## 4. Git & Localization Conventions
 
 - **Commit messages**: English-first **Conventional Commits** — `<type>(<scope>): <summary>` (e.g., `feat(daemon): add seq-ordered event journal`, `fix(adapter-zcode): normalize windows paths`, `docs(adr): record modular boundaries`).
-  - Allowed scopes: `repo`, `protocol`, `adapter-sdk`, `bridge-sdk`, `adapter-zcode`, `bridge-paseo`, `bridge-opencode`, `bridge-qwen`, `daemon`, `relay`, `mobile`, `desktop`, `docs`, `tools`.
+  - Allowed scopes: `repo`, `protocol`, `adapter-sdk`, `bridge-sdk`, `adapter-zcode`, `bridge-paseo`, `bridge-opencode`, `bridge-qwen`, `bridge-orca`, `daemon`, `relay`, `mobile`, `desktop`, `docs`, `tools`.
 - **Project languages**: Bilingual (**English + Simplified Chinese**). User-facing docs (`README.md` / `README.zh-CN.md`) and app UI support both English and Chinese.
 - **Git identity**: Always use a privacy-preserving GitHub `noreply` email in local repo config (`pre-commit` blocks personal email domains).
 - **Branch hygiene**: Keep `main` always buildable and test-green. Run spikes/probes in gitignored `scratch/` or unmerged `spike/*` branches; commit only clean outcomes.

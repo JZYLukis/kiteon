@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:io' show HttpClient;
 import 'dart:typed_data';
 
@@ -8,6 +9,11 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'e2ee.dart';
 import 'protocol_types.dart';
+import 'queue_and_async_types.dart';
+import 'work_item_types.dart';
+import 'workspace_diff_types.dart';
+
+part 'client_work_items.dart';
 
 typedef WebSocketChannelFactory = WebSocketChannel Function(Uri uri);
 
@@ -117,7 +123,7 @@ enum _HandshakePhase {
 }
 
 /// UI-agnostic Dart client implementing `kiteon-e2ee-v1` over WebSocket.
-class KiteonClient {
+class KiteonClient with KiteonClientWorkItems {
   KiteonClient(this.options);
 
   // Process-wide HttpClient preserves BoringSSL TLS session resumption tickets
@@ -187,6 +193,8 @@ class KiteonClient {
   final StreamController<WorkspaceDirectorySnapshot>
       _workspacesUpdatedController =
       StreamController<WorkspaceDirectorySnapshot>.broadcast();
+  final StreamController<WorkItemsUpdatedEvent> _workItemsUpdatedController =
+      StreamController<WorkItemsUpdatedEvent>.broadcast();
   final StreamController<KiteonConnectionState> _stateController =
       StreamController<KiteonConnectionState>.broadcast();
 
@@ -197,6 +205,8 @@ class KiteonClient {
   Stream<EngineCatalog> get engineUpdates => _enginesUpdatedController.stream;
   Stream<WorkspaceDirectorySnapshot> get workspaceUpdates =>
       _workspacesUpdatedController.stream;
+  Stream<WorkItemsUpdatedEvent> get workItemsUpdates =>
+      _workItemsUpdatedController.stream;
   Stream<KiteonConnectionState> get connectionStates => _stateController.stream;
   KiteonConnectionState get connectionState => _connectionState;
   bool get isConnected => _phase == _HandshakePhase.established;
@@ -644,6 +654,10 @@ class KiteonClient {
                 return;
               }
               if (_phase == _HandshakePhase.established) {
+                developer.log(
+                  '[KiteonClient] closing on frame error: ${err.runtimeType}: $err',
+                  name: 'kiteon_client',
+                );
                 _terminateSocket(
                     errorState: true,
                     reason: 'Decryption or frame validation failed: $err');
@@ -751,7 +765,9 @@ class KiteonClient {
     if (_holdingBootstrapPushEvents) {
       // Coalesce replaceable snapshot/metadata broadcasts so noisy directory
       // updates can never crowd out monotonic `sync_batch` / `event` frames.
-      if (kind == 'engines_updated' || kind == 'workspaces_updated') {
+      if (kind == 'engines_updated' ||
+          kind == 'workspaces_updated' ||
+          kind == 'work_items_updated') {
         _bufferedBootstrapPushEvents.removeWhere((item) => item.kind == kind);
       } else if (kind == 'thread_updated') {
         final tid = (value as ThreadSummary).threadId;
@@ -809,6 +825,10 @@ class KiteonClient {
         if (!_workspacesUpdatedController.isClosed) {
           _workspacesUpdatedController
               .add(value as WorkspaceDirectorySnapshot);
+        }
+      case 'work_items_updated':
+        if (!_workItemsUpdatedController.isClosed) {
+          _workItemsUpdatedController.add(value as WorkItemsUpdatedEvent);
         }
     }
   }
@@ -967,6 +987,11 @@ class KiteonClient {
       final snapshot =
           WorkspaceDirectorySnapshot.fromJson(msg, defaultSupported: true);
       _emitOrBufferPush('workspaces_updated', snapshot);
+      return;
+    }
+    if (type == 'work_items_updated') {
+      final event = WorkItemsUpdatedEvent.fromJson(msg);
+      _emitOrBufferPush('work_items_updated', event);
     }
   }
 
@@ -1146,6 +1171,10 @@ class KiteonClient {
       },
     );
   }
+
+  @override
+  Future<DaemonResponse> _sendWorkItemRequest(Map<String, Object?> body) =>
+      _request(body);
 
   Future<DaemonResponse> _request(
     Map<String, Object?> body, {
@@ -1671,6 +1700,7 @@ class KiteonClient {
     String text, {
     List<PromptImageAttachment> attachments = const [],
     String? clientMessageId,
+    String? delivery, // 'auto' | 'queue' | 'steer'
   }) async {
     await _request({
       'type': 'send_prompt',
@@ -1680,6 +1710,43 @@ class KiteonClient {
         'attachments':
             attachments.map((a) => a.toJson()).toList(growable: false),
       if (clientMessageId != null) 'clientMessageId': clientMessageId,
+      if (delivery != null && delivery.isNotEmpty) 'delivery': delivery,
+    });
+  }
+
+  Future<ServerQueueSnapshot?> queueAction({
+    required String threadId,
+    required String action, // 'send_now' | 'delete' | 'edit' | 'move' | 'resume'
+    String? messageId,
+    String? text,
+    bool includeBeforeMessageId = false,
+    String? beforeMessageId,
+    String? afterMessageId,
+  }) async {
+    assert(
+      includeBeforeMessageId || beforeMessageId == null,
+      'Pass includeBeforeMessageId: true when specifying beforeMessageId',
+    );
+    final resp = await _request({
+      'type': 'queue_action',
+      'threadId': threadId,
+      'action': action,
+      if (messageId != null) 'messageId': messageId,
+      if (text != null) 'text': text,
+      if (includeBeforeMessageId) 'beforeMessageId': beforeMessageId,
+      if (afterMessageId != null) 'afterMessageId': afterMessageId,
+    });
+    return ServerQueueSnapshot.tryFromJson(resp.result?['serverQueue']);
+  }
+
+  Future<void> skipAsyncQuestion({
+    required String threadId,
+    required String itemId,
+  }) async {
+    await _request({
+      'type': 'skip_async_question',
+      'threadId': threadId,
+      'itemId': itemId,
     });
   }
 
@@ -1772,6 +1839,65 @@ class KiteonClient {
     }
   }
 
+  Future<WorkspaceChangesSnapshot> getWorkspaceChanges({
+    String? workspaceId,
+    String? threadId,
+    bool? includeBranchCompare,
+    String? baseRef,
+  }) async {
+    try {
+      final resp = await _request({
+        'type': 'get_workspace_changes',
+        if (workspaceId != null && workspaceId.isNotEmpty)
+          'workspaceId': workspaceId,
+        if (threadId != null && threadId.isNotEmpty) 'threadId': threadId,
+        if (includeBranchCompare != null)
+          'includeBranchCompare': includeBranchCompare,
+        if (baseRef != null && baseRef.isNotEmpty) 'baseRef': baseRef,
+      });
+      final raw = resp.result;
+      if (raw != null) {
+        return WorkspaceChangesSnapshot.fromJson(
+            raw.map((k, v) => MapEntry(k.toString(), v)));
+      }
+      return const WorkspaceChangesSnapshot(supported: false);
+    } on KiteonClientException catch (e) {
+      if (e.code == 'UNSUPPORTED_BY_BACKEND' ||
+          e.code == 'UNSUPPORTED_IN_BRIDGE') {
+        return const WorkspaceChangesSnapshot(supported: false);
+      }
+      rethrow;
+    }
+  }
+
+  Future<WorkspaceFileDiffResult> getWorkspaceFileDiff({
+    required String path,
+    String? workspaceId,
+    String? threadId,
+    String? area,
+    bool? staged,
+    String? oldPath,
+    String? baseRef,
+  }) async {
+    final resp = await _request({
+      'type': 'get_workspace_file_diff',
+      if (workspaceId != null && workspaceId.isNotEmpty)
+        'workspaceId': workspaceId,
+      if (threadId != null && threadId.isNotEmpty) 'threadId': threadId,
+      'path': path,
+      if (area != null && area.isNotEmpty) 'area': area,
+      if (staged != null) 'staged': staged,
+      if (oldPath != null && oldPath.isNotEmpty) 'oldPath': oldPath,
+      if (baseRef != null && baseRef.isNotEmpty) 'baseRef': baseRef,
+    });
+    final raw = resp.result;
+    if (raw != null) {
+      return WorkspaceFileDiffResult.fromJson(
+          raw.map((k, v) => MapEntry(k.toString(), v)));
+    }
+    throw const FormatException('Empty get_workspace_file_diff response');
+  }
+
   void _terminateSocket({required bool errorState, String reason = 'Closed'}) {
     final ws = _ws;
     _cleanupClosedState(errorState: errorState, reason: reason);
@@ -1861,6 +1987,7 @@ class KiteonClient {
     await _threadDeletedController.close();
     await _enginesUpdatedController.close();
     await _workspacesUpdatedController.close();
+    await _workItemsUpdatedController.close();
     await _stateController.close();
   }
 }

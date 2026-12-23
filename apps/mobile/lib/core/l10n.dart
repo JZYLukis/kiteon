@@ -102,6 +102,7 @@ class KiteonStrings {
       isZh ? '例如 C:\\Projects\\my-app 或 /workspace' : 'e.g. /workspace/my-app';
   String get create => isZh ? '创建' : 'Create';
   String get cancel => isZh ? '取消' : 'Cancel';
+  String get backAction => isZh ? '返回' : 'Back';
   String get stopTurn => isZh ? '停止' : 'Stop';
   String get send => isZh ? '发送' : 'Send';
   String get promptHint => isZh ? '发送消息' : 'Send a message';
@@ -492,6 +493,10 @@ class KiteonStrings {
       isZh ? '[$count 张图片]' : '[$count image(s)]';
   String get autoSendQueueLabel => isZh ? '空闲时自动发送' : 'Auto-send';
   String get editQueuedTooltip => isZh ? '移回输入框编辑' : 'Edit in composer';
+  String get serverQueueEditTooltip =>
+      isZh ? '编辑排队消息' : 'Edit queued message';
+  String get steerPromptTooltip =>
+      isZh ? '立即插话引导' : 'Steer running turn';
   String get removeQueuedTooltip => isZh ? '移除此条' : 'Remove';
   String get queueFullError =>
       isZh ? '待发送队列已满，请先清理或等待发送完成。' : 'Send queue is full.';
@@ -630,7 +635,7 @@ class KiteonStrings {
   String get collapseDetailsTooltip => isZh ? '收起明细' : 'Hide details';
   String get minimizeBannerTooltip => isZh ? '暂时收起' : 'Minimize';
   String minimizedApprovalHint(String title) =>
-      isZh ? '$title · 待处理，点击展开' : '$title · Pending, tap to expand';
+      isZh ? '$title · 待处理' : '$title · Pending';
   String get questionCardTitle => isZh ? '等待你的回答' : 'Question';
   String get planApprovalTitle => isZh ? '计划审批' : 'Plan Approval';
   String get modeChangeTitle => isZh ? '模式切换确认' : 'Mode Change';
@@ -647,9 +652,9 @@ class KiteonStrings {
   String get planViewFullAction => isZh ? '展开完整计划' : 'View full plan';
   String get approvalInputHeading => isZh ? '参数详情' : 'Details';
   String minimizedQuestionHint(String title) =>
-      isZh ? '$title · 待回答，点击展开' : '$title · Question pending, tap to expand';
+      isZh ? '$title · 待回答' : '$title · Question pending';
   String minimizedPlanHint(String title) =>
-      isZh ? '$title · 待审批计划，点击展开' : '$title · Plan pending, tap to expand';
+      isZh ? '$title · 待审批计划' : '$title · Plan pending';
   String get copyThreadIdAction => isZh ? '复制会话 ID' : 'Copy thread ID';
   String get threadIdCopied => isZh ? '会话 ID 已复制' : 'Thread ID copied';
   String get moreActionsTooltip => isZh ? '更多操作' : 'More actions';
@@ -731,6 +736,42 @@ class KiteonStrings {
   String get errUnsupportedInBridge => isZh
       ? '当前桌面桥接后端暂不支持该操作（如跨供应商引擎切换）。'
       : 'This action is not supported by the active desktop bridge backend.';
+  String get errOrcaUnpaired => isZh
+      ? 'Orca 尚未配对，请在桌面控制台粘贴 orca://pair 配对码。'
+      : 'Orca is not paired yet. Paste an orca://pair code in the desktop console.';
+  String get errOrcaReconnecting => isZh
+      ? 'Orca 正在重连同步，请稍后重试。'
+      : 'Orca is briefly reconnecting and re-syncing. Please retry shortly.';
+  String get errRpcTimeout => isZh
+      ? '请求超时，桌面端未及时响应，请稍后重试。'
+      : 'Request timed out waiting for the desktop host. Please retry.';
+  String get errQueueEditConflict => isZh
+      ? '该排队消息已在另一端修改，请刷新后重试。'
+      : 'This queued message was modified elsewhere. Please refresh and retry.';
+  String get errQueueNotEditable => isZh
+      ? '该排队项不支持编辑。'
+      : 'This queued item cannot be edited.';
+  String get errQueueItemNotFound => isZh
+      ? '未找到该排队消息，可能已被发送或移除。'
+      : 'Queued message not found — it may have already been sent or removed.';
+  String get errQueueItemAlreadySent => isZh
+      ? '该排队消息已发送，无法再修改或移除。'
+      : 'This queued message has already been sent.';
+  String get errQueueMoveStale => isZh
+      ? '队列顺序已变化，请刷新后再调整。'
+      : 'Queue order changed. Please refresh and try again.';
+  String get errQueueRefused => isZh
+      ? '桌面端拒绝了该队列操作。'
+      : 'The desktop host refused this queue action.';
+  String get errQueueConflict => isZh
+      ? '排队项已在桌面端变更，已为你刷新。'
+      : 'Queued item changed on desktop; list refreshed.';
+  String get errPermissionStale => isZh
+      ? '该审批已在桌面端或其他设备处理。'
+      : 'This approval was already resolved elsewhere.';
+  String get errOrcaMutationRefused => isZh
+      ? 'Orca 拒绝了该操作，请检查当前会话状态后重试。'
+      : 'Orca refused this action. Check the session state and try again.';
   String get errInvalidWorkspace => isZh
       ? '工作区路径或项目配置无效，请检查后重试。'
       : 'Invalid workspace path or project configuration.';
@@ -812,10 +853,15 @@ class KiteonStrings {
   String get pinnedBadge => isZh ? '置顶' : 'Pinned';
 
   String localizeModeName(String modeId, [String? fallback]) {
-    final key = modeId.trim().toLowerCase();
+    final key = modeId.trim().toLowerCase().replaceAll('-', '_');
     return switch (key) {
       'build' || 'ask_before_changes' => isZh ? '变更前确认' : 'Ask before changes',
       'edit' || 'auto_edit' => isZh ? '自动编辑' : 'Auto edit',
+      'accept_edits' => isZh ? '自动接受编辑' : 'Accept edits',
+      'own' => isZh ? '自主权限' : 'Own',
+      'default' => isZh ? '默认' : 'Default',
+      'on' => isZh ? '开启' : 'On',
+      'off' => isZh ? '关闭' : 'Off',
       'guarded' => isZh ? '自主模式' : 'Autonomous',
       'plan' || 'architect' => isZh ? '计划模式' : 'Plan mode',
       'yolo' ||
@@ -823,7 +869,7 @@ class KiteonStrings {
       'bypasspermissions' =>
         isZh ? '完全访问' : 'Full access',
       'code' => isZh ? '编码模式' : 'Code',
-      'ask' || 'read-only' || 'readonly' => isZh ? '只读问答' : 'Ask',
+      'ask' || 'read_only' || 'readonly' => isZh ? '只读问答' : 'Ask',
       'auto' => isZh ? '自动模式' : 'Auto',
       _ => (fallback != null && fallback.trim().isNotEmpty)
           ? fallback.trim()
@@ -832,13 +878,19 @@ class KiteonStrings {
   }
 
   String localizeModeDescription(String modeId) =>
-      switch (modeId.trim().toLowerCase()) {
+      switch (modeId.trim().toLowerCase().replaceAll('-', '_')) {
         'build' || 'ask_before_changes' => isZh
             ? '修改文件或执行命令前先询问'
             : 'Ask before editing files or running commands',
         'edit' || 'auto_edit' => isZh
             ? '自动编辑文件，危险命令前确认'
             : 'Auto-edit files, ask before risky commands',
+        'accept_edits' => isZh
+            ? '自动应用文件修改，其余高危操作仍需确认'
+            : 'Auto-apply file edits; confirm other risky actions',
+        'own' => isZh
+            ? '按工作区独立配置执行权限策略'
+            : 'Follow workspace-specific permission policy',
         'guarded' =>
           isZh ? '自主推进，遇到风险操作时询问' : 'Work autonomously, ask on risky actions',
         'plan' ||
@@ -1040,4 +1092,198 @@ class KiteonStrings {
       isZh ? '中继: $host' : 'Relay: $host';
   String clipboardPairingFingerprint(String fp) =>
       isZh ? '指纹: $fp' : 'Key: $fp';
+
+  // Phase 2A: Workspace read-only diff, assistants section, receipts & dual controls
+  String get workspaceDiffSourceWorkspace => isZh ? '工作区' : 'Workspace';
+  String get workspaceDiffSourceSession => isZh ? '回合' : 'Session';
+  String workspaceDiffSourceWorkspaceCount(int n) =>
+      isZh ? '工作区 ($n)' : 'Workspace ($n)';
+  String workspaceDiffSourceSessionCount(int n) =>
+      isZh ? '回合 ($n)' : 'Session ($n)';
+  String get workspaceDiffAction => isZh ? '查看工作区变更' : 'Workspace changes';
+  String get workspaceDiffTitle => isZh ? '工作区变更' : 'Workspace Changes';
+  String get workspaceDiffEmpty =>
+      isZh ? '当前工作区暂无未提交变更' : 'No uncommitted changes in this workspace';
+  String get workspaceDiffUnsupported =>
+      isZh ? '此工作区不支持只读变更查看' : 'Read-only workspace diff is unavailable';
+  String get workspaceDiffLoading => isZh ? '正在加载变更…' : 'Loading changes…';
+  String get workspaceDiffRetry => isZh ? '重试' : 'Retry';
+  String get workspaceDiffGroupStaged => isZh ? '已暂存' : 'Staged';
+  String get workspaceDiffGroupUnstaged => isZh ? '工作区修改' : 'Working';
+  String get workspaceDiffGroupUntracked => isZh ? '未跟踪' : 'Untracked';
+  String get workspaceDiffGroupBranch => isZh ? '分支对比' : 'Branch';
+  String get workspaceDiffBinaryTitle =>
+      isZh ? '二进制文件，暂不支持预览文本差异' : 'Binary file — text diff unavailable';
+  String get workspaceDiffBinaryBadge => isZh ? '二进制' : 'Binary';
+  String get workspaceDiffImageLabel => isZh ? '图片文件' : 'Image file';
+  String get workspaceDiffDeletedLabel => isZh ? '已删除' : 'Deleted';
+  String get workspaceDiffTooLargeTitle =>
+      isZh ? '文件过大，已跳过文本差异预览' : 'File too large for inline diff preview';
+  String get workspaceDiffTruncatedNotice =>
+      isZh ? '内容已按上下文截断以节省流量' : 'Diff compacted around changed hunks';
+  String get workspaceDiffReadOnlyHint =>
+      isZh ? '只读预览' : 'Read-only';
+  String get workspaceDiffRefreshTooltip =>
+      isZh ? '刷新' : 'Refresh';
+  String workspaceDiffTruncatedCount(int shown, int? total) => isZh
+      ? (total != null ? '仅显示前 $shown / $total 项' : '仅显示前 $shown+ 项')
+      : (total != null ? 'Showing first $shown of $total items' : 'Showing first $shown+ items');
+  String get assistantsSectionTitle => isZh ? '助手' : 'Assistants';
+  String get assistantThreadPrefix => isZh ? '助手' : 'Assistant';
+  String get homeThreadBadge => isZh ? '主对话' : 'Home';
+  String get copyReviewLinkAction => isZh ? '复制 PR/MR 链接' : 'Copy PR/MR link';
+  String get reviewLinkCopied => isZh ? '已复制链接' : 'Link copied';
+  String get receiptFromDesktop => isZh ? '桌面端已处理' : 'Resolved on desktop';
+  String receiptFromNamedDesktop(String name) =>
+      isZh ? '桌面端（$name）已处理' : 'Resolved on $name';
+  String get receiptFromMobile => isZh ? '移动端已处理' : 'Resolved on mobile';
+  String get receiptFromOther => isZh ? '其他设备已处理' : 'Resolved on another device';
+  String receiptFromNamedOther(String name) =>
+      isZh ? '$name 已处理' : 'Resolved on $name';
+  String get receiptCancelledPrefix => isZh ? '已取消' : 'Cancelled';
+  String get receiptViewPlanAction => isZh ? '查看计划' : 'View plan';
+  String get dualControlPlanLabel => isZh ? '计划' : 'Plan';
+  String get dualControlPlanOn => isZh ? '计划 · 开' : 'Plan: On';
+  String get dualControlPermissionHeading => isZh ? '权限模式' : 'Permission Mode';
+  String get dualControlPlanHeading => isZh ? '规划模式' : 'Plan Mode';
+  String get questionStepAnsweredHint => isZh ? '已答' : 'Answered';
+
+  // Phase 2B: Server queue, steering, non-blocking async question & multi-pane focus
+  String serverQueueTitle(int n) =>
+      isZh ? '待发送队列 ($n)' : 'Pending queue ($n)';
+  String get serverQueueSteerLabel => isZh ? '插话 ↳' : 'Steer ↳';
+  String get serverQueueInterruptLabel => isZh ? '打断并发送' : 'Interrupt & send';
+  String get serverQueueInterruptConfirmTitle =>
+      isZh ? '打断并立即发送？' : 'Interrupt and send?';
+  String get serverQueueInterruptConfirmBody => isZh
+      ? '这将中止当前正在运行的回复并立即发送该排队消息。'
+      : 'This stops the active turn and sends this queued message immediately.';
+  String get serverQueueSendNowLabel => isZh ? '立即发送' : 'Send now';
+  String get serverQueueResumeLabel => isZh ? '恢复队列' : 'Resume queue';
+  String get serverQueuePausedStopped =>
+      isZh ? '队列已暂停（任务已停止）' : 'Queue paused (stopped)';
+  String get serverQueuePausedFailed =>
+      isZh ? '队列已暂停（发送失败）' : 'Queue paused (failed)';
+  String get serverQueuePausedRestarted =>
+      isZh ? '队列已暂停（服务已重启）' : 'Queue paused (restarted)';
+  String get serverQueuePausedOther =>
+      isZh ? '队列已暂停' : 'Queue paused';
+  String get serverQueueSteerBadge => isZh ? '插话' : 'Steer';
+  String get serverQueueReturnedBadge => isZh ? '已退回' : 'Returned';
+  String get serverQueueItemPausedBadge => isZh ? '已暂停' : 'Paused';
+  String get serverQueueEditTitle => isZh ? '编辑排队消息' : 'Edit queued message';
+  String get serverQueueEditHint => isZh ? '输入消息内容' : 'Message text';
+  String get serverQueueMoveUpTooltip => isZh ? '上移' : 'Move up';
+  String get serverQueueMoveDownTooltip => isZh ? '下移' : 'Move down';
+  String get asyncQuestionBadge =>
+      isZh ? '附加提问 · 可继续输入' : 'Async question · keep typing';
+  String get asyncQuestionReplyAction => isZh ? '回复' : 'Reply';
+  String get asyncQuestionSkipAction => isZh ? '跳过' : 'Skip';
+  String serverQueueAttachmentCount(int n) =>
+      isZh ? '$n 张图片' : '$n img';
+  String get serverQueueEditTooLarge =>
+      isZh ? '内容超过 256 KB 上限' : 'Message exceeds 256 KB limit';
+  String get serverQueueEditEmpty =>
+      isZh ? '消息内容不能为空' : 'Message cannot be empty';
+  String get serverQueueDismissErrorTooltip =>
+      isZh ? '关闭错误提示' : 'Dismiss error';
+  String get multiPaneNeedsInputBadge => isZh ? '待审批' : 'Approve';
+  String multiPaneHiddenNeedsInput(int paneNumber) => isZh
+      ? '窗格 $paneNumber 待审批 · 点击查看'
+      : 'Pane $paneNumber needs input · View';
+
+  // Wave 1: Work Items & Needs-you decision flow
+  String get workItemsTitle => isZh ? '事项' : 'Items';
+  String get workItemsNeedsYou => isZh ? '待你确认' : 'Needs you';
+  String get workItemsNeedsYouOnly => isZh ? '仅看待你确认' : 'Needs you only';
+  String get workItemsInProgress => isZh ? '进行中' : 'In progress';
+  String get workItemsWaiting => isZh ? '等待中' : 'Waiting';
+  String get workItemsPlanned => isZh ? '计划中' : 'Planned';
+  String get workItemsDone => isZh ? '已完成' : 'Done';
+  String get workItemsCanceled => isZh ? '已取消' : 'Canceled';
+  String get workItemsClosed => isZh ? '已结束' : 'Closed';
+  String get workItemsAllItems => isZh ? '全部事项' : 'All items';
+  String get workItemsDoneMeans => isZh ? '验收标准' : 'Done means';
+  String get workItemsLinks => isZh ? '关联' : 'Links';
+  String get workItemsActivity => isZh ? '讨论与动态' : 'Activity';
+  String get workItemsLoadEarlier => isZh ? '加载更早记录' : 'Load earlier';
+  String get workItemsLoadMore => isZh ? '加载更多' : 'Load more';
+  String get workItemsShowMore => isZh ? '展开' : 'Show more';
+  String get workItemsShowLess => isZh ? '收起' : 'Show less';
+  String get workItemsEmpty => isZh ? '暂无事项' : 'No items yet';
+  String get workItemsEmptyNeedsYou =>
+      isZh ? '暂无待你确认的事项' : 'Nothing needs your attention';
+  String get workItemsErrorLoad => isZh ? '加载事项失败' : 'Failed to load items';
+  String get workItemsRetry => isZh ? '重试' : 'Retry';
+  String get workItemsRecommended => isZh ? '推荐' : 'Recommended';
+  String get workItemsOtherOption => isZh ? '其他…' : 'Other…';
+  String get workItemsOtherHint =>
+      isZh ? '输入补充说明或自定义答复…' : 'Add details or custom answer…';
+  String get workItemsFreeTextHint => isZh ? '输入答复…' : 'Write your answer…';
+  String get workItemsNotNow => isZh ? '稍后处理' : 'Not now';
+  String get workItemsExpandPrompt =>
+      isZh ? '有待你确认的提问 · 展开继续作答' : 'Pending question · Tap to answer';
+  String get workItemsBack => isZh ? '上一题' : 'Back';
+  String get workItemsSkip => isZh ? '跳过' : 'Skip';
+  String get workItemsNext => isZh ? '下一题' : 'Next';
+  String get workItemsSendAnswer => isZh ? '提交答复' : 'Send answer';
+  String get workItemsCommentHint =>
+      isZh ? '发表普通评论（不会关闭当前提问）…' : 'Add a plain comment…';
+  String get workItemsCommentHintNoPrompt =>
+      isZh ? '发表评论…' : 'Add a comment…';
+  String get workItemsSendComment => isZh ? '发送' : 'Send';
+  String get workItemsConflictReloaded => isZh
+      ? 'Agent 已更新问题，已为你加载最新提问，请重新确认。'
+      : 'The agent updated this question. Showing the latest prompt — please review.';
+  String get workItemsSnoozed => isZh ? '已延后提醒' : 'Snoozed';
+  String get workItemsCloseNote => isZh ? '结项说明' : 'Close note';
+  String get workItemsCollapseBannerTooltip => isZh ? '收起提示' : 'Collapse banner';
+  String workItemsBannerCount(int n) =>
+      isZh ? '$n 项待你确认' : '$n need attention';
+  String workItemsQuestionStep(int i, int n) =>
+      isZh ? '问题 $i/$n' : 'Question $i/$n';
+  String get workItemsPrevItem => isZh ? '上一条' : 'Previous item';
+  String get workItemsNextItem => isZh ? '下一条' : 'Next item';
+  String get workItemsAttachmentLoadMore => isZh ? '加载更多内容' : 'Load more';
+  String get workItemsAttachmentEmpty => isZh ? '附件内容为空' : 'Attachment is empty';
+  String get workItemsAttachmentTruncated =>
+      isZh ? '内容较长，已截断显示' : 'Content truncated';
+  String get workItemsLinkWorker => 'Worker';
+  String get workItemsLinkFile => isZh ? '文件' : 'File';
+  String get workItemsLinkPr => 'PR';
+  String get workItemsLinkUrl => isZh ? '链接' : 'Link';
+  String get workItemsLinkAutomation => isZh ? '自动化' : 'Automation';
+  String get workItemsUnsupported => isZh
+      ? '当前后端暂不支持事项功能'
+      : 'Work items are not supported by this backend';
+  String get workItemsEventCreated => isZh ? '创建了事项' : 'Created item';
+  String get workItemsEventEdited => isZh ? '编辑了事项' : 'Edited item';
+  String get workItemsEventStatusChanged => isZh ? '更新了状态' : 'Changed status';
+  String get workItemsEventLinked => isZh ? '添加了关联' : 'Added link';
+  String get workItemsEventReassigned => isZh ? '变更了负责人' : 'Reassigned';
+  String get workItemsEventSnoozed => isZh ? '延后了提醒' : 'Snoozed';
+  String get workItemsEventUnsnoozed => isZh ? '恢复了提醒' : 'Unsnoozed';
+  String get workItemsEventWaitEnded => isZh ? '等待结束' : 'Wait ended';
+  String get workItemsActorOwner => isZh ? '你' : 'You';
+  String get workItemsActorSystem => isZh ? '系统' : 'System';
+  String get workItemsActorAgent => 'Agent';
+  String get workItemsAnsweredLabel => isZh ? '已答复' : 'Answered';
+  String get workItemsImageDecodeError =>
+      isZh ? '无法预览此图片格式或数据已损坏' : 'Unable to preview image format or data';
+
+  // Wave 2: Activity cards, quick-reply chips & unified Home Needs-you strip
+  String activityUpdatesCount(int n) => isZh ? '$n 条更新' : '$n updates';
+  String activityMoreItems(int n) => isZh ? '+$n 项' : '+$n more';
+  String activityMailCount(int n) => isZh ? '$n 条消息' : '$n messages';
+  String get activityOpenConversation => isZh ? '打开会话' : 'Open conversation';
+  String get quickReplyAnswerAction => isZh ? '去回复…' : 'Answer…';
+  String quickReplySending(String label) =>
+      isZh ? '正在发送「$label」…' : 'Sending “$label”…';
+  String quickReplySent(String label) =>
+      isZh ? '已回复「$label」' : 'Replied “$label”';
+  String get quickReplyStaleOpened => isZh
+      ? '事项已更新，请查看最新问题'
+      : 'Item updated — showing latest prompt';
+  String homeNeedsAttentionMore(int n) =>
+      isZh ? '展开其余 $n 项 ›' : 'Show $n more ›';
 }

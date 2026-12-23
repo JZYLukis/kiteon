@@ -272,6 +272,7 @@ class _SlowSwitchAndDropClient extends DemoKiteonClient {
     String text, {
     String? clientMessageId,
     List<PromptImageAttachment> attachments = const [],
+    String? delivery,
   }) async {
     onSendPrompt?.call(threadId, text);
     return super.sendPrompt(
@@ -815,6 +816,7 @@ class _RecordingAttachmentClient extends DemoKiteonClient {
     String text, {
     String? clientMessageId,
     List<PromptImageAttachment> attachments = const [],
+    String? delivery,
   }) async {
     onSend(threadId, attachments);
     return super.sendPrompt(

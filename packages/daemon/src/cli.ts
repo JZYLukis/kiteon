@@ -4,7 +4,8 @@ import { DaemonCliOptions, isLoopbackBindHost, parseDaemonCliArgs } from "./cli-
 import { KiteonConsoleServer } from "./console/console-server.js";
 import { DaemonHub } from "./runtime/daemon-hub.js";
 import { updateDesktopShortcuts } from "./runtime/desktop-shortcuts.js";
-import { createDefaultHostConfig, DaemonHostConfig, loadHostConfig } from "./runtime/host-config.js";
+import { createDefaultHostConfig, DaemonHostConfig, loadHostConfig, validateAndNormalizeHostConfig } from "./runtime/host-config.js";
+import { hasValidOrcaPairingFile } from "./runtime/discovery.js";
 import { acquireInstanceLock } from "./runtime/instance-lock.js";
 import { redactSensitiveText } from "./runtime/log-hub.js";
 import { openConsoleUrlWithFallback, SystemTrayController } from "./runtime/system-tray.js";
@@ -17,8 +18,8 @@ Usage:
   kiteon-daemon [options]
 
 Backend Options:
-  --backend <acp|paseo|opencode|qwen> Single active backend connector (default: acp or saved config.json)
-  --backends <list>              Comma-separated multi-connector hub (e.g. paseo,opencode,qwen,acp)
+  --backend <acp|paseo|opencode|qwen|orca> Single active backend connector (default: acp or saved config.json)
+  --backends <list>              Comma-separated multi-connector hub (e.g. paseo,opencode,qwen,orca,acp)
   --paseo-url <ws://...|wss://>  Paseo WebSocket URL (default: ws://127.0.0.1:6767/ws)
   --paseo-password <secret>      Paseo password (prefer PASEO_PASSWORD env var)
   --allow-insecure-remote-paseo  Allow non-loopback ws:// Paseo URL (not recommended)
@@ -29,6 +30,8 @@ Backend Options:
   --qwen-url <http(s)://...>     Qwen Code Server URL (default: http://127.0.0.1:4170)
   --qwen-token <secret>          Qwen Code Server Bearer token (prefer QWEN_SERVER_TOKEN)
   --allow-insecure-remote-qwen   Allow non-loopback http:// Qwen Server URL (not recommended)
+  --orca-url <ws://...|wss://>   Override paired Orca E2EE v2 WebSocket URL (default: from orca-pairing.json)
+  --allow-insecure-remote-orca   Allow non-loopback ws:// Orca URL (not recommended)
   --agy-bin <path>               Antigravity CLI executable (default: agy)
   --zcode-acp-bin <path>         Path to standalone zcode-acp adapter
   --zcode-cli <path>             Path to zcode CLI executable
@@ -91,6 +94,12 @@ function mergeCliIntoHostConfig(saved: DaemonHostConfig, opts: DaemonCliOptions)
   }
   if (f.has("--allow-insecure-remote-qwen")) {
     merged.qwen.allowInsecureRemote = opts.allowInsecureRemoteQwen;
+  }
+  if (f.has("--orca-url") || f.has("env:orcaUrl")) {
+    merged.orca.url = opts.orcaUrl;
+  }
+  if (f.has("--allow-insecure-remote-orca")) {
+    merged.orca.allowInsecureRemote = opts.allowInsecureRemoteOrca;
   }
   if (f.has("--agy-bin")) {
     merged.acp.agyCommand = opts.engineCmd;
@@ -190,7 +199,9 @@ async function main(): Promise<void> {
             ? "OpenCode"
             : cfg.backend === "qwen"
               ? "Qwen"
-              : "ACP";
+              : cfg.backend === "orca"
+                ? "Orca"
+                : "ACP";
     const relayLabel = cfg.relay.enabled
       ? `Relay: ${hub.currentRelayStatus}`
       : isLoopbackBindHost(opts.host)
@@ -278,7 +289,7 @@ async function main(): Promise<void> {
       );
       savedConfig = createDefaultHostConfig(opts.daemonName);
     }
-    const effectiveConfig = mergeCliIntoHostConfig(savedConfig, opts);
+    const effectiveConfig = validateAndNormalizeHostConfig(mergeCliIntoHostConfig(savedConfig, opts));
 
     const cliSecrets: { relayToken?: string; paseoPassword?: string; opencodePassword?: string; qwenToken?: string } = {
       ...(opts.explicitFlags.has("--relay-token") && opts.relayToken
@@ -330,7 +341,7 @@ async function main(): Promise<void> {
         startErrCode !== "EADDRINUSE" &&
         !effectiveConfig.enabledBackends.includes("acp") &&
         effectiveConfig.enabledBackends.length > 0 &&
-        effectiveConfig.enabledBackends.every((k) => k === "paseo" || k === "opencode" || k === "qwen") &&
+        effectiveConfig.enabledBackends.every((k) => k === "paseo" || k === "opencode" || k === "qwen" || k === "orca") &&
         !explicitBackendRequested
       ) {
         const savedLabel = effectiveConfig.enabledBackends.join(" + ");
@@ -477,8 +488,17 @@ async function main(): Promise<void> {
             ? `[kiteon-daemon] Backend: opencode (${currentCfg.opencode.url})`
             : currentCfg.backend === "qwen"
               ? `[kiteon-daemon] Backend: qwen (${currentCfg.qwen.url})`
-              : `[kiteon-daemon] Backend: acp`,
+              : currentCfg.backend === "orca"
+                ? `[kiteon-daemon] Backend: orca (${currentCfg.orca.url ?? (hasValidOrcaPairingFile(opts.dataDir) ? "paired" : "not paired yet")})`
+                : `[kiteon-daemon] Backend: acp`,
     );
+    if (currentCfg.enabledBackends.includes("orca") && !hasValidOrcaPairingFile(opts.dataDir)) {
+      console.log(
+        consoleServer
+          ? "[kiteon-daemon] Orca is not paired yet — open the Local Console to paste an orca://pair code."
+          : "[kiteon-daemon] Warning: Orca is not paired yet and --no-console is set; restart without --no-console to pair via Local Console.",
+      );
+    }
     console.log(`[kiteon-daemon] Daemon ID: ${hub.identityHost.identityStore.daemonId}`);
     if (currentCfg.relay.enabled) {
       console.log(`[kiteon-daemon] Blind Relay uplink enabled (channelId=${hub.channelId})`);

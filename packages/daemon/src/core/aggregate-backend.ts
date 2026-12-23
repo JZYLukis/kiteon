@@ -21,18 +21,54 @@ import {
   UsageProviderReport,
   UsageReportSnapshot,
   VerificationTier,
+  WorkspaceChangesSnapshot,
   WorkspaceDescriptor,
   WorkspaceDirectorySnapshot,
+  WorkspaceFileDiffResult,
+  WorkItemAttachmentContent,
+  WorkItemDetail,
+  WorkItemReplyResult,
+  WorkItemsAttentionSnapshot,
+  WorkItemsListResult,
 } from "@kiteon/protocol";
 import {
+  aggregateGetWorkspaceChanges,
+  aggregateGetWorkspaceFileDiff,
+  aggregatePerformQueueAction,
+  aggregateSkipAsyncQuestion,
+  mergeCapabilityExtensions,
+  rewriteActivityCardEventPayload,
+} from "./aggregate-extensions.js";
+import {
+  aggregateGetWorkItem,
+  aggregateListWorkItems,
+  aggregateMarkWorkItemsOpened,
+  aggregateReadWorkItemAttachment,
+  aggregateReplyWorkItem,
+  mergeWorkItemsAttentionSnapshots,
+  rewriteWorkItemsAttention,
+} from "./aggregate-work-items.js";
+import {
+  BackendConnectionHealth,
   ClientSubscriber,
   createDaemonError,
   CreateWorkspaceOptions,
   EngineListResult,
+  GetWorkItemOptions,
   KiteonSessionBackend,
+  ListWorkItemsOptions,
+  MarkWorkItemsOpenedOptions,
   PermissionReplyExtra,
+  QueueActionOptions,
+  QueueActionResult,
+  ReadWorkItemAttachmentOptions,
+  ReplyWorkItemOptions,
+  SendPromptOptions,
+  SkipAsyncQuestionResult,
   SwitchEngineResult,
   ThreadSyncBatchMessage,
+  WorkspaceChangesOptions,
+  WorkspaceFileDiffOptions,
 } from "./backend.js";
 import { IssuedPairingToken, KiteonDaemonIdentityHost } from "./identity-host.js";
 import { IdentityAndTrustStore } from "../store/event-journal.js";
@@ -125,6 +161,7 @@ interface ConnectorSlot {
   lastCapabilities?: BackendCapabilitiesSnapshot;
   cachedEngines?: EngineListResult;
   cachedWorkspaces?: WorkspaceDirectorySnapshot;
+  cachedWorkItemsAttention?: WorkItemsAttentionSnapshot | null;
   cachedThreads: Map<string, ThreadSummary>;
   consecutiveFailures: number;
   broadcastProxy: ClientSubscriber | null;
@@ -145,7 +182,7 @@ function withTimeout<T>(valueOrPromise: T | Promise<T>, timeoutMs: number, label
   }
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
-      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+      reject(createDaemonError("RPC_TIMEOUT", `${label} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
     promise.then(
       (val) => {
@@ -161,6 +198,9 @@ function withTimeout<T>(valueOrPromise: T | Promise<T>, timeoutMs: number, label
 }
 
 function isFatalTransportError(err: unknown): boolean {
+  if ((err as { isRpcError?: unknown } | null)?.isRpcError === true) {
+    return false;
+  }
   const code = (err as { code?: unknown } | null)?.code;
   if (
     typeof code === "string" &&
@@ -462,9 +502,13 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       // Register ONE shared connection-level broadcast proxy per online connector,
       // then atomically publish the primed slot as online.
       const sharedProxy = this.createBroadcastProxy(slot);
+      const primedAttention = backend.getWorkItemsAttention?.() ?? null;
       slot.lastCapabilities = nextCapabilities;
       if (primedEngines) slot.cachedEngines = primedEngines;
       if (primedWorkspaces) slot.cachedWorkspaces = primedWorkspaces;
+      slot.cachedWorkItemsAttention = primedAttention
+        ? rewriteWorkItemsAttention(encodeNamespacedId, slot.connectorId, primedAttention)
+        : null;
       slot.backend = backend;
       slot.broadcastProxy = sharedProxy;
       slot.lastError = undefined;
@@ -504,6 +548,8 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
     slot.backend = null;
     slot.broadcastProxy = null;
     slot.threadProxies.clear();
+    const hadAttention = (slot.cachedWorkItemsAttention?.totalNeedsAttention ?? 0) > 0;
+    slot.cachedWorkItemsAttention = null;
     slot.consecutiveFailures = 0;
     this.log("warn", `Connector "${slot.connectorId}" transitioned offline: ${slot.lastError}`);
     if (prevBackend && prevBroadcast) {
@@ -523,6 +569,16 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
         engines: mergedEngines.engines,
         defaultEngineId: mergedEngines.defaultEngineId,
       });
+      if (hadAttention) {
+        const attention =
+          mergeWorkItemsAttentionSnapshots(this.slots) ?? {
+            byWorkspace: {},
+            byOwner: {},
+            totalNeedsAttention: 0,
+            updatedAt: Date.now(),
+          };
+        this.broadcastAll({ type: "work_items_updated", attention });
+      }
     }
   }
 
@@ -700,6 +756,8 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       if (mutated) {
         payload = nextPayload;
       }
+    } else if (ev.kind === "activity_card") {
+      payload = rewriteActivityCardEventPayload(encodeNamespacedId, slot.connectorId, ev.payload);
     }
     return {
       ...ev,
@@ -729,6 +787,9 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       ...ws,
       workspaceId: encodeNamespacedId(slot.connectorId, ws.workspaceId),
       ...(ws.projectId ? { projectId: encodeNamespacedId(slot.connectorId, ws.projectId) } : {}),
+      ...(ws.parentWorkspaceId
+        ? { parentWorkspaceId: encodeNamespacedId(slot.connectorId, ws.parentWorkspaceId) }
+        : {}),
       connectorId: slot.connectorId,
       connectorName: slot.displayName,
     };
@@ -833,6 +894,35 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
               projects: merged.projects,
               workspaces: merged.workspaces,
             });
+            return;
+          }
+          case "work_items_updated": {
+            slot.cachedWorkItemsAttention = rewriteWorkItemsAttention(
+              encodeNamespacedId,
+              slot.connectorId,
+              msg.attention,
+            );
+            const merged = mergeWorkItemsAttentionSnapshots(this.slots);
+            if (merged) {
+              this.broadcastAll({
+                type: "work_items_updated",
+                attention: merged,
+                ...(msg.changedWorkspaceIds
+                  ? {
+                      changedWorkspaceIds: msg.changedWorkspaceIds.map((id) =>
+                        encodeNamespacedId(slot.connectorId, id),
+                      ),
+                    }
+                  : {}),
+                ...(msg.changedItemIds
+                  ? {
+                      changedItemIds: msg.changedItemIds.map((id) =>
+                        encodeNamespacedId(slot.connectorId, id),
+                      ),
+                    }
+                  : {}),
+              });
+            }
             return;
           }
           default:
@@ -1356,9 +1446,18 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
     text: string,
     clientMessageId?: string,
     attachments?: PromptImageAttachment[],
+    options?: SendPromptOptions,
   ): Promise<{ accepted: true }> {
     const { backend, rawThreadId } = this.resolveThreadRoute(threadId);
-    return backend.sendPrompt(rawThreadId, text, clientMessageId, attachments);
+    return backend.sendPrompt(rawThreadId, text, clientMessageId, attachments, options);
+  }
+
+  performQueueAction(threadId: string, options: QueueActionOptions): Promise<QueueActionResult> {
+    return aggregatePerformQueueAction(this.getExtensionDeps(), threadId, options);
+  }
+
+  skipAsyncQuestion(threadId: string, itemId: string): Promise<SkipAsyncQuestionResult> {
+    return aggregateSkipAsyncQuestion(this.getExtensionDeps(), threadId, itemId);
   }
 
   async cancelTurn(threadId: string): Promise<{ cancelled: boolean }> {
@@ -1482,17 +1581,39 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
 
           if ((slot.status as "online" | "offline") === "online" && cap) {
             const onlineTier = clampVerificationTier(cap.verificationTier, slot.spec.verificationTier);
+            let slotHealthy = true;
+            let unhealthyReason: string | undefined;
+            if (backend.getConnectionHealth) {
+              try {
+                const h = await withTimeout(backend.getConnectionHealth(), 2_000, "getConnectionHealth");
+                if (h && !h.ok && h.error && !/reconnecting|not paired/i.test(h.error)) {
+                  slotHealthy = false;
+                  unhealthyReason = h.error;
+                }
+              } catch { /* keep capability check */ }
+            }
+            if (
+              slotHealthy &&
+              cap.continuityMode === "live_desktop" &&
+              cap.capabilities.liveDesktopContinuity?.level === "unsupported" &&
+              !/not paired/i.test(cap.capabilities.liveDesktopContinuity.reason ?? "")
+            ) {
+              slotHealthy = false;
+              unhealthyReason = cap.capabilities.liveDesktopContinuity.reason;
+            }
             return {
               onlineCap: onlineTier ? { ...cap, verificationTier: onlineTier } : cap,
               summary: {
                 connectorId: slot.connectorId,
                 displayName: cap.displayName,
-                status: "online",
+                status: slotHealthy ? "online" : "offline",
+                ...(slotHealthy ? {} : unhealthyReason ? { error: unhealthyReason } : {}),
                 continuityMode: cap.continuityMode,
                 protocolSummary: cap.protocolSummary,
                 deleteSemantics: cap.deleteSemantics,
                 ...(onlineTier ? { verificationTier: onlineTier } : {}),
                 capabilities: cap.capabilities,
+                ...(cap.extensions ? { extensions: cap.extensions } : {}),
               },
             };
           }
@@ -1546,6 +1667,8 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
         ? Array.from(distinctTiers)[0]
         : undefined;
 
+    const mergedExtensions = mergeCapabilityExtensions(onlineCaps);
+
     return {
       schemaVersion: 1,
       backendId: "aggregate",
@@ -1555,8 +1678,67 @@ export class AggregateSessionBackend implements KiteonSessionBackend {
       deleteSemantics: allOnlineArchive ? "archive" : "delete",
       ...(uniformTier ? { verificationTier: uniformTier } : {}),
       capabilities: mergedMap,
+      ...(mergedExtensions ? { extensions: mergedExtensions } : {}),
       connectors: connectorSummaries,
     };
+  }
+
+  private getExtensionDeps() {
+    return {
+      decodeNamespacedId,
+      encodeNamespacedId,
+      getSlot: (id: string) => this.slotsById.get(id),
+      withTimeout,
+      fanoutRpcTimeoutMs: this.fanoutRpcTimeoutMs,
+      isFatalTransportError,
+      recordSlotFailure: (slot: ConnectorSlot, err: unknown) => this.recordSlotFailure(slot, err),
+    };
+  }
+
+  getConnectorConnectionHealth(
+    connectorId: string,
+  ): Promise<BackendConnectionHealth> | BackendConnectionHealth | undefined {
+    const slot = this.slotsById.get(connectorId);
+    if (!slot) return undefined;
+    if (slot.status !== "online" || !slot.backend) {
+      return { ok: false, error: slot.lastError ?? `${slot.displayName} is offline` };
+    }
+    if (slot.backend.getConnectionHealth) {
+      return slot.backend.getConnectionHealth();
+    }
+    return { ok: true };
+  }
+
+  getWorkspaceChanges(options: WorkspaceChangesOptions): Promise<WorkspaceChangesSnapshot> {
+    return aggregateGetWorkspaceChanges(this.getExtensionDeps(), options);
+  }
+
+  getWorkspaceFileDiff(options: WorkspaceFileDiffOptions): Promise<WorkspaceFileDiffResult> {
+    return aggregateGetWorkspaceFileDiff(this.getExtensionDeps(), options);
+  }
+
+  listWorkItems(options: ListWorkItemsOptions): Promise<WorkItemsListResult> {
+    return aggregateListWorkItems(this.getExtensionDeps(), this.slots, options);
+  }
+
+  getWorkItem(options: GetWorkItemOptions): Promise<WorkItemDetail> {
+    return aggregateGetWorkItem(this.getExtensionDeps(), options);
+  }
+
+  replyWorkItem(options: ReplyWorkItemOptions): Promise<WorkItemReplyResult> {
+    return aggregateReplyWorkItem(this.getExtensionDeps(), options);
+  }
+
+  readWorkItemAttachment(options: ReadWorkItemAttachmentOptions): Promise<WorkItemAttachmentContent> {
+    return aggregateReadWorkItemAttachment(this.getExtensionDeps(), options);
+  }
+
+  markWorkItemsOpened(options: MarkWorkItemsOpenedOptions): Promise<{ seenEventId?: string }> {
+    return aggregateMarkWorkItemsOpened(this.getExtensionDeps(), options);
+  }
+
+  getWorkItemsAttention(): WorkItemsAttentionSnapshot | null {
+    return mergeWorkItemsAttentionSnapshots(this.slots);
   }
 
   private aggregateCapabilityKey(
